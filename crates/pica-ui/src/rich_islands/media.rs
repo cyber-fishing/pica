@@ -2706,7 +2706,7 @@ pub(crate) fn media_island_view_interactive<S: 'static>(
                         } else {
                             Color::TRANSPARENT
                         })
-                        .on_press_tx(move |s, tx| {
+                        .on_press(move |s: &mut S, tx: &mut Tx| {
                             cb(
                                 s,
                                 nr.clone(),
@@ -2747,7 +2747,7 @@ pub(crate) fn media_island_view_interactive<S: 'static>(
                         .px(5.0)
                         .center()
                         .radius(4.0)
-                        .on_press_tx(move |s, tx| cb_src(s, src_off, tx))
+                        .on_press(move |s: &mut S, tx: &mut Tx| cb_src(s, src_off, tx))
                         .child(text("✎").font(theme.micro).color(theme.muted).a11y_hidden()),
                     );
                 }
@@ -2922,7 +2922,7 @@ fn media_player_card<S: 'static>(
     .variant(ButtonVariant::Neutral)
     .control_size(ControlSize::Small)
     .shortcut("Space")
-    .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+    .on_press(move |s: &mut S, tx: &mut Tx| {
         on_play(s, doc_play.clone(), dest_play.clone(), tx);
     })
     .build(&kit)
@@ -2955,7 +2955,7 @@ fn media_player_card<S: 'static>(
     .variant(ButtonVariant::GhostMuted)
     .control_size(ControlSize::Small)
     .shortcut("M")
-    .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+    .on_press(move |s: &mut S, tx: &mut Tx| {
         on_mute(s, doc_mute.clone(), dest_mute.clone(), tx);
     })
     .build(&kit)
@@ -3087,7 +3087,7 @@ fn media_error_card<S: 'static>(
     let retry_btn = Button::new(tr("media.retry"))
         .variant(ButtonVariant::Outline)
         .control_size(ControlSize::Small)
-        .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+        .on_press(move |s: &mut S, tx: &mut Tx| {
             on_retry(s, doc_retry.clone(), dest_retry.clone(), tx);
         })
         .build(&kit)

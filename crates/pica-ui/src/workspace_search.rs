@@ -1141,7 +1141,7 @@ where
             .outline(1.0, 0.0, if active { palette.accent } else { palette.rule })
             .hover(palette.hover)
             .focus_ring(1.5, 1.0, palette.accent)
-            .on_press_tx(move |host, tx| {
+            .on_press(move |host: &mut S, tx: &mut Tx| {
                 toggle(lens(host));
                 schedule(host, tx);
             })
@@ -1396,9 +1396,9 @@ where
             .hover(palette.hover)
             .press(palette.active)
             .focus_ring(1.5, 1.0, palette.accent)
-            .on_press_tx({
+            .on_press({
                 let refresh = Rc::clone(&refresh);
-                move |host, tx| refresh(host, tx)
+                move |host: &mut S, tx: &mut Tx| refresh(host, tx)
             })
             .child(
                 text(label)
@@ -1595,7 +1595,7 @@ fn result_row<S: 'static>(
                 .hover(palette.hover)
                 .press(palette.hover)
                 .focus_ring(1.5, 1.0, palette.accent)
-                .on_press_tx(move |host, tx| {
+                .on_press(move |host: &mut S, tx: &mut Tx| {
                     activate(host, request.clone(), &open, &report, tx);
                 })
                 .child(
@@ -1637,7 +1637,7 @@ fn result_row<S: 'static>(
                 .hover(palette.hover)
                 .press(palette.hover)
                 .focus_ring(1.5, 1.0, palette.accent)
-                .on_press_tx(move |host, tx| {
+                .on_press(move |host: &mut S, tx: &mut Tx| {
                     activate(host, request.clone(), &open, &report, tx);
                 })
                 .child(
@@ -1762,7 +1762,7 @@ fn outline_row<S: 'static>(
         .hover(palette.hover)
         .press(palette.active)
         .focus_ring(1.5, 1.0, palette.accent)
-        .on_press_tx(move |host, tx| {
+        .on_press(move |host: &mut S, tx: &mut Tx| {
             let req = resolve_entry
                 .as_ref()
                 .and_then(|resolver| resolver(host, index, tx))

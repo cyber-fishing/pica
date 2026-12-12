@@ -161,7 +161,7 @@ pub(crate) fn view_with_projection<S: 'static>(
                     .px(5.0)
                     .py(2.0)
                     .radius(4.0)
-                    .on_press_tx(move |s: &mut S, tx| {
+                    .on_press(move |s: &mut S, tx: &mut Tx| {
                         cb(s, LocationAction::OpenFolder(String::new()), tx);
                     })
                     .child(
@@ -187,7 +187,7 @@ pub(crate) fn view_with_projection<S: 'static>(
                                 .px(5.0)
                                 .py(2.0)
                                 .radius(4.0)
-                                .on_press_tx(move |s: &mut S, tx| {
+                                .on_press(move |s: &mut S, tx: &mut Tx| {
                                     cb(
                                         s,
                                         LocationAction::ToggleSiblings {
@@ -239,7 +239,7 @@ pub(crate) fn view_with_projection<S: 'static>(
                 .radius(4.0)
                 .min_w(0.0)
                 .shrink()
-                .on_press_tx(move |s: &mut S, tx| {
+                .on_press(move |s: &mut S, tx: &mut Tx| {
                     cb_sib(
                         s,
                         LocationAction::ToggleSiblings {

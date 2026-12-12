@@ -81,12 +81,22 @@ mod enabled_tests {
     }
 
     #[test]
-    fn all_four_bundled_grammars_emit_valid_utf8_scopes() {
-        for (lang, code, expected) in [
+    fn mainstream_languages_emit_valid_utf8_scopes() {
+        let samples = [
             (
-                "rs",
+                "rust",
                 "// 注释 😀\r\nfn main() { let x = 42; }\r\n",
                 CodeScope::Comment,
+            ),
+            (
+                "python",
+                "# 注释\ndef greet(name):\n    return f\"{name}\"\n",
+                CodeScope::Keyword,
+            ),
+            (
+                "javascript",
+                "const greet = (name) => `你好 ${name}`;\nexport default greet;",
+                CodeScope::Keyword,
             ),
             (
                 "jsx",
@@ -94,8 +104,8 @@ mod enabled_tests {
                 CodeScope::Keyword,
             ),
             (
-                "py",
-                "# 注释\ndef greet(name):\n    return f\"{name}\"\n",
+                "typescript",
+                "interface User { id: number; name: string; } // 中文\nconst u: User = { id: 1, name: \"😀\" };",
                 CodeScope::Keyword,
             ),
             (
@@ -103,29 +113,14 @@ mod enabled_tests {
                 "{\"键\": \"值😀\", \"count\": 7}",
                 CodeScope::Number,
             ),
-        ] {
-            let spans = highlight_sync(lang, code).expect("grammar highlights");
-            assert!(!spans.is_empty(), "{lang} emitted no spans");
-            assert!(
-                spans.iter().any(|s| s.scope == expected),
-                "{lang}: {spans:?}"
-            );
-            for span in &spans {
-                assert!(span.range.start < span.range.end);
-                assert!(span.range.end <= code.len());
-                assert!(code.is_char_boundary(span.range.start));
-                assert!(code.is_char_boundary(span.range.end));
-            }
-        }
-        assert_eq!(canonical_language("unknown-lang"), None);
-    }
-
-    #[test]
-    fn pure_rust_lexical_highlighter_covers_fifty_plus_languages_with_valid_utf8_spans() {
-        let samples = [
             (
-                "ts",
-                "interface User { id: number; name: string; } // 中文\nconst u: User = { id: 1, name: \"😀\" };",
+                "bash",
+                "#!/usr/bin/env bash\nexport PATH=\"$HOME/bin\"\necho \"hi\"",
+                CodeScope::String,
+            ),
+            (
+                "sql",
+                "-- query\nSELECT id, name FROM users WHERE active = TRUE;",
                 CodeScope::Keyword,
             ),
             (
@@ -134,29 +129,14 @@ mod enabled_tests {
                 CodeScope::Keyword,
             ),
             (
-                "cpp",
-                "#include <vector>\n// 注释\nint main() { return 0; }",
-                CodeScope::Attribute,
-            ),
-            (
-                "sql",
-                "-- query\nSELECT id, name FROM users WHERE active = TRUE;",
+                "c",
+                "#include <stdio.h>\n/* 注释 */\nint main(void) { return 0; }",
                 CodeScope::Keyword,
             ),
             (
-                "bash",
-                "#!/usr/bin/env bash\nexport PATH=\"$HOME/bin\"\necho \"hi\"",
-                CodeScope::Variable,
-            ),
-            (
-                "yaml",
-                "name: pica # comment\nversion: 2\nenabled: true",
-                CodeScope::Property,
-            ),
-            (
-                "toml",
-                "[package]\nname = \"pica\"\nversion = 1",
-                CodeScope::Tag,
+                "cpp",
+                "#include <vector>\n// 注释\nint main() { return 0; }",
+                CodeScope::Comment,
             ),
             (
                 "html",
@@ -169,9 +149,24 @@ mod enabled_tests {
                 CodeScope::Property,
             ),
             (
+                "yaml",
+                "name: pica # comment\nversion: 2\nenabled: true",
+                CodeScope::Property,
+            ),
+            (
+                "toml",
+                "[package]\nname = \"pica\"\nversion = 1",
+                CodeScope::String,
+            ),
+            (
+                "markdown",
+                "# Title\n> quote\nuse `code` here",
+                CodeScope::Keyword,
+            ),
+            (
                 "diff",
                 "--- a/file.rs\n+++ b/file.rs\n@@ -1,2 +1,2 @@\n-old\n+new",
-                CodeScope::Attribute,
+                CodeScope::String,
             ),
             (
                 "dockerfile",
@@ -181,13 +176,13 @@ mod enabled_tests {
             (
                 "makefile",
                 "# build\nall:\n\t$(CC) main.c",
-                CodeScope::Function,
+                CodeScope::Comment,
             ),
-            ("latex", "% eq\n\\frac{1}{2} + $x$", CodeScope::Keyword),
+            ("latex", "% eq\n\\frac{1}{2} + $x$", CodeScope::Comment),
             (
                 "wgsl",
                 "@vertex fn vs_main() -> vec4f { return vec4f(0.0); }",
-                CodeScope::Attribute,
+                CodeScope::Keyword,
             ),
             (
                 "kotlin",
@@ -222,12 +217,12 @@ mod enabled_tests {
             (
                 "php",
                 "<?php $x = 1; function run() { return true; }",
-                CodeScope::Variable,
+                CodeScope::Keyword,
             ),
             (
                 "hcl",
                 "resource \"aws_s3_bucket\" \"b\" { acl = \"private\" }",
-                CodeScope::Keyword,
+                CodeScope::String,
             ),
             (
                 "graphql",
@@ -254,14 +249,9 @@ mod enabled_tests {
                 "; sum\n(defn add [a b] (+ a b))",
                 CodeScope::Comment,
             ),
-            (
-                "markdown",
-                "# Title\n> quote\nuse `code` here",
-                CodeScope::Keyword,
-            ),
         ];
         for (lang, code, expected) in samples {
-            let spans = highlight_sync(lang, code).expect("lex language highlights");
+            let spans = highlight_sync(lang, code).expect("rune-highlights language highlights");
             assert!(!spans.is_empty(), "{lang} emitted no spans");
             assert!(
                 spans.iter().any(|s| s.scope == expected),
@@ -274,84 +264,83 @@ mod enabled_tests {
                 assert!(code.is_char_boundary(span.range.end));
             }
         }
-        // Verify >= 55 distinct canonical languages are recognized.
-        let probes = [
-            "rust",
-            "js",
-            "py",
-            "json",
-            "ts",
-            "tsx",
-            "c",
-            "cpp",
-            "cs",
-            "objc",
-            "go",
-            "java",
-            "kt",
-            "swift",
-            "zig",
-            "odin",
-            "v",
-            "d",
-            "nim",
-            "dart",
-            "scala",
-            "groovy",
-            "rb",
-            "php",
-            "lua",
-            "pl",
-            "r",
-            "jl",
-            "ex",
-            "erl",
-            "hs",
-            "ml",
-            "fs",
-            "clj",
-            "lisp",
-            "gleam",
-            "f90",
-            "bash",
-            "fish",
-            "ps1",
-            "bat",
-            "sql",
-            "html",
-            "xml",
-            "css",
-            "scss",
-            "yaml",
-            "toml",
-            "ini",
-            "dockerfile",
-            "makefile",
-            "cmake",
-            "nix",
-            "hcl",
-            "graphql",
-            "proto",
-            "prisma",
-            "cue",
-            "starlark",
-            "md",
-            "tex",
-            "diff",
-            "wgsl",
-            "glsl",
-            "hlsl",
-            "sol",
-            "asm",
-            "wat",
+        assert_eq!(canonical_language("unknown-lang"), None);
+        assert_eq!(canonical_language("plain"), None);
+        assert_eq!(canonical_language("text"), None);
+        assert_eq!(canonical_language(""), None);
+    }
+
+    #[test]
+    fn custom_aliases_and_rune_highlights_catalog_produce_non_empty_valid_spans() {
+        let alias_samples = [
+            (
+                "postgres",
+                "sql",
+                "SELECT id FROM users WHERE active = TRUE;",
+            ),
+            ("mysql", "sql", "SELECT count(*) FROM notes;"),
+            (
+                "sqlite",
+                "sql",
+                "CREATE TABLE docs (id INTEGER PRIMARY KEY);",
+            ),
+            ("fish", "bash", "set -x PATH $HOME/bin\necho \"hello\""),
+            ("ksh", "bash", "export FOO=\"bar\"\necho $FOO"),
+            (
+                "plist",
+                "xml",
+                "<?xml version=\"1.0\"?><plist><dict><key>K</key><string>V</string></dict></plist>",
+            ),
+            (
+                "xaml",
+                "xml",
+                "<Grid xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml\"><TextBlock Text=\"Hi\"/></Grid>",
+            ),
+            ("racket", "lisp", "; sum\n(define (add a b) (+ a b))"),
+            ("elisp", "lisp", "; greet\n(defun pica-hi () \"hello\")"),
+            ("nasm", "asm", "; entry\nmov eax, 1\nret"),
+            (
+                "wast",
+                "wasm",
+                "(module (func (export \"add\") (result i32) (i32.const 42)))",
+            ),
+            (
+                "bazel",
+                "python",
+                "def rule_fn(name):\n    return name + \"_bin\"",
+            ),
+            (
+                "starlark",
+                "python",
+                "load(\"@rules//defs.bzl\", \"pkg\")\nx = 1",
+            ),
+            ("ini", "toml", "[core]\neditor = \"pica\"\ntabs = 4"),
+            ("dotenv", "toml", "PICA_THEME = \"dark\"\nPORT = 8080"),
+            ("properties", "toml", "app.name = \"pica\"\napp.port = 8080"),
         ];
-        let unique: std::collections::HashSet<&'static str> = probes
-            .iter()
-            .filter_map(|p| canonical_language(p))
+        for (alias, expected_canonical, code) in alias_samples {
+            assert_eq!(
+                canonical_language(alias),
+                Some(expected_canonical),
+                "alias {alias} should map to {expected_canonical}"
+            );
+            let spans = highlight_sync(alias, code).expect("alias highlights");
+            assert!(!spans.is_empty(), "alias {alias} emitted no spans");
+            for span in &spans {
+                assert!(span.range.start < span.range.end);
+                assert!(span.range.end <= code.len());
+                assert!(code.is_char_boundary(span.range.start));
+                assert!(code.is_char_boundary(span.range.end));
+            }
+        }
+
+        // Verify rune-highlights exposes at least 75 distinct canonical languages.
+        let unique: std::collections::HashSet<&'static str> = rune_highlights::Lang::all()
+            .filter_map(|lang| canonical_language(lang.name()))
             .collect();
         assert!(
-            unique.len() >= 55,
-            "expected at least 55 canonical languages, got {}",
+            unique.len() >= 75,
+            "expected at least 75 canonical languages, got {}",
             unique.len()
         );
     }

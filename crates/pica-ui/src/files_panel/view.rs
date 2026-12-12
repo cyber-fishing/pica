@@ -178,7 +178,7 @@ fn star_toggle_btn<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
     .center()
     .radius(4.0)
     .shrink_by(0.0)
-    .on_press_tx(move |s: &mut S, tx| {
+    .on_press(move |s: &mut S, tx: &mut rune::Tx| {
         act_star(s, FilesAction::ToggleStar(rel.clone()), tx);
     })
     .child(
@@ -343,7 +343,9 @@ pub(super) fn build_toolbar<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
         .gap(5.0)
         .items_center()
         .radius(5.0)
-        .on_press_tx(move |s: &mut S, tx| act(s, FilesAction::OpenFolderBrowser(None), tx))
+        .on_press(move |s: &mut S, tx: &mut rune::Tx| {
+            act(s, FilesAction::OpenFolderBrowser(None), tx)
+        })
         .child(
             icon(&glyphs::FOLDER_OPEN, 13.0)
                 .color(theme.muted)
@@ -366,7 +368,7 @@ pub(super) fn build_toolbar<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
         .control_size(ControlSize::Small)
         .label(tr("files.new_file"))
         .help(tr("files.new_file"))
-        .on_press_tx(move |s: &mut S, tx| {
+        .on_press(move |s: &mut S, tx: &mut rune::Tx| {
             ed_new(s)
                 .0
                 .start_create_in_selection(CreateKind::MarkdownFile);
@@ -382,7 +384,7 @@ pub(super) fn build_toolbar<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
         .label(ignore_tip.clone())
         .help(ignore_tip)
         .pressed(show_gitignored)
-        .on_press_tx(move |s: &mut S, tx| {
+        .on_press(move |s: &mut S, tx: &mut rune::Tx| {
             git_hooks.run_actions(s, tx, |p, ws| {
                 p.toggle_gitignore_visibility(ws).into_iter().collect()
             });
@@ -801,7 +803,7 @@ pub(super) fn build_quick_access_section<S: 'static, E: EditHook<S>, A: ActionHo
                 } else {
                     Color::TRANSPARENT
                 })
-                .on_press_tx(move |s: &mut S, tx| {
+                .on_press(move |s: &mut S, tx: &mut rune::Tx| {
                     act_open(s, FilesAction::OpenFile(open_rel.clone()), tx);
                 })
                 .child(star_toggle_btn(
@@ -899,7 +901,7 @@ pub(super) fn build_drill_down_list<S: 'static, E: EditHook<S>, A: ActionHook<S>
                     .center()
                     .radius(4.0)
                     .hover_fill(theme.active_tab)
-                    .on_press_tx(move |s: &mut S, tx| {
+                    .on_press(move |s: &mut S, tx: &mut rune::Tx| {
                         act_gallery(s, FilesAction::OpenFolderBrowser(Some(dir_str.clone())), tx);
                     })
                     .child(
@@ -1036,7 +1038,7 @@ pub(super) fn build_drill_down_row<S: 'static, E: EditHook<S>, A: ActionHook<S>>
     let (ed_sec, p_sec, gesture) = (hooks.edit.clone(), path, config.open_gesture);
 
     row_el
-        .on_press_tx(move |s: &mut S, tx| {
+        .on_press(move |s: &mut S, tx: &mut rune::Tx| {
             tx.focus(FILES_TREE_SCROLL_KEY, false);
             if is_dir {
                 let (p, ws) = ed_click(s);
@@ -1055,7 +1057,7 @@ pub(super) fn build_drill_down_row<S: 'static, E: EditHook<S>, A: ActionHook<S>>
                 }
             }
         })
-        .on_double_press_tx(move |s: &mut S, tx| {
+        .on_double_press(move |s: &mut S, tx: &mut rune::Tx| {
             if !is_dir {
                 let rel = p_dbl.as_str().to_owned();
                 let (p, _) = ed_dbl(s);
@@ -1149,7 +1151,7 @@ pub(super) fn build_tree_row<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
             .size(16.0, 16.0)
             .center()
             .radius(4.0)
-            .on_press_tx(move |s: &mut S, tx| {
+            .on_press(move |s: &mut S, tx: &mut rune::Tx| {
                 let (p, ws) = ed_disc(s);
                 p.toggle_directory(&disc_path, ws);
                 tx.focus(FILES_TREE_SCROLL_KEY, false);
@@ -1223,13 +1225,13 @@ pub(super) fn build_tree_row<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
     let ext_drop_hooks = hooks.clone();
 
     row_el
-        .on_press_tx(move |s: &mut S, tx| {
+        .on_press(move |s: &mut S, tx: &mut rune::Tx| {
             tx.focus(FILES_TREE_SCROLL_KEY, false);
             click_hooks.run_actions(s, tx, |p, ws| {
                 p.click_row(&p_click, 1, gesture, ws).into_iter().collect()
             });
         })
-        .on_double_press_tx(move |s: &mut S, tx| {
+        .on_double_press(move |s: &mut S, tx: &mut rune::Tx| {
             tx.focus(FILES_TREE_SCROLL_KEY, false);
             dbl_hooks.run_actions(s, tx, |p, ws| {
                 p.click_row(&p_dbl, 2, gesture, ws).into_iter().collect()
@@ -1757,7 +1759,7 @@ pub(super) fn build_active_dialog<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
                                 m.error = None;
                             }
                         })
-                        .on_double_press_tx(move |s: &mut S, tx| {
+                        .on_double_press(move |s: &mut S, tx: &mut rune::Tx| {
                             dbl_hooks.run_actions(s, tx, |p, ws| {
                                 if let Some(FilesDialog::MoveToFolder(m)) = p.dialog.as_mut() {
                                     m.selected = pos;

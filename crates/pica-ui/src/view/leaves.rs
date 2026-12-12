@@ -836,7 +836,7 @@ pub(super) fn leaf_element(
                 .gap(4.0)
                 .items_center()
                 .radius(4.0)
-                .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                .on_press(move |s: &mut WorkbenchState, tx: &mut rune::Tx| {
                     if let Some(w) = s.windows.get_mut(&wkey_cb) {
                         let already_open = w
                             .sub
@@ -926,7 +926,7 @@ pub(super) fn leaf_element(
             } else {
                 Color::TRANSPARENT
             })
-            .on_press_tx(move |s: &mut WorkbenchState, _| {
+            .on_press(move |s: &mut WorkbenchState, _: &mut rune::Tx| {
                 if !persist_block_overlay(
                     s,
                     &wkey_w,
@@ -983,7 +983,7 @@ pub(super) fn leaf_element(
             } else {
                 Color::TRANSPARENT
             })
-            .on_press_tx(move |s: &mut WorkbenchState, _| {
+            .on_press(move |s: &mut WorkbenchState, _: &mut rune::Tx| {
                 if !persist_block_overlay(
                     s,
                     &wkey_f,
@@ -1033,7 +1033,7 @@ pub(super) fn leaf_element(
             } else {
                 Color::TRANSPARENT
             })
-            .on_press_tx(move |s: &mut WorkbenchState, tx| {
+            .on_press(move |s: &mut WorkbenchState, tx: &mut rune::Tx| {
                 tx.copy(copy_body.clone());
                 let until = tx.clock() + 1.6;
                 let wkey = WorkbenchState::event_key(tx).to_owned();
@@ -1091,9 +1091,8 @@ pub(super) fn leaf_element(
                 let wkey_u = wkey.to_owned();
                 let doc_id_u = ov.doc_id;
                 let fk_u = ov.fold_key.clone();
-                summary = summary
-                    .focusable(true)
-                    .on_press_tx(move |s: &mut WorkbenchState, _| {
+                summary = summary.focusable(true).on_press(
+                    move |s: &mut WorkbenchState, _: &mut rune::Tx| {
                         if !persist_block_overlay(
                             s,
                             &wkey_u,
@@ -1106,7 +1105,8 @@ pub(super) fn leaf_element(
                                 w.sub.ephemeral_folded_code.remove(&(doc_id_u, block_index));
                             });
                         }
-                    });
+                    },
+                );
             }
             card.child(summary)
         } else if code_wrap {
@@ -1183,7 +1183,7 @@ pub(super) fn leaf_element(
             badge_pill = badge_pill
                 .cursor(Cursor::Pointer)
                 .hover(theme.hover)
-                .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                .on_press(move |s: &mut WorkbenchState, tx: &mut rune::Tx| {
                     use crate::state::WindowHost as _;
                     let _ = s.route(&wkey_cb, |w| {
                         if let Some(at) = resolve_block_offset(w, block_index, rel_off) {
@@ -1312,7 +1312,7 @@ pub(super) fn leaf_element(
                     .items_center()
                     .fill(sev_color.alpha(if theme.dark { 0.13 } else { 0.08 }))
                     .hover_fill(sev_color.alpha(if theme.dark { 0.22 } else { 0.15 }))
-                    .on_press_tx(move |s: &mut WorkbenchState, _| {
+                    .on_press(move |s: &mut WorkbenchState, _: &mut rune::Tx| {
                         if let Some(w) = s.windows.get_mut(&wkey_cb) {
                             w.sub.quickfix_popover = Some(QuickFixPopover {
                                 anchor_key: anchor_cb.clone(),

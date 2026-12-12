@@ -2108,7 +2108,7 @@ impl<S: 'static> ModalCx<S> {
         Button::new(label)
             .variant(variant)
             .disabled(disabled)
-            .on_press_tx(on_press)
+            .on_press(on_press)
             .build(&self.kit)
             .key(key)
     }

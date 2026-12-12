@@ -1694,7 +1694,7 @@ fn header_bar<S: 'static>(
                         .variant(IconButtonVariant::GhostMuted)
                         .label(tr("resource.previous_image"))
                         .disabled(prev_off)
-                        .on_press_tx(move |s: &mut S, tx| {
+                        .on_press(move |s: &mut S, tx: &mut Tx| {
                             if let Some(p) = prev.clone() {
                                 prev_act(s, ResourceAction::BrowseImage(p), tx);
                             }
@@ -1707,7 +1707,7 @@ fn header_bar<S: 'static>(
                         .variant(IconButtonVariant::GhostMuted)
                         .label(tr("resource.next_image"))
                         .disabled(next_off)
-                        .on_press_tx(move |s: &mut S, tx| {
+                        .on_press(move |s: &mut S, tx: &mut Tx| {
                             if let Some(p) = next.clone() {
                                 next_act(s, ResourceAction::BrowseImage(p), tx);
                             }
@@ -1724,7 +1724,7 @@ fn header_bar<S: 'static>(
                 IconButton::new(&glyphs::MINUS)
                     .variant(IconButtonVariant::GhostMuted)
                     .label(tr("menu.zoom_out"))
-                    .on_press_tx(move |s: &mut S, tx| out_lens(s).zoom_out(tx))
+                    .on_press(move |s: &mut S, tx: &mut Tx| out_lens(s).zoom_out(tx))
                     .build(kit)
                     .key(ZOOM_OUT_KEY),
             )
@@ -1733,7 +1733,7 @@ fn header_bar<S: 'static>(
                     .variant(ButtonVariant::GhostMuted)
                     .control_size(ControlSize::Small)
                     .help(tr("pdf.zoom_fit_page"))
-                    .on_press_tx(move |s: &mut S, tx| fit_lens(s).fit_image(tx))
+                    .on_press(move |s: &mut S, tx: &mut Tx| fit_lens(s).fit_image(tx))
                     .build(kit)
                     .key(ZOOM_FIT_KEY),
             )
@@ -1741,7 +1741,7 @@ fn header_bar<S: 'static>(
                 IconButton::new(&glyphs::PLUS)
                     .variant(IconButtonVariant::GhostMuted)
                     .label(tr("menu.zoom_in"))
-                    .on_press_tx(move |s: &mut S, tx| in_lens(s).zoom_in(tx))
+                    .on_press(move |s: &mut S, tx: &mut Tx| in_lens(s).zoom_in(tx))
                     .build(kit)
                     .key(ZOOM_IN_KEY),
             )
@@ -1755,7 +1755,7 @@ fn header_bar<S: 'static>(
             IconButton::new(&glyphs::FOLDER)
                 .variant(IconButtonVariant::GhostMuted)
                 .label(tr("files.show_in_file_manager"))
-                .on_press_tx(move |s: &mut S, tx| {
+                .on_press(move |s: &mut S, tx: &mut Tx| {
                     reveal_act(
                         s,
                         ResourceAction::RevealInFileManager(reveal_path.clone()),
@@ -1769,7 +1769,7 @@ fn header_bar<S: 'static>(
             IconButton::new(&ICON_EXTERNAL)
                 .variant(IconButtonVariant::GhostMuted)
                 .label(tr("files.open_entry"))
-                .on_press_tx(move |s: &mut S, tx| {
+                .on_press(move |s: &mut S, tx: &mut Tx| {
                     open_act(s, ResourceAction::OpenExternally(open_path.clone()), tx);
                 })
                 .build(kit)
@@ -1920,7 +1920,7 @@ fn media_body<S: 'static>(
                     } else {
                         "media.play"
                     }))
-                    .on_press_tx(move |s: &mut S, tx| toggle_lens(s).toggle_play(tx)),
+                    .on_press(move |s: &mut S, tx: &mut Tx| toggle_lens(s).toggle_play(tx)),
             );
         } else {
             frame = frame.child(loading_body(theme, kit, tr("media.loading")));
@@ -2095,7 +2095,7 @@ fn media_controls_bar<S: 'static>(
         .label(tr(if playing { "media.pause" } else { "media.play" }))
         .shortcut("Space")
         .disabled(snap.state == MediaPlaybackState::Loading)
-        .on_press_tx(move |s: &mut S, tx| play_lens(s).toggle_play(tx))
+        .on_press(move |s: &mut S, tx: &mut Tx| play_lens(s).toggle_play(tx))
         .build(kit)
         .key(MEDIA_PLAY_KEY);
 
@@ -2114,7 +2114,7 @@ fn media_controls_bar<S: 'static>(
     }))
     .shortcut("M")
     .disabled(!snap.has_sound)
-    .on_press_tx(move |s: &mut S, _| mute_lens(s).toggle_mute())
+    .on_press(move |s: &mut S, _: &mut Tx| mute_lens(s).toggle_mute())
     .build(kit)
     .key(MEDIA_MUTE_KEY);
     let volume_slider = Slider::new(MEDIA_VOLUME_KEY, effective_vol)
@@ -2187,7 +2187,7 @@ fn failure_card<S: 'static>(
             Button::new(tr("media.retry"))
                 .variant(ButtonVariant::Neutral)
                 .icon(&ICON_RETRY)
-                .on_press_tx(move |s: &mut S, tx| {
+                .on_press(move |s: &mut S, tx: &mut Tx| {
                     retry_lens(s).retry();
                     retry_act(s, ResourceAction::Retry, tx);
                 })
@@ -2202,7 +2202,7 @@ fn failure_card<S: 'static>(
             Button::new(tr("files.show_in_file_manager"))
                 .variant(ButtonVariant::Outline)
                 .icon(&glyphs::FOLDER)
-                .on_press_tx(move |s: &mut S, tx| {
+                .on_press(move |s: &mut S, tx: &mut Tx| {
                     reveal_act(
                         s,
                         ResourceAction::RevealInFileManager(reveal_path.clone()),
@@ -2216,7 +2216,7 @@ fn failure_card<S: 'static>(
             Button::new(tr("files.open_entry"))
                 .variant(ButtonVariant::Ghost)
                 .icon(&ICON_EXTERNAL)
-                .on_press_tx(move |s: &mut S, tx| {
+                .on_press(move |s: &mut S, tx: &mut Tx| {
                     open_act(s, ResourceAction::OpenExternally(open_path.clone()), tx);
                 })
                 .build(kit)

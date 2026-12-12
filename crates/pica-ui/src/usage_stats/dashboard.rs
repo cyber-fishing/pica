@@ -568,7 +568,7 @@ pub(crate) fn status_word_count_chip<S: 'static>(
         .gap(4.0)
         .items_center()
         .radius(4.0)
-        .on_press_tx(on_press)
+        .on_press(on_press)
         .child(
             text(label)
                 .font(theme.caption)

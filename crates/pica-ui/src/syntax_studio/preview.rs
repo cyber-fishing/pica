@@ -229,7 +229,7 @@ fn builtin_document_card<S: 'static>(
             .radius(6.0)
             .cursor(Cursor::Pointer)
             .focus_ring(1.5, 1.0, focus_color(theme))
-            .on_press_tx(move |host: &mut S, _tx| {
+            .on_press(move |host: &mut S, _tx: &mut rune::Tx| {
                 l(host).select(StudioSelection::Builtin(item));
             });
         if is_sel {
@@ -400,7 +400,7 @@ fn build_inline_sample_chips<S: 'static>(
                 )
                 .hover(theme.hover)
                 .focus_ring(1.5, 1.0, focus_color(theme))
-                .on_press_tx(move |host: &mut S, _tx| {
+                .on_press(move |host: &mut S, _tx: &mut rune::Tx| {
                     l(host).select(StudioSelection::Builtin(target));
                 })
                 .child(
@@ -530,7 +530,7 @@ fn custom_syntax_preview_card<S: 'static>(
             .min_w(0.0)
             .radius(8.0)
             .cursor(Cursor::Pointer)
-            .on_press_tx(move |host: &mut S, _tx| {
+            .on_press(move |host: &mut S, _tx: &mut rune::Tx| {
                 l_select(host).select(StudioSelection::CustomBlock {
                     id: select_id.clone(),
                     fallback_idx: idx,

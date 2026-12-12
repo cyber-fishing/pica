@@ -350,7 +350,7 @@ fn render_inbox_row<S: 'static>(
             Color::TRANSPARENT
         })
         .hover(if is_active { active_hover } else { theme.hover })
-        .on_press_tx(move |state: &mut S, tx| {
+        .on_press(move |state: &mut S, tx: &mut Tx| {
             on_action(state, InboxAction::OpenNote(rel_click.clone()), tx);
         })
         .child(

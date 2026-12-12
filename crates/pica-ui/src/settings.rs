@@ -2376,7 +2376,7 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
     let save = Button::new(crate::i18n::tr("settings.save_settings"))
         .variant(ButtonVariant::Submit)
         .control_size(ControlSize::Regular)
-        .on_press_tx(move |host, tx| {
+        .on_press(move |host: &mut S, tx: &mut rune::Tx| {
             let panel = save_lens(host);
             if panel.save() {
                 tx.announce(
@@ -2396,14 +2396,14 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
     let cancel = Button::new(crate::i18n::tr("components.cancel"))
         .variant(ButtonVariant::Neutral)
         .control_size(ControlSize::Regular)
-        .on_press_tx(move |host, _tx| cancel_lens(host).reload())
+        .on_press(move |host: &mut S, _tx: &mut rune::Tx| cancel_lens(host).reload())
         .build(&kit)
         .key(SETTINGS_CANCEL_KEY);
     let close_lens = Rc::clone(&lens);
     let close = Button::new(crate::i18n::tr("settings.close_settings"))
         .variant(ButtonVariant::Ghost)
         .control_size(ControlSize::Regular)
-        .on_press_tx(move |host, _tx| close_lens(host).set_open(false))
+        .on_press(move |host: &mut S, _tx: &mut rune::Tx| close_lens(host).set_open(false))
         .build(&kit)
         .key(SETTINGS_CLOSE_KEY);
 

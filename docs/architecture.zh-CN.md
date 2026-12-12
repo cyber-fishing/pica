@@ -111,7 +111,7 @@ Pica 明确区分三种会话形态，避免打开单个临时笔记就污染周
 - **异步富媒体 Islands（`rich_islands/`）**：
   - **数学公式（`math.rs`）**：RaTeX 后台线程光栅化为 `rune::Pixels`，滚动期内合并提交（每 220ms 至多一次可见批次），离线预热零视图重建；独立行间公式自动编号 `(1)/(2)`。
   - **本地图片与音视频（`media.rs`）**：有界解码缓存 + `rune::ImageCache` + 跨平台 `rune::Player`/`AudioClipPlayer`；播放轮询在 `poll_all` 中按 30Hz（失焦 15Hz）节流，**严禁在 `poll()` 内同步触发 `Waker`**。
-  - **代码高亮（`highlight.rs`）**：后台超时熔断高亮（默认可选 Tree-sitter，且支持 `--no-default-features` 降级）。
+  - **代码高亮（`highlight.rs`）**：后台取消安全的纯 Rust `rune-highlights` 语法高亮（80+ 语言，零 C 依赖，且支持 `--no-default-features` 降级）。
   - **2D 表格（`table.rs`）、原生矢量 Mermaid（`mermaid.rs`）、脚注与词条卡片（`definitions.rs`）、纯 Rust PDF 分屏（`pdf_viewer.rs`）** 均复用同一套主题与字体尺度。
 
 ### 4.3 三层粒度通知体系与任务中心
@@ -135,7 +135,7 @@ Pica 明确区分三种会话形态，避免打开单个临时笔记就污染周
 - **PDF 与媒体边界**：PDF（`pica-pdf` + 纯 Rust `hayro`）是只读工作区资源，永不进入 `Rope`，使用标准 Markdown `[说明](file.pdf#page=N)` 链接；音视频嵌入（`![说明](路径)`）经 `pica-media` 魔数探测分类、冲突报 `VMD203`，在 Rune 宿主用跨平台播放器承载，全工作区 `unsafe_code = "forbid"`。
 - **导出运行时安全**：非 Markdown 导出只使用随包固定的 Pandoc / Typst / Noto Sans SC 运行时（`export-runtime/manifest.toml`），子进程以参数数组 + 清空环境 + 死代理运行，绝不联网或扫描用户 `PATH`；便携 Markdown 导出走纯 Rust CST 免 Pandoc 路径。
 - **内部 Git 与 GitHub 发布安全**：面向用户的 Git 面板已移除并由 `pica-sync` 取代；`pica-git` 仅作站点发布内部引擎，固定参数数组、禁用仓库 hook（`core.hooksPath=/dev/null`）、拒绝含执行配置的仓库、强制超时与单写者、绝不落盘凭据。`pica-github` 走 OAuth 设备码登录、令牌仅存系统钥匙串（不可用时仅内存）、严格 HTTPS 域名白名单（`github.com` / `api.github.com`）、禁 Cookie/重定向、仅通过单次子进程 `PICA_GIT_ASKPASS` 桥传递。`pica-publish` 统一 `preview（离线）→ plan（只读）→ publish` 流程并将目标状态保存在 `.pica-publish/state.json`。
-- **Rune 上游固定策略**：`rune`、`rune-kit`（禁用 `markdown` feature）、`rune-mermaid` 与 9 项 `[patch.crates-io]` 整组固定于单一 revision，升级整组同步并由 `scripts/check-boundaries.sh` 守卫。
+- **Rune 上游固定策略**：`rune`（`default-features = false`，零 MPL-2.0 传递依赖）、`rune-kit`（指向 `rune-kit-core`，`default-features = false`，仅启用 `serde` 与 `zoom-pan`，禁用 `markdown` 与 `studio`）、`rune-mermaid`、可选 `rune-highlights` 与 4 项 `[patch.crates-io]`（`wgpu-hal`/`naga`/`winit`/`parley_engine`）整组固定于单一 revision（`21b8b99`），升级整组同步并由 `scripts/check-boundaries.sh` 守卫。
 
 ---
 

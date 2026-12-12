@@ -53,6 +53,7 @@ DEV_ONLY = {
 
 RUNE_HOSTS = {"pica-desktop", "pica-ui"}
 MARKDOWN_PARSERS = {"markdown", "pulldown-cmark", "comrak", "markdown-it", "cmark-gfm"}
+FORBIDDEN_MPL2_PREFIXES = ("symphonia", "opuscule", "spellbook", "hunspell")
 
 
 def is_gpui(name):
@@ -61,6 +62,13 @@ def is_gpui(name):
 
 def is_rune(name):
     return name == "rune" or name.startswith("rune-")
+
+
+def is_forbidden_mpl2_crate(name):
+    return any(
+        name == prefix or name.startswith(f"{prefix}-") or name.startswith(f"{prefix}_")
+        for prefix in FORBIDDEN_MPL2_PREFIXES
+    )
 
 
 def workspace_edges(members, nodes):
@@ -104,7 +112,7 @@ def direct_dependency_conflicts(members, names, versions, nodes):
             yield f"direct dependencies resolve to multiple packages for {name}: {details}"
 
 
-def check(members, names, versions, nodes):
+def check(members, names, versions, nodes, licenses=None):
     actual = set(members.values())
     for name in sorted(actual - PRODUCTION.keys()):
         yield f"missing dependency policy for workspace member {name}"
@@ -122,7 +130,8 @@ def check(members, names, versions, nodes):
     yield from direct_dependency_conflicts(members, names, versions, nodes)
 
     for root, name in sorted(members.items(), key=lambda member: member[1]):
-        edges = {(names[source], names[target]) for source, target in dependency_edges(root, nodes)}
+        raw_edges = list(dependency_edges(root, nodes))
+        edges = {(names[source], names[target]) for source, target in raw_edges}
         gpui = {target for _, target in edges if is_gpui(target)}
         if gpui:
             yield f"{name} links forbidden legacy GPUI crates: {', '.join(sorted(gpui))}"
@@ -134,6 +143,20 @@ def check(members, names, versions, nodes):
         for source, target in sorted(edges):
             if target in MARKDOWN_PARSERS:
                 yield f"{name} links forbidden Markdown parser via {source} -> {target}"
+            if is_forbidden_mpl2_crate(target):
+                yield f"{name} links forbidden MPL-2.0 crate via {source} -> {target}"
+        if licenses is not None:
+            reported_mpl = set()
+            for source_id, target_id in raw_edges:
+                target_license = licenses.get(target_id, "")
+                if "MPL" in target_license.upper():
+                    pair = (names[source_id], names[target_id], target_license)
+                    if pair not in reported_mpl:
+                        reported_mpl.add(pair)
+                        yield (
+                            f"{name} links forbidden MPL-licensed crate via "
+                            f"{pair[0]} -> {pair[1]} ({pair[2]})"
+                        )
 
 
 def main():
@@ -146,6 +169,7 @@ def main():
     ))
     names = {p["id"]: p["name"] for p in metadata["packages"]}
     versions = {p["id"]: p["version"] for p in metadata["packages"]}
+    licenses = {p["id"]: p.get("license") or "" for p in metadata["packages"]}
     members = {p: names[p] for p in metadata["workspace_members"]}
     nodes = {node["id"]: node["deps"] for node in metadata["resolve"]["nodes"]}
     if options.graph:
@@ -154,7 +178,7 @@ def main():
             on_target = f", {condition}" if condition else ""
             print(f"{source} -> {target} [{kind}{on_target}]")
 
-    errors = list(check(members, names, versions, nodes))
+    errors = list(check(members, names, versions, nodes, licenses))
     for error in errors:
         print(f"FAIL  {error}", file=sys.stderr)
     if errors:

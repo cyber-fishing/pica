@@ -1,7 +1,7 @@
 //! Rune-native rich editor islands: LaTeX math, asynchronous Mermaid diagrams,
-//! Tree-sitter fenced-code highlighting, interactive CST-backed 2D GFM tables,
-//! YAML/TOML frontmatter cards, and multi-window-safe local images & embedded
-//! cross-platform audio/video players.
+//! pure-Rust `rune-highlights` fenced-code highlighting, interactive CST-backed
+//! 2D GFM tables, YAML/TOML frontmatter cards, and multi-window-safe local
+//! images & embedded cross-platform audio/video players.
 //!
 //! Every island derives its structure strictly from `pica-markdown`'s single CST
 //! and `pica-editor`'s projections/rewrites — no second Markdown parser and no
@@ -11,8 +11,6 @@ pub(crate) mod async_store;
 pub(crate) mod budget;
 pub(crate) mod frontmatter;
 pub(crate) mod highlight;
-#[cfg(feature = "syntax-highlighting")]
-mod lex_highlight;
 pub(crate) mod math;
 pub(crate) mod media;
 pub(crate) mod mermaid;
@@ -102,7 +100,7 @@ pub(crate) struct RichIslandHub {
     pub math: MathStore,
     /// Asynchronous Mermaid diagram cache (`rune-mermaid` + `resvg`).
     pub mermaid: MermaidStore,
-    /// Asynchronous Tree-sitter fenced-code syntax highlight cache.
+    /// Asynchronous `rune-highlights` fenced-code syntax highlight cache.
     pub highlight: HighlightStore,
     /// Multi-window-safe bounded local image & audio/video player store.
     pub media: MediaIslandStore,

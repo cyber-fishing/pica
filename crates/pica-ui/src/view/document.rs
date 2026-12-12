@@ -732,7 +732,7 @@ pub(super) fn build_inline_review_bar(
                     Color::TRANSPARENT
                 })
                 .hover(if selected { theme.raised } else { theme.hover })
-                .on_press_tx(wk.on_tx(move |s, k, tx| {
+                .on_press(wk.on_tx(move |s, k, tx| {
                     crate::workbench_host::inline_review_set_mode_and_center(s, k, mode, tx);
                 }))
                 .child(
@@ -982,7 +982,7 @@ pub(super) fn projection_button(
     } else {
         theme.hover
     })
-    .on_press_tx(wk.on_tx(move |state, wkey, tx| {
+    .on_press(wk.on_tx(move |state, wkey, tx| {
         let key = WorkbenchState::event_key(tx).to_owned();
         if let Some(slot) = pane_slot
             && let Some(w) = state.windows.get_mut(wkey)

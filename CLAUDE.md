@@ -9,7 +9,7 @@ Pica is a native, local-first Markdown knowledge workbench built in Rust on **Ru
 - A **Buffer-First** core: immutable Copy-on-Write `Rope` (`pica-buffer`), a single lossless incremental Green/Red CST (`pica-markdown`), and shared `DocumentSession` / per-pane `PaneState` (`pica-editor`).
 - A pure local folder workspace (`pica-workspace`) with a unified hidden media vault (`.pica-assets/{images,audio,video}/` + `ledger.json`), atomic saves, and embedded content-addressed backup/sync (`pica-sync`, replacing the old user-facing Git panel).
 - A UI-framework-free application state core (`pica-workbench`) owning tabs, splits, navigation history, Task Registry with explicit `TaskActor` provenance, 16 official plugins, i18n (`locales/ui.yml`), and action metadata.
-- A **Rune GPU desktop workbench** (`pica-ui` + `pica-desktop`) featuring a compact keyboard-first Launcher (`560×500`, Quick Note Inbox, Recent Workspaces, Single-File mode), 3-mode viewing (`源码 | 实时预览 | 只读`), `DocumentStyleSheet` anti-overlap layout engine + Style Studio, `El::virtual_rows` virtualization, async rich islands (RaTeX math, `rune-mermaid`, local media/SVG, Tree-sitter, 2D tables, `hayro` PDF), and a 3-tier granularity notification & compact Task Center hierarchy.
+- A **Rune GPU desktop workbench** (`pica-ui` + `pica-desktop`) featuring a compact keyboard-first Launcher (`560×500`, Quick Note Inbox, Recent Workspaces, Single-File mode), 3-mode viewing (`源码 | 实时预览 | 只读`), `DocumentStyleSheet` anti-overlap layout engine + Style Studio, `El::virtual_rows` virtualization, async rich islands (RaTeX math, `rune-mermaid`, local media/SVG, `rune-highlights`, 2D tables, `hayro` PDF), and a 3-tier granularity notification & compact Task Center hierarchy.
 - A **CLI-First control plane** (`pica-cli` → `pica-ipc` local Unix socket → desktop `LiveWorkspace`, with automatic headless CST fallback and `skills/pica/SKILL.md`), defaulting to `inline-review` mode so agent edits stay in live memory with inline Keep/Revert controls until accepted.
 
 ## Source of truth documentation
@@ -31,7 +31,7 @@ Design docs live in `docs/` (Chinese-first) and are normative. Read the relevant
 
 | Area | Contract |
 | --- | --- |
-| **Desktop UI (`pica-ui`)** | Rune and its 9 upstream patches pinned to one revision; zero GPUI anywhere; only `{pica-desktop, pica-ui}` link Rune; `rune-kit` keeps `default-features = false`; never use `rune::TextEdit` or external Markdown parsers for document bodies |
+| **Desktop UI (`pica-ui`)** | Rune (`default-features = false`, zero MPL-2.0), `rune-kit-core` (`default-features = false`), `rune-mermaid`, optional `rune-highlights`, and 4 upstream patches pinned to one revision; zero GPUI anywhere; only `{pica-desktop, pica-ui}` link Rune; never use `rune::TextEdit` or external Markdown parsers for document bodies |
 | **Application core (`pica-workbench`)** | Zero UI framework deps; owns tabs, splits, navigation history, Task Registry + `TaskActor`, 16 official plugins, closed `ActionRegistry`, and single i18n pack `crates/pica-workbench/locales/ui.yml` (checked by `crates/pica-ui/tests/i18n_keys.rs`) |
 | **PDF (`pica-pdf`)** | Read-only workspace resource (pure Rust `hayro`); never enters `Rope` |
 | **Media (`pica-media`)** | Content-sniffed embeds (`![alt](path)`), `VMD203` on mismatch, Rune `ImageCache`/`Player`/`AudioClipPlayer`; workspace enforces `unsafe_code = "forbid"` |
@@ -142,7 +142,7 @@ pica-desktop    = thin desktop binary entry over pica-ui
 Open engineering issues driving current work on `main`:
 - `#419`: Benchmark against `quiet-md` and reduce large-doc latency & memory footprint (CST ≤ 4 B/char, remove unused `HeightSumTree`, shared math system font, process-wide cache budget, off-thread Mermaid).
 - `#420`: `pica daemon`, Windows IPC transport, unified `--dry-run`/`--json`, `pica watch`, tag-reuse helpers.
-- `#421`: Adopt untapped Rune `7e77045` capabilities (`Tracked`/`region`, `prewarm_gpu`/`on_ready`, PDF `positioned_text`, `rune-highlights`, native materials/print/overlay/sticky).
+- `#421`: Adopt Rune `21b8b99` native capabilities (`Tracked`/`region`, `prewarm_gpu`/`on_ready`, PDF `positioned_text`, `rune-highlights`, native materials/print/overlay/sticky, `WideColorDepth::Compact`, `MallocLargeCache=0`).
 - `#422`: Third-party plugin metrics, non-blocking isolation & timeout circuit breaker, L0/L1-WASM/L2 protocol.
 - `#423`: User-defined syntax rules, syntax conflict checker, and custom block layout attributes.
 - `#424`: Upgraded Glossary vault (`.pica-glossary/`), inline annotation & note-taking, `pica glossary` CLI.

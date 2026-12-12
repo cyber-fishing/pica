@@ -610,7 +610,7 @@ pub(crate) fn view_with_width<S: 'static>(
                     .fill(theme.active_tab)
                     .items_center()
                     .justify_between()
-                    .on_press_tx(move |state: &mut S, tx| {
+                    .on_press(move |state: &mut S, tx: &mut Tx| {
                         fallback_action(
                             state,
                             QuickOpenAction::SearchWorkspace(fallback_query.clone()),
@@ -729,7 +729,7 @@ pub(crate) fn view_with_width<S: 'static>(
                         rune::Color::TRANSPARENT
                     })
                     .hover_fill(theme.hover)
-                    .on_press_tx(move |state: &mut S, tx| {
+                    .on_press(move |state: &mut S, tx: &mut Tx| {
                         row_action(state, QuickOpenAction::OpenPath(path.clone()), tx);
                     })
                     .child(text_col)

@@ -952,7 +952,7 @@ pub(crate) fn view<S: 'static>(
                 .variant(IconButtonVariant::Ghost)
                 .control_size(ControlSize::Regular)
                 .label(i18n::tr("export.close"))
-                .on_press_tx(move |state: &mut S, tx| header_close(state, tx))
+                .on_press(move |state: &mut S, tx: &mut Tx| header_close(state, tx))
                 .build(&kit)
                 .key("export-close"),
         );
@@ -1096,7 +1096,7 @@ fn runtime_section<S: 'static>(
                         Button::new(i18n::tr("export.runtime_settings"))
                             .variant(ButtonVariant::Outline)
                             .control_size(ControlSize::Small)
-                            .on_press_tx(move |state: &mut S, tx| open_settings(state, tx))
+                            .on_press(move |state: &mut S, tx: &mut Tx| open_settings(state, tx))
                             .build(kit)
                             .key(EXPORT_SETTINGS_BUTTON_KEY),
                     )
@@ -1178,7 +1178,7 @@ fn output_section<S: 'static>(
     let choose_btn = Button::new(i18n::tr("export.choose"))
         .variant(ButtonVariant::Neutral)
         .control_size(ControlSize::Regular)
-        .on_press_tx(move |_state: &mut S, tx: &mut Tx| {
+        .on_press(move |_state: &mut S, tx: &mut Tx| {
             let directory = current_output
                 .parent()
                 .filter(|dir| !dir.as_os_str().is_empty())
@@ -1432,7 +1432,7 @@ fn overwrite_banner<S: 'static>(
                 Button::new(i18n::tr("export.overwrite_confirm"))
                     .variant(ButtonVariant::Danger)
                     .control_size(ControlSize::Small)
-                    .on_press_tx(move |state: &mut S, tx| confirm(state, tx))
+                    .on_press(move |state: &mut S, tx: &mut Tx| confirm(state, tx))
                     .build(kit)
                     .key(EXPORT_OVERWRITE_CONFIRM_KEY),
             ),
@@ -1493,7 +1493,7 @@ fn run_status_section<S: 'static>(
                         Button::new(i18n::tr("export.reveal"))
                             .variant(ButtonVariant::Outline)
                             .control_size(ControlSize::Small)
-                            .on_press_tx(move |_state: &mut S, tx: &mut Tx| {
+                            .on_press(move |_state: &mut S, tx: &mut Tx| {
                                 let _ = tx.reveal_path(&reveal_path);
                             })
                             .build(kit)
@@ -1549,7 +1549,7 @@ fn footer_section<S: 'static>(
             .variant(ButtonVariant::Submit)
             .control_size(ControlSize::Regular)
             .disabled(panel.blocker().is_some())
-            .on_press_tx(move |state: &mut S, tx| start(state, tx))
+            .on_press(move |state: &mut S, tx: &mut Tx| start(state, tx))
             .build(kit)
             .key(EXPORT_START_BUTTON_KEY),
     )

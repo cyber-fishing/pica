@@ -91,7 +91,7 @@ pub(crate) fn recovery_banner_view(
                         .child(
                             Button::new(tr("shell.restore"))
                                 .variant(ButtonVariant::Submit)
-                                .on_press_tx(wk.on_tx(move |s, k, tx| {
+                                .on_press(wk.on_tx(move |s, k, tx| {
                                     crate::workbench_host::restore_recovery_draft(
                                         s, k, &rel_res, tx,
                                     );
@@ -206,7 +206,7 @@ pub(super) fn move_to_workspace_modal_view(
     let browse_btn = Button::new(tr("shell.move_modal_choose_workspace"))
         .variant(ButtonVariant::Outline)
         .control_size(rune_kit::ControlSize::Small)
-        .on_press_tx(move |_s: &mut WorkbenchState, tx| {
+        .on_press(move |_s: &mut WorkbenchState, tx: &mut rune::Tx| {
             let win = k_browse.clone();
             let options = rune::FileDialogOptions {
                 title: tr("shell.move_modal_target_workspace"),
@@ -308,7 +308,7 @@ pub(super) fn move_to_workspace_modal_view(
             28.0,
             Color::BLACK.alpha(if theme.dark { 0.42 } else { 0.16 }),
         )
-        .on_press_tx(|_s: &mut WorkbenchState, tx| {
+        .on_press(|_s: &mut WorkbenchState, tx: &mut rune::Tx| {
             tx.live_only();
         })
         .child(
@@ -430,7 +430,7 @@ pub(super) fn move_to_workspace_modal_view(
             .child(
                 Button::new(tr("shell.move_modal_confirm"))
                     .variant(ButtonVariant::Submit)
-                    .on_press_tx(wk.on_tx(crate::workbench_host::confirm_move_to_workspace))
+                    .on_press(wk.on_tx(crate::workbench_host::confirm_move_to_workspace))
                     .build(&kit)
                     .key("move-ws-confirm"),
             ),
@@ -553,9 +553,7 @@ pub(crate) fn scattered_media_banner_view(
                             Button::new(tr("media_vault.scattered_banner_details"))
                                 .variant(ButtonVariant::Ghost)
                                 .control_size(rune_kit::ControlSize::Small)
-                                .on_press_tx(
-                                    wk.on_tx(crate::workbench_host::open_statistics_section),
-                                )
+                                .on_press(wk.on_tx(crate::workbench_host::open_statistics_section))
                                 .build(&kit)
                                 .key("scattered-media-details-btn"),
                         )

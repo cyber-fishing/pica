@@ -30,15 +30,24 @@ pica-sync = { path = "crates/pica-sync" }
 pica-ui = { path = "crates/pica-ui" }
 
 # Third-party crates. Versions are managed here only; crates opt in with `workspace = true`.
-# Rune host. All Rune crates share one exact pin; rune-kit MUST
-# keep `default-features = false` (no `markdown` / `pulldown-cmark`).
-# - `native-file-dialog`: enables native NSOpenPanel/NSSavePanel on macOS,
-#   IFileDialog on Windows, and XDG FileChooser portal on Linux for Open Folder/File/Save As.
-# - `segmenter-dictionaries`: bundles ICU4X CJK line-breaking dictionaries on
-#   macOS/Windows too so Parley never emits stderr ICU4X data errors on CJK text.
-rune = { git = "https://github.com/anomalyco/rune.git", rev = "7e77045e680dd6c162f1b4a7fcfe9df3d7e66be1", features = ["native-file-dialog", "segmenter-dictionaries"] }
-rune-kit = { git = "https://github.com/anomalyco/rune.git", rev = "7e77045e680dd6c162f1b4a7fcfe9df3d7e66be1", default-features = false, features = ["serde"] }
-rune-mermaid = { git = "https://github.com/anomalyco/rune.git", rev = "7e77045e680dd6c162f1b4a7fcfe9df3d7e66be1" }
+# Rune host. All Rune crates share one exact pin; `rune` uses `default-features = false`
+# so MPL-2.0 crates (`hunspell`/`spellbook`, `ogg-audio`/`audio-decode` `symphonia`/`opuscule`)
+# and unused web/CSD modules stay out of the graph, while `rune-kit` resolves directly to
+# `rune-kit-core` with `default-features = false` (no `studio` bloat, no `markdown`/`pulldown-cmark`).
+# - `accessibility`: OS screen-reader bridges via internalized `rune-accesskit-*` path crates.
+# - `dbus`: Linux tray, Settings portal, Wayland global shortcuts, and XDG FileChooser portal.
+# - `embedded-fonts`: bundled Inter fallback faces (Pica does not pass custom `AppSpec::fonts`).
+# - `macos-media` + `media`: native `Player`, `AudioClip`, `AudioClipPlayer`, and `El::video`
+#   without MPL-2.0 `audio-decode` / `ogg-audio`.
+# - `metal-backend`: Rune's native Apple Metal backend (`WideColorDepth::Compact`).
+# - `native-file-dialog`: native Open/Save/Folder dialogs on macOS, Windows, and Linux.
+# - `segmenter-dictionaries`: bundles ICU4X CJK line-breaking dictionaries on macOS/Windows too.
+# - `svg`: `ImageCache::svg` and scalable Linux app icons via `resvg`.
+# - `x11`: X11 / XWayland windows, clipboard, and global shortcuts on Linux.
+rune = { git = "https://github.com/anomalyco/rune.git", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6", default-features = false, features = ["accessibility", "dbus", "embedded-fonts", "macos-media", "media", "metal-backend", "native-file-dialog", "segmenter-dictionaries", "svg", "x11"] }
+rune-kit = { package = "rune-kit-core", git = "https://github.com/anomalyco/rune.git", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6", default-features = false, features = ["serde", "zoom-pan"] }
+rune-mermaid = { git = "https://github.com/anomalyco/rune.git", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6" }
+rune-highlights = { git = "https://github.com/anomalyco/rune.git", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6" }
 aho-corasick = "1.1"
 bitflags = "2"
 clap = { version = "4", features = ["derive"] }
@@ -79,13 +88,6 @@ winresource = "0.1"
 rust-i18n = "4.2"
 sys-locale = "0.3"
 
-# Optional fenced-code highlighting in pica-ui. Grammars share the same
-# Tree-sitter ABI; no-default-features excludes the entire native backend.
-tree-sitter-highlight = "0.26"
-tree-sitter-rust = "0.24"
-tree-sitter-javascript = "0.25"
-tree-sitter-python = "0.25"
-tree-sitter-json = "0.24"
 yaml-rust2 = "0.13"
 
 # Read-only PDF resources. hayro is pure Rust and contains no unsafe code;
@@ -105,17 +107,40 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 resvg = { version = "0.46", default-features = false }
 
 # Rune's backend fixes must be patched by the consuming workspace; patches in
-# Rune's own manifest do not propagate. Keep all nine entries on the Rune pin.
+# Rune's own manifest do not propagate. Keep all entries on the Rune pin.
+# Upstream internalized the four `accesskit_*` crates as path deps, and Pica's
+# custom-chrome `App::titlebar` build omits `wayland-csd-frame` (`sctk-adwaita`).
 [patch.crates-io]
-wgpu-hal = { git = "https://github.com/anomalyco/rune.git", rev = "7e77045e680dd6c162f1b4a7fcfe9df3d7e66be1" }
-naga = { git = "https://github.com/anomalyco/rune.git", rev = "7e77045e680dd6c162f1b4a7fcfe9df3d7e66be1" }
-winit = { git = "https://github.com/anomalyco/rune.git", rev = "7e77045e680dd6c162f1b4a7fcfe9df3d7e66be1" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune.git", rev = "7e77045e680dd6c162f1b4a7fcfe9df3d7e66be1" }
-parley_engine = { git = "https://github.com/anomalyco/rune.git", rev = "7e77045e680dd6c162f1b4a7fcfe9df3d7e66be1" }
-accesskit_windows = { git = "https://github.com/anomalyco/rune.git", rev = "7e77045e680dd6c162f1b4a7fcfe9df3d7e66be1" }
-accesskit_atspi_common = { git = "https://github.com/anomalyco/rune.git", rev = "7e77045e680dd6c162f1b4a7fcfe9df3d7e66be1" }
-accesskit_unix = { git = "https://github.com/anomalyco/rune.git", rev = "7e77045e680dd6c162f1b4a7fcfe9df3d7e66be1" }
-accesskit_macos = { git = "https://github.com/anomalyco/rune.git", rev = "7e77045e680dd6c162f1b4a7fcfe9df3d7e66be1" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune.git", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6" }
+naga = { git = "https://github.com/anomalyco/rune.git", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6" }
+winit = { git = "https://github.com/anomalyco/rune.git", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6" }
+parley_engine = { git = "https://github.com/anomalyco/rune.git", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6" }
+
+# Tiered dev compilation: line tables shrink debug linker RAM while optimised
+# dependencies keep local editing responsive at 120 Hz.
+# NEVER use `opt-level = 1` for dependencies: rustc 1.99 on aarch64 miscompiles
+# safe `#[derive(PartialEq)]` comparisons at `-O1` (0 and 2 pass).
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.dev.package.rune]
+opt-level = 3
+
+[profile.dev.package.rune-paint]
+opt-level = 3
+
+[profile.dev.package.rune-text]
+opt-level = 3
+
+[profile.dev.package.rune-image]
+opt-level = 3
+
+[profile.dev.package.parley_engine]
+opt-level = 3
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

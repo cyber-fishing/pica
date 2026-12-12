@@ -281,7 +281,7 @@ pub(crate) fn accent_picker_section<S: 'static>(
                 )
                 .hover(theme.hover)
                 .focus_ring(1.5, 1.0, focus_color(theme))
-                .on_press_tx(move |host: &mut S, _tx| {
+                .on_press(move |host: &mut S, _tx: &mut rune::Tx| {
                     l(host).set_accent(palette);
                 })
                 .child(el().size(11.0, 11.0).radius(6.0).fill(swatch_color))
@@ -571,7 +571,7 @@ fn font_preset_chip<S: 'static>(
         )
         .hover(theme.hover)
         .focus_ring(1.5, 1.0, focus_color(theme))
-        .on_press_tx(move |host: &mut S, _tx| on_press(host))
+        .on_press(move |host: &mut S, _tx: &mut rune::Tx| on_press(host))
         .child(
             text(label)
                 .font(TextStyle::new(11.0, if selected { 520.0 } else { 440.0 }).lh(14.0))

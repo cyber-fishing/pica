@@ -40,7 +40,7 @@ fn anchored_menu_overlay(
         inner = inner.max_w(mw);
     }
     if cfg.absorb_card_press {
-        inner = inner.on_press_tx(|_s: &mut WorkbenchState, tx| tx.live_only());
+        inner = inner.on_press(|_s: &mut WorkbenchState, tx: &mut rune::Tx| tx.live_only());
     }
     if let Some(hdr) = header {
         inner = inner.child(hdr);
@@ -476,7 +476,7 @@ fn mount_discard_recovery_dialog(
         .child(
             Button::new(tr("shell.discard"))
                 .variant(ButtonVariant::Danger)
-                .on_press_tx(wk.on_tx(crate::workbench_host::confirm_discard_recovery_draft))
+                .on_press(wk.on_tx(crate::workbench_host::confirm_discard_recovery_draft))
                 .build(&kit)
                 .key("recovery-discard-confirm"),
         );
@@ -559,7 +559,7 @@ fn mount_unsaved_prompt_dialog(
     let choice_btn = |label: String, variant: ButtonVariant, key: &'static str, choice| {
         Button::new(label)
             .variant(variant)
-            .on_press_tx(wk.on_tx(move |s, k, tx| resolve_unsaved_prompt(s, k, choice, tx)))
+            .on_press(wk.on_tx(move |s, k, tx| resolve_unsaved_prompt(s, k, choice, tx)))
             .build(&kit)
             .key(key)
     };
@@ -840,7 +840,7 @@ fn mount_location_siblings_popover(
                         Color::TRANSPARENT
                     })
                     .hover_fill(theme.hover)
-                    .on_press_tx(wk.on_tx(move |s, k, tx| {
+                    .on_press(wk.on_tx(move |s, k, tx| {
                         if is_dir {
                             crate::workbench_host::open_location_siblings_popover(s, k, &rel, None);
                         } else {
@@ -940,10 +940,7 @@ pub(super) fn menu_row_item(
                 .truncate(),
         );
     if !disabled {
-        item = item
-            .focusable(true)
-            .hover(theme.hover)
-            .on_press_tx(on_press);
+        item = item.focusable(true).hover(theme.hover).on_press(on_press);
     }
     item
 }
@@ -1213,7 +1210,7 @@ fn mount_tab_overflow_overlay(
                 Color::TRANSPARENT
             })
             .hover(theme.hover)
-            .on_press_tx(wk.on_tx(move |s, k, tx| {
+            .on_press(wk.on_tx(move |s, k, tx| {
                 s.with_window_mut(k, |w| w.sub.tab_overflow_open = None);
                 crate::workbench_host::activate_pane_tab(s, k, slot, &tab_pick, tx);
             }))
@@ -1567,7 +1564,7 @@ fn mount_code_lang_popover(
                     Color::TRANSPARENT
                 })
                 .hover_fill(theme.hover)
-                .on_press_tx(wk.on_tx(move |s, k, tx| {
+                .on_press(wk.on_tx(move |s, k, tx| {
                     apply_code_language_choice(s, k, doc_id, block_index, rel_offset, &lang_cb, tx);
                 }))
                 .child(

@@ -595,7 +595,7 @@ impl PublishSidebarState {
                 Button::new(url.to_owned())
                     .variant(ButtonVariant::Ghost)
                     .control_size(ControlSize::Small)
-                    .on_press_tx(move |_: &mut S, tx: &mut Tx| {
+                    .on_press(move |_: &mut S, tx: &mut Tx| {
                         let _ = tx.open_url(&open_url);
                     })
                     .build(&kit)
@@ -1677,7 +1677,7 @@ impl PublishWizardState {
                             .child(
                                 Button::new(i18n::tr("site_publish.open"))
                                     .variant(ButtonVariant::Submit)
-                                    .on_press_tx(move |_: &mut S, tx: &mut Tx| {
+                                    .on_press(move |_: &mut S, tx: &mut Tx| {
                                         let _ = tx.open_url(&open_url);
                                     })
                                     .build(&kit),

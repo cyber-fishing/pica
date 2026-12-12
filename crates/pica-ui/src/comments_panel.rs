@@ -441,7 +441,9 @@ fn render_thread_card<S: 'static>(
             .cursor(Cursor::Pointer)
             .hover(theme.hover)
             .focus_ring(1.5, 1.0, focus_color(theme))
-            .on_press_tx(move |s, tx| act(s, CommentPanelAction::JumpToThread(jid.clone()), tx));
+            .on_press(move |s: &mut S, tx: &mut Tx| {
+                act(s, CommentPanelAction::JumpToThread(jid.clone()), tx)
+            });
     }
 
     let mut box_el = card(theme)
@@ -540,7 +542,9 @@ fn render_thread_card<S: 'static>(
     let act_sel = Rc::clone(&hooks.on_action);
     let sel_id = id.clone();
     box_el
-        .on_press_tx(move |s, tx| act_sel(s, CommentPanelAction::SelectThread(sel_id.clone()), tx))
+        .on_press(move |s: &mut S, tx: &mut Tx| {
+            act_sel(s, CommentPanelAction::SelectThread(sel_id.clone()), tx)
+        })
         .child(actions)
 }
 

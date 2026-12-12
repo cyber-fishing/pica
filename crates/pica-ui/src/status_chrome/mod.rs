@@ -276,7 +276,7 @@ pub(crate) fn bottom_right_status_stack_view<S: 'static>(
                     .py(5.0)
                     .gap(6.0)
                     .items_center()
-                    .on_press_tx(move |s: &mut S, tx| {
+                    .on_press(move |s: &mut S, tx: &mut Tx| {
                         open_cb(s, StatusAction::ToggleTaskCenter, tx);
                     })
                     .child(el().size(6.0, 6.0).radius(3.0).fill(theme.accent))

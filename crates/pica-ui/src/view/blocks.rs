@@ -576,7 +576,7 @@ fn render_math_block_leaf(
     .shrink_by(0.0)
     .items_center()
     .radius(4.0)
-    .on_press_tx(ctx.wk.on_tx(move |_s, k, tx| {
+    .on_press(ctx.wk.on_tx(move |_s, k, tx| {
         crate::native_export::export_subtree_as_png(
             export_cap_key.clone(),
             export_name.clone(),
@@ -604,7 +604,7 @@ fn render_math_block_leaf(
             el().grow(1.0)
                 .min_w(0.0)
                 .cursor(Cursor::Pointer)
-                .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                .on_press(move |s: &mut WorkbenchState, tx: &mut rune::Tx| {
                     focus_block_offset(s, tx, blk_idx, rel_off);
                 })
                 .child(math_inner),
@@ -856,11 +856,11 @@ fn collect_leaf_inline_extras(
             };
             let blk_idx = block.index;
             let rel_off = sp.body.start.get().saturating_sub(block.range.start.get());
-            let clickable =
-                el.cursor(Cursor::Pointer)
-                    .on_press_tx(move |s: &mut WorkbenchState, tx| {
-                        focus_block_offset(s, tx, blk_idx, rel_off);
-                    });
+            let clickable = el.cursor(Cursor::Pointer).on_press(
+                move |s: &mut WorkbenchState, tx: &mut rune::Tx| {
+                    focus_block_offset(s, tx, blk_idx, rel_off);
+                },
+            );
             let math_key = format!(
                 "inline-math-{}-{}",
                 sp.range.start.get(),
@@ -1129,7 +1129,7 @@ fn render_callout_title_row(
             .font(TextStyle::new(theme.body.size, 650.0).lh(theme.body.line_height))
             .color(accent)
             .cursor(Cursor::Pointer)
-            .on_press_tx(move |s: &mut WorkbenchState, tx| {
+            .on_press(move |s: &mut WorkbenchState, tx: &mut rune::Tx| {
                 focus_block_offset(s, tx, blk_idx, rel_off);
             })
     } else {
@@ -1159,7 +1159,7 @@ fn render_callout_title_row(
         .size(22.0, 22.0)
         .center()
         .radius(4.0)
-        .on_press_tx(ctx.wk.on_tx(move |s, k, _| {
+        .on_press(ctx.wk.on_tx(move |s, k, _| {
             if !persist_block_overlay(
                 s,
                 k,
@@ -2492,7 +2492,7 @@ fn render_html_details_card(
     .min_w(0.0)
     .items_center()
     .gap(8.0)
-    .on_press_tx(ctx.wk.on_win_tx(move |w, _| {
+    .on_press(ctx.wk.on_win_tx(move |w, _| {
         toggle_doc_block_flag(&mut w.sub.toggled_details_blocks, doc_id, start_idx);
     }))
     .child(
@@ -2535,7 +2535,7 @@ fn render_html_details_card(
             .px(6.0)
             .py(2.0)
             .radius(4.0)
-            .on_press_tx(ctx.wk.on_tx(move |s, k, tx| {
+            .on_press(ctx.wk.on_tx(move |s, k, tx| {
                 focus_fixed_offset(s, k, edit_offset, tx);
             }))
             .child(text(edit_label).font(theme.micro).color(theme.muted)),
@@ -2842,7 +2842,7 @@ pub(super) fn wrap_containers(
                             theme.muted
                         },
                     )
-                    .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                    .on_press(move |s: &mut WorkbenchState, tx: &mut rune::Tx| {
                         let k = WorkbenchState::event_key(tx).to_owned();
                         s.route(&k, |w| {
                             if let Some(box_at) = resolve_block_offset(w, block_index, rel_off) {

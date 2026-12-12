@@ -605,7 +605,7 @@ pub fn view<S: 'static>(
                 .variant(IconButtonVariant::GhostMuted)
                 .control_size(ControlSize::Small)
                 .label(crate::i18n::tr("find.previous"))
-                .on_press_tx(move |host, tx| previous(host, tx))
+                .on_press(move |host: &mut S, tx: &mut rune::Tx| previous(host, tx))
                 .build(&kit)
                 .key(PREVIOUS_KEY),
         )
@@ -614,7 +614,7 @@ pub fn view<S: 'static>(
                 .variant(IconButtonVariant::GhostMuted)
                 .control_size(ControlSize::Small)
                 .label(crate::i18n::tr("find.next"))
-                .on_press_tx(move |host, tx| next(host, tx))
+                .on_press(move |host: &mut S, tx: &mut rune::Tx| next(host, tx))
                 .build(&kit)
                 .key(NEXT_KEY),
         )
@@ -654,7 +654,7 @@ pub fn view<S: 'static>(
                 .variant(IconButtonVariant::GhostMuted)
                 .control_size(ControlSize::Small)
                 .label(crate::i18n::tr("find.close"))
-                .on_press_tx(move |host, tx| close(host, tx))
+                .on_press(move |host: &mut S, tx: &mut rune::Tx| close(host, tx))
                 .build(&kit)
                 .key(CLOSE_KEY),
         );
@@ -669,7 +669,7 @@ pub fn view<S: 'static>(
                 .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
                 .help(crate::i18n::tr("find.replace_tooltip"))
-                .on_press_tx(move |host, tx| replace(host, tx))
+                .on_press(move |host: &mut S, tx: &mut rune::Tx| replace(host, tx))
                 .build(&kit)
                 .key(REPLACE_KEY),
         )
@@ -678,7 +678,7 @@ pub fn view<S: 'static>(
                 .variant(ButtonVariant::Ghost)
                 .control_size(ControlSize::Small)
                 .help(crate::i18n::tr("find.replace_all_tooltip"))
-                .on_press_tx(move |host, tx| replace_all(host, tx))
+                .on_press(move |host: &mut S, tx: &mut rune::Tx| replace_all(host, tx))
                 .build(&kit)
                 .key(REPLACE_ALL_KEY),
         );
@@ -734,7 +734,7 @@ fn toggle_button<S: 'static>(
             },
         )
         .press(theme.hover)
-        .on_press_tx(move |host, tx| {
+        .on_press(move |host: &mut S, tx: &mut rune::Tx| {
             toggle(lens(host));
             search(host, tx);
         })

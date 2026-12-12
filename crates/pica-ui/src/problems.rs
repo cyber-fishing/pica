@@ -1470,7 +1470,7 @@ pub(crate) fn view<S: 'static>(
         })
         .control_size(ControlSize::Small)
         .disabled(scanning)
-        .on_press_tx(move |s: &mut S, tx| scan_cmd(s, ProblemsCommand::ScanWorkspace, tx));
+        .on_press(move |s: &mut S, tx: &mut Tx| scan_cmd(s, ProblemsCommand::ScanWorkspace, tx));
     if scanning {
         scan_btn = scan_btn.leading(Loader::new().size(12.0).color(theme.accent).build(&kit));
     }
@@ -1486,7 +1486,9 @@ pub(crate) fn view<S: 'static>(
             Button::new(tr("problems.cancel_scan"))
                 .variant(ButtonVariant::Ghost)
                 .control_size(ControlSize::Small)
-                .on_press_tx(move |s: &mut S, tx| cancel_cmd(s, ProblemsCommand::CancelScan, tx))
+                .on_press(move |s: &mut S, tx: &mut Tx| {
+                    cancel_cmd(s, ProblemsCommand::CancelScan, tx)
+                })
                 .build(&kit)
                 .key("workspace-cancel-scan"),
         );
@@ -1496,7 +1498,7 @@ pub(crate) fn view<S: 'static>(
             .variant(ButtonVariant::Submit)
             .control_size(ControlSize::Small)
             .disabled(scanning || counts.fixable_files == 0)
-            .on_press_tx(move |s: &mut S, tx| {
+            .on_press(move |s: &mut S, tx: &mut Tx| {
                 fix_all_cmd(s, ProblemsCommand::ApplyAllSafeFixes, tx)
             })
             .build(&kit)
@@ -1727,7 +1729,7 @@ fn render_fix_notice<S: 'static>(
                     Button::new(tr("components.close"))
                         .variant(ButtonVariant::GhostMuted)
                         .control_size(ControlSize::Small)
-                        .on_press_tx(move |s: &mut S, tx| {
+                        .on_press(move |s: &mut S, tx: &mut Tx| {
                             on_command(s, ProblemsCommand::DismissFixNotice, tx)
                         })
                         .build(kit)
@@ -1830,7 +1832,7 @@ fn render_display_row<S: 'static>(
                         .variant(ButtonVariant::Ghost)
                         .control_size(ControlSize::Small)
                         .disabled(scanning)
-                        .on_press_tx(move |s: &mut S, tx| {
+                        .on_press(move |s: &mut S, tx: &mut Tx| {
                             on_command(s, ProblemsCommand::ApplyFileSafeFixes { file_index }, tx)
                         })
                         .build(kit)
@@ -1918,7 +1920,7 @@ fn render_diagnostic_row<S: 'static>(
     .center()
     .radius(4.0)
     .hover_fill(theme.hover)
-    .on_press_tx(move |s: &mut S, tx| {
+    .on_press(move |s: &mut S, tx: &mut Tx| {
         toggle_cmd(
             s,
             ProblemsCommand::ToggleExpanded {
@@ -1947,7 +1949,7 @@ fn render_diagnostic_row<S: 'static>(
     .px(4.0)
     .radius(4.0)
     .hover_fill(theme.hover)
-    .on_press_tx(move |s: &mut S, tx| {
+    .on_press(move |s: &mut S, tx: &mut Tx| {
         reveal_cmd(
             s,
             ProblemsCommand::Reveal {
@@ -1991,7 +1993,7 @@ fn render_diagnostic_row<S: 'static>(
                 .variant(ButtonVariant::Outline)
                 .control_size(ControlSize::Small)
                 .disabled(scanning)
-                .on_press_tx(move |s: &mut S, tx| {
+                .on_press(move |s: &mut S, tx: &mut Tx| {
                     fix_cmd(
                         s,
                         ProblemsCommand::ApplyQuickFix {
@@ -2051,7 +2053,7 @@ fn render_diagnostic_row<S: 'static>(
                         })
                         .control_size(ControlSize::Small)
                         .disabled(scanning)
-                        .on_press_tx(move |s: &mut S, tx| {
+                        .on_press(move |s: &mut S, tx: &mut Tx| {
                             cmd(
                                 s,
                                 ProblemsCommand::ApplyQuickFix {

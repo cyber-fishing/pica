@@ -237,7 +237,7 @@ fn builtin_target_row<S: 'static>(
         )
         .hover(theme.hover)
         .focus_ring(1.5, 1.0, focus_color(theme))
-        .on_press_tx(move |host: &mut S, _tx| {
+        .on_press(move |host: &mut S, _tx: &mut rune::Tx| {
             let st = l(host);
             st.select(StudioSelection::Builtin(target));
             if is_narrow {
@@ -469,7 +469,7 @@ fn custom_rule_row<S: 'static>(
         .gap(3.0)
         .cursor(Cursor::Pointer)
         .focus_ring(1.5, 1.0, focus_color(theme))
-        .on_press_tx(move |host: &mut S, _tx| {
+        .on_press(move |host: &mut S, _tx: &mut rune::Tx| {
             let st = l_sel(host);
             st.select(if is_inline {
                 StudioSelection::CustomInline {
@@ -590,7 +590,7 @@ fn mini_rule_btn<S: 'static>(
         .cursor(Cursor::Pointer)
         .hover(hover_bg)
         .focus_ring(1.5, 1.0, focus_color(theme))
-        .on_press_tx(on_press)
+        .on_press(on_press)
         .child(text(glyph).font(theme.micro).color(ink).a11y_hidden())
 }
 

@@ -87,6 +87,20 @@ class MacOSInfoPlistTests(unittest.TestCase):
             for key in check.USAGE_KEYS:
                 self.assertIn(f'"{key}" = "', strings, f"{locale}: {key}")
 
+    def test_ls_environment_disables_macos_malloc_large_cache(self):
+        info = self.info()
+        self.assertEqual(info.get("LSEnvironment", {}).get("MallocLargeCache"), "0")
+
+        missing = self.info()
+        missing.pop("LSEnvironment", None)
+        with self.assertRaisesRegex(ValueError, "MallocLargeCache"):
+            check.validate(missing)
+
+        wrong = self.info()
+        wrong["LSEnvironment"]["MallocLargeCache"] = "1"
+        with self.assertRaisesRegex(ValueError, "MallocLargeCache"):
+            check.validate(wrong)
+
 
 if __name__ == "__main__":
     unittest.main()

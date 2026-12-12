@@ -1079,7 +1079,7 @@ fn attach_edit_press<S: 'static>(
 ) -> El {
     if let Some(cb) = on_edit {
         card.cursor(Cursor::Pointer)
-            .on_press_tx(move |s: &mut S, tx: &mut Tx| cb(s, tx))
+            .on_press(move |s: &mut S, tx: &mut Tx| cb(s, tx))
     } else {
         card
     }
@@ -1123,7 +1123,7 @@ fn append_card_actions<S: 'static>(
             Button::new(tr("editor.export_png"))
                 .variant(ButtonVariant::GhostMuted)
                 .control_size(ControlSize::Small)
-                .on_press_tx(move |s: &mut S, tx: &mut Tx| export_cb(s, tx))
+                .on_press(move |s: &mut S, tx: &mut Tx| export_cb(s, tx))
                 .build(kit)
                 .key(format!("{diagram_key}-export-png")),
         );
@@ -1133,7 +1133,7 @@ fn append_card_actions<S: 'static>(
             Button::new(tr("status.source"))
                 .variant(ButtonVariant::GhostMuted)
                 .control_size(ControlSize::Small)
-                .on_press_tx(move |s: &mut S, tx: &mut Tx| cb(s, tx))
+                .on_press(move |s: &mut S, tx: &mut Tx| cb(s, tx))
                 .build(kit),
         );
     }
@@ -1158,7 +1158,7 @@ fn zoom_toolbar<S: 'static>(
         .variant(IconButtonVariant::GhostMuted)
         .control_size(ControlSize::Small)
         .label("Zoom out diagram")
-        .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+        .on_press(move |s: &mut S, tx: &mut Tx| {
             out_lens(s).zoom_by(1.0 / ZOOM_STEP, tx);
         })
         .build(&kit);
@@ -1167,7 +1167,7 @@ fn zoom_toolbar<S: 'static>(
         .variant(IconButtonVariant::GhostMuted)
         .control_size(ControlSize::Small)
         .label("Fit diagram to width")
-        .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+        .on_press(move |s: &mut S, tx: &mut Tx| {
             fit_lens(s).fit(tx);
         })
         .build(&kit);
@@ -1176,7 +1176,7 @@ fn zoom_toolbar<S: 'static>(
         .variant(IconButtonVariant::GhostMuted)
         .control_size(ControlSize::Small)
         .label("Zoom in diagram")
-        .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+        .on_press(move |s: &mut S, tx: &mut Tx| {
             in_lens(s).zoom_by(ZOOM_STEP, tx);
         })
         .build(&kit);

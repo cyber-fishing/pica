@@ -1345,7 +1345,7 @@ fn config_form_view<S: 'static>(
                         .variant(ButtonVariant::Ghost)
                         .control_size(ControlSize::Small)
                         .disabled(busy)
-                        .on_press_tx(move |_s: &mut S, tx: &mut Tx| {
+                        .on_press(move |_s: &mut S, tx: &mut Tx| {
                             let l_cb = l_browse.clone();
                             let options = FileDialogOptions {
                                 title: tr("sync.local_path"),

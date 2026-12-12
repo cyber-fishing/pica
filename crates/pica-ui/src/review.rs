@@ -1474,7 +1474,9 @@ pub(crate) fn view<S: 'static>(
                 Button::new(tr("review.reject_all"))
                     .variant(ButtonVariant::Ghost)
                     .control_size(ControlSize::Small)
-                    .on_press_tx(move |s, tx| on_reject_all(s, ReviewCommand::RejectAll, tx))
+                    .on_press(move |s: &mut S, tx: &mut Tx| {
+                        on_reject_all(s, ReviewCommand::RejectAll, tx)
+                    })
                     .build(&kit)
                     .key("agent-review-reject-all"),
             )
@@ -1482,7 +1484,9 @@ pub(crate) fn view<S: 'static>(
                 Button::new(tr("review.accept_all"))
                     .variant(ButtonVariant::Submit)
                     .control_size(ControlSize::Small)
-                    .on_press_tx(move |s, tx| on_accept_all(s, ReviewCommand::AcceptAll, tx))
+                    .on_press(move |s: &mut S, tx: &mut Tx| {
+                        on_accept_all(s, ReviewCommand::AcceptAll, tx)
+                    })
                     .build(&kit)
                     .key("agent-review-accept-all"),
             );
@@ -1628,7 +1632,7 @@ fn render_rename_summary<S: 'static>(
                     Button::new(tr("components.close"))
                         .variant(ButtonVariant::GhostMuted)
                         .control_size(ControlSize::Small)
-                        .on_press_tx(move |s: &mut S, tx| {
+                        .on_press(move |s: &mut S, tx: &mut Tx| {
                             on_command(s, ReviewCommand::DismissRenameSummary, tx)
                         })
                         .build(kit)
@@ -1760,7 +1764,7 @@ fn render_proposal_list<S: 'static>(
                 theme.hover
             })
             .border(1.0, if active { theme.accent } else { theme.rule })
-            .on_press_tx(move |s: &mut S, tx| cmd(s, ReviewCommand::Select(id), tx))
+            .on_press(move |s: &mut S, tx: &mut Tx| cmd(s, ReviewCommand::Select(id), tx))
             .child(card_col),
         );
     }
@@ -1850,7 +1854,7 @@ fn render_detail_pane<S: 'static>(
                     },
                 )
                 .control_size(ControlSize::Small)
-                .on_press_tx(move |s: &mut S, tx| {
+                .on_press(move |s: &mut S, tx: &mut Tx| {
                     approve_cmd(s, ReviewCommand::MarkVerdict(ReviewVerdict::Approved), tx)
                 })
                 .build(kit)
@@ -1872,7 +1876,7 @@ fn render_detail_pane<S: 'static>(
                     },
                 )
                 .control_size(ControlSize::Small)
-                .on_press_tx(move |s: &mut S, tx| {
+                .on_press(move |s: &mut S, tx: &mut Tx| {
                     dismiss_cmd(s, ReviewCommand::MarkVerdict(ReviewVerdict::Dismissed), tx)
                 })
                 .build(kit)
@@ -1892,7 +1896,9 @@ fn render_detail_pane<S: 'static>(
                     ButtonVariant::Ghost
                 })
                 .control_size(ControlSize::Small)
-                .on_press_tx(move |s: &mut S, tx| wrap_cmd(s, ReviewCommand::ToggleDiffWrap, tx))
+                .on_press(move |s: &mut S, tx: &mut Tx| {
+                    wrap_cmd(s, ReviewCommand::ToggleDiffWrap, tx)
+                })
                 .build(kit)
                 .key("agent-diff-wrap"),
         )
@@ -1904,7 +1910,7 @@ fn render_detail_pane<S: 'static>(
                     ButtonVariant::Ghost
                 })
                 .control_size(ControlSize::Small)
-                .on_press_tx(move |s: &mut S, tx| {
+                .on_press(move |s: &mut S, tx: &mut Tx| {
                     tech_cmd(s, ReviewCommand::ToggleTechnicalDetails, tx)
                 })
                 .build(kit)
@@ -2043,7 +2049,7 @@ fn render_detail_pane<S: 'static>(
         })
         .control_size(ControlSize::Small)
         .disabled(panel.accept_disabled())
-        .on_press_tx(move |s: &mut S, tx| accept_cmd(s, ReviewCommand::Accept(id), tx));
+        .on_press(move |s: &mut S, tx: &mut Tx| accept_cmd(s, ReviewCommand::Accept(id), tx));
     if exporting {
         accept_btn = accept_btn.leading(Loader::new().size(12.0).color(theme.accent).build(kit));
     }
@@ -2063,7 +2069,9 @@ fn render_detail_pane<S: 'static>(
                 .variant(ButtonVariant::Outline)
                 .control_size(ControlSize::Small)
                 .disabled(!panel.review.has_previous())
-                .on_press_tx(move |s: &mut S, tx| prev_cmd(s, ReviewCommand::PreviousPage, tx))
+                .on_press(move |s: &mut S, tx: &mut Tx| {
+                    prev_cmd(s, ReviewCommand::PreviousPage, tx)
+                })
                 .build(kit)
                 .key("agent-previous"),
         )
@@ -2078,7 +2086,7 @@ fn render_detail_pane<S: 'static>(
                 .variant(ButtonVariant::Outline)
                 .control_size(ControlSize::Small)
                 .disabled(!panel.review.has_next())
-                .on_press_tx(move |s: &mut S, tx| next_cmd(s, ReviewCommand::NextPage, tx))
+                .on_press(move |s: &mut S, tx: &mut Tx| next_cmd(s, ReviewCommand::NextPage, tx))
                 .build(kit)
                 .key("agent-next"),
         )
@@ -2087,7 +2095,9 @@ fn render_detail_pane<S: 'static>(
             Button::new(tr("review.reject"))
                 .variant(ButtonVariant::Danger)
                 .control_size(ControlSize::Small)
-                .on_press_tx(move |s: &mut S, tx| reject_cmd(s, ReviewCommand::Reject(id), tx))
+                .on_press(move |s: &mut S, tx: &mut Tx| {
+                    reject_cmd(s, ReviewCommand::Reject(id), tx)
+                })
                 .build(kit)
                 .key("agent-reject"),
         )
@@ -2191,7 +2201,7 @@ fn render_hunk_header<S: 'static>(
             Button::new(tr("review.show_in_document"))
                 .variant(ButtonVariant::Ghost)
                 .control_size(ControlSize::Small)
-                .on_press_tx(on_reveal)
+                .on_press(on_reveal)
                 .build(kit)
                 .key(format!("agent-hunk-reveal-{file_idx}")),
         );
@@ -2451,7 +2461,7 @@ fn render_rereview_queue<S: 'static>(
                 Button::new(tr("review.mark_reviewed"))
                     .variant(ButtonVariant::Ghost)
                     .control_size(ControlSize::Small)
-                    .on_press_tx(move |s: &mut S, tx| {
+                    .on_press(move |s: &mut S, tx: &mut Tx| {
                         cmd_approve(
                             s,
                             ReviewCommand::MarkRereviewVerdict {
@@ -2468,7 +2478,7 @@ fn render_rereview_queue<S: 'static>(
                 Button::new(tr("review.mark_dismissed"))
                     .variant(ButtonVariant::Ghost)
                     .control_size(ControlSize::Small)
-                    .on_press_tx(move |s: &mut S, tx| {
+                    .on_press(move |s: &mut S, tx: &mut Tx| {
                         cmd_dismiss(
                             s,
                             ReviewCommand::MarkRereviewVerdict {
@@ -2485,7 +2495,7 @@ fn render_rereview_queue<S: 'static>(
                 Button::new(tr("review.rereview_open_doc"))
                     .variant(ButtonVariant::Ghost)
                     .control_size(ControlSize::Small)
-                    .on_press_tx(move |s: &mut S, tx| {
+                    .on_press(move |s: &mut S, tx: &mut Tx| {
                         cmd_open(s, ReviewCommand::OpenRereview(path_open.clone()), tx)
                     })
                     .build(kit)
@@ -2495,7 +2505,7 @@ fn render_rereview_queue<S: 'static>(
                 Button::new(tr("review.rereview_remove"))
                     .variant(ButtonVariant::GhostMuted)
                     .control_size(ControlSize::Small)
-                    .on_press_tx(move |s: &mut S, tx| {
+                    .on_press(move |s: &mut S, tx: &mut Tx| {
                         cmd_rm(s, ReviewCommand::RemoveRereview(path_rm.clone()), tx)
                     })
                     .build(kit)

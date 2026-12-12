@@ -361,7 +361,7 @@ pub(super) fn color_editor_item<S: 'static>(
                 .focusable(true)
                 .cursor(Cursor::Pointer)
                 .hover(theme.hover)
-                .on_press_tx(move |host: &mut S, tx| {
+                .on_press(move |host: &mut S, tx: &mut rune::Tx| {
                     if l(host).set_selected_color(slot, is_border, tok.clone()) {
                         d(host, StudioHostAction::PreviewChanged, Some(tx));
                     }

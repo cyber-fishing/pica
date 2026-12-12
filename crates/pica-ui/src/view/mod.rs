@@ -418,7 +418,7 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
                     .px(8.0)
                     .py(4.0)
                     .radius(5.0)
-                    .on_press_tx(window_key.on_tx(crate::workbench_host::show_workspace_launcher))
+                    .on_press(window_key.on_tx(crate::workbench_host::show_workspace_launcher))
                     .child(
                         text(format!("← {launcher_label}"))
                             .font(theme.detail)

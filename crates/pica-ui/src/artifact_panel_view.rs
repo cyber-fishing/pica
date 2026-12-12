@@ -40,7 +40,7 @@ fn small_btn<S: 'static>(
     Button::new(label)
         .variant(variant)
         .control_size(ControlSize::Small)
-        .on_press_tx(on_press)
+        .on_press(on_press)
         .build(kit)
         .key(key.into())
 }
@@ -278,7 +278,7 @@ fn render_artifact_list<S: 'static>(
             .fill(fill)
             .hover_fill(hover)
             .border(1.0, border)
-            .on_press_tx(move |s: &mut S, tx| {
+            .on_press(move |s: &mut S, tx: &mut Tx| {
                 cmd(s, ArtifactCommand::SelectArtifact(id_select.clone()), tx)
             })
             .child(body),

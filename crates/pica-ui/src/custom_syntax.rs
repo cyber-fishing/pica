@@ -837,7 +837,7 @@ fn render_snippet_leaf<S: 'static>(
         let first_dest = links[0].1.clone();
         out = out
             .cursor(Cursor::Pointer)
-            .on_press_tx(move |s: &mut S, tx| {
+            .on_press(move |s: &mut S, tx: &mut Tx| {
                 let mods = tx.mods();
                 let mod_down = if cfg!(any(target_os = "macos", target_os = "ios")) {
                     mods.cmd && !mods.ctrl
@@ -1009,7 +1009,7 @@ pub(crate) fn render_custom_block_card_rich<S: 'static>(
                 title_str.clone(),
                 theme,
             )
-            .on_press_tx(move |s: &mut S, tx| {
+            .on_press(move |s: &mut S, tx: &mut Tx| {
                 on_toggle(s, block_idx, tx);
             })
         } else {
@@ -1066,7 +1066,7 @@ pub(crate) fn render_custom_block_card_rich<S: 'static>(
                 .px(6.0)
                 .py(2.0)
                 .radius(4.0)
-                .on_press_tx(move |s: &mut S, tx| {
+                .on_press(move |s: &mut S, tx: &mut Tx| {
                     on_edit(s, edit_offset, tx);
                 })
                 .child(text(edit_label).font(theme.micro).color(theme.muted)),

@@ -373,7 +373,7 @@ fn feishu_badge_button<S: 'static>(
             .control_size(ControlSize::Small)
             .label(label)
             .help(tip)
-            .on_press_tx(move |s: &mut S, tx| on_action(s, StatusAction::SyncFeishu, tx))
+            .on_press(move |s: &mut S, tx: &mut Tx| on_action(s, StatusAction::SyncFeishu, tx))
             .build(kit)
             .key(STATUS_FEISHU_KEY)
     } else {
@@ -384,7 +384,7 @@ fn feishu_badge_button<S: 'static>(
         small_ghost_button(label)
             .label_with(move |_, _| badge)
             .help(tip)
-            .on_press_tx(move |s: &mut S, tx| on_action(s, StatusAction::SyncFeishu, tx))
+            .on_press(move |s: &mut S, tx: &mut Tx| on_action(s, StatusAction::SyncFeishu, tx))
             .build(kit)
             .key(STATUS_FEISHU_KEY)
     }
@@ -432,7 +432,7 @@ fn notice_summary_slot<S: 'static>(
                 inner
             })
             .help(tip)
-            .on_press_tx(move |s: &mut S, tx| {
+            .on_press(move |s: &mut S, tx: &mut Tx| {
                 on_action(s, StatusAction::ToggleNotificationCenter, tx)
             })
             .build(kit)
@@ -481,7 +481,7 @@ fn append_target_controls<S: 'static>(
                 .child(
                     small_ghost_button(pdf.page_label())
                         .help(tr("pdf.goto_title"))
-                        .on_press_tx(move |s: &mut S, tx| {
+                        .on_press(move |s: &mut S, tx: &mut Tx| {
                             on_goto(s, StatusAction::OpenPdfGoToPage, tx)
                         })
                         .build(kit)
@@ -490,7 +490,7 @@ fn append_target_controls<S: 'static>(
                 .child(
                     small_ghost_button(pdf.zoom_label())
                         .help(tr("pdf.zoom_cycle_tip"))
-                        .on_press_tx(move |s: &mut S, tx| {
+                        .on_press(move |s: &mut S, tx: &mut Tx| {
                             on_zoom(s, StatusAction::CyclePdfZoom, tx)
                         })
                         .build(kit)
@@ -537,14 +537,14 @@ fn status_badge_button<S: 'static>(
     if count == 0 {
         return if compact {
             small_icon_button(glyph, summary)
-                .on_press_tx(on_press)
+                .on_press(on_press)
                 .build(kit)
                 .key(key)
         } else {
             small_ghost_button(short)
                 .icon(glyph)
                 .help(summary)
-                .on_press_tx(on_press)
+                .on_press(on_press)
                 .build(kit)
                 .key(key)
         };
@@ -555,7 +555,7 @@ fn status_badge_button<S: 'static>(
     let btn = small_ghost_button(a11y_label)
         .icon(glyph)
         .help(summary)
-        .on_press_tx(on_press);
+        .on_press(on_press);
     let btn = if compact {
         btn.label_with(move |_, _| badge)
     } else {
@@ -595,14 +595,14 @@ fn agent_read_only_button<S: 'static>(
             small_ghost_button(label)
                 .label_with(move |_, _| badge)
                 .help(tip)
-                .on_press_tx(move |s: &mut S, tx| {
+                .on_press(move |s: &mut S, tx: &mut Tx| {
                     on_action(s, StatusAction::ToggleAgentReadOnly, tx)
                 })
                 .build(kit)
                 .key(STATUS_AGENT_LOCK_KEY)
         } else {
             small_icon_button(&glyphs::LOCK, tip)
-                .on_press_tx(move |s: &mut S, tx| {
+                .on_press(move |s: &mut S, tx: &mut Tx| {
                     on_action(s, StatusAction::ToggleAgentReadOnly, tx)
                 })
                 .build(kit)
@@ -616,14 +616,18 @@ fn agent_read_only_button<S: 'static>(
         small_ghost_button(label)
             .label_with(move |_, _| badge)
             .help(tip)
-            .on_press_tx(move |s: &mut S, tx| on_action(s, StatusAction::ToggleAgentReadOnly, tx))
+            .on_press(move |s: &mut S, tx: &mut Tx| {
+                on_action(s, StatusAction::ToggleAgentReadOnly, tx)
+            })
             .build(kit)
             .key(STATUS_AGENT_LOCK_KEY)
     } else {
         small_ghost_button(label)
             .icon(&glyphs::LOCK)
             .help(tip)
-            .on_press_tx(move |s: &mut S, tx| on_action(s, StatusAction::ToggleAgentReadOnly, tx))
+            .on_press(move |s: &mut S, tx: &mut Tx| {
+                on_action(s, StatusAction::ToggleAgentReadOnly, tx)
+            })
             .build(kit)
             .key(STATUS_AGENT_LOCK_KEY)
     }
@@ -660,7 +664,9 @@ fn task_center_trigger<S: 'static>(
             .leading(spinner)
             .label_with(move |font, ink| text(count_text).font(font).color(ink))
             .help(tip)
-            .on_press_tx(move |s: &mut S, tx| on_action(s, StatusAction::ToggleTaskCenter, tx))
+            .on_press(move |s: &mut S, tx: &mut Tx| {
+                on_action(s, StatusAction::ToggleTaskCenter, tx)
+            })
             .build(kit)
             .key(STATUS_TASKS_KEY)
     } else if unread > 0 || tasks.attention() {
@@ -690,7 +696,9 @@ fn task_center_trigger<S: 'static>(
                 .leading(glyph_el)
                 .label_with(move |font, _| text(count_text).font(font).color(dot_color))
                 .help(tip)
-                .on_press_tx(move |s: &mut S, tx| on_action(s, StatusAction::ToggleTaskCenter, tx))
+                .on_press(move |s: &mut S, tx: &mut Tx| {
+                    on_action(s, StatusAction::ToggleTaskCenter, tx)
+                })
                 .build(kit)
                 .key(STATUS_TASKS_KEY)
         } else {
@@ -700,7 +708,9 @@ fn task_center_trigger<S: 'static>(
                 .expanded(tasks.is_open())
                 .label(tip.clone())
                 .help(tip)
-                .on_press_tx(move |s: &mut S, tx| on_action(s, StatusAction::ToggleTaskCenter, tx))
+                .on_press(move |s: &mut S, tx: &mut Tx| {
+                    on_action(s, StatusAction::ToggleTaskCenter, tx)
+                })
                 .build(kit)
                 .key(STATUS_TASKS_KEY)
         }
@@ -716,7 +726,9 @@ fn task_center_trigger<S: 'static>(
             .expanded(tasks.is_open())
             .label(tip.clone())
             .help(tip)
-            .on_press_tx(move |s: &mut S, tx| on_action(s, StatusAction::ToggleTaskCenter, tx))
+            .on_press(move |s: &mut S, tx: &mut Tx| {
+                on_action(s, StatusAction::ToggleTaskCenter, tx)
+            })
             .build(kit)
             .key(STATUS_TASKS_KEY)
     }

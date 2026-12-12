@@ -857,7 +857,7 @@ pub(crate) fn view<S: 'static>(
                     Button::new(i18n::tr("export.reveal"))
                         .variant(ButtonVariant::Outline)
                         .control_size(ControlSize::Regular)
-                        .on_press_tx(move |_state: &mut S, tx: &mut Tx| {
+                        .on_press(move |_state: &mut S, tx: &mut Tx| {
                             let _ = tx.reveal_path(&output_path);
                         })
                         .build(&kit)
@@ -1037,7 +1037,7 @@ fn render_confirm_dialog<S: 'static>(
             Button::new(i18n::tr("site_visibility.manage"))
                 .variant(ButtonVariant::Outline)
                 .control_size(ControlSize::Regular)
-                .on_press_tx(move |state: &mut S, tx: &mut Tx| {
+                .on_press(move |state: &mut S, tx: &mut Tx| {
                     if let Some(SiteExportCommand::OpenVisibilityManager { root, config }) =
                         manage_lens(state).open_visibility_manager()
                     {
@@ -1055,7 +1055,7 @@ fn render_confirm_dialog<S: 'static>(
                     Button::new(i18n::tr("site_visibility.cancel"))
                         .variant(ButtonVariant::Neutral)
                         .control_size(ControlSize::Regular)
-                        .on_press_tx(move |state: &mut S, tx: &mut Tx| {
+                        .on_press(move |state: &mut S, tx: &mut Tx| {
                             if let Some(event) = cancel_lens(state).cancel() {
                                 cancel_terminal(state, event, tx);
                             }

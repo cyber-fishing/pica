@@ -488,7 +488,7 @@ pub(crate) fn view<S: 'static>(
             Button::new(i18n::tr("site_visibility.save"))
                 .variant(ButtonVariant::Submit)
                 .control_size(ControlSize::Regular)
-                .on_press_tx(move |state: &mut S, tx: &mut Tx| {
+                .on_press(move |state: &mut S, tx: &mut Tx| {
                     if save_write(state).save().is_ok() {
                         save_done(state, tx);
                     }

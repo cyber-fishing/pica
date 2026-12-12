@@ -321,7 +321,7 @@ pub(crate) fn quickfix_popover_view<S: 'static>(
                     .py(6.0)
                     .radius(5.0)
                     .hover_fill(theme.hover)
-                    .on_press_tx(move |state: &mut S, tx| apply(state, action_idx, tx))
+                    .on_press(move |state: &mut S, tx: &mut Tx| apply(state, action_idx, tx))
                     .child(text(title).font(theme.ui).color(theme.accent).a11y_hidden()),
                 );
             }

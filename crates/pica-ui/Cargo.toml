@@ -10,13 +10,7 @@ repository.workspace = true
 [features]
 default = ["syntax-highlighting"]
 test-support = ["pica-github/test-support"]
-syntax-highlighting = [
-    "dep:tree-sitter-highlight",
-    "dep:tree-sitter-rust",
-    "dep:tree-sitter-javascript",
-    "dep:tree-sitter-python",
-    "dep:tree-sitter-json",
-]
+syntax-highlighting = ["dep:rune-highlights"]
 
 [dependencies]
 ab_glyph.workspace = true
@@ -45,6 +39,7 @@ ratex-parser.workspace = true
 ratex-types.workspace = true
 resvg.workspace = true
 rune.workspace = true
+rune-highlights = { workspace = true, optional = true }
 rune-kit.workspace = true
 rune-mermaid.workspace = true
 rust-i18n.workspace = true
@@ -54,11 +49,6 @@ serde_json.workspace = true
 similar.workspace = true
 sys-locale.workspace = true
 thiserror.workspace = true
-tree-sitter-highlight = { workspace = true, optional = true }
-tree-sitter-rust = { workspace = true, optional = true }
-tree-sitter-javascript = { workspace = true, optional = true }
-tree-sitter-python = { workspace = true, optional = true }
-tree-sitter-json = { workspace = true, optional = true }
 unicode-segmentation.workspace = true
 url.workspace = true
 

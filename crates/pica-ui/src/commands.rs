@@ -787,7 +787,7 @@ fn command_row<S: WindowHost>(
         .hover(theme.hover)
         .press(theme.hover)
         .focus_ring(1.5, 1.0, focus_color(theme))
-        .on_press_tx(move |host: &mut S, tx| run(host, tx, command, &lens, &sink))
+        .on_press(move |host: &mut S, tx: &mut Tx| run(host, tx, command, &lens, &sink))
         .child(
             text(title)
                 .font(theme.ui)

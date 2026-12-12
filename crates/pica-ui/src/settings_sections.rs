@@ -255,7 +255,7 @@ fn nav_item<S: 'static>(
         })
         .hover(theme.hover)
         .focus_ring(1.5, 1.0, focus_color(theme))
-        .on_press_tx(move |host, _tx| on_press(host))
+        .on_press(move |host: &mut S, _tx: &mut Tx| on_press(host))
         .child(
             text(label)
                 .font(theme.detail)
@@ -1594,7 +1594,7 @@ pub(crate) fn ai_prompts_section<S: 'static>(
                 )
                 .hover(theme.hover)
                 .focus_ring(1.5, 1.0, focus_color(theme))
-                .on_press_tx(move |host, _tx| {
+                .on_press(move |host: &mut S, _tx: &mut Tx| {
                     select_l(host).select_prompt_template(&target_id);
                 })
                 .child(
@@ -1923,7 +1923,7 @@ fn small_button<S: 'static>(
     Button::new(label)
         .variant(ButtonVariant::Neutral)
         .control_size(ControlSize::Small)
-        .on_press_tx(on_press)
+        .on_press(on_press)
         .build(&theme.kit())
-        .key(key)
+        .key(key.into())
 }

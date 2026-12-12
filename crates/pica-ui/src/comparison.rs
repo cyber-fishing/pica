@@ -326,7 +326,7 @@ pub(crate) fn view<S: 'static>(
         .child(
             Button::new(tr("shell.save_as"))
                 .variant(ButtonVariant::Outline)
-                .on_press_tx(move |s: &mut S, tx| {
+                .on_press(move |s: &mut S, tx: &mut Tx| {
                     r_copy(s, ComparisonResolution::SaveCopy(k_copy.clone()), tx);
                 })
                 .build(&kit)
@@ -339,7 +339,7 @@ pub(crate) fn view<S: 'static>(
                 .child(
                     Button::new(reload_label)
                         .variant(ButtonVariant::Neutral)
-                        .on_press_tx(move |s: &mut S, tx| {
+                        .on_press(move |s: &mut S, tx: &mut Tx| {
                             r_reload(s, ComparisonResolution::ReloadDisk(k_reload.clone()), tx);
                         })
                         .build(&kit)
@@ -348,7 +348,7 @@ pub(crate) fn view<S: 'static>(
                 .child(
                     Button::new(mine_label)
                         .variant(ButtonVariant::Submit)
-                        .on_press_tx(move |s: &mut S, tx| {
+                        .on_press(move |s: &mut S, tx: &mut Tx| {
                             r_mine(s, ComparisonResolution::KeepMine(k_mine.clone()), tx);
                         })
                         .build(&kit)

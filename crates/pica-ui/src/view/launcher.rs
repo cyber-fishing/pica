@@ -519,7 +519,7 @@ impl LauncherCtx<'_> {
             el_row = el_row
                 .cursor(Cursor::Pointer)
                 .hover(row_hover)
-                .on_press_tx(move |s: &mut WorkbenchState, tx| handler(s, tx));
+                .on_press(move |s: &mut WorkbenchState, tx: &mut Tx| handler(s, tx));
         }
 
         let icon_badge = row()
@@ -723,7 +723,7 @@ impl LauncherCtx<'_> {
                     rune_kit::Button::new(crate::i18n::tr("welcome.relocate"))
                         .variant(rune_kit::ButtonVariant::Outline)
                         .control_size(rune_kit::ControlSize::Small)
-                        .on_press_tx(move |_s: &mut WorkbenchState, tx| {
+                        .on_press(move |_s: &mut WorkbenchState, tx: &mut Tx| {
                             open_relocate_workspace_dialog(&wk_rel, rel_path.clone(), tx);
                         })
                         .build(self.kit)
@@ -816,7 +816,7 @@ impl LauncherCtx<'_> {
                         .pressed(settings_open)
                         .label(crate::i18n::tr("settings.title"))
                         .help(crate::i18n::tr("settings.title"))
-                        .on_press_tx(self.wk.on_tx(|s, k, tx| {
+                        .on_press(self.wk.on_tx(|s, k, tx| {
                             if s.with_window(k, |w| w.settings_panel.is_open())
                                 .unwrap_or(false)
                             {
@@ -1418,7 +1418,7 @@ pub(crate) fn workspace_empty_stage_view(
                 .child(
                     rune_kit::Button::new(crate::i18n::tr("welcome.new_blank_note"))
                         .variant(rune_kit::ButtonVariant::Submit)
-                        .on_press_tx(
+                        .on_press(
                             wk.on_tx(crate::workbench_host::create_quick_blank_note_in_workspace),
                         )
                         .build(&kit)
@@ -1435,7 +1435,7 @@ pub(crate) fn workspace_empty_stage_view(
                         }
                     ))
                     .variant(rune_kit::ButtonVariant::Outline)
-                    .on_press_tx(wk.on_tx(|s, k, tx| {
+                    .on_press(wk.on_tx(|s, k, tx| {
                         crate::workbench_host::dispatch_command_effect(
                             s,
                             k,
@@ -1475,7 +1475,7 @@ pub(crate) fn workspace_empty_stage_view(
                 .items_center()
                 .radius(6.0)
                 .fill(theme.raised)
-                .on_press_tx(wk.on_tx(move |s, k, tx| {
+                .on_press(wk.on_tx(move |s, k, tx| {
                     let _ = crate::workbench_host::open_workspace_path_interactive(
                         s, k, &rel, false, tx,
                     );

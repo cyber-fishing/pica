@@ -129,6 +129,12 @@ def validate(info):
             f"{key} must explain workspace access",
         )
 
+    ls_env = info.get("LSEnvironment")
+    require(
+        isinstance(ls_env, dict) and ls_env.get("MallocLargeCache") == "0",
+        'LSEnvironment.MallocLargeCache must be "0" to prevent macOS libmalloc RSS retention',
+    )
+
 
 def read_with_plutil(path):
     """Lint and decode the bundle artifact, never a source-template string."""

@@ -1603,7 +1603,7 @@ fn build_merged_continuation_cell<S: 'static>(
         .py(cell_py)
         .fill(theme.accent.alpha(if theme.dark { 0.05 } else { 0.03 }))
         .hover(theme.hover)
-        .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+        .on_press(move |s: &mut S, tx: &mut Tx| {
             on_click(s, range_click.clone(), anchor.0, anchor.1, tx);
         })
         .on_secondary_press(move |s: &mut S, _pos, tx: &mut Tx| {
@@ -1717,7 +1717,7 @@ fn build_cell<S: 'static>(
         .py(cell_py)
         .clip_soft(0.0)
         .hover(theme.hover)
-        .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+        .on_press(move |s: &mut S, tx: &mut Tx| {
             let mods = tx.mods();
             let mod_down = if cfg!(any(target_os = "macos", target_os = "ios")) {
                 mods.cmd && !mods.ctrl
@@ -2384,7 +2384,7 @@ fn build_table_menu_trigger<S: 'static>(
         .control_size(ControlSize::Small)
         .expanded(is_open)
         .help(tr("table.current_scope"))
-        .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+        .on_press(move |s: &mut S, tx: &mut Tx| {
             on_toggle(s, toggle_range.clone(), ref_cell, tx);
         })
         .build(&kit)
@@ -2600,7 +2600,7 @@ fn append_presentation_menu_items<S: 'static>(
             r = r
                 .hover(theme.hover)
                 .focus_ring(1.5, 1.0, theme.accent)
-                .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+                .on_press(move |s: &mut S, tx: &mut Tx| {
                     cb(s, tk.clone(), cols, rows, op.clone(), tx);
                     close(s, tx);
                 });
@@ -2722,7 +2722,7 @@ fn menu_action_row<S: 'static>(
             .on_focus_change(move |s: &mut S, focused: bool, tx: &mut Tx| {
                 on_focus(s, focused.then(|| focus_op.clone()), tx);
             })
-            .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+            .on_press(move |s: &mut S, tx: &mut Tx| {
                 on_apply(s, table_range.clone(), apply_op.clone(), tx);
                 on_close(s, tx);
             });

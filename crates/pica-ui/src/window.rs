@@ -354,10 +354,8 @@ pub(crate) fn app(mut state: WorkbenchState) -> App<WorkbenchState> {
     let register_global_hotkey = !state.isolated && !rune::is_headless();
     let mut app = App::new(spec)
         .init(move || state)
-        .window_options(rune::WindowOptions {
-            min_size: Some(initial_min_size),
-            ..rune::WindowOptions::default()
-        })
+        .window_options(rune::WindowOptions::default().min_size(initial_min_size))
+        .wide_color_depth(rune::WideColorDepth::Compact)
         .centered()
         .titlebar(rune::Titlebar::new(TITLEBAR_HEIGHT))
         // Critically damped analytic spring preserves velocity across continuous wheel
@@ -1119,7 +1117,7 @@ fn titlebar_icon_btn(
         .pressed(pressed)
         .label(label)
         .help(help)
-        .on_press_tx(on_press)
+        .on_press(on_press)
         .build(&kit)
         .key(key)
 }
@@ -1207,7 +1205,7 @@ pub(crate) fn comments_inspector_button(
     } else {
         rune::Color::TRANSPARENT
     })
-    .on_press_tx(on_press)
+    .on_press(on_press)
     .child(
         icon(&ICON_COMMENTS, 13.5)
             .color(if open_comments {
@@ -1280,7 +1278,7 @@ pub(crate) fn command_palette_button(theme: WorkbenchTheme) -> El {
         .fill(theme.hover)
         .hover(theme.active_tab)
         .press(theme.active_tab)
-        .on_press_tx(|state: &mut WorkbenchState, tx| {
+        .on_press(|state: &mut WorkbenchState, tx: &mut Tx| {
             let key = WorkbenchState::event_key(tx).to_owned();
             if state.palette_mut(&key).is_some_and(|palette| {
                 palette.open();

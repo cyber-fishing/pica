@@ -91,7 +91,7 @@ pub(super) fn live_task_progress_card_view<S: 'static>(
         .py(8.0)
         .gap(5.0)
         .cursor(rune::Cursor::Pointer)
-        .on_press_tx(move |s: &mut S, tx| {
+        .on_press(move |s: &mut S, tx: &mut Tx| {
             open_cb(s, StatusAction::ToggleTaskCenter, tx);
         })
         .child(header)
@@ -151,7 +151,7 @@ pub(crate) fn task_center_popover_view<S: 'static>(
     }
     header_actions = header_actions.child(
         small_icon_button(&glyphs::CLOSE, tr("tasks.close"))
-            .on_press_tx(move |s: &mut S, tx| close_cb(s, StatusAction::CloseTaskCenter, tx))
+            .on_press(move |s: &mut S, tx: &mut Tx| close_cb(s, StatusAction::CloseTaskCenter, tx))
             .build(&kit)
             .key("task-center-close"),
     );
@@ -312,7 +312,7 @@ fn compact_task_chip_button<S: 'static>(
         .radius(4.0)
         .fill(bg)
         .hover(hover)
-        .on_press_tx(on_press);
+        .on_press(on_press);
     if let Some(g) = glyph {
         btn = btn.child(icon(g, 10.5).color(tone).shrink_by(0.0).a11y_hidden());
     }
@@ -370,7 +370,9 @@ fn task_row_view<S: 'static>(
                 .size(18.0, 18.0)
                 .center()
                 .radius(4.0)
-                .on_press_tx(move |s: &mut S, tx| dismiss_cb(s, StatusAction::DismissTask(id), tx))
+                .on_press(move |s: &mut S, tx: &mut Tx| {
+                    dismiss_cb(s, StatusAction::DismissTask(id), tx)
+                })
                 .child(icon(&glyphs::CLOSE, 10.0).color(theme.muted).a11y_hidden()),
         );
     }

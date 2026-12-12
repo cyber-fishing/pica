@@ -916,7 +916,7 @@ pub(crate) fn pica_switch_tx<S: 'static>(
         root = root
             .focusable(true)
             .cursor(Cursor::Pointer)
-            .on_press_tx(move |s: &mut S, tx| on_press_cb(s, tx))
+            .on_press(move |s: &mut S, tx: &mut Tx| on_press_cb(s, tx))
             .on_key(move |s: &mut S, ev: &KeyEvent, tx| {
                 let plain = !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt && !ev.mods.shift;
                 let activate =

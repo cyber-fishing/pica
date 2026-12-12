@@ -1279,12 +1279,12 @@ fn wire_entry_clicks<S: 'static>(
 ) -> El {
     let (p1, w1, a1) = (path.clone(), write.clone(), on_action.clone());
     element
-        .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+        .on_press(move |s: &mut S, tx: &mut Tx| {
             if let Some(action) = w1(s).click_entry(&p1, false) {
                 a1(s, action, tx);
             }
         })
-        .on_double_press_tx(move |s: &mut S, tx: &mut Tx| {
+        .on_double_press(move |s: &mut S, tx: &mut Tx| {
             if let Some(action) = write(s).click_entry(&path, true) {
                 on_action(s, action, tx);
             }
@@ -1312,7 +1312,7 @@ fn header_view<S: 'static>(
                 .variant(ButtonVariant::Ghost)
                 .control_size(ControlSize::Small)
                 .help(tr("folders.up"))
-                .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+                .on_press(move |s: &mut S, tx: &mut Tx| {
                     up_action(s, FolderAction::OpenFolder(up_target.clone()), tx);
                 })
                 .build(kit)
@@ -1345,7 +1345,7 @@ fn header_view<S: 'static>(
                 Button::new(label)
                     .variant(ButtonVariant::GhostMuted)
                     .control_size(ControlSize::Small)
-                    .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+                    .on_press(move |s: &mut S, tx: &mut Tx| {
                         click_action(s, FolderAction::OpenFolder(path.clone()), tx);
                     })
                     .build(kit)
@@ -1358,7 +1358,7 @@ fn header_view<S: 'static>(
     let new_note_btn = Button::new(tr("workbench.new_note"))
         .variant(ButtonVariant::Submit)
         .control_size(ControlSize::Small)
-        .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+        .on_press(move |s: &mut S, tx: &mut Tx| {
             new_action(s, FolderAction::NewNoteInFolder(new_folder.clone()), tx);
         })
         .build(kit)
@@ -1397,7 +1397,7 @@ fn header_view<S: 'static>(
         } else {
             "files.show_gitignored"
         }))
-        .on_press_tx(move |s: &mut S, tx: &mut Tx| on_action(s, FolderAction::ToggleGitIgnored, tx))
+        .on_press(move |s: &mut S, tx: &mut Tx| on_action(s, FolderAction::ToggleGitIgnored, tx))
         .child(
             icon(
                 if browser.show_gitignored {
@@ -2008,7 +2008,7 @@ fn empty_folder_view<S: 'static>(
             Button::new(tr("workbench.new_note"))
                 .variant(ButtonVariant::Submit)
                 .control_size(ControlSize::Regular)
-                .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+                .on_press(move |s: &mut S, tx: &mut Tx| {
                     on_action(s, FolderAction::NewNoteInFolder(target.clone()), tx);
                 })
                 .build(kit)
@@ -2040,7 +2040,7 @@ fn error_view<S: 'static>(
             Button::new(tr("folders.retry"))
                 .variant(ButtonVariant::Outline)
                 .control_size(ControlSize::Small)
-                .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+                .on_press(move |s: &mut S, tx: &mut Tx| {
                     on_action(s, FolderAction::OpenFolder(target.clone()), tx);
                 })
                 .build(kit)

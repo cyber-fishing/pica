@@ -409,7 +409,7 @@ fn activity_btn(
         } else {
             Color::TRANSPARENT
         })
-        .on_press_tx(wk.on_tx(on_press))
+        .on_press(wk.on_tx(on_press))
         .child(icon(glyph, 16.0).color(if active {
             theme.ink
         } else {

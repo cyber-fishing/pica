@@ -117,7 +117,7 @@ pub(super) fn render_dock_pane(
                 .min_w(0.0)
                 .gap(5.0)
                 .items_center()
-                .on_press_tx(wk.on_tx(move |s, k, tx| {
+                .on_press(wk.on_tx(move |s, k, tx| {
                     let dragged = s
                         .with_window_mut(k, |w| w.sub.dragging_tab.take())
                         .flatten();
@@ -199,7 +199,7 @@ pub(super) fn render_dock_pane(
                     .shrink_by(0.0)
                     .center()
                     .radius(3.5)
-                    .on_press_tx(wk.on_tx(move |s, k, tx| {
+                    .on_press(wk.on_tx(move |s, k, tx| {
                         crate::workbench_host::close_pane_tab_guarded(s, k, slot, &tab_close, tx);
                     }))
                     .child(
@@ -672,7 +672,7 @@ fn location_tool_btn(
         .gap(4.0)
         .items_center()
         .radius(5.0)
-        .on_press_tx(on_press)
+        .on_press(on_press)
         .child(icon(glyph, 13.0).color(theme.muted));
     if !compact {
         btn = btn.child(
@@ -893,7 +893,7 @@ pub(super) fn disk_conflict_banner_view(
                 .child(
                     Button::new(tr("shell.load_disk"))
                         .variant(ButtonVariant::Neutral)
-                        .on_press_tx(wk.on_tx(move |s, k, tx| {
+                        .on_press(wk.on_tx(move |s, k, tx| {
                             crate::workbench_host::load_disk_for_conflict(s, k, doc_id, tx);
                         }))
                         .build(&kit)
@@ -902,7 +902,7 @@ pub(super) fn disk_conflict_banner_view(
                 .child(
                     Button::new(tr("shell.save_as"))
                         .variant(ButtonVariant::Outline)
-                        .on_press_tx(wk.on_tx(move |s, k, tx| {
+                        .on_press(wk.on_tx(move |s, k, tx| {
                             crate::workbench_host::open_save_as_dialog(s, k, Some(doc_id), tx);
                         }))
                         .build(&kit)

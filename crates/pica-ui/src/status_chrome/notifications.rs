@@ -173,14 +173,16 @@ pub(crate) fn notification_center_popover_view<S: 'static>(
         let clear_cb = on_action.clone();
         header_actions = header_actions.child(
             small_ghost_button(tr("status.notice_dismiss"))
-                .on_press_tx(move |s: &mut S, tx| clear_cb(s, StatusAction::ClearAllNotices, tx))
+                .on_press(move |s: &mut S, tx: &mut Tx| {
+                    clear_cb(s, StatusAction::ClearAllNotices, tx)
+                })
                 .build(&kit)
                 .key("notice-center-clear-all"),
         );
     }
     header_actions = header_actions.child(
         small_icon_button(&glyphs::CLOSE, tr("status.notice_close"))
-            .on_press_tx(move |s: &mut S, tx| {
+            .on_press(move |s: &mut S, tx: &mut Tx| {
                 close_cb(s, StatusAction::CloseNotificationCenter, tx)
             })
             .build(&kit)
@@ -315,7 +317,7 @@ fn notice_card_view<S: 'static>(
         actions = actions.child(
             small_ghost_button(tr("status.notice_open_document"))
                 .icon(&glyphs::FILE_TEXT)
-                .on_press_tx(move |s: &mut S, tx| {
+                .on_press(move |s: &mut S, tx: &mut Tx| {
                     cb(s, StatusAction::CloseNotificationCenter, tx);
                     cb(s, StatusAction::OpenNoticeDocument(doc_id), tx);
                 })
@@ -328,14 +330,14 @@ fn notice_card_view<S: 'static>(
         .child(
             small_ghost_button(tr("status.notice_copy"))
                 .icon(&glyphs::COPY)
-                .on_press_tx(move |_s: &mut S, tx| tx.copy(copied.clone()))
+                .on_press(move |_s: &mut S, tx: &mut Tx| tx.copy(copied.clone()))
                 .build(kit)
                 .key(format!("notice-copy-{gen_id}")),
         )
         .child(
             small_ghost_button(tr("status.notice_dismiss"))
                 .icon(&glyphs::CLOSE)
-                .on_press_tx(move |s: &mut S, tx| {
+                .on_press(move |s: &mut S, tx: &mut Tx| {
                     on_action(s, StatusAction::DismissNotice(gen_id), tx)
                 })
                 .build(kit)

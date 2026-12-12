@@ -2676,7 +2676,7 @@ fn toolbar_view<S: 'static>(
                 .control_size(ControlSize::Small)
                 .disabled(!ready || current <= 1)
                 .help(tr("review.previous"))
-                .on_press_tx(move |state: &mut S, tx| {
+                .on_press(move |state: &mut S, tx: &mut Tx| {
                     let target = prev_mut(state).current_page().saturating_sub(1);
                     if let Some(landed) = prev_mut(state).jump_to_page_tx(target, tx) {
                         prev_act(state, PdfAction::JumpedToPage(landed), tx);
@@ -2691,7 +2691,7 @@ fn toolbar_view<S: 'static>(
                 .control_size(ControlSize::Small)
                 .disabled(!ready)
                 .help(tr("pdf.goto_title"))
-                .on_press_tx(move |state: &mut S, tx| {
+                .on_press(move |state: &mut S, tx: &mut Tx| {
                     goto_mut(state).open_goto(Some(tx));
                 })
                 .build(kit)
@@ -2703,7 +2703,7 @@ fn toolbar_view<S: 'static>(
                 .control_size(ControlSize::Small)
                 .disabled(!ready || current >= count)
                 .help(tr("review.next"))
-                .on_press_tx(move |state: &mut S, tx| {
+                .on_press(move |state: &mut S, tx: &mut Tx| {
                     let target = next_mut(state).current_page().saturating_add(1);
                     if let Some(landed) = next_mut(state).jump_to_page_tx(target, tx) {
                         next_act(state, PdfAction::JumpedToPage(landed), tx);
@@ -2722,7 +2722,7 @@ fn toolbar_view<S: 'static>(
                 .control_size(ControlSize::Small)
                 .disabled(!ready)
                 .help(tr("menu.zoom_out"))
-                .on_press_tx(move |state: &mut S, tx| {
+                .on_press(move |state: &mut S, tx: &mut Tx| {
                     zoom_out_mut(state).zoom_out(Some(tx));
                 })
                 .build(kit)
@@ -2734,7 +2734,7 @@ fn toolbar_view<S: 'static>(
                 .control_size(ControlSize::Small)
                 .disabled(!ready)
                 .help(toggle_fit_tip)
-                .on_press_tx(move |state: &mut S, tx| {
+                .on_press(move |state: &mut S, tx: &mut Tx| {
                     zoom_pct_mut(state).toggle_fit(Some(tx));
                 })
                 .build(kit)
@@ -2746,7 +2746,7 @@ fn toolbar_view<S: 'static>(
                 .control_size(ControlSize::Small)
                 .disabled(!ready)
                 .help(tr("menu.zoom_in"))
-                .on_press_tx(move |state: &mut S, tx| {
+                .on_press(move |state: &mut S, tx: &mut Tx| {
                     zoom_in_mut(state).zoom_in(Some(tx));
                 })
                 .build(kit)
@@ -2758,7 +2758,7 @@ fn toolbar_view<S: 'static>(
                 .control_size(ControlSize::Small)
                 .disabled(!ready)
                 .pressed(matches!(tab.zoom, PdfZoomMode::FitWidth))
-                .on_press_tx(move |state: &mut S, tx| {
+                .on_press(move |state: &mut S, tx: &mut Tx| {
                     fit_w_mut(state).reset_zoom(Some(tx));
                 })
                 .build(kit)
@@ -2770,7 +2770,7 @@ fn toolbar_view<S: 'static>(
                 .control_size(ControlSize::Small)
                 .disabled(!ready)
                 .pressed(matches!(tab.zoom, PdfZoomMode::FitPage))
-                .on_press_tx(move |state: &mut S, tx| {
+                .on_press(move |state: &mut S, tx: &mut Tx| {
                     fit_p_mut(state).fit_page(Some(tx));
                 })
                 .build(kit)
@@ -2786,7 +2786,7 @@ fn toolbar_view<S: 'static>(
                 .control_size(ControlSize::Small)
                 .disabled(!ready)
                 .pressed(tab.find.is_open())
-                .on_press_tx(move |state: &mut S, tx| {
+                .on_press(move |state: &mut S, tx: &mut Tx| {
                     let pdf = find_mut(state);
                     if pdf.find.is_open() {
                         pdf.close_find(Some(tx));
@@ -2802,7 +2802,7 @@ fn toolbar_view<S: 'static>(
                 .variant(ButtonVariant::GhostMuted)
                 .control_size(ControlSize::Small)
                 .disabled(!ready)
-                .on_press_tx(move |state: &mut S, tx| {
+                .on_press(move |state: &mut S, tx: &mut Tx| {
                     let pdf = link_mut(state);
                     let action = PdfAction::InsertPageLink {
                         path: pdf.path.clone(),
@@ -2898,7 +2898,7 @@ fn find_bar_view<S: 'static>(
                 .control_size(ControlSize::Small)
                 .pressed(tab.find.case_sensitive())
                 .help(tr("find.case"))
-                .on_press_tx(move |state: &mut S, _tx| {
+                .on_press(move |state: &mut S, _tx: &mut Tx| {
                     let pdf = case_mut(state);
                     pdf.find.toggle_case_sensitive();
                     pdf.trigger_find_search();
@@ -2919,7 +2919,7 @@ fn find_bar_view<S: 'static>(
                 .control_size(ControlSize::Small)
                 .disabled(tab.find.match_count() == 0)
                 .help(tr("find.previous"))
-                .on_press_tx(move |state: &mut S, tx| {
+                .on_press(move |state: &mut S, tx: &mut Tx| {
                     if let Some(page) = prev_mut(state).step_find(false, Some(tx)) {
                         prev_act(state, PdfAction::JumpedToPage(page), tx);
                     }
@@ -2933,7 +2933,7 @@ fn find_bar_view<S: 'static>(
                 .control_size(ControlSize::Small)
                 .disabled(tab.find.match_count() == 0)
                 .help(tr("find.next"))
-                .on_press_tx(move |state: &mut S, tx| {
+                .on_press(move |state: &mut S, tx: &mut Tx| {
                     if let Some(page) = next_mut(state).step_find(true, Some(tx)) {
                         next_act(state, PdfAction::JumpedToPage(page), tx);
                     }
@@ -2946,7 +2946,7 @@ fn find_bar_view<S: 'static>(
                 .variant(ButtonVariant::Ghost)
                 .control_size(ControlSize::Small)
                 .help(tr("find.close"))
-                .on_press_tx(move |state: &mut S, tx| {
+                .on_press(move |state: &mut S, tx: &mut Tx| {
                     close_mut(state).close_find(Some(tx));
                 })
                 .build(kit)
@@ -2982,7 +2982,7 @@ fn notice_bar_view<S: 'static>(
                 .variant(ButtonVariant::Ghost)
                 .control_size(ControlSize::Small)
                 .help(tr("status.notice_close"))
-                .on_press_tx(move |state: &mut S, _tx| {
+                .on_press(move |state: &mut S, _tx: &mut Tx| {
                     get_mut(state).clear_notice();
                 })
                 .build(kit)
@@ -3196,7 +3196,7 @@ fn build_page_row<S: 'static>(
                 }),
         );
     } else {
-        page_surface = page_surface.on_background_press_tx(move |_state: &mut S, tx: &mut Tx| {
+        page_surface = page_surface.on_background_press(move |_state: &mut S, tx: &mut Tx| {
             tx.focus(root_key.clone(), false);
         });
     }
@@ -3226,7 +3226,7 @@ fn build_page_row<S: 'static>(
                     .cursor(Cursor::Pointer)
                     .hover_fill(theme.accent.alpha(0.16))
                     .help(tip)
-                    .on_press_tx(move |state: &mut S, tx: &mut Tx| {
+                    .on_press(move |state: &mut S, tx: &mut Tx| {
                         if let Some(action) = link_mut(state).activate_link(&target, Some(tx)) {
                             link_act(state, action, tx);
                         }
@@ -3284,7 +3284,7 @@ fn state_placeholder_view<S: 'static>(
                     Button::new(tr("tasks.retry"))
                         .variant(ButtonVariant::Neutral)
                         .control_size(ControlSize::Regular)
-                        .on_press_tx(move |state: &mut S, tx| {
+                        .on_press(move |state: &mut S, tx: &mut Tx| {
                             get_mut(state).reload();
                             on_action(state, PdfAction::RetryLoad, tx);
                         })
@@ -3306,7 +3306,7 @@ fn state_placeholder_view<S: 'static>(
                     Button::new(tr("tasks.retry"))
                         .variant(ButtonVariant::Neutral)
                         .control_size(ControlSize::Regular)
-                        .on_press_tx(move |state: &mut S, tx| {
+                        .on_press(move |state: &mut S, tx: &mut Tx| {
                             get_mut(state).reload();
                             on_action(state, PdfAction::RetryLoad, tx);
                         })
@@ -3403,7 +3403,7 @@ fn goto_dialog_overlay<S: 'static>(
                 Button::new(tr("files.cancel"))
                     .variant(ButtonVariant::Ghost)
                     .control_size(ControlSize::Regular)
-                    .on_press_tx(move |state: &mut S, tx| {
+                    .on_press(move |state: &mut S, tx: &mut Tx| {
                         cancel_mut(state).close_goto(Some(tx));
                     })
                     .build(kit)
@@ -3413,7 +3413,7 @@ fn goto_dialog_overlay<S: 'static>(
                 Button::new(tr("pdf.goto_confirm"))
                     .variant(ButtonVariant::Submit)
                     .control_size(ControlSize::Regular)
-                    .on_press_tx(move |state: &mut S, tx| {
+                    .on_press(move |state: &mut S, tx: &mut Tx| {
                         if let Some(page) = confirm_mut(state).confirm_goto(Some(tx)) {
                             confirm_act(state, PdfAction::JumpedToPage(page), tx);
                         }
@@ -3434,7 +3434,7 @@ fn goto_dialog_overlay<S: 'static>(
             el().key(tab.el_key("pdf-goto-scrim"))
                 .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                 .fill(Color::BLACK.alpha(if theme.dark { 0.36 } else { 0.16 }))
-                .on_background_press_tx(move |state: &mut S, tx| {
+                .on_background_press(move |state: &mut S, tx: &mut Tx| {
                     scrim_mut(state).close_goto(Some(tx));
                 }),
         )

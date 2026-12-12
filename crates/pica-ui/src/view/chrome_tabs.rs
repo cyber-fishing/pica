@@ -456,7 +456,7 @@ fn tab_close_button(
         .center()
         .radius(4.0)
         .press(theme.hover)
-        .on_press_tx(on_press)
+        .on_press(on_press)
         .child(
             rune::icon(&rune_kit::glyphs::CLOSE, 10.0)
                 .color(icon_color)
@@ -521,7 +521,7 @@ pub(super) fn tab_view(
         .items_center()
         .clip_rounded(0.0)
         .focus_ring(1.5, 1.0, focus_color(theme))
-        .on_press_tx(move |state: &mut WorkbenchState, tx| {
+        .on_press(move |state: &mut WorkbenchState, tx: &mut rune::Tx| {
             let key = WorkbenchState::event_key(tx).to_owned();
             // Clicking an already-active preview tab pins it permanently.
             if active && is_preview {
@@ -583,7 +583,7 @@ pub(super) fn tab_view(
         .cursor(Cursor::Pointer)
         .fill(tc.fill)
         .hover(tc.hover)
-        .on_middle_press(move |state: &mut WorkbenchState, tx| {
+        .on_middle_press(move |state: &mut WorkbenchState, tx: &mut rune::Tx| {
             let key = WorkbenchState::event_key(tx).to_owned();
             let _ = crate::workbench_host::request_dirty_guarded_action(
                 state,
@@ -658,7 +658,7 @@ pub(super) fn surface_tab_view(
                 .items_center()
                 .clip_rounded(0.0)
                 .focus_ring(1.5, 1.0, focus_color(theme))
-                .on_press_tx(wk.on_tx(move |s, k, tx| {
+                .on_press(wk.on_tx(move |s, k, tx| {
                     if active && is_preview {
                         crate::workbench_host::keep_preview_tab(s, k, slot, &tab_act);
                     }

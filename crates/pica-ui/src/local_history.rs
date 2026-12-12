@@ -1055,7 +1055,9 @@ pub(crate) fn local_history_overlay_view<S: 'static>(
                 } else {
                     theme.hover
                 })
-                .on_press_tx(move |s: &mut S, tx| act_sel(s, HistoryAction::Select(snap_id), tx))
+                .on_press(move |s: &mut S, tx: &mut Tx| {
+                    act_sel(s, HistoryAction::Select(snap_id), tx)
+                })
                 .child(
                     row()
                         .w_full()

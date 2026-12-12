@@ -166,7 +166,7 @@ pub(crate) fn footnote_chip_widget<S: 'static>(
             1.0,
             theme.accent.alpha(if theme.dark { 0.34 } else { 0.26 }),
         )
-        .on_press_tx(move |state: &mut S, tx| on_open(state, payload.clone(), tx))
+        .on_press(move |state: &mut S, tx: &mut Tx| on_open(state, payload.clone(), tx))
         .child(
             text(chip_text)
                 .font(theme.mono_xs)
@@ -216,7 +216,7 @@ pub(crate) fn glossary_trigger_widget<S: 'static>(
     .radius(size * 0.5)
     .fill(tint.alpha(if theme.dark { 0.14 } else { 0.10 }))
     .hover(tint.alpha(if theme.dark { 0.26 } else { 0.18 }))
-    .on_press_tx(move |state: &mut S, tx| on_open(state, payload.clone(), tx))
+    .on_press(move |state: &mut S, tx: &mut Tx| on_open(state, payload.clone(), tx))
     .child(
         text("i")
             .font(theme.mono_xs)

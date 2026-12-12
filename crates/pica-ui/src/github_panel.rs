@@ -2739,7 +2739,7 @@ impl GitHubHostState {
                             .child(
                                 Button::new(i18n::tr("github.open_github"))
                                     .variant(ButtonVariant::Submit)
-                                    .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+                                    .on_press(move |s: &mut S, tx: &mut Tx| {
                                         open_https_or_notice(access(s), &uri, tx);
                                     })
                                     .build(&kit),
@@ -3070,7 +3070,7 @@ impl GitHubHostState {
                     footer = footer.child(
                         Button::new(i18n::tr("github.docs_preview_local"))
                             .variant(ButtonVariant::Ghost)
-                            .on_press_tx(move |_: &mut S, tx: &mut Tx| {
+                            .on_press(move |_: &mut S, tx: &mut Tx| {
                                 let _ = tx.open_url(&local_url);
                             })
                             .build(&kit),
@@ -3142,7 +3142,7 @@ impl GitHubHostState {
                             .child(
                                 Button::new(i18n::tr("github.docs_open_site"))
                                     .variant(ButtonVariant::Submit)
-                                    .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+                                    .on_press(move |s: &mut S, tx: &mut Tx| {
                                         open_site_or_notice(access(s), &open_url, tx);
                                     })
                                     .build(&kit),

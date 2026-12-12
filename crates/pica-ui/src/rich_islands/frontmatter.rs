@@ -179,7 +179,7 @@ pub(crate) fn frontmatter_card_view<S: 'static>(
     let edit_source_btn = Button::new(tr("frontmatter.edit_source"))
         .variant(ButtonVariant::GhostMuted)
         .control_size(ControlSize::Small)
-        .on_press_tx(on_edit_source)
+        .on_press(on_edit_source)
         .build(&kit);
 
     let header = row()

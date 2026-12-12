@@ -418,7 +418,7 @@ impl ToastHost {
                 focus_lens(s).set_hovered(focused, tx.clock(), Some(tx));
                 tx.live_only();
             })
-            .on_press_tx(move |s: &mut S, tx| {
+            .on_press(move |s: &mut S, tx: &mut Tx| {
                 let clock = tx.clock();
                 dismiss_lens(s).dismiss(id, clock, Some(tx));
             })
@@ -591,7 +591,7 @@ impl ToastHost {
                 let btn = Button::new(payload.display_label())
                     .variant(ButtonVariant::Neutral)
                     .control_size(ControlSize::Small)
-                    .on_press_tx(move |s: &mut S, tx| {
+                    .on_press(move |s: &mut S, tx: &mut Tx| {
                         let clock = tx.clock();
                         action_lens(s).dismiss(id, clock, Some(tx));
                         cb(s, action.clone(), tx);

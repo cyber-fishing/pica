@@ -206,7 +206,7 @@ pub(crate) fn action_chip_tx<S: 'static>(
             .focusable(true)
             .cursor(Cursor::Pointer)
             .hover(hover)
-            .on_press_tx(on_press);
+            .on_press(on_press);
     }
     btn.child(
         text(label_str)
@@ -253,7 +253,7 @@ pub(crate) fn icon_button_tx<S: 'static>(
         .cursor(Cursor::Pointer)
         .hover(theme.hover)
         .focus_ring(1.5, 1.0, focus_color(theme))
-        .on_press_tx(on_press)
+        .on_press(on_press)
         .child(
             text(glyph_str)
                 .font(theme.ui)
@@ -480,7 +480,7 @@ pub(crate) fn dialog_footer<S: 'static>(
             Button::new(confirm_label)
                 .variant(confirm_variant)
                 .disabled(confirm_disabled)
-                .on_press_tx(on_confirm)
+                .on_press(on_confirm)
                 .build(kit),
         )
 }
@@ -648,7 +648,7 @@ pub(crate) fn spotlight_modal<S: 'static>(
     };
     overlay = match dismiss {
         SpotlightDismiss::Modal(cb) => overlay.modal(true, cb),
-        SpotlightDismiss::BackdropTx(cb) => overlay.on_press_tx(cb),
+        SpotlightDismiss::BackdropTx(cb) => overlay.on_press(cb),
     };
     overlay.on_key_preview(on_key_preview).child(card)
 }
