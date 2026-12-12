@@ -478,7 +478,7 @@ pub const ACTIONS: &[ActionSpec] = &[
         unavailable_key: None,
         menu_section: Some(MenuSection::Edit),
         command_palette: true,
-        rebindable: false,
+        rebindable: true,
     },
     ActionSpec {
         id: TOGGLE_DRAFT_ID,

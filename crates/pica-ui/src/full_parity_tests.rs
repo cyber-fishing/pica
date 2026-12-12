@@ -813,6 +813,7 @@ fn m3_split_pane_has_independent_pane_id_caret_projection_and_non_colliding_keys
         2
     );
 
+    rt.click_frame("projection-control");
     rt.click_frame("projection-live");
     assert_eq!(rt.main_win().sub.dock.active_pane, slots[1]);
     let doc = rt.state.workspace.document(doc_id).unwrap();
@@ -825,6 +826,7 @@ fn m3_split_pane_has_independent_pane_id_caret_projection_and_non_colliding_keys
         ProjectionPolicy::LiveWysiwyg
     );
 
+    rt.click_frame("projection-control");
     rt.click_frame("projection-raw");
     assert_eq!(rt.main_win().sub.dock.active_pane, slots[1]);
     assert_eq!(
@@ -837,6 +839,7 @@ fn m3_split_pane_has_independent_pane_id_caret_projection_and_non_colliding_keys
             .projection(),
         ProjectionPolicy::RawSource
     );
+    rt.click_frame("projection-control");
     rt.click_frame("projection-live");
 
     let mut key_counts = std::collections::BTreeMap::<String, usize>::new();
@@ -849,8 +852,8 @@ fn m3_split_pane_has_independent_pane_id_caret_projection_and_non_colliding_keys
         "editor",
         "document-scroll",
         "document-title",
-        "projection-raw",
-        "projection-live",
+        "projection-control",
+        "pane-1-projection-control",
         "pane-1-editor",
         "pane-1-document-scroll",
         "pane-1-document-title",

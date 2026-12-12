@@ -27,7 +27,7 @@ pub(crate) fn statistics_section_view<S: 'static>(
     on_clean_empty_dirs: impl Fn(&mut S) + 'static,
 ) -> El {
     let kit = theme.kit();
-    let ws = snap.workspace.as_ref();
+    let ws = snap.workspace.as_ref().filter(|w| !w.unavailable);
 
     // Header row with quiet Refresh control.
     let mut refresh_slot = row().shrink_by(0.0).items_center().gap(8.0);
@@ -40,15 +40,16 @@ pub(crate) fn statistics_section_view<S: 'static>(
                     .color(theme.muted),
             );
     }
-    refresh_slot = refresh_slot.child(
-        Button::new(tr("stats.refresh"))
-            .variant(ButtonVariant::Outline)
-            .control_size(ControlSize::Small)
-            .on_press(on_refresh)
-            .build(&kit)
-            .key("stats-refresh-btn"),
-    );
-
+    if !snap.workspace_scanning && snap.workspace.is_some() {
+        refresh_slot = refresh_slot.child(
+            Button::new(tr("stats.refresh"))
+                .variant(ButtonVariant::Outline)
+                .control_size(ControlSize::Small)
+                .on_press(on_refresh)
+                .build(&kit)
+                .key("stats-refresh-btn"),
+        );
+    }
     let header = row()
         .w_full()
         .min_w(0.0)
@@ -80,81 +81,7 @@ pub(crate) fn statistics_section_view<S: 'static>(
         )
         .child(refresh_slot);
 
-    // 4 KPI Cards in 2×2 rows so cards stay crisp and never overflow 720px max width.
-    let ws_lines = ws.map_or(0, |w| w.markdown_lines);
-    let ws_md_files = ws.map_or(0, |w| w.markdown_files);
-    let ws_words = ws.map_or(0, |w| w.markdown_words);
-    let ws_read = ws.map_or(0, |w| w.reading_seconds);
-    let ws_total_bytes = ws.map_or(0, |w| w.total_bytes);
-
-    let kpi_lines = metric_card(
-        "stats-kpi-lines",
-        tr("stats.kpi_lines_title"),
-        tr_fmt!("stats.lines_value", n => format_grouped(snap.lifetime_lines_processed)),
-        tr_fmt!("stats.kpi_lines_sub", ws_lines => format_grouped(ws_lines), files => format_grouped(ws_md_files as u64)),
-        theme,
-    );
-
-    let kpi_words = metric_card(
-        "stats-kpi-words",
-        tr("stats.kpi_words_title"),
-        format_word_volume(ws_words),
-        tr_fmt!("stats.kpi_words_sub", read => format_duration_human(ws_read), lifetime => format_word_volume(snap.lifetime_words_processed)),
-        theme,
-    );
-
-    let kpi_usage = metric_card(
-        "stats-kpi-usage",
-        tr("stats.kpi_usage_title"),
-        format_duration_human(snap.total_active_seconds),
-        tr_fmt!("stats.kpi_usage_sub", freq => format!("{:.1}", snap.avg_opens_per_day), opens => format_grouped(snap.total_opens), days => snap.active_days),
-        theme,
-    );
-
-    let kpi_size = metric_card(
-        "stats-kpi-size",
-        tr("stats.kpi_size_title"),
-        format_bytes(ws_total_bytes),
-        ws.map_or_else(
-            || tr("stats.scanning"),
-            |w| {
-                tr_fmt!("stats.kpi_size_sub", md => format_bytes(w.markdown_bytes), media => format_bytes(w.media_bytes()), git => format_bytes(w.git_bytes))
-            },
-        ),
-        theme,
-    );
-
-    let kpi_grid = col()
-        .w_full()
-        .min_w(0.0)
-        .gap(10.0)
-        .child(
-            row()
-                .w_full()
-                .min_w(0.0)
-                .gap(10.0)
-                .child(kpi_lines)
-                .child(kpi_words),
-        )
-        .child(
-            row()
-                .w_full()
-                .min_w(0.0)
-                .gap(10.0)
-                .child(kpi_usage)
-                .child(kpi_size),
-        );
-
-    let mut content = col()
-        .w_full()
-        .min_w(0.0)
-        .gap(16.0)
-        .child(header)
-        .child(kpi_grid);
-
-    let scattered_present = ws
-        .and_then(|w| w.scattered_media.as_ref())
-        .is_some_and(MediaCollectPlan::has_cleanup_work);
+    let mut content = col().w_full().min_w(0.0).gap(16.0).child(header);
     let mut vault_card_slot = ws.and_then(|w| {
         let scattered = w.scattered_media.as_ref().filter(|p| p.has_cleanup_work());
         if w.media_vault.is_some() || scattered.is_some() {
@@ -181,13 +108,15 @@ pub(crate) fn statistics_section_view<S: 'static>(
         }
     });
 
-    // When scattered media awaits consolidation, promote the Media Vault card
-    // right below the KPI grid so clicking "Details" from the banner shows it
-    // immediately above the fold without requiring manual scrolling.
-    if scattered_present && let Some(card) = vault_card_slot.take() {
+    // The scattered-media banner links directly here. Keep that action reachable
+    // without scrolling past the usage chart and the storage breakdown.
+    if ws
+        .and_then(|w| w.scattered_media.as_ref())
+        .is_some_and(MediaCollectPlan::has_cleanup_work)
+        && let Some(card) = vault_card_slot.take()
+    {
         content = content.child(card);
     }
-
     // Current Active Document Breakdown (if open)
     if let (Some(doc_name), Some(doc_stats)) = (&snap.active_doc_name, snap.active_doc_stats) {
         content = content.child(
@@ -212,7 +141,8 @@ pub(crate) fn statistics_section_view<S: 'static>(
                     row()
                         .w_full()
                         .min_w(0.0)
-                        .gap(10.0)
+                        .gap(8.0)
+                        .flex_wrap()
                         .child(
                             stat_pill(
                                 tr("stats.doc_words"),
@@ -249,12 +179,44 @@ pub(crate) fn statistics_section_view<S: 'static>(
         );
     }
 
-    // 7-Day Daily Open Frequency Chart + Today summary
-    content = content.child(daily_frequency_card(snap, theme));
-
-    // Media Assets & Workspace Storage Breakdown
     if let Some(w) = ws {
-        content = content.child(media_and_storage_card(w, theme));
+        content = content
+            .child(workspace_summary(w, theme))
+            .child(media_and_storage_card(w, theme));
+    } else if !snap.workspace_scanning {
+        let message = if snap.workspace.is_some() {
+            "stats.unavailable"
+        } else {
+            "stats.no_workspace"
+        };
+        content = content.child(
+            text(tr(message))
+                .key("stats-unavailable")
+                .role("status")
+                .font(theme.detail)
+                .color(theme.muted)
+                .wrap_anywhere(),
+        );
+    }
+    content = content
+        .child(metric_card(
+            "stats-kpi-usage",
+            tr("stats.kpi_usage_title"),
+            format_duration_human(snap.total_active_seconds),
+            tr_fmt!("stats.kpi_usage_sub", freq => format!("{:.1}", snap.avg_opens_per_day), opens => format_grouped(snap.total_opens), days => snap.active_days),
+            theme,
+        ))
+        .child(daily_frequency_card(snap, theme));
+
+    // Keep maintenance actions separate from read-only insights.
+    if let Some(w) = ws {
+        if vault_card_slot.is_some() || w.empty_dirs.is_some() {
+            content = content.child(
+                text(tr("stats.maintenance"))
+                    .font(theme.label_sm)
+                    .color(theme.ink),
+            );
+        }
         if let Some(card) = vault_card_slot.take() {
             content = content.child(card);
         }
@@ -278,6 +240,82 @@ pub(crate) fn statistics_section_view<S: 'static>(
         .child(content)
 }
 
+fn workspace_summary(w: &WorkspaceStats, theme: WorkbenchTheme) -> El {
+    let mut summary = col()
+        .key("stats-workspace")
+        .w_full()
+        .min_w(0.0)
+        .gap(8.0)
+        .child(
+            text(tr_fmt!("stats.workspace_title", name => w.workspace_name.clone()))
+                .font(theme.label_sm)
+                .color(theme.ink)
+                .wrap_anywhere(),
+        );
+    if w.truncated || w.skipped_notes > 0 || w.unreadable_entries > 0 {
+        let mut message =
+            tr_fmt!("stats.partial", notes => w.skipped_notes, entries => w.unreadable_entries);
+        if w.truncated {
+            message.push(' ');
+            message.push_str(&tr("stats.truncated"));
+        }
+        summary = summary.child(
+            text(message)
+                .key("stats-partial")
+                .role("status")
+                .font(theme.detail)
+                .color(theme.warning)
+                .wrap_anywhere(),
+        );
+    }
+    // Files can still be counted even when none of their content was readable.
+    let unknown = w.markdown_files > 0 && w.skipped_notes == w.markdown_files;
+    let metrics = row()
+        .w_full()
+        .min_w(0.0)
+        .gap(8.0)
+        .flex_wrap()
+        .child(metric_card(
+            "stats-kpi-lines",
+            tr("stats.kpi_lines_title"),
+            format_grouped(w.markdown_files as u64),
+            if unknown {
+                tr("stats.text_unavailable")
+            } else {
+                tr_fmt!("stats.lines_value", n => format_grouped(w.markdown_lines))
+            },
+            theme,
+        ))
+        .child(metric_card(
+            "stats-kpi-words",
+            tr("stats.kpi_words_title"),
+            if unknown {
+                "—".to_owned()
+            } else {
+                format_word_volume(w.markdown_words)
+            },
+            if unknown {
+                tr("stats.text_unavailable")
+            } else {
+                tr_fmt!("stats.kpi_words_sub", read => format_duration_human(w.reading_seconds))
+            },
+            theme,
+        ))
+        .child(metric_card(
+            "stats-kpi-size",
+            tr("stats.kpi_size_title"),
+            format_bytes(w.total_bytes),
+            tr_fmt!("stats.kpi_size_sub", media => format_bytes(w.media_bytes())),
+            theme,
+        ));
+    summary.child(metrics).child(
+        text(tr("stats.scope"))
+            .font(theme.caption)
+            .color(theme.muted)
+            .wrap_anywhere(),
+    )
+}
+
 fn metric_card(
     key: &'static str,
     title: String,
@@ -288,7 +326,8 @@ fn metric_card(
     sunken_card(theme)
         .key(key)
         .grow(1.0)
-        .px(14.0)
+        .min_w(135.0)
+        .px(12.0)
         .py(12.0)
         .gap(5.0)
         .radius(8.0)
@@ -406,6 +445,7 @@ pub(super) fn stat_tile(
     card(theme)
         .key(key)
         .grow(1.0)
+        .min_w(90.0)
         .px(10.0)
         .py(8.0)
         .gap(2.0)
@@ -466,7 +506,7 @@ fn media_and_storage_card(ws: &WorkspaceStats, theme: WorkbenchTheme) -> El {
         .fill(theme.rule.alpha(0.45));
     for (_, bytes, color) in &segments {
         if *bytes > 0 {
-            let weight = (*bytes as f32 / total).max(0.015);
+            let weight = *bytes as f32 / total;
             bar_row = bar_row.child(el().grow(weight).h_full().fill(*color));
         }
     }
@@ -510,6 +550,7 @@ fn media_and_storage_card(ws: &WorkspaceStats, theme: WorkbenchTheme) -> El {
                 .w_full()
                 .min_w(0.0)
                 .gap(8.0)
+                .flex_wrap()
                 .child(media_tile(
                     "stats-media-images",
                     tr("stats.media_images"),

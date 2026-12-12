@@ -595,18 +595,7 @@ pub(crate) fn dispatch_command_effect(
             }
         }
         CommandEffect::Quit => crate::window::request_workspace_quit(state, tx),
-        CommandEffect::WorkspaceSearch => {
-            if !state.is_workspace_session(window_key) {
-                return;
-            }
-            state.with_window_ctx(window_key, |ctx| {
-                ctx.window.search_open = true;
-                ctx.window.sub.sidebar_collapsed = false;
-                ctx.window.sub.sidebar_tab = SidebarTab::Search;
-                ctx.window.sub.sync_visibility(ctx.workspace);
-            });
-            tx.focus(crate::workspace_search::SEARCH_FIELD_KEY, false);
-        }
+        CommandEffect::WorkspaceSearch => state.open_workspace_search(window_key, tx),
         CommandEffect::Settings => {
             open_singleton_surface(
                 state,

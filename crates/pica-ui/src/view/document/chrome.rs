@@ -296,138 +296,128 @@ pub(super) fn build_collision_alert_banner(
 
 pub(crate) fn projection_control(
     window_key: &str,
-    pane_slot: Option<crate::dock::PaneSlotId>,
-    key_prefix: &str,
-    projection: ProjectionPolicy,
+    view: &crate::state::WindowView<'_>,
+    target: (DocumentId, Option<crate::dock::PaneSlotId>),
     theme: WorkbenchTheme,
-) -> El {
-    row()
-        .key(format!("{key_prefix}projection-control"))
-        .preserve_focus_on_press(true)
-        .role("group")
-        .label("Document projection")
-        .padding(2.0)
-        .gap(2.0)
-        .radius(6.5)
-        .fill(theme.canvas)
-        .child(projection_button(
-            window_key,
-            pane_slot,
-            format!("{key_prefix}projection-raw"),
-            crate::i18n::tr("settings.markdown_view_source"),
-            ProjectionPolicy::RawSource,
-            projection,
-            theme,
-        ))
-        .child(projection_button(
-            window_key,
-            pane_slot,
-            format!("{key_prefix}projection-live"),
-            crate::i18n::tr("settings.markdown_view_live"),
-            ProjectionPolicy::LiveWysiwyg,
-            projection,
-            theme,
-        ))
-        .child(projection_button(
-            window_key,
-            pane_slot,
-            format!("{key_prefix}projection-reading"),
-            crate::i18n::tr("settings.markdown_view_reading"),
-            ProjectionPolicy::Reading,
-            projection,
-            theme,
-        ))
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(in crate::view) fn projection_button(
-    window_key: &str,
-    pane_slot: Option<crate::dock::PaneSlotId>,
-    key: String,
-    label: String,
-    policy: ProjectionPolicy,
-    current: ProjectionPolicy,
-    theme: WorkbenchTheme,
-) -> El {
-    let active = policy == current;
-    let is_reading = policy.is_read_only();
+    overlays: &mut Vec<El>,
+) -> (ProjectionPolicy, El) {
+    use rune_kit::{Menu, MenuItem, Placement, glyphs};
+    let (doc_id, pane_slot) = target;
+    let open = view.window.sub.projection_menu == Some(target);
+    let key_prefix = match pane_slot {
+        Some(slot) if view.window.sub.dock.active_pane != slot => format!("{}-", slot.key()),
+        _ => String::new(),
+    };
+    let projection = view
+        .document_and_pane_in_slot(pane_slot, doc_id)
+        .map(|(_, pane, _)| pane.projection())
+        .or_else(|| view.projection())
+        .unwrap_or(ProjectionPolicy::RawSource);
     let wk = WinKey::new(window_key);
-    let mut btn = crate::ui_kit::button_base(
-        key,
-        if active {
-            format!("{label}, selected")
-        } else {
-            format!("Show {label}")
-        },
+    let choices = [
+        (
+            ProjectionPolicy::LiveWysiwyg,
+            "live",
+            "settings.markdown_view_live",
+            "settings.live_hint",
+        ),
+        (
+            ProjectionPolicy::RawSource,
+            "raw",
+            "settings.markdown_view_source",
+            "settings.source_hint",
+        ),
+        (
+            ProjectionPolicy::Reading,
+            "reading",
+            "settings.markdown_view_reading",
+            "settings.reading_hint",
+        ),
+    ];
+    let current = choices
+        .iter()
+        .find(|c| c.0 == projection)
+        .unwrap_or(&choices[0]);
+    let label = crate::i18n::tr(current.2);
+    let trigger = crate::ui_kit::button_base(
+        format!("{key_prefix}projection-control"),
+        crate::i18n::tr_fmt!("settings.current_view", mode => label.clone()),
         theme,
     )
-    .checked(active)
     .preserve_focus_on_press(true)
-    .h(22.0)
-    .px(if is_reading { 7.5 } else { 8.0 })
-    .gap(3.5)
-    .center()
-    .radius(5.0)
-    .fill(if active {
-        if is_reading {
-            theme.accent.alpha(if theme.dark { 0.18 } else { 0.12 })
-        } else {
-            theme.raised
-        }
+    .expanded(open)
+    .help(crate::i18n::tr(current.3))
+    .h(25.0)
+    .px(7.0)
+    .gap(5.0)
+    .items_center()
+    .radius(6.0)
+    .fill(if projection.is_read_only() {
+        theme.accent.alpha(0.12)
     } else {
-        Color::TRANSPARENT
+        theme.canvas
     })
-    .hover(if active {
-        if is_reading {
-            theme.accent.alpha(if theme.dark { 0.22 } else { 0.16 })
-        } else {
-            theme.raised
-        }
-    } else {
-        theme.hover
-    })
-    .on_press(wk.on_tx(move |state, wkey, tx| {
-        let key = WorkbenchState::event_key(tx).to_owned();
-        if let Some(slot) = pane_slot
-            && let Some(w) = state.windows.get_mut(wkey)
-            && w.sub.dock.active_pane != slot
-        {
-            w.sub.dock.active_pane = slot;
-            crate::workbench_host::sync_active_surface_from_dock(w);
-        }
-        state.route(&key, |state| {
-            state.set_projection(policy);
-        });
-        crate::workbench_host::mark_session_dirty(state, &key);
-    }));
-    if is_reading {
-        btn = btn.child(
-            rune::icon(&rune_kit::glyphs::EYE, 11.5)
-                .color(if active { theme.accent } else { theme.muted })
-                .a11y_hidden(),
-        );
-    }
-    btn = btn.child(
-        text(label)
-            .font(if active { theme.label_sm } else { theme.detail })
-            .color(if active {
-                if is_reading { theme.accent } else { theme.ink }
+    .hover(theme.hover)
+    .child(
+        text(label.clone())
+            .font(theme.label_sm)
+            .color(if projection.is_read_only() {
+                theme.accent
             } else {
-                theme.muted
+                theme.ink
             })
             .a11y_hidden(),
-    );
-    if active {
-        btn = btn.box_shadow(Shadow {
-            x: 0.0,
-            y: 1.0,
-            blur: 2.0,
-            spread: 0.0,
-            color: Color::BLACK.alpha(if theme.dark { 0.28 } else { 0.08 }),
-            inset: false,
+    )
+    .child(
+        rune::icon(&glyphs::CHEVRON_DOWN, 12.0)
+            .color(theme.muted)
+            .a11y_hidden(),
+    )
+    .on_press(wk.on_tx(move |state, key, _| {
+        state.with_window_mut(key, |w| {
+            w.sub.projection_menu = (w.sub.projection_menu != Some(target)).then_some(target);
         });
+    }));
+    let mut menu = Menu::new(format!("{key_prefix}projection-menu"))
+        .label(label)
+        .trigger(trigger)
+        .open(open)
+        .placement(Placement::BottomEnd)
+        .min_width(210.0)
+        .on_close_tx(wk.on_tx(move |state, key, _| {
+            state.with_window_mut(key, |w| {
+                if w.sub.projection_menu == Some(target) {
+                    w.sub.projection_menu = None;
+                }
+            });
+        }));
+    for (policy, slug, title, hint) in choices {
+        menu = menu.item(
+            MenuItem::new(crate::i18n::tr(title))
+                .key(format!("{key_prefix}projection-{slug}"))
+                .description(crate::i18n::tr(hint))
+                .checked(policy == projection)
+                .on_select_tx(wk.on_tx(move |state, key, tx| {
+                    if let Some(w) = state.windows.get_mut(key) {
+                        w.sub.projection_menu = None;
+                        if let Some(slot) = target.1
+                            && w.sub.dock.active_pane != slot
+                        {
+                            w.sub.dock.active_pane = slot;
+                            crate::workbench_host::sync_active_surface_from_dock(w);
+                        }
+                    }
+                    if state.active_doc_id(key) == Some(target.0) {
+                        state.route(key, |s| {
+                            s.set_projection(policy);
+                        });
+                        crate::workbench_host::mark_session_dirty(state, key);
+                        tx.focus(crate::view::EDITOR_KEY, false);
+                    }
+                })),
+        );
     }
-    btn
+    (projection, menu.build(&theme.kit(), overlays))
 }
 
 pub(in crate::view) fn build_frontmatter_card(

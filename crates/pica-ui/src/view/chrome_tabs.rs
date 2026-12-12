@@ -3,6 +3,8 @@
 #[allow(unused_imports)]
 use super::{blocks::*, document::*, launcher::*, leaves::*, *};
 
+mod selection_actions;
+
 pub(crate) fn palette_view<S: WindowHost>(state: &WindowView<'_>, cx: &mut Cx<S>) -> El {
     let key = cx
         .window_key()
@@ -393,10 +395,17 @@ pub(crate) fn outline_section(
         scale.to_bits(),
     );
 
-    el().key("outline-section")
+    col()
+        .key("outline-section")
         .grow(1.0)
         .min_h(0.0)
         .w_full()
+        .children(selection_actions::view(
+            host,
+            state,
+            window_key,
+            crate::settings_host::applied_theme(state, cx.system_dark()),
+        ))
         .child(rune::region_with(&memo_id, memo_ver, || {
             let math_ctx = active_doc.filter(|_| math_enabled).map(|doc| {
                 workspace_search::OutlineMathContext {

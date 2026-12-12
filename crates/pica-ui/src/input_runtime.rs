@@ -493,6 +493,7 @@ fn pointer_tab_and_projection_clicks_keep_each_pane_independent() {
     let close = |id: DocumentId| format!("close-{id:?}");
 
     rt.press_cmd('a');
+    rt.click_frame("projection-control");
     rt.pointer_click("projection-live");
     assert_eq!(rt.state.projection(), Some(ProjectionPolicy::LiveWysiwyg));
     assert_eq!(rt.state.selected_text().as_deref(), Some("first *强调🙂*"));
@@ -515,7 +516,7 @@ fn pointer_tab_and_projection_clicks_keep_each_pane_independent() {
     assert_eq!(rt.state.selected_text().as_deref(), Some("first *强调🙂*"));
     assert_eq!(rt.selection(second), (3, 3));
     assert_eq!(
-        rt.element("projection-live").label.as_deref(),
+        rt.element("projection-control").label.as_deref(),
         Some("Live preview, selected")
     );
     assert_eq!(
@@ -542,7 +543,7 @@ fn pointer_tab_and_projection_clicks_keep_each_pane_independent() {
     assert_eq!(rt.selection(second), (3, 3));
     assert_eq!(rt.doc_text(second), "二second *二层*");
     assert_eq!(
-        rt.element("projection-raw").label.as_deref(),
+        rt.element("projection-control").label.as_deref(),
         Some("Source, selected")
     );
     assert!(rt.has_key(&close(first)));

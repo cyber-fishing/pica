@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use rune::{Cx, El, InputMode, LiveRegion, ScrollSpec, col, el, icon, row, text, text_input};
+use rune::{Cx, El, InputMode, LiveRegion, ScrollSpec, col, icon, row, text, text_input};
 use rune_kit::{Button, ButtonVariant, ControlSize, glyphs};
 
 use crate::setting_item::{self, SettingItemMeta};
@@ -42,7 +42,6 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
             .gap(14.0)
             .radius(10.0)
             .fill(theme.paper)
-            .border(1.0, theme.rule)
             .child(content)
     };
 
@@ -353,7 +352,6 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
         .items_center()
         .radius(6.0)
         .fill(theme.paper)
-        .border(1.0, theme.rule)
         .child(icon(&glyphs::SEARCH, 13.0).color(theme.muted).a11y_hidden())
         .child(search_input);
 
@@ -370,14 +368,9 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
         .min_h(0.0)
         .gap(16.0)
         .child(rail)
-        .child(el().w(1.0).h_full().fill(theme.rule))
         .child(scrolled_body);
 
-    let mut footer = col()
-        .w_full()
-        .pt(12.0)
-        .gap(8.0)
-        .border_sides([1.0, 0.0, 0.0, 0.0], theme.rule);
+    let mut footer = col().w_full().pt(12.0).gap(8.0);
     if let Some(note) = panel.preview_note() {
         footer = footer.child(
             text(note)
@@ -442,7 +435,8 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
         .build(&kit)
         .key(SETTINGS_CLOSE_KEY);
 
-    col()
+    let show_actions = visible_section != Some(SettingsSection::Statistics) || panel.dirty();
+    let mut root = col()
         .key(SETTINGS_PANEL_KEY)
         .role("region")
         .label(crate::i18n::tr("settings.title"))
@@ -489,17 +483,21 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
                         .child(close),
                 ),
         )
-        .child(content_split)
-        .child(
-            footer.child(
-                row()
-                    .w_full()
-                    .items_center()
-                    .gap(8.0)
-                    .child(save)
-                    .child(cancel),
-            ),
-        )
+        .child(content_split);
+    if show_actions {
+        footer = footer.child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(8.0)
+                .child(save)
+                .child(cancel),
+        );
+    }
+    if show_actions || panel.error().is_some() || panel.status().is_some() {
+        root = root.child(footer);
+    }
+    root
 }
 
 fn section_heading(title: String, theme: WorkbenchTheme) -> El {

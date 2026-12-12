@@ -521,6 +521,7 @@ fn save_updates_live_reading_raw_previews_and_export_degradation_parity() {
 
     // Live, Reading, and Raw Source all render cleanly with the saved rules & styles.
     for key in ["projection-live", "projection-reading", "projection-raw"] {
+        rt.click_frame("projection-control");
         rt.click_frame(key);
         rt.settle();
         audit_runtime(&rt).assert_clean(&format!("after-studio-save-{key}"));

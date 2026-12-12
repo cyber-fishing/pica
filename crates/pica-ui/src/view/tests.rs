@@ -222,13 +222,97 @@ fn live_projection_control_uses_the_pica_projection() {
         .open_markdown("live.md")
         .boot_view((900.0, 650.0), true);
     assert_eq!(rt.state.projection(), Some(ProjectionPolicy::RawSource));
+    rt.click_frame("projection-control");
     rt.click("projection-live");
     assert_eq!(rt.state.projection(), Some(ProjectionPolicy::LiveWysiwyg));
     assert_eq!(
-        rt.element("projection-live").label.as_deref(),
+        rt.element("projection-control").label.as_deref(),
         Some("Live preview, selected")
     );
     assert!(rt.has_key(EDITOR_CARET));
+}
+
+#[test]
+fn selection_search_starts_with_literal_text_and_keeps_the_document_intact() {
+    let md = "# 探索率\n\n实验 02 将 ε 从 0.2 调成 0.1。\n";
+    let mut rt = TestWorkbench::new()
+        .with_files(&[("记录.md", md), ("课程/第四讲.md", "# 探索\n\n0.2 与 0x2")])
+        .open_markdown("记录.md")
+        .boot((900.0, 650.0), true);
+    let id = rt.active_doc();
+    let start = md.find("0.2").unwrap();
+    rt.select_range(start..start + 3);
+    rt.main_win_mut().search_host.search_mut().toggle_regex();
+    rt.click_frame(crate::window::COMMANDS_KEY);
+    rt.press_key(Key::Text("workspace".to_owned()));
+    rt.press_key(Key::Enter);
+    rt.settle();
+    let search = rt.main_win().search_host.search();
+    assert_eq!(search.query(), "0.2");
+    assert!(!search.options().regex);
+    assert!(rt.settle_until(3_000, 2, |r| {
+        live_element(r, crate::workspace_search::SEARCH_STATUS_KEY)
+            .text
+            .as_deref()
+            == Some("2 matches in 2 files")
+    }));
+    assert_eq!(rt.doc_text(id), md);
+}
+
+#[test]
+fn selection_actions_share_shortcuts_and_respect_read_only_mode() {
+    let mut rt = TestWorkbench::new()
+        .with_file("note.md", "探索率与奖励")
+        .open_markdown("note.md")
+        .boot((1240.0, 800.0), true);
+    let id = rt.active_doc();
+    assert!(!rt.has_key("selection-actions"));
+    rt.select_range(0.."探索率".len());
+    rt.settle();
+    rt.click_frame("selection-bold");
+    assert_eq!(rt.doc_text(id), "**探索率**与奖励");
+    rt.press_cmd('z');
+    assert_eq!(rt.doc_text(id), "探索率与奖励");
+    rt.click_frame("projection-control");
+    rt.click_frame("projection-reading");
+    rt.select_range(0.."探索率".len());
+    rt.settle();
+    assert!(!rt.has_key("selection-bold"));
+    assert!(rt.has_key("selection-comment"));
+    rt.click_frame("selection-search");
+    assert_eq!(rt.main_win().search_host.search().query(), "探索率");
+    rt.select_range("探索率与".len().."探索率与奖励".len());
+    rt.key(crate::test_support::shortcut_shift_key('f'));
+    rt.settle();
+    assert_eq!(rt.main_win().search_host.search().query(), "奖励");
+    assert_eq!(rt.doc_text(id), "探索率与奖励");
+}
+
+#[test]
+fn single_file_statistics_never_scan_sibling_notes() {
+    let mut rt = TestWorkbench::new()
+        .with_files(&[("one.md", "# Only this note"), ("private.md", "# Private")])
+        .open_markdown("one.md")
+        .boot((1100.0, 700.0), true);
+    rt.main_win_mut().sub.session_mode = crate::workbench_host::WindowSessionMode::SingleFile {
+        file_rel: "one.md".into(),
+    };
+    rt.click_frame("status-word-count");
+    rt.settle();
+    assert!(rt.has_key("stats-active-doc-card"));
+    assert!(rt.has_key("stats-unavailable"));
+    assert!(!rt.has_key("settings-save"));
+    assert!(!rt.has_key("stats-refresh-btn"));
+    let scanner = &rt.main_win().sub.workspace_stats;
+    assert!(!scanner.is_scanning() && scanner.latest().is_none());
+}
+
+#[test]
+fn settings_search_matches_terms_across_languages_in_one_section() {
+    use crate::settings_sections::SettingsSection;
+    assert!(SettingsSection::Statistics.matches_query("  STORAGE  字数 "));
+    assert!(SettingsSection::Editor.matches_query("只读 Markdown"));
+    assert!(!SettingsSection::Statistics.matches_query("storage 语法"));
 }
 
 #[test]
@@ -700,6 +784,7 @@ fn virtualized_large_doc_uses_scrollbar_keys_sidebar_and_keeps_wide_tables_non_o
     assert!(rt.has_key("navigation-column-collapsed"));
     assert!(rt.has_key("workspace-main"));
 
+    rt.click_frame("projection-control");
     rt.click_frame("projection-live");
     let c0_key = rt.find_key_suffix("-r1-c0").expect("row 1 col 0");
     let c1_key = rt.find_key_suffix("-r1-c1").expect("row 1 col 1");

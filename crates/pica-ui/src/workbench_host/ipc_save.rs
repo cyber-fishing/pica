@@ -1597,48 +1597,6 @@ pub(crate) fn open_backup_section(state: &mut WorkbenchState, window_key: &str, 
     });
 }
 
-/// Opens Settings directly to the Usage & Workspace Statistics section and
-/// kicks off a fresh background workspace scan.
-pub(crate) fn open_statistics_section(state: &mut WorkbenchState, window_key: &str, _tx: &mut Tx) {
-    state.app.usage_tracker.tick_activity(Instant::now(), true);
-    state.with_window_ctx(window_key, |ctx| {
-        ctx.window.sub.notifications.set_open(false);
-        ctx.window.sub.tasks.set_open(false);
-        ctx.window.sub.workspace_stats.refresh();
-        let active_id = ctx.active_doc_id();
-        let active_doc_name = active_id
-            .and_then(|id| ctx.workspace.document_path(id))
-            .map(|p| p.file_name().to_owned());
-        let active_doc_stats = active_id.and_then(|id| {
-            let doc = ctx.workspace.document(id)?;
-            Some(
-                ctx.window
-                    .sub
-                    .doc_word_stats
-                    .get_or_compute_rope(id, doc.revision(), doc.text()),
-            )
-        });
-        let snap = ctx.app.usage_tracker.snapshot(
-            ctx.window.sub.workspace_stats.latest().cloned(),
-            ctx.window.sub.workspace_stats.is_scanning(),
-            ctx.window.sub.workspace_stats.is_gc_running(),
-            ctx.window.sub.workspace_stats.is_collect_running(),
-            ctx.window.sub.workspace_stats.is_empty_clean_running(),
-            ctx.window.sub.workspace_stats.collect_progress().cloned(),
-            ctx.window.settings_panel.media_collect_keep_originals(),
-            active_doc_name,
-            active_doc_stats,
-        );
-        ctx.window.settings_panel.set_usage_insights(snap);
-        ctx.window
-            .settings_panel
-            .set_active_section(crate::settings_sections::SettingsSection::Statistics);
-        ctx.window.settings_panel.set_open(true);
-        ctx.window.sub.active_surface = ActiveSurface::Settings;
-        ctx.window.sub.dock.open_singleton(PaneTab::Settings);
-    });
-}
-
 /// Starts off-thread scattered-media consolidation into `.pica-assets/{images,audio,video}/`,
 /// snapshotting open editor buffers so their rewrites apply through undoable transactions.
 pub(crate) fn start_media_collection(

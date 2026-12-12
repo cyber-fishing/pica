@@ -211,6 +211,10 @@ pub(crate) struct WorkspaceStats {
     pub total_bytes: u64,
     pub total_files: usize,
     pub truncated: bool,
+    /// Incomplete volume and unavailable root must never appear as a valid zero.
+    pub unavailable: bool,
+    pub unreadable_entries: usize,
+    pub skipped_notes: usize,
     pub media_vault: Option<MediaVaultReport>,
     pub scattered_media: Option<MediaCollectPlan>,
     pub empty_dirs: Option<EmptyDirsPlan>,
@@ -256,15 +260,25 @@ pub(crate) fn scan_workspace_stats(root: &Path) -> WorkspaceStats {
 
     while let Some((dir, inside_git)) = stack.pop() {
         let Ok(entries) = fs::read_dir(&dir) else {
+            if dir == root {
+                stats.unavailable = true;
+                return stats;
+            }
+            stats.unreadable_entries += 1;
             continue;
         };
-        for entry in entries.flatten() {
+        for entry in entries {
+            let Ok(entry) = entry else {
+                stats.unreadable_entries += 1;
+                continue;
+            };
             visited += 1;
             if visited > MAX_SCAN_ENTRIES {
                 stats.truncated = true;
                 break;
             }
             let Ok(ft) = entry.file_type() else {
+                stats.unreadable_entries += 1;
                 continue;
             };
             if ft.is_symlink() {
@@ -290,7 +304,11 @@ pub(crate) fn scan_workspace_stats(root: &Path) -> WorkspaceStats {
             if !ft.is_file() {
                 continue;
             }
-            let len = entry.metadata().map_or(0, |m| m.len());
+            let Ok(meta) = entry.metadata() else {
+                stats.unreadable_entries += 1;
+                continue;
+            };
+            let len = meta.len();
             stats.total_bytes = stats.total_bytes.saturating_add(len);
             stats.total_files = stats.total_files.saturating_add(1);
             if inside_git {
@@ -315,6 +333,8 @@ pub(crate) fn scan_workspace_stats(root: &Path) -> WorkspaceStats {
                             stats.markdown_words.saturating_add(doc.words as u64);
                         stats.markdown_chars =
                             stats.markdown_chars.saturating_add(doc.chars_no_ws as u64);
+                    } else {
+                        stats.skipped_notes += 1;
                     }
                 }
                 Some(
