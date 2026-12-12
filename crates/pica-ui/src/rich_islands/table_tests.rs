@@ -132,6 +132,7 @@ fn table_island_view_renders_accessible_grid_anchored_menu_and_preview_bars() {
     fn view(s: &App, _cx: &mut Cx<App>) -> El {
         let mut overlay = Vec::new();
         let callbacks = TableCallbacks::<App> {
+            inspector_trigger: false,
             on_cell_click: Rc::new(|app, range, r, c, _| {
                 app.menu.set_active_cell(range, (r, c));
             }),
@@ -233,6 +234,7 @@ fn table_cells_render_inline_math_in_headers_and_body_cells() {
     }
     fn view(s: &App, _cx: &mut Cx<App>) -> El {
         let callbacks = TableCallbacks::<App> {
+            inspector_trigger: false,
             on_cell_click: Rc::new(|_, _, _, _, _| {}),
             on_toggle_menu: Rc::new(|_, _, _, _| {}),
             on_close_menu: Rc::new(|_, _| {}),
@@ -460,6 +462,7 @@ fn table_rich_cells_support_br_multiline_links_images_sup_sub_math_display_and_s
     }
     fn view(s: &App, _cx: &mut Cx<App>) -> El {
         let callbacks = TableCallbacks::<App> {
+            inspector_trigger: false,
             on_cell_click: Rc::new(|app, _, r, c, _| app.clicked_cells.push((r, c))),
             on_toggle_menu: Rc::new(|_, _, _, _| {}),
             on_close_menu: Rc::new(|_, _| {}),

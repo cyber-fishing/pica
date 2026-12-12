@@ -126,6 +126,7 @@ pub(in crate::view) fn make_table_callbacks(
     let wk_pres = wk.clone();
     let wk_live = wk.clone();
     TableCallbacks::<WorkbenchState> {
+        inspector_trigger: false,
         on_cell_click: Rc::new(move |s, table_range, r, c, tx| {
             let k = WorkbenchState::event_key(tx).to_owned();
             let clock = tx.clock();
@@ -134,7 +135,7 @@ pub(in crate::view) fn make_table_callbacks(
                     return;
                 }
                 w.touch_caret(clock);
-                if let Some(doc_id) = w.active_document()
+                if w.active_document() == Some(doc_id)
                     && let Some(pane_id) = w.window.active_pane_id(doc_id)
                     && let Some(doc) = w.workspace.document_mut(doc_id)
                 {
@@ -159,9 +160,21 @@ pub(in crate::view) fn make_table_callbacks(
         }),
         on_toggle_menu: Rc::new(move |s, range, cell, _| {
             let _ = s.route(&wk_t1, |w| {
-                if w.is_read_only() {
+                if w.is_read_only() || w.active_document() != Some(doc_id) {
                     w.window.sub.table_menu.close();
                     return;
+                }
+                // A secondary click can target a table far from the current caret.
+                // Move to that cell before the inspector supplies its menu anchor.
+                if crate::view::chrome_tabs::object_inspector_visible(w.window)
+                    && !w.window.sub.table_menu.is_open_for(&range)
+                    && let Some(doc) = w.workspace.document(doc_id)
+                    && let Some(table) = TableView::at(doc.syntax(), range.start)
+                    && let Some(at) = table.cell_range(cell.0, cell.1)
+                    && let Some(pane) = w.window.active_pane_id(doc_id).and_then(|id| doc.pane(id))
+                    && table.cell_at(pane.selections().primary().head) != Some(cell)
+                {
+                    w.select_buffer_range(at.start..at.start, false);
                 }
                 w.window.sub.table_menu.toggle_for(range, cell);
             });
@@ -193,9 +206,11 @@ pub(in crate::view) fn make_table_callbacks(
                 if w.is_read_only() {
                     return;
                 }
-                if let Some(doc_id) = w.active_document()
+                if w.active_document() == Some(doc_id)
                     && let Some(pane_id) = w.window.active_pane_id(doc_id)
                     && let Some(doc) = w.workspace.document_mut(doc_id)
+                    && TableView::at(doc.syntax(), range.start)
+                        .is_some_and(|table| table.range() == range)
                     && apply_table_op_at(doc, pane_id, range.start, &op).is_ok()
                 {
                     w.note_document_mutated(doc_id);

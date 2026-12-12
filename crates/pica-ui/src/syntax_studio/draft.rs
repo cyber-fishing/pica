@@ -20,6 +20,7 @@ const DEFAULT_CUSTOM_SAMPLE: &str = "示例正文包含 @@重点标记@@、**粗
 /// Single per-window state owner for the independent Syntax Studio.
 pub(crate) struct SyntaxStudioState {
     pub(crate) open: bool,
+    pub(crate) focused_style: bool,
     pub(crate) scope: StudioScope,
     pub(crate) view_mode: StudioViewMode,
     pub(crate) narrow_tab: StudioNarrowTab,
@@ -52,6 +53,7 @@ impl SyntaxStudioState {
         let global = GlobalSyntaxFileDoc::from_settings(settings);
         let mut s = Self {
             open: false,
+            focused_style: false,
             scope: StudioScope::Global,
             view_mode: StudioViewMode::Visual,
             narrow_tab: StudioNarrowTab::Preview,
@@ -101,8 +103,22 @@ impl SyntaxStudioState {
             self.scope = StudioScope::Global;
             self.sync_file_from_active_draft();
         }
+        self.focused_style = false;
         match target {
             StudioLaunchTarget::Default => {}
+            StudioLaunchTarget::DocumentStyle(style) => {
+                // Never replace pending TOML, validation errors or a workspace draft.
+                if self.is_dirty() {
+                    return;
+                }
+                self.focused_style = true;
+                self.scope = StudioScope::Global;
+                self.view_mode = StudioViewMode::Visual;
+                self.selection = StudioSelection::Builtin(style);
+                self.preview_source = StudioPreviewSource::ActiveNote;
+                self.narrow_tab = StudioNarrowTab::Inspector;
+                self.sync_file_from_active_draft();
+            }
             StudioLaunchTarget::BuiltinStyles => {
                 if !self.is_dirty() {
                     self.scope = StudioScope::Global;

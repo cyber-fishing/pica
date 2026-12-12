@@ -16,8 +16,6 @@ pub(super) use self::math_wrappers::{
     mount_live_math_edit_previews, resolve_block_offset, shift_highlights, shift_spans_and_strikes,
     wrap_containers,
 };
-#[cfg(test)]
-#[allow(unused_imports)]
 pub(crate) use self::review_media::commit_image_width_resize;
 #[allow(unused_imports)]
 pub(super) use self::review_media::{

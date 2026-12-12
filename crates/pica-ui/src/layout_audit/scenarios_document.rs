@@ -461,6 +461,7 @@ $$
     settle_math_and_layout(&mut rt);
 
     // 1. One-click code block Copy button copies exact code body (without fence backticks).
+    rt.place_caret_at("fn hello_pica");
     let copy_btn = rt
         .find_key_prefix("code-copy-btn-")
         .expect("code copy button");

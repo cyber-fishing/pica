@@ -265,7 +265,7 @@ pub(super) fn extract_table_inline_embeds(
     out
 }
 
-pub(super) fn extract_cst_image_node(
+pub(crate) fn extract_cst_image_node(
     rope: &Rope,
     syntax: &SyntaxTree,
     node: &RedNode,
@@ -344,7 +344,7 @@ pub(super) fn extracted_embed_from_html_img(
 }
 
 /// Scans an HTML fragment for every `<img ... src="...">` tag in source order.
-pub(super) fn extract_all_html_imgs(
+pub(crate) fn extract_all_html_imgs(
     raw: &str,
     base_offset: BufferOffset,
 ) -> Vec<ExtractedCstEmbed> {

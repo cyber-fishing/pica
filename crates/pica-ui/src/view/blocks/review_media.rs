@@ -350,10 +350,27 @@ pub(in crate::view) fn make_media_callbacks(
             );
             cb
         }),
-        on_reveal_source: editable.then(|| {
-            let cb: crate::rich_islands::media::MediaRevealSourceCb<WorkbenchState> = Rc::new(
+        on_select_image: editable.then(|| {
+            let cb: crate::rich_islands::media::MediaSelectImageCb<WorkbenchState> = Rc::new(
                 ctx.wk
-                    .on_action_tx(|s, k, at: BufferOffset, tx| focus_fixed_offset(s, k, at, tx)),
+                    .on_action_tx(move |s, k, range: Range<BufferOffset>, tx| {
+                        s.route(k, |w| {
+                            if w.active_document() == Some(doc_id)
+                                && w.window.active_pane_id(doc_id) == Some(pane_id)
+                                && w.workspace
+                                    .document(doc_id)
+                                    .is_some_and(|doc| doc.revision() == doc_rev)
+                            {
+                                if object_inspector_visible(w.window) {
+                                    w.select_buffer_range(range, false);
+                                } else {
+                                    let inside = BufferOffset::new(range.start.get() + 1);
+                                    w.select_buffer_range(inside..inside, false);
+                                }
+                            }
+                        });
+                        tx.focus(EDITOR_KEY, false);
+                    }),
             );
             cb
         }),

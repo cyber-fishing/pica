@@ -215,7 +215,8 @@ pub(super) fn try_render_table_leaf(
         &proj_runs,
         ctx.document.revision(),
     );
-    let callbacks = make_table_callbacks(ctx.wk, ctx.id);
+    let mut callbacks = make_table_callbacks(ctx.wk, ctx.id);
+    callbacks.inspector_trigger = object_inspector_visible(ctx.state.window);
     let table_math = ctx
         .math_enabled
         .then_some(crate::rich_islands::TableMathContext {

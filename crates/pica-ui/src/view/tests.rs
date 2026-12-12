@@ -1004,11 +1004,12 @@ fn issue_466_live_to_reading_invalidates_table_memo_and_hides_ops() {
             assert!(rt.has_key("document-virtual-blocks"));
         }
 
-        rt.place_caret(0);
-        let corner_ops = rt
-            .find_key_suffix("-corner-ops")
-            .expect("corner-ops button");
-        rt.click_frame(&corner_ops);
+        rt.place_caret_at("值1");
+        assert!(rt.find_key_suffix("-corner-ops").is_none());
+        let more = rt
+            .find_key_suffix("-actions-trigger")
+            .expect("table inspector");
+        rt.click_frame(&more);
         assert!(rt.main_win().sub.table_menu.open);
 
         let before_rev = rt.state.workspace.document(id).unwrap().revision();
@@ -1016,6 +1017,7 @@ fn issue_466_live_to_reading_invalidates_table_memo_and_hides_ops() {
         rt.settle();
         assert!(!rt.main_win().sub.table_menu.open);
         assert!(rt.find_key_suffix("-corner-ops").is_none());
+        assert!(!rt.has_key("inspector-table"));
 
         let cbs = make_table_callbacks(MAIN_WINDOW_KEY, id);
         let table_start = md.find("| 列A").unwrap();
@@ -1042,7 +1044,8 @@ fn issue_466_live_to_reading_invalidates_table_memo_and_hides_ops() {
 
         rt.set_projection(ProjectionPolicy::LiveWysiwyg);
         rt.settle();
-        assert!(rt.find_key_suffix("-corner-ops").is_some());
+        assert!(rt.has_key("inspector-table"));
+        assert!(rt.find_key_suffix("-actions-trigger").is_some());
     }
 }
 
@@ -2221,6 +2224,7 @@ fn issue_492_outer_edge_reveal_non_jitter_and_code_block_language_picker() {
     );
 
     // 2. Click fenced code block language badge -> opens picker -> selecting `rust` rewrites fence!
+    rt.place_caret_at("fn main");
     let lang_btn = rt
         .find_key_prefix("code-lang-btn-")
         .expect("clickable language badge on fenced code block");

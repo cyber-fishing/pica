@@ -32,6 +32,8 @@ pub(super) type TableLiveResizeCb<S> = Rc<dyn Fn(&mut S, Option<(String, usize, 
 
 /// Event callbacks wired by the host view into [`table_island_view`].
 pub(crate) struct TableCallbacks<S: 'static> {
+    /// The right-hand inspector owns the trigger when visible.
+    pub inspector_trigger: bool,
     /// Fired when the user clicks a table cell `(table_range, row, column)`.
     pub on_cell_click: TableCellClickCb<S>,
     /// Fired when the user toggles the floating table actions trigger or right-clicks a cell.
@@ -175,7 +177,8 @@ pub(crate) fn table_island_view_with_edit<S: 'static>(
     let (col_widths, tracks, total_min_w, has_custom_sizing) =
         compute_column_tracks(model, pres_ctx.as_ref(), !merges.is_empty());
     let show_any_menu = show_ops_menu;
-    let inline_corner_trigger = show_any_menu && overlay_layer.is_none();
+    let inline_corner_trigger =
+        show_any_menu && !callbacks.inspector_trigger && overlay_layer.is_none();
 
     let header_font = sheet.table_header_font;
     let body_font = sheet.table_body_font;

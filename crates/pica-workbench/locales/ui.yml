@@ -1,5 +1,40 @@
 _version: 2
 
+inspector:
+  style:
+    en: "Color & rendering"
+    zh-CN: "颜色与渲染"
+  global_hint:
+    en: "Saving changes this style in all notes. Markdown stays unchanged."
+    zh-CN: "保存后应用到所有笔记中的同类内容，Markdown 原文保持不变。"
+  all_styles:
+    en: "All styles"
+    zh-CN: "全部样式"
+  image:
+    en: "Image width"
+    zh-CN: "图片宽度"
+  natural:
+    en: "Auto"
+    zh-CN: "自适应"
+  image_source:
+    en: "Edit source"
+    zh-CN: "编辑源码"
+  table:
+    en: "Row %{row} · Column %{col}"
+    zh-CN: "第 %{row} 行 · 第 %{col} 列"
+  row_after:
+    en: "+ Row"
+    zh-CN: "添加行"
+  col_after:
+    en: "+ Column"
+    zh-CN: "添加列"
+  more:
+    en: "More"
+    zh-CN: "更多"
+  failed:
+    en: "The selection changed. Select the object again."
+    zh-CN: "选区已变化，请重新选择要调整的对象。"
+
 menu:
   settings:
     en: "Settings…"
@@ -1851,8 +1886,8 @@ settings:
     en: "Inline Modules"
     zh-CN: "行内语法"
   image_resize_hint:
-    en: "Drag right edge or pick a width preset to resize image"
-    zh-CN: "拖动右侧边缘或点击比例按钮调整图片尺寸"
+    en: "Select the image to adjust its width, or drag the right edge"
+    zh-CN: "选中图片后在右栏调整宽度，也可拖动右侧边缘"
   search:
     en: "Search settings"
     zh-CN: "搜索设置"

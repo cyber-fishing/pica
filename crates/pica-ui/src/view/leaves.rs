@@ -1,5 +1,7 @@
 //! Inline leaf projection, math/footnote widgets, caret slot, and line-number gutters.
 
+pub(super) mod code_actions;
+
 #[allow(unused_imports)]
 use super::{blocks::*, chrome_tabs::*, document::*, launcher::*, *};
 
@@ -840,57 +842,15 @@ pub(super) fn leaf_element(
         let lang_widget = if let Some((doc_id, rel_off, cur_lang)) = code_lang_picker
             && let Some(wkey) = window_key
         {
-            let btn_key = format!("{key_prefix}code-lang-btn-b{block_index}-{}", leaf.index);
-            let anchor_cb = btn_key.clone();
-            let wkey_cb = wkey.to_owned();
-            let cur_lang_cb = cur_lang.clone();
-            let display_lang = if cur_lang.trim().is_empty() {
-                crate::i18n::tr("code.language_plain")
-            } else {
-                cur_lang
-            };
-            button_base(btn_key, crate::i18n::tr("code.change_language"), theme)
-                .preserve_focus_on_press(true)
-                .h(20.0)
-                .px(6.0)
-                .gap(4.0)
-                .items_center()
-                .radius(4.0)
-                .on_press(move |s: &mut WorkbenchState, tx: &mut rune::Tx| {
-                    if let Some(w) = s.windows.get_mut(&wkey_cb) {
-                        let already_open = w
-                            .sub
-                            .code_lang_popover
-                            .as_ref()
-                            .is_some_and(|p| p.anchor_key == anchor_cb);
-                        if already_open {
-                            w.sub.code_lang_popover = None;
-                        } else {
-                            w.sub.code_lang_popover =
-                                Some(crate::workbench_host::CodeLanguagePopover {
-                                    doc_id,
-                                    block_index,
-                                    rel_offset: rel_off,
-                                    anchor_key: anchor_cb.clone(),
-                                    current_language: cur_lang_cb.clone(),
-                                    filter: rune::TextEdit::default(),
-                                });
-                            tx.focus("code-lang-filter-input", false);
-                        }
-                    }
-                })
-                .child(
-                    text(display_lang)
-                        .font(theme.mono_sm)
-                        .color(theme.muted)
-                        .a11y_hidden(),
-                )
-                .child(
-                    text("▾")
-                        .font(theme.micro)
-                        .color(theme.muted.alpha(0.75))
-                        .a11y_hidden(),
-                )
+            code_actions::language_button(
+                format!("{key_prefix}code-lang-btn-b{block_index}-{}", leaf.index),
+                wkey,
+                doc_id,
+                block_index,
+                rel_off,
+                cur_lang,
+                theme,
+            )
         } else {
             text(lang_label.to_owned())
                 .font(theme.mono_sm)
@@ -922,62 +882,15 @@ pub(super) fn leaf_element(
         if let Some(ov) = &code_overlay
             && let Some(wkey) = window_key
         {
-            let wrap_label = if ov.code_wrap {
-                crate::i18n::tr("code.nowrap")
-            } else {
-                crate::i18n::tr("code.wrap")
-            };
-            let wkey_w = wkey.to_owned();
-            let doc_id_w = ov.doc_id;
-            let fk_w = ov.fold_key.clone();
-            let next_wrap = !ov.code_wrap;
-            let wrap_btn = button_base(
-                format!("{key_prefix}code-wrap-btn-b{block_index}"),
-                wrap_label.clone(),
-                theme,
-            )
-            .preserve_focus_on_press(true)
-            .h(20.0)
-            .px(6.0)
-            .items_center()
-            .radius(4.0)
-            .fill(if ov.code_wrap {
-                theme.accent.alpha(if theme.dark { 0.22 } else { 0.14 })
-            } else {
-                Color::TRANSPARENT
-            })
-            .on_press(move |s: &mut WorkbenchState, _: &mut rune::Tx| {
-                if !persist_block_overlay(
-                    s,
-                    &wkey_w,
-                    doc_id_w,
-                    fk_w.as_deref(),
-                    Some(next_wrap),
-                    None,
-                ) {
-                    s.with_window_mut(&wkey_w, |w| {
-                        let pair = (doc_id_w, block_index);
-                        if !w.sub.ephemeral_code_wrap.remove(&pair) {
-                            w.sub.ephemeral_code_wrap.insert(pair);
-                        }
-                    });
-                }
-            })
-            .child(
-                text(wrap_label)
-                    .font(if ov.code_wrap {
-                        theme.caption_strong
-                    } else {
-                        theme.micro
-                    })
-                    .color(if ov.code_wrap {
-                        theme.accent
-                    } else {
-                        theme.muted
-                    })
-                    .a11y_hidden(),
-            );
-            header_trailing = header_trailing.child(wrap_btn);
+            if code_copy.is_some() {
+                header_trailing = header_trailing.child(code_actions::wrap_button(
+                    key_prefix,
+                    wkey,
+                    block_index,
+                    ov,
+                    theme,
+                ));
+            }
 
             let fold_label = if ov.folded {
                 crate::i18n::tr("code.unfold")
@@ -1033,46 +946,14 @@ pub(super) fn leaf_element(
             header_trailing = header_trailing.child(fold_btn);
         }
         if let Some((doc_id, copy_body, is_copied)) = code_copy {
-            let copy_label = if is_copied {
-                crate::i18n::tr("editor.copied_code")
-            } else {
-                crate::i18n::tr("editor.copy_code")
-            };
-            let copy_btn = button_base(
-                format!("{key_prefix}code-copy-btn-b{block_index}"),
-                copy_label.clone(),
+            header_trailing = header_trailing.child(code_actions::copy_button(
+                key_prefix,
+                block_index,
+                doc_id,
+                is_copied,
                 theme,
-            )
-            .preserve_focus_on_press(true)
-            .h(20.0)
-            .px(7.0)
-            .items_center()
-            .radius(4.0)
-            .fill(if is_copied {
-                theme.accent.alpha(if theme.dark { 0.22 } else { 0.14 })
-            } else {
-                Color::TRANSPARENT
-            })
-            .on_press(move |s: &mut WorkbenchState, tx: &mut rune::Tx| {
-                tx.copy(copy_body.clone());
-                let until = tx.clock() + 1.6;
-                let wkey = WorkbenchState::event_key(tx).to_owned();
-                if let Some(w) = s.windows.get_mut(&wkey) {
-                    w.copied_code_block = Some((doc_id, block_index, until));
-                }
-                tx.wake_at(until);
-            })
-            .child(
-                text(copy_label)
-                    .font(if is_copied {
-                        theme.caption_strong
-                    } else {
-                        theme.micro
-                    })
-                    .color(if is_copied { theme.accent } else { theme.muted })
-                    .a11y_hidden(),
-            );
-            header_trailing = header_trailing.child(copy_btn);
+                move |_| Some(copy_body.clone()),
+            ));
         }
         header = header.child(header_trailing);
         card = card.child(header);

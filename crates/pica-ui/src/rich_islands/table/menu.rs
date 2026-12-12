@@ -363,10 +363,12 @@ pub(super) fn mount_table_menu<S: 'static>(
     callbacks: &TableCallbacks<S>,
     overlay_layer: &mut Vec<El>,
 ) {
-    let trigger_anchor =
-        build_table_menu_trigger(model, menu_key, ref_cell, is_open, theme, callbacks)
-            .anchored_fit(table_key, Side::Top, Align::End, 4.0);
-    overlay_layer.push(trigger_anchor);
+    if !callbacks.inspector_trigger {
+        let trigger_anchor =
+            build_table_menu_trigger(model, menu_key, ref_cell, is_open, theme, callbacks)
+                .anchored_fit(table_key, Side::Top, Align::End, 4.0);
+        overlay_layer.push(trigger_anchor);
+    }
 
     if is_open {
         mount_table_menu_overlay(
