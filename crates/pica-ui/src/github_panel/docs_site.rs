@@ -41,12 +41,15 @@ impl TempStagingDir {
         for attempt in 0..32u32 {
             let n = SEQ.fetch_add(1, Ordering::Relaxed);
             let candidate = base.join(format!("{prefix}-{pid}-{nanos}-{n}-{attempt}"));
-            let mut builder = std::fs::DirBuilder::new();
             #[cfg(unix)]
-            {
+            let builder = {
                 use std::os::unix::fs::DirBuilderExt;
+                let mut builder = std::fs::DirBuilder::new();
                 builder.mode(0o700);
-            }
+                builder
+            };
+            #[cfg(not(unix))]
+            let builder = std::fs::DirBuilder::new();
             match builder.create(&candidate) {
                 Ok(()) => return Ok(Self { path: candidate }),
                 Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,

@@ -47,6 +47,8 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: "true"
       - name: Install native build dependencies
         run: |
           sudo apt-get update
@@ -76,6 +78,8 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: "true"
       - name: Clippy workspace
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Run platform-sensitive & UI tests
