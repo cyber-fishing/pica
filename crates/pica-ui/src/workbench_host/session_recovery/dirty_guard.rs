@@ -348,12 +348,19 @@ pub(in crate::workbench_host) fn execute_pending_dirty_action(
                     }
                     w.sub.inbox_panel.set_active_rel(Some(note_rel.clone()));
                 });
-                if open_workspace_path(state, window_key, &note_rel, false, tx).is_ok() {
-                    state.route(window_key, |w| {
-                        w.set_projection(pica_editor::ProjectionPolicy::LiveWysiwyg);
-                    });
-                    tx.focus(crate::view::EDITOR_KEY, false);
-                }
+                let _ = open_document_then(
+                    state,
+                    window_key,
+                    &note_rel,
+                    true,
+                    tx,
+                    move |state, window_key, tx| {
+                        state.route(window_key, |w| {
+                            w.set_projection(pica_editor::ProjectionPolicy::LiveWysiwyg);
+                        });
+                        tx.focus(crate::view::EDITOR_KEY, false);
+                    },
+                );
                 refresh_inbox_panel(state, window_key);
                 sync_window_title(state, window_key, tx);
                 crate::window::restore_normal_notebook_window(state, window_key, tx);
@@ -370,12 +377,19 @@ pub(in crate::workbench_host) fn execute_pending_dirty_action(
                         state.with_window_mut(window_key, |w| {
                             w.sub.inbox_panel.set_active_rel(Some(note_rel.clone()));
                         });
-                        if open_workspace_path(state, window_key, &note_rel, false, tx).is_ok() {
-                            state.route(window_key, |w| {
-                                w.set_projection(pica_editor::ProjectionPolicy::LiveWysiwyg);
-                            });
-                            tx.focus(crate::view::EDITOR_KEY, false);
-                        }
+                        let _ = open_document_then(
+                            state,
+                            window_key,
+                            &note_rel,
+                            true,
+                            tx,
+                            move |state, window_key, tx| {
+                                state.route(window_key, |w| {
+                                    w.set_projection(pica_editor::ProjectionPolicy::LiveWysiwyg);
+                                });
+                                tx.focus(crate::view::EDITOR_KEY, false);
+                            },
+                        );
                         refresh_inbox_panel(state, window_key);
                         sync_window_title(state, window_key, tx);
                         crate::window::restore_normal_notebook_window(state, window_key, tx);
@@ -396,15 +410,22 @@ pub(in crate::workbench_host) fn execute_pending_dirty_action(
             for old_id in open_ids {
                 close_document_cleanly(state, window_key, old_id, force);
             }
-            match open_workspace_path(state, window_key, &rel_path, false, tx) {
-                Ok(()) => {
+            let note = rel_path.clone();
+            if let Err(err) = open_document_then(
+                state,
+                window_key,
+                &rel_path,
+                true,
+                tx,
+                move |state, window_key, tx| {
                     state.with_window_mut(window_key, |w| {
-                        w.sub.inbox_panel.set_active_rel(Some(rel_path));
+                        w.sub.inbox_panel.set_active_rel(Some(note));
                     });
                     tx.focus(crate::view::EDITOR_KEY, false);
                     sync_window_title(state, window_key, tx);
-                }
-                Err(err) => state.toast_error(window_key, err.to_string(), tx),
+                },
+            ) {
+                state.toast_error(window_key, err.to_string(), tx);
             }
         }
         PendingDirtyAction::ShowLauncher => {

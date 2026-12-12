@@ -886,18 +886,6 @@ impl StagedOpenHost {
         (generation, cancel)
     }
 
-    /// Starts loading `staged` off the UI thread, cancelling any previous in-flight open.
-    /// Returns the shared cancellation token so `TaskCenter` can also cancel it.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn start(
-        &mut self,
-        staged: StagedOpen,
-        preview: bool,
-        task_id: Option<pica_workbench::tasks::TaskId>,
-    ) -> Arc<AtomicBool> {
-        self.start_with_generation(staged, preview, task_id).1
-    }
-
     /// Starts loading `staged` off the UI thread as an independent queued restore
     /// request (never cancelling other in-flight queued or interactive opens).
     pub(crate) fn start_queued(

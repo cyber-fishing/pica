@@ -244,14 +244,21 @@ pub(crate) fn drain_live_workspace_effects(
 
     if let Some(req) = reveal {
         changed = true;
-        if open_workspace_path_for_reveal(state, window_key, req.path.as_str(), tx).is_ok() {
-            state.route(window_key, |w| {
-                w.select_buffer_range(req.offset..req.offset, false);
-            });
-            tx.focus(crate::view::EDITOR_KEY, false);
-            tx.focus_window(window_key);
-            crate::view::scroll_to_caret_center_always(state, window_key, tx);
-        }
+        let offset = req.offset;
+        let _ = open_workspace_path_for_reveal(
+            state,
+            window_key,
+            req.path.as_str(),
+            tx,
+            move |state, window_key, tx| {
+                state.route(window_key, |w| {
+                    w.select_buffer_range(offset..offset, false);
+                });
+                tx.focus(crate::view::EDITOR_KEY, false);
+                tx.focus_window(window_key);
+                crate::view::scroll_to_caret_center_always(state, window_key, tx);
+            },
+        );
     }
 
     changed
@@ -1537,15 +1544,19 @@ pub(crate) fn inline_review_navigate(
     else {
         return false;
     };
-    if open_workspace_path_for_reveal(state, window_key, path.as_str(), tx).is_ok() {
-        state.route(window_key, |w| {
-            w.select_buffer_range(offset..offset, false);
-        });
-        crate::view::scroll_to_hunk_center(state, window_key, Some(hunk_id), tx);
-        true
-    } else {
-        false
-    }
+    open_workspace_path_for_reveal(
+        state,
+        window_key,
+        path.as_str(),
+        tx,
+        move |state, window_key, tx| {
+            state.route(window_key, |w| {
+                w.select_buffer_range(offset..offset, false);
+            });
+            crate::view::scroll_to_hunk_center(state, window_key, Some(hunk_id), tx);
+        },
+    )
+    .is_ok()
 }
 
 /// Switches the inline diff presentation mode (`Inline` / `Split` / `Clean`) and

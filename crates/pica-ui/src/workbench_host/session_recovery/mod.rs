@@ -25,7 +25,9 @@ pub(crate) use self::navigation::{
     follow_document_link, restore_incoming_doc_scroll, sync_active_surface_from_dock,
 };
 #[allow(unused_imports)]
-pub(super) use self::navigation::{jump_active_document_to_heading, projection_from_view_mode};
+pub(super) use self::navigation::{
+    jump_active_document_to_heading, open_heading, projection_from_view_mode,
+};
 #[allow(unused_imports)]
 pub(crate) use self::reconcile::{
     compare_recovery_draft, confirm_discard_recovery_draft, hide_conflict_banner,

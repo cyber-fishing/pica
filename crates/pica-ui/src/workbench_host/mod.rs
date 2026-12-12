@@ -73,11 +73,14 @@ use crate::sync_panel::{SyncHostAction, SyncPanelState};
 mod commands_nav;
 mod ipc_save;
 mod mode_dock;
+mod pending_open;
 mod poll;
 mod session_recovery;
 mod studio;
 mod subsystems_dispatch;
 mod workspace_panels;
+
+use pending_open::{open_document_then, open_workspace_path_for_reveal};
 
 pub(crate) use workspace_panels::{open_statistics_section, selection_query};
 
@@ -953,8 +956,8 @@ pub(crate) struct WindowSubsystems {
     pub(crate) startup_ready_done: bool,
     /// Background staged-open runner for large Markdown files (≥ 128 KiB).
     pub(crate) staged_open: StagedOpenHost,
-    /// Active Task Center token for an in-flight interactive staged open, if any.
-    pub(crate) staged_open_token: Option<TaskToken>,
+    /// Navigation intent belonging to the current interactive open only.
+    pending_open: Option<pending_open::PendingOpen>,
     /// Per-generation Task Center tokens for queued staged opens (e.g. session restore).
     pub(crate) staged_open_tokens: BTreeMap<u64, TaskToken>,
     /// Pending session-restore view states keyed by [`StagedOpenHost`] generation;
@@ -1250,7 +1253,7 @@ impl WindowSubsystems {
             last_scroll_commit_at: 0.0,
             startup_ready_done: isolated,
             staged_open: StagedOpenHost::new(),
-            staged_open_token: None,
+            pending_open: None,
             staged_open_tokens: BTreeMap::new(),
             pending_tab_restores: BTreeMap::new(),
             restore_nav_gen: 0,

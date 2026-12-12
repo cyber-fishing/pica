@@ -388,22 +388,26 @@ pub(super) fn poll_staged_opens(
         return false;
     }
     for outcome in staged_outcomes {
-        let (pending_restore, token) = state
-            .with_window_mut(window_key, |w| {
+        let Some((pending_restore, mut interactive, token)) =
+            state.with_window_mut(window_key, |w| {
                 let pending = w.sub.pending_tab_restores.remove(&outcome.generation);
-                let tok = w
+                let interactive = w
+                    .sub
+                    .pending_open
+                    .take_if(|open| open.generation == outcome.generation);
+                let token = w
                     .sub
                     .staged_open_tokens
                     .remove(&outcome.generation)
-                    .or_else(|| {
-                        pending
-                            .is_none()
-                            .then(|| w.sub.staged_open_token.take())
-                            .flatten()
-                    });
-                (pending, tok)
+                    .or_else(|| interactive.as_ref().and_then(|open| open.token));
+                (pending, interactive, token)
             })
-            .unwrap_or((None, None));
+        else {
+            continue;
+        };
+        if pending_restore.is_none() && interactive.is_none() {
+            continue;
+        }
         match outcome.result {
             Ok(Some(loaded)) => match state.workspace.finish_open(loaded) {
                 Ok(id) => {
@@ -427,21 +431,36 @@ pub(super) fn poll_staged_opens(
                             focus_slot,
                             tx,
                         )
-                    } else {
-                        finish_attaching_markdown_doc(
+                    } else if let Some(open) = &interactive {
+                        let previous = state
+                            .with_window_mut(window_key, |w| {
+                                std::mem::replace(&mut w.sub.navigating_history, open.from_history)
+                            })
+                            .unwrap_or(false);
+                        let attached = state
+                            .with_window(window_key, |w| w.pane.tabs().contains(id))
+                            .unwrap_or(false);
+                        let result = finish_attaching_markdown_doc(
                             state,
                             window_key,
                             id,
                             &outcome.path,
                             outcome.preview,
-                            false,
-                            true,
-                            true,
+                            attached,
+                            open.reuse_existing_pane,
+                            open.restore_scroll,
                             tx,
-                        )
+                        );
+                        state.with_window_mut(window_key, |w| w.sub.navigating_history = previous);
+                        result
+                    } else {
+                        continue;
                     };
                     match attach_res {
                         Ok(()) => {
+                            if let Some(after) = interactive.take().and_then(|open| open.after) {
+                                after(state, window_key, tx);
+                            }
                             if let Some(tok) = token {
                                 state.with_window_mut(window_key, |w| {
                                     w.sub.tasks.finish(

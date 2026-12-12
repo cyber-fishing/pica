@@ -98,10 +98,8 @@ impl Matcher {
         Some((total, positions))
     }
 
-    /// The best-scoring ordered placement of every query character, as its
-    /// score and (when asked) the placements' indices. `cells[i * n + j]` is
-    /// the best score with query character `i` placed at path character `j`;
-    /// `from` holds where character `i - 1` sat in that alignment.
+    /// Keep the two adjacent score rows required by the recurrence. Only the
+    /// handful of displayed paths need the predecessor table for highlighting.
     fn best_alignment(
         &mut self,
         name_start: usize,
@@ -109,17 +107,20 @@ impl Matcher {
     ) -> Option<(i64, Vec<usize>)> {
         let (rows, columns) = (self.query.len(), self.folded.len());
         self.cells.clear();
-        self.cells.resize(rows * columns, UNREACHABLE);
-        self.from.clear();
-        self.from.resize(rows * columns, 0);
+        self.cells.resize(rows.min(2) * columns, UNREACHABLE);
+        if want_positions {
+            self.from.clear();
+            self.from.resize(rows.checked_mul(columns)?, 0);
+        }
         for (j, &c) in self.folded.iter().enumerate() {
             if c == self.query[0] {
                 self.cells[j] = placement(&self.chars, j, name_start);
             }
         }
         for i in 1..rows {
-            let (before, row) = self.cells.split_at_mut(i * columns);
-            let previous = &before[(i - 1) * columns..];
+            let (even, odd) = self.cells.split_at_mut(columns);
+            let (previous, row) = if i % 2 == 1 { (even, odd) } else { (odd, even) };
+            row.fill(UNREACHABLE);
             // The best earlier placement at least two characters back,
             // already charged for the characters it skips.
             let mut carry = (UNREACHABLE, 0_usize);
@@ -143,11 +144,14 @@ impl Matcher {
                 }
                 if best.0 > UNREACHABLE / 2 {
                     row[j] = best.0 + placement(&self.chars, j, name_start);
-                    self.from[i * columns + j] = u32::try_from(best.1).ok()?;
+                    if want_positions {
+                        self.from[i * columns + j] = u32::try_from(best.1).ok()?;
+                    }
                 }
             }
         }
-        let last = &self.cells[(rows - 1) * columns..];
+        let start = ((rows - 1) % 2) * columns;
+        let last = &self.cells[start..start + columns];
         let (end, &score) = last
             .iter()
             .enumerate()
@@ -231,25 +235,37 @@ pub fn rank_paths_cancellable(
     limit: usize,
     cancel: &crate::ScanCancel,
 ) -> Vec<RankedPath> {
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+    if limit == 0 || cancel.is_cancelled() {
+        return Vec::new();
+    }
     let mut matcher = Matcher::new(query);
     if matcher.query.is_empty() {
         return Vec::new();
     }
-    let mut scored: Vec<(usize, i64)> = paths
-        .iter()
-        .enumerate()
-        .take_while(|_| !cancel.is_cancelled())
-        .filter_map(|(index, path)| Some((index, matcher.score(path.as_str())?)))
-        .collect();
-    if cancel.is_cancelled() {
-        return Vec::new();
+    // Worst surviving path at the root. Equal scores retain listing order.
+    let mut best = BinaryHeap::with_capacity(limit.min(paths.len()));
+    for (index, path) in paths.iter().enumerate() {
+        if cancel.is_cancelled() {
+            return Vec::new();
+        }
+        let Some(score) = matcher.score(path.as_str()) else {
+            continue;
+        };
+        let item = (Reverse(score), index);
+        if best.len() < limit {
+            best.push(item);
+        } else if let Some(mut worst) = best.peek_mut()
+            && item < *worst
+        {
+            *worst = item;
+        }
     }
-    scored.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-    scored.truncate(limit);
-    scored
+    best.into_sorted_vec()
         .into_iter()
         .take_while(|_| !cancel.is_cancelled())
-        .filter_map(|(index, _)| {
+        .filter_map(|(_, index)| {
             Some(RankedPath {
                 index,
                 matched: matcher.matched(paths[index].as_str())?,
@@ -335,6 +351,42 @@ mod tests {
         let order: Vec<usize> = ranked.iter().map(|r| r.index).collect();
         assert_eq!(order, [1, 0]);
         assert!(rank_paths("", &paths, 5).is_empty());
+    }
+
+    #[test]
+    fn bounded_ranking_agrees_with_full_match_scores_and_reuses_two_rows() {
+        let paths: Vec<_> = (0..540)
+            .map(|i| {
+                WorkspacePath::from_normalized(format!(
+                    "拾遗/😀-{}-notes/笔记-{}-notes.md",
+                    i % 7,
+                    i % 16
+                ))
+            })
+            .collect();
+        for query in ["笔记", "n o t e", "😀笔记", "notes.md", "n1o", "no-match"] {
+            let mut full: Vec<_> = paths
+                .iter()
+                .enumerate()
+                .filter_map(|(index, path)| {
+                    Some(RankedPath {
+                        index,
+                        matched: fuzzy_match(query, path.as_str())?,
+                    })
+                })
+                .collect();
+            full.sort_by_key(|hit| (std::cmp::Reverse(hit.matched.score), hit.index));
+            for limit in [0, 1, 5, 50, 550] {
+                assert_eq!(
+                    rank_paths(query, &paths, limit),
+                    full[..limit.min(full.len())]
+                );
+            }
+        }
+        let mut matcher = Matcher::new(&"a".repeat(100));
+        assert!(matcher.score(&"a".repeat(200)).is_some());
+        assert!(matcher.from.is_empty());
+        assert_eq!(matcher.cells.len(), 400);
     }
 
     #[test]

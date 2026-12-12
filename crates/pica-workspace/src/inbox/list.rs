@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use super::{extract_markdown_preview, extract_markdown_title};
+use super::extract_markdown_summary;
 use crate::error::WorkspaceError;
 use crate::path::{is_markdown_name, markdown_name_parts};
 use crate::scan::ScanCancel;
@@ -234,9 +234,8 @@ fn build_inbox_entry(
         (None, String::new(), true)
     } else if let Some((prefix, raw_len)) = read_bounded_utf8_prefix(&abs_path) {
         let is_empty = bytes <= raw_len as u64 && prefix.trim().is_empty();
-        let title = extract_markdown_title(&prefix);
-        let preview = extract_markdown_preview(&prefix, 2);
-        (title, preview, is_empty)
+        let summary = extract_markdown_summary(&prefix, 0, 2);
+        (summary.title, summary.preview, is_empty)
     } else {
         (None, String::new(), false)
     };

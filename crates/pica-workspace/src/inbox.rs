@@ -21,7 +21,7 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use pica_buffer::{Rope, TextSource};
+use pica_buffer::TextSource;
 use pica_markdown::frontmatter::Frontmatter;
 use pica_markdown::{DialectFlags, SyntaxKind, SyntaxTree, outline};
 use serde::{Deserialize, Serialize};
@@ -300,9 +300,64 @@ fn format_utc_note_stem(unix_secs: u64) -> String {
 /// stay fast on large files while honoring Invariant #3.
 #[must_use]
 pub fn extract_markdown_title(content: &str) -> Option<String> {
-    let (rope, tree) = parse_bounded_prefix(content, 4096);
+    extract_markdown_summary(content, 0, 0).title
+}
+
+/// Title, first section names and short body preview derived together. Only
+/// the requested fields are populated, so indexes need not retain previews.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MarkdownSummary {
+    /// Frontmatter title, falling back to the first top-level H1.
+    pub title: Option<String>,
+    /// Headings in reading order (levels 1–4), excluding the repeated title.
+    pub headings: Vec<String>,
+    /// Initial body lines without frontmatter, code blocks or headings.
+    pub preview: String,
+}
+
+/// Parse a single UTF-8-safe 4 KiB prefix for a note card or Quick Open row.
+#[must_use]
+pub fn extract_markdown_summary(
+    content: &str,
+    max_headings: usize,
+    max_lines: usize,
+) -> MarkdownSummary {
+    let (text, tree) = parse_bounded_prefix(content, 4096);
+    let mut title = frontmatter_title(&tree, text);
+    let mut headings = Vec::new();
+    if max_headings > 0 || title.is_none() {
+        for item in outline(&tree, text) {
+            if item.title.is_empty() {
+                continue;
+            }
+            if item.level == 1 && title.is_none() {
+                title = Some(item.title);
+            } else if (1..=4).contains(&item.level)
+                && headings.len() < max_headings
+                && title.as_deref() != Some(item.title.as_str())
+            {
+                headings.push(item.title);
+            }
+            if title.is_some() && headings.len() >= max_headings {
+                break;
+            }
+        }
+    }
+    let preview = if max_lines > 0 {
+        preview_from_tree(&tree, text, max_lines)
+    } else {
+        String::new()
+    };
+    MarkdownSummary {
+        title,
+        headings,
+        preview,
+    }
+}
+
+fn frontmatter_title(tree: &SyntaxTree, text: &str) -> Option<String> {
     if let Some(first) = tree.top_level_block(0)
-        && let Some(fm) = Frontmatter::read(&rope, &first)
+        && let Some(fm) = Frontmatter::read(text, &first)
         && let Some(map) = fm.metadata()
         && let Some(title) = map.get("title").and_then(serde_json::Value::as_str)
     {
@@ -311,10 +366,7 @@ pub fn extract_markdown_title(content: &str) -> Option<String> {
             return Some(trimmed.to_owned());
         }
     }
-    outline(&tree, &rope)
-        .into_iter()
-        .find(|item| item.level == 1 && !item.title.is_empty())
-        .map(|item| item.title)
+    None
 }
 
 /// Extracts up to `limit` top-level Markdown headings (`(level 1..=4, title)`)
@@ -325,8 +377,8 @@ pub fn extract_markdown_headings(content: &str, limit: usize) -> Vec<(u8, String
     if limit == 0 {
         return Vec::new();
     }
-    let (rope, tree) = parse_bounded_prefix(content, 32_768);
-    outline(&tree, &rope)
+    let (text, tree) = parse_bounded_prefix(content, 32_768);
+    outline(&tree, text)
         .into_iter()
         .filter(|item| (1..=4).contains(&item.level) && !item.title.is_empty())
         .take(limit)
@@ -343,7 +395,11 @@ pub fn extract_markdown_preview(content: &str, max_lines: usize) -> String {
     if max_lines == 0 {
         return String::new();
     }
-    let (rope, tree) = parse_bounded_prefix(content, 4096);
+    let (text, tree) = parse_bounded_prefix(content, 4096);
+    preview_from_tree(&tree, text, max_lines)
+}
+
+fn preview_from_tree(tree: &SyntaxTree, source: &str, max_lines: usize) -> String {
     let mut collected: Vec<String> = Vec::new();
     for index in 0..tree.top_level_count() {
         let Some(block) = tree.top_level_block(index) else {
@@ -365,7 +421,7 @@ pub fn extract_markdown_preview(content: &str, max_lines: usize) -> String {
             }
             _ => {}
         }
-        let text = rope.slice(block.range());
+        let text = source.slice(block.range());
         for line in text.lines() {
             let trimmed = line.trim();
             if trimmed.is_empty() {
@@ -386,12 +442,11 @@ pub fn extract_markdown_preview(content: &str, max_lines: usize) -> String {
     collected.join("\n").trim().to_owned()
 }
 
-fn parse_bounded_prefix(content: &str, max_bytes: usize) -> (Rope, SyntaxTree) {
+fn parse_bounded_prefix(content: &str, max_bytes: usize) -> (&str, SyntaxTree) {
     let without_bom = content.strip_prefix('\u{FEFF}').unwrap_or(content);
     let slice = prefix_at_char_boundary(without_bom, max_bytes);
-    let rope = Rope::from(slice);
-    let tree = SyntaxTree::parse(&rope, DialectFlags::pica());
-    (rope, tree)
+    let tree = SyntaxTree::parse(slice, DialectFlags::pica());
+    (slice, tree)
 }
 
 fn prefix_at_char_boundary(s: &str, max_bytes: usize) -> &str {

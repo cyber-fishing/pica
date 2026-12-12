@@ -84,8 +84,12 @@ pub(crate) fn view_with_width<S: 'static>(
         for (index, item) in panel.rows.iter().enumerate() {
             let selected = index == panel.selected;
             let row_action = on_action.clone();
-            let path = item.path.clone();
-            let name_offset = item.path.len().saturating_sub(item.name.len());
+            let action = item.action();
+            let name_offset = item
+                .path
+                .chars()
+                .count()
+                .saturating_sub(item.name.chars().count());
             let recent = tr("quick_open.recent");
             let badge = if item.is_starred {
                 "★"
@@ -102,18 +106,16 @@ pub(crate) fn view_with_width<S: 'static>(
                 &item.positions,
                 theme,
             ));
-            let context = item
-                .matched_heading
-                .as_deref()
-                .or(item.title.as_deref())
-                .filter(|s| {
+            let context = item.matched_heading.as_deref().or_else(|| {
+                item.title.as_deref().filter(|s| {
                     !s.is_empty() && !s.eq_ignore_ascii_case(item.name.trim_end_matches(".md"))
-                });
+                })
+            });
             let detail = match (item.directory.as_str(), context) {
                 ("", None) => String::new(),
                 ("", Some(title)) => title.to_owned(),
                 (dir, None) => dir.to_owned(),
-                (dir, Some(title)) => format!("{dir}  ·  {title}"),
+                (dir, Some(title)) => format!("{title}  ·  {dir}"),
             };
             if !detail.is_empty() {
                 text_col = text_col.child(
@@ -144,7 +146,7 @@ pub(crate) fn view_with_width<S: 'static>(
                     })
                     .hover_fill(theme.hover)
                     .on_press(move |state: &mut S, tx: &mut Tx| {
-                        row_action(state, QuickOpenAction::OpenPath(path.clone()), tx);
+                        row_action(state, action.clone(), tx);
                     })
                     .child(text_col)
                     .child(
@@ -309,11 +311,18 @@ fn build_preview_pane(panel: &QuickOpen, theme: WorkbenchTheme) -> El {
     if let Some(meta) = panel.meta.get(&selected.path) {
         if !meta.headings.is_empty() {
             let mut h_col = col().w_full().min_w(0.0).gap(2.0);
-            for h in meta.headings.iter().take(5) {
+            let matched = selected.matched_heading.as_deref();
+            let first = matched
+                .and_then(|heading| meta.headings.iter().position(|h| h == heading))
+                .unwrap_or(0)
+                .saturating_sub(2)
+                .min(meta.headings.len().saturating_sub(5));
+            for h in meta.headings.iter().skip(first).take(5) {
+                let active = matched == Some(h.as_str());
                 h_col = h_col.child(
-                    text(format!("· {h}"))
+                    text(h)
                         .font(theme.caption)
-                        .color(theme.muted)
+                        .color(if active { theme.accent } else { theme.muted })
                         .truncate(),
                 );
             }
@@ -342,9 +351,8 @@ fn highlighted_name(
     theme: WorkbenchTheme,
 ) -> El {
     let mut spans = Vec::new();
-    for (idx, ch) in name.char_indices() {
-        let global_byte = name_offset + idx;
-        if positions.contains(&global_byte)
+    for (offset, (idx, ch)) in name.char_indices().enumerate() {
+        if positions.binary_search(&(name_offset + offset)).is_ok()
             && let (Ok(start), Ok(end)) = (u32::try_from(idx), u32::try_from(idx + ch.len_utf8()))
         {
             spans.push(Span {

@@ -101,6 +101,10 @@ pub(crate) fn dispatch_status_action(
             state.with_window_mut(window_key, |window| {
                 let kind = window.sub.tasks.active_kind(task_id);
                 if let Some(gen_id) = window.sub.staged_open.cancel_task(task_id) {
+                    window
+                        .sub
+                        .pending_open
+                        .take_if(|open| open.generation == gen_id);
                     window.sub.pending_tab_restores.remove(&gen_id);
                     window.sub.staged_open_tokens.remove(&gen_id);
                 }

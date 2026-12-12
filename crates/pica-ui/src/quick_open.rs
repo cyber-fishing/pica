@@ -3,12 +3,15 @@
 //! zero-match fallback into Workspace Search.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use pica_settings::{RecentEntry, RecentKind};
-use pica_workspace::{ScanCancel, WorkspacePath, WorkspaceSession, rank_paths_cancellable};
+use pica_workspace::{MarkdownSummary, ScanCancel, WorkspacePath, WorkspaceSession};
+
+mod index;
+use crate::async_slot::EventChannel;
+use index::{Matches, NoteIndex, Query};
 use rune::{
     El, InputMode, Key, KeyEvent, Latest, ScrollSpec, Span, TextEdit, Tx, Waker, col, el, rich,
     row, text, text_input,
@@ -25,17 +28,6 @@ pub(crate) const QUICK_OPEN_QUERY_KEY: &str = "quick-open-query";
 /// Maximum rows rendered in the palette.
 pub(crate) const ROW_LIMIT: usize = 50;
 
-/// Cached lightweight Markdown metadata indexed off the UI thread for Quick Open.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct QuickOpenDocMeta {
-    /// Extracted H1 / frontmatter title, if present.
-    pub title: Option<String>,
-    /// Extracted section headings (`##`, `###`, etc.) for heading-level search & preview.
-    pub headings: Vec<String>,
-    /// Clean opening lines preview text.
-    pub preview: String,
-}
-
 /// One ranked file row in Quick Open.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct QuickOpenRow {
@@ -49,7 +41,7 @@ pub(crate) struct QuickOpenRow {
     pub title: Option<String>,
     /// Section heading that matched the current query, if any.
     pub matched_heading: Option<String>,
-    /// Byte indices inside `path` matched by the fuzzy query.
+    /// Character indices inside `path` matched by the fuzzy query.
     pub positions: Vec<usize>,
     /// Whether this row is a PDF resource.
     pub is_pdf: bool,
@@ -64,20 +56,33 @@ pub(crate) struct QuickOpenRow {
 pub(crate) enum QuickOpenAction {
     /// Open a workspace-relative path (Markdown, PDF, or resource).
     OpenPath(String),
+    /// Navigate to a section when it supplied the match.
+    OpenHeading { path: String, heading: String },
     /// Fall back to full-text Workspace Search with the current query.
     SearchWorkspace(String),
+}
+
+impl QuickOpenRow {
+    fn action(&self) -> QuickOpenAction {
+        if let Some(heading) = &self.matched_heading {
+            QuickOpenAction::OpenHeading {
+                path: self.path.clone(),
+                heading: heading.clone(),
+            }
+        } else {
+            QuickOpenAction::OpenPath(self.path.clone())
+        }
+    }
 }
 
 struct WalkResult {
     generation: u64,
     files: Vec<WorkspacePath>,
-    meta: HashMap<String, QuickOpenDocMeta>,
 }
 
 struct RankResult {
     generation: u64,
-    query: String,
-    rows: Vec<QuickOpenRow>,
+    matches: Matches,
 }
 
 /// Per-window Quick Open state with Rune [`Latest`] async listing and ranking.
@@ -85,9 +90,13 @@ pub(crate) struct QuickOpen {
     open: bool,
     query: TextEdit,
     all_files: Arc<Vec<WorkspacePath>>,
-    recents: Vec<WorkspacePath>,
+    recents: Vec<String>,
     starred: Vec<String>,
-    meta: Arc<HashMap<String, QuickOpenDocMeta>>,
+    meta: HashMap<String, MarkdownSummary>,
+    index: Option<Arc<NoteIndex>>,
+    rank_cancel: Option<ScanCancel>,
+    rank_generation: u64,
+    early: EventChannel<RankResult>,
     ranking: bool,
     pending_confirm: Option<bool>,
     rows: Vec<QuickOpenRow>,
@@ -115,7 +124,11 @@ impl QuickOpen {
             all_files: Arc::default(),
             recents: Vec::new(),
             starred: Vec::new(),
-            meta: Arc::default(),
+            meta: HashMap::new(),
+            index: None,
+            rank_cancel: None,
+            rank_generation: 0,
+            early: EventChannel::new(),
             ranking: false,
             pending_confirm: None,
             rows: Vec::new(),
@@ -130,6 +143,7 @@ impl QuickOpen {
 
     /// Attaches the runtime waker so background listing/ranking wakes `poll`.
     pub(crate) fn install_waker(&mut self, waker: Waker) {
+        self.early.install_waker(waker.clone());
         self.walk_worker.set_waker(waker.clone());
         self.rank_worker.set_waker(waker);
     }
@@ -155,40 +169,23 @@ impl QuickOpen {
         recent_entries: &[RecentEntry],
         starred_paths: &[String],
     ) {
-        self.pending_confirm = None;
-        self.ranking = false;
+        self.close();
         self.open = true;
         self.query = TextEdit::new("");
         self.selected = 0;
         self.generation = self.generation.saturating_add(1);
         self.recents = filter_recent_files(workspace, recent_entries);
         self.starred = starred_paths.to_vec();
-        self.rows = rows_for_enriched(
-            &self.all_files,
-            &self.recents,
-            &self.starred,
-            &self.meta,
-            "",
-        );
+        self.index = Some(Arc::new(NoteIndex::new(workspace)));
         self.loading = true;
-        if let Some(prev) = self.walk_cancel.take() {
-            prev.cancel();
-        }
         let cancel = ScanCancel::new();
         self.walk_cancel = Some(cancel.clone());
         let lister = workspace.file_lister();
-        let root = workspace.root().to_path_buf();
-        let gen_id = self.generation;
         self.walk_worker.request(
-            (lister, root, cancel, gen_id),
-            |(lister, root, cancel, gen_id)| {
-                let files = lister.list_cancellable(&cancel);
-                let meta = index_markdown_metadata(&root, &files, &cancel);
-                WalkResult {
-                    generation: gen_id,
-                    files,
-                    meta,
-                }
+            (lister, cancel, self.generation),
+            |(lister, cancel, generation)| WalkResult {
+                generation,
+                files: lister.list_cancellable(&cancel),
             },
         );
     }
@@ -200,13 +197,14 @@ impl QuickOpen {
         self.ranking = false;
         self.rows.clear();
         self.all_files = Arc::default();
-        self.meta = Arc::default();
+        self.meta.clear();
+        self.index = None;
+        self.cancel_ranking();
         self.loading = false;
         if let Some(cancel) = self.walk_cancel.take() {
             cancel.cancel();
         }
         self.walk_worker.cancel();
-        self.rank_worker.cancel();
     }
 
     /// Drains finished background walk and fuzzy-rank tasks; returns `true` if
@@ -214,72 +212,99 @@ impl QuickOpen {
     pub(crate) fn poll(&mut self) -> bool {
         let mut changed = false;
         if let Some(walk) = self.walk_worker.take()
+            && self.open
             && walk.generation == self.generation
         {
             self.all_files = Arc::new(walk.files);
-            self.meta = Arc::new(walk.meta);
             self.loading = false;
             self.schedule_rank();
             changed = true;
         }
+        while let Some(early) = self.early.try_recv() {
+            if self.open && self.ranking && early.generation == self.rank_generation {
+                self.show_matches(early.matches);
+                changed = true;
+            }
+        }
         if let Some(ranked) = self.rank_worker.take()
-            && ranked.generation == self.generation
-            && ranked.query == self.query.text
+            && self.open
+            && ranked.generation == self.rank_generation
         {
             self.ranking = false;
-            self.rows = ranked.rows;
-            self.selected = self.selected.min(self.rows.len().saturating_sub(1));
+            self.show_matches(ranked.matches);
             changed = true;
         }
         changed
     }
 
-    /// Updates query text and triggers ranking.
+    fn show_matches(&mut self, matches: Matches) {
+        // A later batch can enrich results. Never move an explicit selection
+        // to a different file merely because the ordering changed.
+        let selected = self.rows.get(self.selected).map(|row| &row.path);
+        self.selected = selected
+            .and_then(|path| matches.rows.iter().position(|row| &row.path == path))
+            .unwrap_or(0);
+        self.rows = matches.rows;
+        self.meta = matches.meta;
+    }
+
     #[cfg(test)]
     pub(crate) fn set_query(&mut self, query: &str) {
         self.query = TextEdit::new(query);
-        self.selected = 0;
-        self.rows = rows_for_enriched(
-            &self.all_files,
-            &self.recents,
-            &self.starred,
-            &self.meta,
-            query,
-        );
         self.schedule_rank();
     }
 
+    fn cancel_ranking(&mut self) {
+        self.rank_generation = self.rank_generation.wrapping_add(1);
+        if let Some(cancel) = self.rank_cancel.take() {
+            cancel.cancel();
+        }
+        self.rank_worker.cancel();
+        self.ranking = false;
+        while self.early.try_recv().is_some() {}
+    }
+
     fn schedule_rank(&mut self) {
-        let query = self.query.text.clone();
-        if self.all_files.len() <= 2_000 {
-            self.rows = rows_for_enriched(
-                &self.all_files,
-                &self.recents,
-                &self.starred,
-                &self.meta,
-                &query,
-            );
-            self.selected = self.selected.min(self.rows.len().saturating_sub(1));
+        self.cancel_ranking();
+        self.rows.clear();
+        self.meta.clear();
+        self.selected = 0;
+        if self.loading || self.all_files.is_empty() {
             return;
         }
-        // Old matches must never be selectable while ranking the next query.
-        self.rows.clear();
         self.ranking = true;
+        let cancel = ScanCancel::new();
+        self.rank_cancel = Some(cancel.clone());
+        let generation = self.rank_generation;
+        let early = self.early.sender();
         let payload = (
             Arc::clone(&self.all_files),
             self.recents.clone(),
             self.starred.clone(),
-            Arc::clone(&self.meta),
-            query,
-            self.generation,
+            self.index.clone(),
+            self.query.text.clone(),
         );
         self.rank_worker
-            .request(payload, |(files, recents, starred, meta, query, gen_id)| {
-                let rows = rows_for_enriched(&files, &recents, &starred, &meta, &query);
+            .request(payload, move |(files, recents, starred, index, query)| {
+                let task = Query {
+                    files: &files,
+                    recents: &recents,
+                    starred: &starred,
+                    index: index.as_deref(),
+                    query: &query,
+                    cancel: &cancel,
+                };
+                let matches = task.run(|matches| {
+                    if !cancel.is_cancelled() {
+                        early.send(RankResult {
+                            generation,
+                            matches,
+                        });
+                    }
+                });
                 RankResult {
-                    generation: gen_id,
-                    query,
-                    rows,
+                    generation,
+                    matches,
                 }
             });
     }
@@ -295,7 +320,7 @@ impl QuickOpen {
     }
 
     fn busy(&self) -> bool {
-        self.ranking || self.loading
+        (self.ranking && self.rows.is_empty()) || self.loading
     }
 
     // Enter can arrive before the initial directory walk or a debounced rank.
@@ -323,7 +348,7 @@ impl QuickOpen {
             return None;
         }
         if let Some(row) = self.rows.get(self.selected) {
-            return Some(QuickOpenAction::OpenPath(row.path.clone()));
+            return Some(row.action());
         }
         let query = self.query.text.trim();
         if allow_workspace_search && !query.is_empty() {
@@ -333,10 +358,7 @@ impl QuickOpen {
     }
 }
 
-fn filter_recent_files(
-    workspace: &WorkspaceSession,
-    entries: &[RecentEntry],
-) -> Vec<WorkspacePath> {
+fn filter_recent_files(workspace: &WorkspaceSession, entries: &[RecentEntry]) -> Vec<String> {
     let root = workspace.root();
     let mut out = Vec::new();
     let mut seen = HashSet::new();
@@ -351,232 +373,31 @@ fn filter_recent_files(
             continue;
         };
         let normalized = rel_str.replace('\\', "/");
-        if let Ok(ws_path) = workspace.resolve(&normalized)
-            && seen.insert(ws_path.as_str().to_owned())
-        {
-            out.push(ws_path);
+        // Only a listed path can become a row. Compare strings here and
+        // avoid filesystem probes on the input thread.
+        if seen.insert(normalized.clone()) {
+            out.push(normalized);
         }
     }
     out
 }
 
-fn index_markdown_metadata(
-    root: &Path,
-    files: &[WorkspacePath],
-    cancel: &ScanCancel,
-) -> HashMap<String, QuickOpenDocMeta> {
-    use std::io::Read as _;
-    let mut out = HashMap::new();
-    let mut indexed = 0usize;
-    for (idx, wp) in files.iter().enumerate() {
-        if idx % 32 == 0 && cancel.is_cancelled() {
-            break;
-        }
-        if !wp.is_markdown() || indexed >= 1_500 {
-            continue;
-        }
-        let abs = root.join(wp.as_str());
-        let Ok(mut file) = std::fs::File::open(&abs) else {
-            continue;
-        };
-        let mut buf = vec![0u8; 4096];
-        let n = file.read(&mut buf).unwrap_or(0);
-        buf.truncate(n);
-        let head = String::from_utf8_lossy(&buf);
-        let title = pica_workspace::extract_markdown_title(&head);
-        let headings = pica_workspace::extract_markdown_headings(&head, 12)
-            .into_iter()
-            .map(|(_, text)| text)
-            .collect();
-        let preview = pica_workspace::extract_markdown_preview(&head, 8);
-        out.insert(
-            wp.as_str().to_owned(),
-            QuickOpenDocMeta {
-                title,
-                headings,
-                preview,
-            },
-        );
-        indexed += 1;
-    }
-    out
-}
-
-/// Ranks `files` and `recents` for `query`, capping at [`ROW_LIMIT`].
 #[cfg(test)]
-#[must_use]
-pub(crate) fn rows_for(
-    files: &[WorkspacePath],
-    recents: &[WorkspacePath],
-    query: &str,
-) -> Vec<QuickOpenRow> {
-    rows_for_enriched(files, recents, &[], &HashMap::new(), query)
-}
-
-/// Ranks `files`, `starred`, `recents`, and extracted H1/heading metadata for `query`.
-#[must_use]
-pub(crate) fn rows_for_enriched(
-    files: &[WorkspacePath],
-    recents: &[WorkspacePath],
-    starred: &[String],
-    meta: &HashMap<String, QuickOpenDocMeta>,
-    query: &str,
-) -> Vec<QuickOpenRow> {
-    let trimmed = query.trim();
-    let starred_set: HashSet<&str> = starred.iter().map(String::as_str).collect();
-    let recent_set: HashSet<&str> = recents.iter().map(WorkspacePath::as_str).collect();
-
-    if trimmed.is_empty() {
-        let mut seen = HashSet::new();
-        let mut rows = Vec::with_capacity(ROW_LIMIT);
-        // 1. Starred notes first
-        for star_rel in starred {
-            if let Some(path) = files.iter().find(|f| f.as_str() == star_rel)
-                && seen.insert(path.as_str())
-            {
-                let doc_meta = meta.get(path.as_str());
-                rows.push(make_row(
-                    path,
-                    doc_meta.and_then(|m| m.title.clone()),
-                    None,
-                    Vec::new(),
-                    true,
-                    recent_set.contains(path.as_str()),
-                ));
-                if rows.len() >= ROW_LIMIT {
-                    return rows;
-                }
-            }
-        }
-        // 2. Recent notes second
-        for path in recents {
-            if files.iter().any(|f| f == path) && seen.insert(path.as_str()) {
-                let doc_meta = meta.get(path.as_str());
-                rows.push(make_row(
-                    path,
-                    doc_meta.and_then(|m| m.title.clone()),
-                    None,
-                    Vec::new(),
-                    starred_set.contains(path.as_str()),
-                    true,
-                ));
-                if rows.len() >= ROW_LIMIT {
-                    return rows;
-                }
-            }
-        }
-        // 3. Remaining workspace files
-        for path in files {
-            if seen.insert(path.as_str()) {
-                let doc_meta = meta.get(path.as_str());
-                rows.push(make_row(
-                    path,
-                    doc_meta.and_then(|m| m.title.clone()),
-                    None,
-                    Vec::new(),
-                    false,
-                    false,
-                ));
-                if rows.len() >= ROW_LIMIT {
-                    break;
-                }
-            }
-        }
-        return rows;
+fn rows_for(files: &[WorkspacePath], recents: &[WorkspacePath], query: &str) -> Vec<QuickOpenRow> {
+    let recents = recents
+        .iter()
+        .map(|p| p.as_str().to_owned())
+        .collect::<Vec<_>>();
+    Query {
+        files,
+        recents: &recents,
+        starred: &[],
+        index: None,
+        query,
+        cancel: &ScanCancel::new(),
     }
-
-    let cancel = ScanCancel::new();
-    let needle_lower = trimmed.to_ascii_lowercase();
-    let ranked = rank_paths_cancellable(trimmed, files, ROW_LIMIT, &cancel);
-    let mut seen: HashSet<&str> = HashSet::new();
-    let mut rows: Vec<QuickOpenRow> = Vec::with_capacity(ROW_LIMIT);
-
-    // 1. Direct H1 title exact/substring hits that might not match filename
-    let mut title_hits: Vec<(&WorkspacePath, Option<String>, Option<String>)> = Vec::new();
-    let mut heading_hits: Vec<(&WorkspacePath, Option<String>, String)> = Vec::new();
-    for path in files {
-        if let Some(m) = meta.get(path.as_str()) {
-            if let Some(t) = &m.title
-                && t.to_ascii_lowercase().contains(&needle_lower)
-            {
-                title_hits.push((path, Some(t.clone()), None));
-                continue;
-            }
-            if let Some(h) = m
-                .headings
-                .iter()
-                .find(|h| h.to_ascii_lowercase().contains(&needle_lower))
-            {
-                heading_hits.push((path, m.title.clone(), h.clone()));
-            }
-        }
-    }
-
-    // 2. Path fuzzy hits (preserving exact match positions)
-    for hit in ranked {
-        let Some(path) = files.get(hit.index) else {
-            continue;
-        };
-        if !seen.insert(path.as_str()) {
-            continue;
-        }
-        let doc_meta = meta.get(path.as_str());
-        let matched_heading = doc_meta.and_then(|m| {
-            m.headings
-                .iter()
-                .find(|h| h.to_ascii_lowercase().contains(&needle_lower))
-                .cloned()
-        });
-        rows.push(make_row(
-            path,
-            doc_meta.and_then(|m| m.title.clone()),
-            matched_heading,
-            hit.matched.positions,
-            starred_set.contains(path.as_str()),
-            recent_set.contains(path.as_str()),
-        ));
-        if rows.len() >= ROW_LIMIT {
-            return rows;
-        }
-    }
-
-    // 3. Append H1 title hits not already matched by path
-    for (path, title, heading) in title_hits {
-        if !seen.insert(path.as_str()) {
-            continue;
-        }
-        rows.push(make_row(
-            path,
-            title,
-            heading,
-            Vec::new(),
-            starred_set.contains(path.as_str()),
-            recent_set.contains(path.as_str()),
-        ));
-        if rows.len() >= ROW_LIMIT {
-            return rows;
-        }
-    }
-
-    // 4. Append ## heading hits not already matched
-    for (path, title, heading) in heading_hits {
-        if !seen.insert(path.as_str()) {
-            continue;
-        }
-        rows.push(make_row(
-            path,
-            title,
-            Some(heading),
-            Vec::new(),
-            starred_set.contains(path.as_str()),
-            recent_set.contains(path.as_str()),
-        ));
-        if rows.len() >= ROW_LIMIT {
-            break;
-        }
-    }
-
-    rows
+    .run(|_| {})
+    .rows
 }
 
 fn make_row(
@@ -611,6 +432,66 @@ pub(crate) use view::view_with_width;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn late_titles_and_unsaved_sections_outrank_filename_prefixes_across_large_workspaces() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for n in 0..1502 {
+            std::fs::write(dir.path().join(format!("{n:04}.md")), "# 课件").expect("write");
+        }
+        for n in 0..60 {
+            std::fs::write(dir.path().join(format!("强化学习-{n}.md")), "# 无关").expect("write");
+        }
+        std::fs::write(dir.path().join("课程.md"), "# 强化学习\n").expect("write");
+        std::fs::write(dir.path().join("项目.md"), "# 实验\n").expect("write");
+        let mut session = WorkspaceSession::open(dir.path(), Default::default()).expect("open");
+        let id = session
+            .open_document(&ws(&session, "项目.md"))
+            .expect("open note");
+        let doc = session.document_mut(id).expect("doc");
+        doc.commit(
+            None,
+            &pica_buffer::Transaction::new(vec![pica_buffer::TextEdit::insert(
+                doc.text().end(),
+                "\n## 强化学习\n\n未保存".to_owned(),
+            )]),
+            None,
+            crate::state::monotonic_now_timestamp(),
+        )
+        .expect("edit");
+        let files = session.markdown_files().expect("files");
+        let index = NoteIndex::new(&session);
+        let query = |needle: &str| {
+            Query {
+                files: &files,
+                recents: &[],
+                starred: &[],
+                index: Some(&index),
+                query: needle,
+                cancel: &ScanCancel::new(),
+            }
+            .run(|_| {})
+        };
+        let cold = query("强化学习");
+        assert_eq!(cold.rows.len(), ROW_LIMIT);
+        assert_eq!(
+            cold.rows[0].action(),
+            QuickOpenAction::OpenPath("课程.md".to_owned())
+        );
+        assert_eq!(
+            cold.rows[1].action(),
+            QuickOpenAction::OpenHeading {
+                path: "项目.md".to_owned(),
+                heading: "强化学习".to_owned(),
+            }
+        );
+        assert!(cold.meta["项目.md"].preview.contains("未保存"));
+        assert_eq!(query("强化学习").rows, cold.rows);
+        assert_eq!(
+            query("项目").rows[0].action(),
+            QuickOpenAction::OpenPath("项目.md".to_owned())
+        );
+    }
 
     fn ws(root: &WorkspaceSession, rel: &str) -> WorkspacePath {
         root.resolve(rel).expect("valid path")
@@ -698,23 +579,35 @@ mod tests {
             WorkspaceSession::open(dir.path(), pica_workspace::WorkspaceConfig::default())
                 .expect("open");
         let files = vec![ws(&session, "01-raw.md"), ws(&session, "02-other.md")];
-        let meta = index_markdown_metadata(dir.path(), &files, &ScanCancel::new());
+        let index = NoteIndex::new(&session);
+        let query = |q: &str, starred: &[String]| {
+            Query {
+                files: &files,
+                recents: &[],
+                starred,
+                index: Some(&index),
+                query: q,
+                cancel: &ScanCancel::new(),
+            }
+            .run(|_| {})
+        };
+        let meta = query("", &[]).meta;
         assert_eq!(meta["01-raw.md"].title.as_deref(), Some("体系结构导论"));
         assert!(meta["01-raw.md"].headings.iter().any(|h| h == "寄存器约定"));
         assert!(meta["01-raw.md"].preview.contains("这里是正文第一段"));
 
         // Empty query puts starred notes ahead of everything else.
-        let empty = rows_for_enriched(&files, &[], &["02-other.md".to_owned()], &meta, "");
+        let empty = query("", &["02-other.md".to_owned()]).rows;
         assert_eq!(empty[0].path, "02-other.md");
         assert!(empty[0].is_starred);
 
         // Searching by H1 title finds `01-raw.md` even though filename has no Chinese.
-        let by_title = rows_for_enriched(&files, &[], &[], &meta, "体系结构");
+        let by_title = query("体系结构", &[]).rows;
         assert_eq!(by_title.len(), 1);
         assert_eq!(by_title[0].path, "01-raw.md");
 
         // Searching by ## section heading finds `01-raw.md` with matched_heading populated.
-        let by_heading = rows_for_enriched(&files, &[], &[], &meta, "寄存器");
+        let by_heading = query("寄存器", &[]).rows;
         assert_eq!(by_heading.len(), 1);
         assert_eq!(by_heading[0].path, "01-raw.md");
         assert_eq!(by_heading[0].matched_heading.as_deref(), Some("寄存器约定"));

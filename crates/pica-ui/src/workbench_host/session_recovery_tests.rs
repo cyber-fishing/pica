@@ -563,3 +563,202 @@ fn session_recovery_malformed_and_truncated_sessions_never_produce_illegal_caret
     let scroll_y = rt.state.windows[MAIN_WINDOW_KEY].editor_scroll_y.get();
     assert!(scroll_y.is_finite() && scroll_y >= 0.0);
 }
+
+fn navigation_fixture() -> (TempDir, TestRuntime) {
+    let temp = TempDir::new().unwrap();
+    fs::write(
+        temp.path().join("one.md"),
+        "a short note with an untouched selection\n",
+    )
+    .unwrap();
+    fs::write(
+        temp.path().join("two.md"),
+        format!("# Other\n\n## 目标章节\n\n{}", "abcdefg\n\n".repeat(16000)),
+    )
+    .unwrap();
+    let mut rt = boot(WorkbenchState::open_for_tests(temp.path()).unwrap());
+    rt.update(|state, tx| {
+        super::commands_nav::open_workspace_path(state, MAIN_WINDOW_KEY, "one.md", false, tx)
+            .unwrap();
+    });
+    (temp, rt)
+}
+
+fn visit_large_note(rt: &mut TestRuntime) {
+    rt.update(|s, tx| {
+        super::commands_nav::navigate_to_place(
+            s,
+            MAIN_WINDOW_KEY,
+            crate::dock::NavPlace::Document {
+                path: "two.md".to_owned(),
+                offset: 9,
+            },
+            tx,
+        );
+    });
+}
+
+#[test]
+fn staged_navigation_waits_for_the_target_document_before_moving_the_caret() {
+    let (_temp, mut rt) = navigation_fixture();
+    let first = rt.active_doc();
+    let before = rt
+        .state
+        .document_and_pane(first)
+        .unwrap()
+        .1
+        .selections()
+        .primary()
+        .head;
+    visit_large_note(&mut rt);
+    assert_eq!(
+        rt.state
+            .document_and_pane(first)
+            .unwrap()
+            .1
+            .selections()
+            .primary()
+            .head,
+        before
+    );
+    assert!(rt.settle_until(8000, 5, |r| {
+        !r.state.windows[MAIN_WINDOW_KEY]
+            .sub
+            .staged_open
+            .has_pending()
+    }));
+    assert_ne!(rt.active_doc(), first);
+    assert_eq!(
+        rt.state
+            .document_and_pane(rt.active_doc())
+            .unwrap()
+            .1
+            .selections()
+            .primary()
+            .head,
+        BufferOffset::new(9)
+    );
+    assert_eq!(
+        rt.state
+            .document_and_pane(first)
+            .unwrap()
+            .1
+            .selections()
+            .primary()
+            .head,
+        before
+    );
+}
+
+#[test]
+fn staged_navigation_cannot_steal_focus_after_a_later_synchronous_open() {
+    let (_temp, mut rt) = navigation_fixture();
+    let first = rt.active_doc();
+    visit_large_note(&mut rt);
+    rt.update(|s, tx| {
+        super::commands_nav::open_workspace_path(s, MAIN_WINDOW_KEY, "one.md", false, tx).unwrap();
+    });
+    assert!(rt.settle_until(8000, 5, |r| {
+        !r.state.windows[MAIN_WINDOW_KEY]
+            .sub
+            .staged_open
+            .has_pending()
+    }));
+    assert_eq!(rt.active_doc(), first);
+    assert_eq!(
+        rt.state
+            .document_and_pane(first)
+            .unwrap()
+            .1
+            .selections()
+            .primary()
+            .head,
+        BufferOffset::ZERO
+    );
+}
+
+#[test]
+fn staged_navigation_quick_open_section_moves_to_matching_heading() {
+    for use_mouse in [true, false] {
+        let (_temp, mut rt) = navigation_fixture();
+        rt.frame(1.0 / 60.0);
+        rt.press_cmd('p');
+        rt.key(rune::Key::Text("目标章节".to_owned()).into());
+        assert!(rt.settle_until(3000, 3, |r| {
+            r.state.windows[MAIN_WINDOW_KEY]
+                .sub
+                .quick_open
+                .rows()
+                .first()
+                .is_some_and(|row| row.matched_heading.as_deref() == Some("目标章节"))
+        }));
+        if use_mouse {
+            rt.click_frame("quick-open-row-0");
+        } else {
+            rt.press_key(rune::Key::Enter);
+        }
+        assert!(!rt.main_win().sub.quick_open.is_open());
+        assert!(rt.settle_until(8000, 5, |r| {
+            !r.state.windows[MAIN_WINDOW_KEY]
+                .sub
+                .staged_open
+                .has_pending()
+        }));
+        assert_eq!(
+            rt.state.document_path(rt.active_doc()).unwrap().as_str(),
+            "two.md"
+        );
+        assert_eq!(
+            rt.state
+                .document_and_pane(rt.active_doc())
+                .unwrap()
+                .1
+                .selections()
+                .primary()
+                .head,
+            BufferOffset::new(9)
+        );
+    }
+}
+
+#[test]
+fn staged_navigation_feishu_pull_edits_only_the_requested_note() {
+    let (temp, mut rt) = navigation_fixture();
+    let first = rt.active_doc();
+    let before = rt.active_text();
+    let second_disk = fs::read_to_string(temp.path().join("two.md")).unwrap();
+    rt.update(|s, tx| {
+        crate::workbench_host::dispatch_feishu_action(
+            s,
+            MAIN_WINDOW_KEY,
+            FeishuHostAction::ApplyPulledText {
+                path: "two.md".to_owned(),
+                text: "拉取的正文".to_owned(),
+            },
+            tx,
+        );
+    });
+    assert_eq!(rt.active_text(), before);
+    assert!(rt.settle_until(8000, 5, |r| {
+        !r.state.windows[MAIN_WINDOW_KEY]
+            .sub
+            .staged_open
+            .has_pending()
+    }));
+    assert_eq!(rt.doc_text(first), before);
+    assert_eq!(
+        rt.state
+            .document_and_pane(first)
+            .unwrap()
+            .1
+            .selections()
+            .primary()
+            .head,
+        BufferOffset::ZERO
+    );
+    assert_eq!(rt.active_text(), "拉取的正文");
+    assert_eq!(
+        fs::read_to_string(temp.path().join("two.md")).unwrap(),
+        second_disk
+    );
+}

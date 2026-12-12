@@ -115,12 +115,18 @@ pub(crate) fn dispatch_problems_command(
     for action in actions {
         match action {
             ProblemsAction::RevealRange { path, range } => {
-                if open_workspace_path_for_reveal(state, window_key, &path, tx).is_ok() {
-                    state.route(window_key, |w| {
-                        w.select_buffer_range(range, false);
-                    });
-                    tx.scroll_into_view(crate::view::EDITOR_CARET);
-                }
+                let _ = open_workspace_path_for_reveal(
+                    state,
+                    window_key,
+                    &path,
+                    tx,
+                    move |state, window_key, tx| {
+                        state.route(window_key, |w| {
+                            w.select_buffer_range(range, false);
+                        });
+                        tx.scroll_into_view(crate::view::EDITOR_CARET);
+                    },
+                );
             }
             ProblemsAction::AppliedFix { document, .. } => {
                 if let Some(doc_id) = document {
@@ -155,20 +161,26 @@ pub(crate) fn dispatch_review_command(
                 path,
                 range,
             } => {
-                if open_workspace_path_for_reveal(state, window_key, &path, tx).is_ok() {
-                    state.route(window_key, |w| {
-                        w.select_buffer_range(range.clone(), false);
-                        if let Some(id) = w.active_document()
-                            && let Some(doc) = w.workspace.document_mut(id)
-                        {
-                            w.window
-                                .sub
-                                .agent_decorations
-                                .add_ranges(doc, &client, [range]);
-                        }
-                    });
-                    tx.scroll_into_view(crate::view::EDITOR_CARET);
-                }
+                let _ = open_workspace_path_for_reveal(
+                    state,
+                    window_key,
+                    &path,
+                    tx,
+                    move |state, window_key, tx| {
+                        state.route(window_key, |w| {
+                            w.select_buffer_range(range.clone(), false);
+                            if let Some(id) = w.active_document()
+                                && let Some(doc) = w.workspace.document_mut(id)
+                            {
+                                w.window
+                                    .sub
+                                    .agent_decorations
+                                    .add_ranges(doc, &client, [range]);
+                            }
+                        });
+                        tx.scroll_into_view(crate::view::EDITOR_CARET);
+                    },
+                );
             }
             ReviewAction::OpenDocument(path) => {
                 let _ = open_workspace_path(state, window_key, &path, false, tx);
@@ -455,43 +467,51 @@ pub(crate) fn dispatch_feishu_action(
             let _ = open_workspace_path(state, window_key, &path, false, tx);
         }
         FeishuHostAction::ApplyPulledText { path, text } => {
-            if open_workspace_path(state, window_key, &path, false, tx).is_ok() {
-                let mutated_doc = state
-                    .route(window_key, |w| {
-                        let doc_id = w.active_document()?;
-                        let pane_id = w.window.active_pane_id(doc_id)?;
-                        let doc = w.workspace.document_mut(doc_id)?;
-                        if doc.text() == text.as_str() {
-                            return doc.is_dirty().then_some(doc_id);
-                        }
-                        let end = doc.text().end();
-                        let rev = doc.revision();
-                        let edit =
-                            pica_buffer::Transaction::new(vec![pica_buffer::TextEdit::replace(
-                                pica_buffer::BufferOffset::ZERO..end,
-                                text,
-                            )])
+            let _ = open_document_then(
+                state,
+                window_key,
+                &path,
+                true,
+                tx,
+                move |state, window_key, _tx| {
+                    let mutated_doc = state
+                        .route(window_key, |w| {
+                            let doc_id = w.active_document()?;
+                            let pane_id = w.window.active_pane_id(doc_id)?;
+                            let doc = w.workspace.document_mut(doc_id)?;
+                            if doc.text() == text.as_str() {
+                                return doc.is_dirty().then_some(doc_id);
+                            }
+                            let end = doc.text().end();
+                            let rev = doc.revision();
+                            let edit = pica_buffer::Transaction::new(vec![
+                                pica_buffer::TextEdit::replace(
+                                    pica_buffer::BufferOffset::ZERO..end,
+                                    text,
+                                ),
+                            ])
                             .with_undo_policy(pica_buffer::UndoPolicy::Boundary);
-                        if doc
-                            .commit(
-                                Some(pane_id),
-                                &edit,
-                                Some(rev),
-                                crate::state::monotonic_now_timestamp(),
-                            )
-                            .is_ok()
-                        {
-                            doc.break_undo_step();
-                            Some(doc_id)
-                        } else {
-                            None
-                        }
-                    })
-                    .flatten();
-                if let Some(doc_id) = mutated_doc {
-                    state.notify_document_mutated(window_key, doc_id);
-                }
-            }
+                            if doc
+                                .commit(
+                                    Some(pane_id),
+                                    &edit,
+                                    Some(rev),
+                                    crate::state::monotonic_now_timestamp(),
+                                )
+                                .is_ok()
+                            {
+                                doc.break_undo_step();
+                                Some(doc_id)
+                            } else {
+                                None
+                            }
+                        })
+                        .flatten();
+                    if let Some(doc_id) = mutated_doc {
+                        state.notify_document_mutated(window_key, doc_id);
+                    }
+                },
+            );
         }
         FeishuHostAction::Toast(msg) => state.toast_info(window_key, msg, tx),
         FeishuHostAction::Notice(msg) => {

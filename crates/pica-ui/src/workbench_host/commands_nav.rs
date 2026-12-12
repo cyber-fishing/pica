@@ -266,19 +266,6 @@ pub(crate) fn open_workspace_path(
     open_workspace_path_inner(state, window_key, relative, preview, false, true, true, tx)
 }
 
-/// Opens a workspace path before an immediate in-transaction scroll reveal
-/// (`#heading`, problem diagnostic, review hunk, or IPC reveal) so the caller's
-/// `Tx::scroll_into_view` / `Tx::scroll_center_in` is not overridden by a
-/// same-transaction `Tx::scroll_to_instant(..., 0.0, 0.0)`.
-pub(super) fn open_workspace_path_for_reveal(
-    state: &mut WorkbenchState,
-    window_key: &str,
-    relative: &str,
-    tx: &mut Tx,
-) -> Result<(), WorkbenchError> {
-    open_workspace_path_inner(state, window_key, relative, false, false, true, false, tx)
-}
-
 /// Interactive variant of [`open_workspace_path`] that loads uncached Markdown files
 /// off the main thread (`StagedOpenHost`) when running interactively so `on_press`
 /// handlers never block on filesystem reads.
@@ -315,7 +302,7 @@ pub(super) fn open_workspace_path_inner(
 ) -> Result<(), WorkbenchError> {
     let resolved = state.workspace.resolve(relative)?;
     state.with_window_mut(window_key, |w| {
-        w.sub.restore_nav_gen = w.sub.restore_nav_gen.wrapping_add(1);
+        w.sub.begin_navigation();
     });
     let abs = state.workspace.absolute(&resolved);
     if abs.is_dir() {
@@ -352,40 +339,12 @@ pub(super) fn open_workspace_path_inner(
                 let large = staged.byte_len() >= STAGED_OPEN_THRESHOLD_BYTES;
                 if large || prefer_async_markdown {
                     state.with_window_mut(window_key, |window| {
-                        if let Some(prev_tok) = window.sub.staged_open_token.take() {
-                            window.sub.tasks.finish(
-                                prev_tok,
-                                Completion::Cancelled,
-                                crate::i18n::tr("tasks.cancelled"),
-                                Vec::new(),
-                                Vec::new(),
-                            );
-                        }
-                        if large {
-                            let title = crate::i18n::tr_fmt!("documents.opening_tab", name => resolved.file_name());
-                            let tok =
-                                window
-                                    .sub
-                                    .tasks
-                                    .begin(TaskKind::Open, TaskScope::Workspace, title);
-                            let cancel =
-                                window.sub.staged_open.start(staged, preview, Some(tok.id));
-                            let running_tok = window
-                                .sub
-                                .tasks
-                                .enter(
-                                    tok,
-                                    TaskPhase::Running,
-                                    TaskProgress::Indeterminate,
-                                    Some(Box::new(move || {
-                                        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-                                    })),
-                                )
-                                .unwrap_or(tok);
-                            window.sub.staged_open_token = Some(running_tok);
-                        } else {
-                            let _ = window.sub.staged_open.start(staged, preview, None);
-                        }
+                        window.sub.stage_document(
+                            staged,
+                            preview,
+                            reuse_existing_pane,
+                            restore_scroll,
+                        );
                     });
                     return Ok(());
                 }
@@ -518,6 +477,7 @@ pub(super) fn open_singleton_surface(
     settings_open: bool,
 ) {
     state.with_window_ctx(window_key, |ctx| {
+        ctx.window.sub.begin_navigation();
         ctx.window.settings_panel.set_open(settings_open);
         ctx.window.syntax_studio.open = matches!(surface, ActiveSurface::SyntaxStudio);
         ctx.window.sub.active_surface = surface;
@@ -533,6 +493,7 @@ pub(crate) fn open_folder_browser(
     folder: Option<&str>,
 ) {
     state.with_window_ctx(window_key, |ctx| {
+        ctx.window.sub.begin_navigation();
         ctx.window.settings_panel.set_open(false);
         ctx.window
             .sub
@@ -683,6 +644,7 @@ pub(crate) fn dispatch_command_effect(
             let focused_doc = state
                 .with_window_ctx(window_key, |ctx| {
                     if ctx.window.sub.dock.focus_next_pane() {
+                        ctx.window.sub.begin_navigation();
                         sync_active_surface_from_dock(ctx.window);
                         ctx.window.sub.sync_visibility(ctx.workspace);
                         matches!(ctx.window.sub.active_surface, ActiveSurface::Document)
@@ -1198,12 +1160,19 @@ pub(super) fn navigate_to_place(
     state.with_window_mut(window_key, |w| w.sub.navigating_history = true);
     match place {
         NavPlace::Document { path, offset } => {
-            if open_workspace_path(state, window_key, &path, false, tx).is_ok() {
-                let pos = pica_buffer::BufferOffset::new(offset);
-                state.route(window_key, |w| {
-                    w.select_buffer_range(pos..pos, false);
-                });
-            }
+            let _ = open_workspace_path_for_reveal(
+                state,
+                window_key,
+                &path,
+                tx,
+                move |state, window_key, tx| {
+                    let pos = pica_buffer::BufferOffset::new(offset);
+                    state.route(window_key, |w| {
+                        w.select_buffer_range(pos..pos, false);
+                    });
+                    crate::view::scroll_to_caret_center_always(state, window_key, tx);
+                },
+            );
         }
         NavPlace::Pdf { path, page } => {
             if open_workspace_path(state, window_key, &path, false, tx).is_ok()
@@ -1384,9 +1353,9 @@ pub(crate) fn dispatch_files_action(
             open_folder_browser(state, window_key, folder.as_deref());
         }
         FilesAction::ExportFile(path) => {
-            if open_workspace_path(state, window_key, &path, false, tx).is_ok() {
-                open_export_for_active(state, window_key);
-            }
+            let _ = open_document_then(state, window_key, &path, true, tx, |state, key, _| {
+                open_export_for_active(state, key);
+            });
         }
         FilesAction::ExportSite => start_site_export(state, window_key, tx),
         FilesAction::CleanEmptyFolders => {
@@ -1523,6 +1492,9 @@ pub(crate) fn dispatch_quick_open_action(
         QuickOpenAction::OpenPath(path) => {
             let _ = open_workspace_path_interactive(state, window_key, &path, false, tx);
         }
+        QuickOpenAction::OpenHeading { path, heading } => {
+            open_heading(state, window_key, &path, heading, tx);
+        }
         QuickOpenAction::SearchWorkspace(query) => {
             state.show_workspace_search(window_key, Some(query), tx);
         }
@@ -1603,6 +1575,7 @@ pub(crate) fn open_source_text_path(
     preview: bool,
     tx: &mut Tx,
 ) -> Result<(), WorkbenchError> {
+    state.with_window_mut(window_key, |w| w.sub.begin_navigation());
     let abs = state.workspace.absolute(resolved);
     let (target_slot, outgoing_doc) = state
         .with_window(window_key, |window| {

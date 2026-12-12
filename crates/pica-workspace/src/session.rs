@@ -195,7 +195,8 @@ impl FileLister {
         {
             bytes.truncate(err.valid_up_to());
         }
-        Ok(String::from_utf8_lossy(&bytes).into_owned())
+        Ok(String::from_utf8(bytes)
+            .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned()))
     }
 
     /// Every Markdown and PDF file the file tree lists, sorted by path.

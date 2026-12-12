@@ -1,0 +1,127 @@
+//! A navigation request may finish now (attached note) or on a later frame.
+//! Never run a reveal or an edit against the document that happens to be
+//! active while the requested one is being read.
+
+use super::*;
+
+type AfterOpen = Box<dyn FnOnce(&mut WorkbenchState, &str, &mut Tx)>;
+
+pub(super) struct PendingOpen {
+    pub generation: u64,
+    pub token: Option<TaskToken>,
+    pub reuse_existing_pane: bool,
+    pub restore_scroll: bool,
+    pub from_history: bool,
+    pub after: Option<AfterOpen>,
+}
+
+impl WindowSubsystems {
+    /// Supersede only the interactive load. Queued session tabs may still
+    /// attach in the background without taking focus from this navigation.
+    pub(super) fn begin_navigation(&mut self) {
+        self.restore_nav_gen = self.restore_nav_gen.wrapping_add(1);
+        self.staged_open.cancel();
+        if let Some(token) = self.pending_open.take().and_then(|open| open.token) {
+            self.tasks.finish(
+                token,
+                Completion::Cancelled,
+                crate::i18n::tr("tasks.cancelled"),
+                Vec::new(),
+                Vec::new(),
+            );
+        }
+    }
+
+    pub(super) fn stage_document(
+        &mut self,
+        staged: pica_workspace::StagedOpen,
+        preview: bool,
+        reuse_existing_pane: bool,
+        restore_scroll: bool,
+    ) {
+        let token = (staged.byte_len() >= STAGED_OPEN_THRESHOLD_BYTES).then(|| {
+            let title =
+                crate::i18n::tr_fmt!("documents.opening_tab", name => staged.path().file_name());
+            self.tasks
+                .begin(TaskKind::Open, TaskScope::Workspace, title)
+        });
+        let (generation, cancel) =
+            self.staged_open
+                .start_with_generation(staged, preview, token.map(|t| t.id));
+        let token = token.map(|tok| {
+            self.tasks
+                .enter(
+                    tok,
+                    TaskPhase::Running,
+                    TaskProgress::Indeterminate,
+                    Some(Box::new(move || {
+                        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                    })),
+                )
+                .unwrap_or(tok)
+        });
+        self.pending_open = Some(PendingOpen {
+            generation,
+            token,
+            reuse_existing_pane,
+            restore_scroll,
+            from_history: self.navigating_history,
+            after: None,
+        });
+    }
+}
+
+/// Use the same continuation for already-open, small and staged documents.
+/// Check the actual pane and path again before applying any user action.
+pub(super) fn open_document_then(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    relative: &str,
+    restore_scroll: bool,
+    tx: &mut Tx,
+    after: impl FnOnce(&mut WorkbenchState, &str, &mut Tx) + 'static,
+) -> Result<(), WorkbenchError> {
+    let target = state.workspace.resolve(relative)?;
+    open_workspace_path_inner(
+        state,
+        window_key,
+        relative,
+        false,
+        false,
+        true,
+        restore_scroll,
+        tx,
+    )?;
+    let checked = move |state: &mut WorkbenchState, key: &str, tx: &mut Tx| {
+        let current = state
+            .windows
+            .get(key)
+            .and_then(|window| window.active_document_id())
+            .and_then(|id| state.workspace.document_path(id));
+        if current == Some(&target) {
+            after(state, key, tx);
+        }
+    };
+    if let Some(open) = state
+        .windows
+        .get_mut(window_key)
+        .and_then(|w| w.sub.pending_open.as_mut())
+    {
+        open.after = Some(Box::new(checked));
+    } else {
+        checked(state, window_key, tx);
+    }
+    Ok(())
+}
+
+/// A reveal supplies its own scroll target. Restoring the saved scroll in
+/// the same frame would override the scroll-to-caret request.
+pub(super) fn open_workspace_path_for_reveal(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    relative: &str,
+    tx: &mut Tx,
+    after: impl FnOnce(&mut WorkbenchState, &str, &mut Tx) + 'static,
+) -> Result<(), WorkbenchError> {
+    open_document_then(state, window_key, relative, false, tx, after)
+}

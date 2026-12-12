@@ -68,21 +68,7 @@ pub(crate) fn follow_document_link(
         }
         LinkAction::OpenDocument { path, fragment } => {
             if let Some(fragment) = fragment {
-                if open_workspace_path_for_reveal(state, window_key, path.as_str(), tx).is_ok()
-                    && !jump_active_document_to_heading(state, window_key, &fragment, tx)
-                    && let Some((slot, doc_id)) = state
-                        .with_window(window_key, |w| {
-                            let slot = w.sub.dock.active_pane;
-                            let id = match w.sub.dock.panes.get(&slot)?.active_tab()? {
-                                PaneTab::Document(id) => *id,
-                                _ => return None,
-                            };
-                            Some((slot, id))
-                        })
-                        .flatten()
-                {
-                    restore_incoming_doc_scroll(state, window_key, slot, doc_id, tx);
-                }
+                open_heading(state, window_key, path.as_str(), fragment, tx);
             } else {
                 let _ = open_workspace_path(state, window_key, path.as_str(), false, tx);
             }
@@ -129,6 +115,25 @@ pub(crate) fn follow_document_link(
             let msg = crate::i18n::tr_fmt!("links.not_opened", destination => target.trim(), reason => reason_text);
             state.toast_warning(window_key, msg, tx);
         }
+    }
+}
+
+pub(in crate::workbench_host) fn open_heading(
+    state: &mut WorkbenchState,
+    key: &str,
+    path: &str,
+    fragment: String,
+    tx: &mut Tx,
+) {
+    if let Err(err) = open_workspace_path_for_reveal(state, key, path, tx, move |state, key, tx| {
+        if !jump_active_document_to_heading(state, key, &fragment, tx)
+            && let Some(window) = state.windows.get(key)
+            && let Some(id) = window.active_document_id()
+        {
+            restore_incoming_doc_scroll(state, key, window.sub.dock.active_pane, id, tx);
+        }
+    }) {
+        state.toast_error(key, err.to_string(), tx);
     }
 }
 
@@ -401,7 +406,7 @@ pub(crate) fn activate_pane_tab(
         capture_outgoing_doc_scroll(state, window_key, slot, out_id, tx);
     }
     state.with_window_ctx(window_key, |ctx| {
-        ctx.window.sub.restore_nav_gen = ctx.window.sub.restore_nav_gen.wrapping_add(1);
+        ctx.window.sub.begin_navigation();
         ctx.window.sub.dock.active_pane = slot;
         ctx.window.vertical_goal = None;
         ctx.window.visual_goal = None;
