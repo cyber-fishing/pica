@@ -83,6 +83,7 @@ fn utility_tabs_and_reading_mode_never_edit_a_background_note() {
         CommandId::Undo,
         CommandId::ToggleDraft,
         CommandId::FormatDocument,
+        CommandId::LocalHistory,
         CommandId::InsertMedia,
     ] {
         assert!(availability(&rt.state, cmd).is_err());
@@ -230,4 +231,54 @@ fn closing_the_last_resource_clears_the_active_view_and_allows_reopening() {
         rt.settle();
         assert_eq!(rt.main_win().sub.active_surface, shown);
     }
+}
+
+#[test]
+fn narrow_window_history_is_searchable_and_escape_returns_to_writing() {
+    let mut rt = TestWorkbench::new()
+        .with_file("note.md", "# 标题\n\n正文 🌊")
+        .open_markdown("note.md")
+        .live()
+        .boot((640., 480.), true);
+    rt.press(cmd_key('k'));
+    rt.settle();
+    rt.press_key(Key::Text("document.local_history".to_owned()));
+    rt.press_key(Key::Enter);
+    rt.settle();
+    assert!(rt.has_key("local-history-dialog"));
+    rt.press_key(Key::Escape);
+    rt.settle();
+    assert!(!rt.has_key("local-history-dialog"));
+    assert!(rt.element(EDITOR_KEY).focused);
+    assert_eq!(rt.active_text(), "# 标题\n\n正文 🌊");
+}
+
+#[test]
+fn rebound_history_shortcut_opens_the_read_only_timeline_without_exposing_restore() {
+    let mut rt = note();
+    let mut event = cmd_key('y');
+    event.mods.alt = true;
+    let chord = if cfg!(target_os = "macos") {
+        "cmd-alt-y"
+    } else {
+        "ctrl-alt-y"
+    };
+    rt.state
+        .app
+        .keybindings
+        .borrow_mut()
+        .rebind(
+            pica_workbench::actions::LOCAL_HISTORY_ID,
+            pica_workbench::keybindings::KeyChord::parse(chord).unwrap(),
+            false,
+        )
+        .unwrap();
+    let before = rt.active_text();
+    rt.set_projection(pica_editor::ProjectionPolicy::Reading);
+    rt.press(event);
+    rt.settle();
+    assert!(rt.has_key("local-history-dialog"));
+    assert!(!rt.has_key("history-restore-full-btn"));
+    rt.press_key(Key::Escape);
+    assert_eq!(rt.active_text(), before);
 }

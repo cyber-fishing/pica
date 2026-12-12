@@ -12,6 +12,8 @@ use crate::keybindings::ShortcutPlatform;
 pub const EXPORT_DOCUMENT_ID: &str = "document.export";
 /// Stable identifier of the media-import command.
 pub const INSERT_MEDIA_ID: &str = "editor.insert_media";
+/// Stable identifier for the active document’s local versions.
+pub const LOCAL_HISTORY_ID: &str = "document.local_history";
 /// Stable identifier of the Format Document command.
 pub const FORMAT_DOCUMENT_ID: &str = "editor.format_document";
 /// Stable identifier of the live table operations menu command.
@@ -322,7 +324,7 @@ const MARKDOWN_EXPORT_TARGET: TargetRequirement = TargetRequirement {
     revision: RevisionPolicy::BackgroundStart,
 };
 
-/// Closed catalog of all 23 registered product actions (core + 17 plugins).
+/// Closed catalog of registered product actions for the core and its plugins.
 pub const ACTIONS: &[ActionSpec] = &[
     ActionSpec {
         id: OPEN_SETTINGS_ID,
@@ -477,6 +479,18 @@ pub const ACTIONS: &[ActionSpec] = &[
         unavailable: UnavailablePolicy::Disable,
         unavailable_key: None,
         menu_section: Some(MenuSection::Edit),
+        command_palette: true,
+        rebindable: true,
+    },
+    ActionSpec {
+        id: LOCAL_HISTORY_ID,
+        title_key: "desk.history",
+        accessibility_key: "desk.history",
+        default_binding: None,
+        target: ANY_TARGET,
+        unavailable: UnavailablePolicy::Disable,
+        unavailable_key: None,
+        menu_section: None,
         command_palette: true,
         rebindable: true,
     },

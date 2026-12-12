@@ -63,6 +63,8 @@ pub enum CommandEffect {
     Settings,
     /// Show the independent Syntax Studio page.
     OpenSyntaxStudio,
+    /// Inspect and restore versions of the active document.
+    LocalHistory,
     /// Ask the host to run its existing quit-consent flow.
     Quit,
     /// Open Quick Open file switcher.
@@ -239,6 +241,7 @@ registry![
     WorkspaceSearch: "workbench.search_workspace", "Search workspace", "工作区搜索 搜索 search", ("", ""), Some("menu.search_workspace"), WS_ONLY | NO_DOC, None, Some(CommandEffect::WorkspaceSearch);
     Find: "editor.find", "Find in document", "查找 find search", ("⌘F", "Ctrl+F"), Some("menu.find"), 0, None, Some(CommandEffect::Find);
     Settings: "workbench.settings", "Settings", "设置 偏好 settings preferences", ("⌘,", "Ctrl+,"), Some("settings.title"), NO_WS | NO_DOC, None, Some(CommandEffect::Settings);
+    LocalHistory: wb_actions::LOCAL_HISTORY_ID, "Local history", "本地历史 版本 快照 还原 local history versions snapshots restore", ("", ""), Some("desk.history"), 0, None, Some(CommandEffect::LocalHistory);
     OpenSyntaxStudio: "workbench.syntax_studio", "Syntax Studio", "语法工作台 语法样式 自定义语法 syntax style studio", ("", ""), Some("syntax_studio.title"), NO_WS | NO_DOC, None, Some(CommandEffect::OpenSyntaxStudio);
     CloseTab: "workbench.close_tab", "Close tab", "关闭标签 close tab", ("⌘W", "Ctrl+W"), Some("menu.close_tab"), 0, None, Some(CommandEffect::CloseTab);
     Quit: "workbench.quit", "Quit Pica", "退出 quit exit", ("⌘Q", "Ctrl+Q"), Some("menu.quit"), NO_WS | NO_DOC, None, Some(CommandEffect::Quit);

@@ -462,10 +462,15 @@ pub(super) fn panel(
                     "history-open-btn",
                     tr("desk.history"),
                     &crate::local_history::ICON_HISTORY,
-                    "",
+                    &host
+                        .app
+                        .keybindings
+                        .borrow()
+                        .label(Cmd::LocalHistory.id())
+                        .unwrap_or_default(),
                     t,
                 )
-                .on_press(wk.on_tx(crate::workbench_host::open_local_history_dialog)),
+                .on_press(wk.on_tx(|s, k, tx| run(s, k, Cmd::LocalHistory, tx))),
             )
             .children(context);
         // Keep document management out of the tools for a specific selection.

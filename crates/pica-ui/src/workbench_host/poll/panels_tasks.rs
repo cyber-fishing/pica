@@ -361,6 +361,10 @@ pub(super) fn poll_panels_exports_and_tasks(
         ctx.window.sub.history_ui.dismiss();
     }
     let history_updates = ctx.window.sub.local_history.drain_updates();
+    if let Some(message) = ctx.window.sub.local_history.take_warning() {
+        push_simple_toast(&mut deferred.toasts, ToastSeverity::Warning, message);
+        changed = true;
+    }
     if !history_updates.is_empty()
         && ctx.window.sub.history_ui.open
         && let Some(active_id) = ctx.window.active_document_id()

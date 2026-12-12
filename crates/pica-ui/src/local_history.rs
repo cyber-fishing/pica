@@ -214,8 +214,15 @@ enum HistoryCommand {
     Flush(std::sync::mpsc::Sender<()>),
 }
 
+#[derive(Clone, Copy)]
+enum HistoryIssue {
+    InvalidIndex,
+    WriteFailed,
+}
+
 /// Snapshot list update sent from the background worker back to the UI cache.
 struct HistoryUpdate {
+    issue: Option<HistoryIssue>,
     preview: Option<Preview>,
     rel_path: String,
     index: Vec<HistoryEntryMeta>,
@@ -247,6 +254,7 @@ pub(crate) struct LocalHistoryStore {
     ticket: std::sync::Arc<()>,
     loading: bool,
     index: Vec<HistoryEntryMeta>,
+    pending_warning: Option<(String, HistoryIssue)>,
     preferred: Option<u64>,
     waker: std::sync::Arc<std::sync::Mutex<Option<rune::Waker>>>,
     worker_tx: Option<std::sync::mpsc::Sender<HistoryCommand>>,
@@ -266,6 +274,7 @@ impl Default for LocalHistoryStore {
             ticket: std::sync::Arc::default(),
             loading: false,
             index: Vec::new(),
+            pending_warning: None,
             preferred: None,
             waker: std::sync::Arc::new(std::sync::Mutex::new(None)),
             worker_tx: None,
@@ -301,6 +310,7 @@ impl LocalHistoryStore {
             ticket: std::sync::Arc::default(),
             loading: false,
             index: Vec::new(),
+            pending_warning: None,
             preferred: None,
             waker: std::sync::Arc::new(std::sync::Mutex::new(None)),
             worker_tx: None,
@@ -475,6 +485,14 @@ impl LocalHistoryStore {
         }
     }
 
+    pub(crate) fn take_warning(&mut self) -> Option<String> {
+        let (path, issue) = self.pending_warning.take()?;
+        Some(match issue {
+            HistoryIssue::InvalidIndex => tr_fmt!("history.invalid_index",path=>path),
+            HistoryIssue::WriteFailed => tr_fmt!("history.write_failed",path=>path),
+        })
+    }
+
     /// Drains ready snapshot updates published by the background worker into
     /// the UI cache without blocking or invoking the waker.
     pub(crate) fn drain_updates(&mut self) -> Vec<(String, Option<u64>)> {
@@ -483,6 +501,17 @@ impl LocalHistoryStore {
             return applied;
         };
         while let Ok(update) = rx.try_recv() {
+            if let Some(issue) = update.issue {
+                if update.preview.as_ref().is_some_and(Preview::cancelled) {
+                    continue;
+                }
+                if update.preview.is_some() && self.viewing.as_ref() == Some(&update.rel_path) {
+                    self.loading = false;
+                    applied.push((update.rel_path.clone(), None));
+                }
+                self.pending_warning = Some((update.rel_path, issue));
+                continue;
+            }
             if update.preview.as_ref().is_some_and(Preview::cancelled)
                 || (self.is_disk_backed() && self.viewing.as_ref() != Some(&update.rel_path))
             {

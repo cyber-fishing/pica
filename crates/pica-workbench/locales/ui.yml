@@ -471,6 +471,21 @@ code:
     zh-CN: "已折叠 %{count} 行 — 点击展开"
 
 history:
+  invalid_index:
+    en: "Couldn’t read local history for %{path}. The existing versions were left untouched."
+    zh-CN: "无法读取 %{path} 的本地历史，已保留原有版本。"
+  write_failed:
+    en: "Couldn’t write a local version of %{path}. Keep the note open and retry."
+    zh-CN: "%{path} 的历史版本未能写入，请保持笔记打开并重试。"
+  damaged:
+    en: "This version is incomplete or has changed. Choose another version."
+    zh-CN: "此版本不完整或已被改动，请选择其他版本。"
+  too_large:
+    en: "Local history supports notes up to 4 MiB. You can still save this note."
+    zh-CN: "本地历史支持 4 MiB 以内的笔记。这篇笔记仍可正常保存。"
+  changed:
+    en: "The note has changed. Review the updated comparison before restoring."
+    zh-CN: "笔记有改动，请检查更新后的对比再还原。"
   loading:
     en: "Loading version…"
     zh-CN: "正在读取版本…"
@@ -497,7 +512,7 @@ history:
     zh-CN: "历史全文"
   reason_opened:
     en: "Opened"
-    zh-CN: "打开基线"
+    zh-CN: "打开时的版本"
   reason_saved:
     en: "Saved"
     zh-CN: "保存快照"

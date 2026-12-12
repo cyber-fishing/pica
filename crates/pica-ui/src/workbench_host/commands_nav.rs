@@ -572,6 +572,7 @@ pub(crate) fn dispatch_command_effect(
             crate::window::sync_launcher_window_size(state, window_key, tx);
             tx.focus_when_shown("settings-search", false);
         }
+        CommandEffect::LocalHistory => super::open_local_history_dialog(state, window_key, tx),
         CommandEffect::OpenSyntaxStudio => {
             super::open_syntax_studio(
                 state,
@@ -1196,6 +1197,7 @@ const ACTION_EFFECT_TABLE: &[(&str, CommandEffect)] = {
     use pica_workbench::actions;
     &[
         (actions::OPEN_SETTINGS_ID, CommandEffect::Settings),
+        (actions::LOCAL_HISTORY_ID, CommandEffect::LocalHistory),
         (actions::NEW_WINDOW_ID, CommandEffect::NewWindow),
         (actions::WORKSPACE_SEARCH_ID, CommandEffect::WorkspaceSearch),
         (actions::INSERT_MEDIA_ID, CommandEffect::InsertMedia),

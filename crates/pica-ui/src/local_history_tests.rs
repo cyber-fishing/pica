@@ -366,3 +366,120 @@ fn timeline_reads_an_older_body_on_click_and_restores_it_with_undo() {
         0
     );
 }
+
+#[test]
+fn unreadable_history_index_cannot_reset_the_timeline_or_overwrite_a_body() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (path, content) = ("笔记.md", "唯一的版本 🌊");
+    let dir = tmp.path().join(fnv1a_hex(path.as_bytes()));
+    let mut store = LocalHistoryStore::new_with_cache_dir(tmp.path().to_path_buf(), None);
+    store.record_rope_async(path, Rope::from(content), HistoryReason::Manual, false);
+    store.flush_for_test();
+    let index = dir.join("index.json");
+    let bytes = std::fs::read(&index).unwrap();
+    std::fs::write(&index, b"[truncated").unwrap();
+    let mut reopened = LocalHistoryStore::new_with_cache_dir(tmp.path().to_path_buf(), None);
+    reopened.record_rope_async(path, Rope::from("最新"), HistoryReason::Saved, false);
+    reopened.flush_for_test();
+    assert_eq!(std::fs::read_to_string(dir.join("1.txt")).unwrap(), content);
+    assert_eq!(std::fs::read(&index).unwrap(), b"[truncated");
+    std::fs::write(&index, bytes).unwrap();
+    reopened.request_load_async(path);
+    reopened.flush_for_test();
+    assert_eq!(reopened.snapshots(path).last().unwrap().content, content);
+}
+
+#[test]
+fn altered_or_oversize_history_body_is_never_offered_for_restore() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = "研究.md";
+    let dir = tmp.path().join(fnv1a_hex(path.as_bytes()));
+    let mut store = LocalHistoryStore::new_with_cache_dir(tmp.path().to_path_buf(), None);
+    for version in ["第一版", "第二版"] {
+        store.record_rope_async(path, Rope::from(version), HistoryReason::Saved, false);
+    }
+    store.flush_for_test();
+    std::fs::write(dir.join("2.txt"), "被改动").unwrap();
+    store.request_load_async(path);
+    store.flush_for_test();
+    assert!(store.find(path, 2).is_none());
+    assert_eq!(store.find(path, 1).unwrap().content, "第一版");
+    std::fs::File::create(dir.join("2.txt"))
+        .unwrap()
+        .set_len((MAX_SNAPSHOT_BYTES + 1) as u64)
+        .unwrap();
+    store.request_load_async(path);
+    store.flush_for_test();
+    assert!(store.find(path, 2).is_none());
+}
+
+#[test]
+fn concurrent_window_writes_keep_both_versions_and_do_not_reuse_ids() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = "one-note.md";
+    let make_store = || LocalHistoryStore::new_with_cache_dir(tmp.path().to_path_buf(), None);
+    let mut a = make_store();
+    let mut b = make_store();
+    for store in [&mut a, &mut b] {
+        store
+            .stats()
+            .write_delay_ms
+            .store(40, std::sync::atomic::Ordering::Relaxed);
+    }
+    a.record_rope_async(path, Rope::from("窗口 A"), HistoryReason::Saved, false);
+    b.record_rope_async(path, Rope::from("窗口 B"), HistoryReason::Saved, false);
+    a.flush_for_test();
+    b.flush_for_test();
+    let mut reader = make_store();
+    reader.request_load_async(path);
+    reader.flush_for_test();
+    let mut bodies: Vec<_> = reader
+        .snapshots(path)
+        .iter()
+        .map(|s| s.content.as_str())
+        .collect();
+    bodies.sort();
+    assert_eq!(bodies, ["窗口 A", "窗口 B"]);
+    assert_ne!(reader.snapshots(path)[0].id, reader.snapshots(path)[1].id);
+}
+
+#[test]
+fn history_does_not_silently_accept_a_snapshot_over_its_size_limit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut store = LocalHistoryStore::new_with_cache_dir(tmp.path().to_path_buf(), None);
+    let text = "文".repeat(MAX_SNAPSHOT_BYTES / 3 + 1);
+    assert!(!store.record_rope_async(
+        "long.md",
+        Rope::from(text.as_str()),
+        HistoryReason::Manual,
+        true
+    ));
+}
+
+#[test]
+fn retrying_history_after_another_window_wrote_keeps_both_bodies() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cache = tmp.path().join("not-yet-available");
+    let path = "双窗.md";
+    std::fs::write(&cache, "blocked").unwrap();
+    let mut first = LocalHistoryStore::new_with_cache_dir(cache.clone(), None);
+    first.record_rope_async(path, Rope::from("旧窗口"), HistoryReason::Saved, false);
+    first.flush_for_test();
+    assert!(first.take_warning().is_some());
+    std::fs::remove_file(&cache).unwrap();
+    let mut other = LocalHistoryStore::new_with_cache_dir(cache.clone(), None);
+    other.record_rope_async(path, Rope::from("新窗口"), HistoryReason::Saved, false);
+    other.flush_for_test();
+    first.request_load_async(path);
+    first.flush_for_test();
+    let mut disk = LocalHistoryStore::new_with_cache_dir(cache, None);
+    disk.request_load_async(path);
+    disk.flush_for_test();
+    let mut bodies: Vec<_> = disk
+        .snapshots(path)
+        .iter()
+        .map(|s| s.content.as_str())
+        .collect();
+    bodies.sort();
+    assert_eq!(bodies, ["新窗口", "旧窗口"]);
+}
