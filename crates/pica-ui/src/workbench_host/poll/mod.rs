@@ -187,6 +187,7 @@ pub(crate) fn poll_all(
         );
     }
 
+    changed |= poll_disk_backup(state, window_key, tx);
     if let Some(action) = state
         .with_window_mut(window_key, |w| w.sub.quick_open.take_ready_action())
         .flatten()

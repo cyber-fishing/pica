@@ -226,6 +226,16 @@ pub(super) fn poll_saves_recovery_and_media_import(
         let _ = ctx.window.sub.save_flow.start(ctx.workspace, doc_id);
     }
     changed |= ctx.window.sub.recovery.poll_scan();
+    if let Some(issue) = ctx.window.sub.recovery.take_startup_issue() {
+        ctx.window.sub.notifications.show_global(
+            pica_workbench::NoticeKind::Recovery,
+            pica_workbench::NoticeSeverity::Warning,
+            crate::i18n::tr("status.notice_kind_recovery"),
+            issue.clone(),
+        );
+        push_simple_toast(&mut deferred.toasts, ToastSeverity::Warning, issue);
+        changed = true;
+    }
     if let Some(error) = ctx.window.sub.recovery.take_failure() {
         push_simple_toast(
             &mut deferred.toasts,

@@ -819,6 +819,7 @@ pub(super) fn disk_conflict_banner_view(
     let name = window_view
         .document_path(doc_id)
         .map_or("Document", |p| p.file_name());
+    let saving = window.sub.recovery.backing_up(doc_id);
     let msg = crate::i18n::tr_fmt!("shell.disk_conflict", name => name);
     let kit = theme.kit();
 
@@ -863,13 +864,18 @@ pub(super) fn disk_conflict_banner_view(
                         .key("disk-conflict-compare"),
                 )
                 .child(
-                    Button::new(tr("shell.load_disk"))
-                        .variant(ButtonVariant::Neutral)
-                        .on_press(wk.on_tx(move |s, k, tx| {
-                            crate::workbench_host::load_disk_for_conflict(s, k, doc_id, tx);
-                        }))
-                        .build(&kit)
-                        .key("disk-conflict-load-disk"),
+                    Button::new(tr(if saving {
+                        "recovery.busy"
+                    } else {
+                        "shell.load_disk"
+                    }))
+                    .disabled(saving)
+                    .variant(ButtonVariant::Neutral)
+                    .on_press(wk.on_tx(move |s, k, tx| {
+                        crate::workbench_host::load_disk_for_conflict(s, k, doc_id, tx);
+                    }))
+                    .build(&kit)
+                    .key("disk-conflict-load-disk"),
                 )
                 .child(
                     Button::new(tr("shell.save_as"))

@@ -17,7 +17,7 @@ pub struct RecoveryEntry {
     pub bytes: usize,
     /// Independent save location for simultaneous unsaved versions.
     pub slot: u32,
-    signature: u64,
+    pub(super) signature: u64,
 }
 
 /// A bounded-memory alternative to loading all draft bodies at startup.
@@ -39,6 +39,31 @@ impl RecoveryStore {
             slot,
             ..self.clone()
         }
+    }
+
+    /// Select a slot from the startup index without filesystem access. Even
+    /// unreadable, corrupt or newer-schema files must retain their names.
+    #[must_use]
+    pub fn available_slot(
+        &self,
+        report: &RecoveryIndex,
+        root: &Path,
+        path: &WorkspacePath,
+    ) -> Option<u32> {
+        (0..=u32::try_from(self.max_drafts).unwrap_or(u32::MAX)).find(|&slot| {
+            if report
+                .drafts
+                .iter()
+                .any(|e| e.slot == slot && e.workspace == root && e.path == *path)
+            {
+                return false;
+            }
+            if report.warnings.is_empty() {
+                return true;
+            }
+            let candidate = self.in_slot(slot).path_for(root, path);
+            !report.warnings.iter().any(|w| w.path == candidate)
+        })
     }
 
     /// Validate one file at a time, retaining only the information needed to

@@ -100,7 +100,32 @@ impl Writer {
         }
     }
 
-    /// A manual conflict backup must finish before a destructive reload.
+    /// Serialize conflict backups with the normal queue so a prior queued
+    /// edit cannot land after a backup even when the worker was already busy.
+    pub(super) fn backup(
+        &self,
+        store: RecoveryStore,
+        slot: u32,
+        snapshot: RecoverySnapshot,
+    ) -> impl FnOnce() -> Result<RecoveryEntry, String> + Send + 'static {
+        let disk = Arc::clone(&self.disk);
+        let queue = Arc::clone(&self.queue);
+        move || {
+            let _disk = disk
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            queue
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .pending
+                .retain(|(_, id, job)| *id != slot || job.identity() != snapshot.identity());
+            store
+                .save_indexed_snapshot(&snapshot)
+                .map_err(|err| err.to_string())
+        }
+    }
+
+    /// A synchronous write or discard shares the same ordering as the worker.
     /// Drop older queued edits so none can overwrite that backup afterward.
     pub fn write_now(
         &self,

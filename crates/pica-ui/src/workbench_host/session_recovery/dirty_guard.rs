@@ -323,7 +323,7 @@ pub(in crate::workbench_host) fn execute_pending_dirty_action(
             } else {
                 resolve_active_inbox_dir(state, window_key)
             };
-            let created = match pica_workspace::create_quick_note_file(&inbox_dir) {
+            let (created, pending) = match pica_workspace::reserve_quick_note(&inbox_dir) {
                 Ok(created) => created,
                 Err(err) => {
                     state.toast_error(window_key, err.to_string(), tx);
@@ -331,7 +331,6 @@ pub(in crate::workbench_host) fn execute_pending_dirty_action(
                 }
             };
             let note_rel = created.rel_path;
-            let note_abs = created.abs_path;
 
             if already_quick_note {
                 let open_ids: Vec<DocumentId> =
@@ -340,6 +339,7 @@ pub(in crate::workbench_host) fn execute_pending_dirty_action(
                     close_document_cleanly(state, window_key, old_id, force);
                 }
                 state.with_window_mut(window_key, |w| {
+                    w.sub.save_flow.sync_creation(pending);
                     if let WindowSessionMode::QuickNote {
                         session_placeholders,
                     } = &mut w.sub.session_mode
@@ -375,6 +375,7 @@ pub(in crate::workbench_host) fn execute_pending_dirty_action(
                 match state.force_switch_workspace_with_mode(&inbox_dir, mode, false, None) {
                     Ok(()) => {
                         state.with_window_mut(window_key, |w| {
+                            w.sub.save_flow.sync_creation(pending);
                             w.sub.inbox_panel.set_active_rel(Some(note_rel.clone()));
                         });
                         let _ = open_document_then(
@@ -395,7 +396,10 @@ pub(in crate::workbench_host) fn execute_pending_dirty_action(
                         crate::window::restore_normal_notebook_window(state, window_key, tx);
                     }
                     Err(err) => {
-                        let _ = std::fs::remove_file(&note_abs);
+                        // The new path may have been replaced or edited since reservation.
+                        state.with_window_mut(window_key, |w| {
+                            w.sub.save_flow.sync_creation(pending)
+                        });
                         state.toast_error(window_key, err.to_string(), tx);
                     }
                 }

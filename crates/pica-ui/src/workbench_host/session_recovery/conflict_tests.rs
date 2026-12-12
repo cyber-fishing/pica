@@ -234,3 +234,108 @@ fn recovery_discard_does_not_delete_a_newer_draft() {
     assert_eq!(store.scan().unwrap().drafts, [newer]);
     assert!(rt.has_key("crash-recovery-banner"));
 }
+
+#[test]
+fn reload_keeps_unsaved_edits_if_recovery_cannot_be_written() {
+    let mut rt = external_conflict();
+    let path = rt.root().parent().unwrap().join("not-a-directory");
+    fs::write(&path, b"unrelated").unwrap();
+    rt.main_win_mut().sub.recovery = crate::persistence::RecoveryController::open(path.clone());
+    rt.click_frame("comparison-reload-disk");
+    rt.settle();
+    assert_eq!(rt.active_text(), "local initial\n");
+    assert!(rt.state.document_is_dirty(rt.active_doc()).unwrap());
+    assert!(rt.main_win().sub.autosave.is_conflicted(rt.active_doc()));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "unrelated");
+    assert!(rt.main_win().sub.comparison.is_open());
+}
+
+#[test]
+fn reload_preserves_a_separate_backup_after_later_saves() {
+    let mut rt = external_conflict();
+    let root = rt.root();
+    rt.click_frame("comparison-reload-disk");
+    rt.settle();
+    assert_eq!(rt.active_text(), "external-v2\n");
+    let rel = rt.state.workspace.resolve("note.md").unwrap();
+    let rec = &mut rt.main_win_mut().sub.recovery;
+    rec.discard(&root, &rel);
+    assert_eq!(
+        rec.draft_for(&root, "note.md").unwrap().content,
+        "local initial\n"
+    );
+    assert!(!rec.can_clean_media(&root));
+}
+
+#[test]
+fn a_corrupt_draft_keeps_its_slot_when_the_same_note_is_edited() {
+    let mut rt = external_conflict();
+    let id = rt.active_doc();
+    let root = rt.root();
+    let dir = root.parent().unwrap().join("recovery");
+    let store = pica_workspace::RecoveryStore::new(dir.clone());
+    let draft = pica_workspace::RecoveryDraft::capture(&rt.state.workspace, id, 1)
+        .unwrap()
+        .unwrap();
+    let slot = store.save(&draft).unwrap();
+    fs::write(&slot, b"recoverable partial data").unwrap();
+    let mut rec = crate::persistence::RecoveryController::open(dir);
+    assert!(rec.save_backup_now(&rt.state.workspace, id));
+    assert_eq!(fs::read(slot).unwrap(), b"recoverable partial data");
+    let report = store.scan_index().unwrap();
+    assert_eq!(report.drafts.len(), 1);
+    assert_eq!(report.warnings.len(), 1);
+    assert!(!rec.can_clean_media(&root));
+    rt.settle();
+}
+
+#[test]
+fn background_reload_checks_new_typing_before_replacing_a_document() {
+    for type_more in [true, false] {
+        let mut rt = external_conflict();
+        let root = rt.root();
+        let id = rt.active_doc();
+        let mut recovery = crate::persistence::RecoveryController::open_deferred(
+            root.parent().unwrap().join("recovery"),
+        );
+        recovery.start_async_scan(std::sync::Arc::new(|| {}));
+        rt.main_win_mut().sub.recovery = recovery;
+        assert!(rt.settle_until(3000, 3, |r| {
+            r.state.windows[MAIN_WINDOW_KEY]
+                .sub
+                .recovery
+                .startup_report()
+                .is_some()
+        }));
+        rt.with_tx(|s, tx| {
+            load_disk_for_conflict(s, MAIN_WINDOW_KEY, id, tx);
+            let rec = &s.windows[MAIN_WINDOW_KEY].sub.recovery;
+            assert!(rec.backing_up(id));
+            assert!(!rec.can_clean_media(&root));
+            if type_more {
+                assert!(s.insert_text("新输入 🌊 "));
+            }
+        });
+        assert!(rt.settle_until(3000, 3, |r| {
+            !r.state.windows[MAIN_WINDOW_KEY].sub.recovery.backing_up(id)
+        }));
+        assert_eq!(
+            rt.active_text(),
+            if type_more {
+                "local 新输入 🌊 initial\n"
+            } else {
+                "external-v2\n"
+            }
+        );
+        assert_eq!(rt.state.document_is_dirty(id), Some(type_more));
+        assert_eq!(
+            rt.main_win()
+                .sub
+                .recovery
+                .draft_for(&root, "note.md")
+                .unwrap()
+                .content,
+            "local initial\n"
+        );
+    }
+}

@@ -268,6 +268,7 @@ impl RecoveryStore {
             draft,
             draft.content.len(),
             draft.content.starts_with('\u{feff}'),
+            None,
         )
     }
 

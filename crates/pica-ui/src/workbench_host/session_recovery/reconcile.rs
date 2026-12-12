@@ -94,14 +94,89 @@ pub(in crate::workbench_host) fn load_compared_disk_version(
     expected: Option<pica_workspace::RecoveryBase>,
     tx: &mut Tx,
 ) {
-    let backed_up = state
-        .with_window_ctx(window_key, |ctx| {
+    let dirty = state
+        .workspace
+        .document(doc_id)
+        .is_some_and(pica_editor::DocumentSession::is_dirty);
+    if dirty {
+        if state
+            .windows
+            .values()
+            .any(|w| w.sub.recovery.backing_up(doc_id))
+        {
+            return;
+        }
+        let status = state.with_window_ctx(window_key, |ctx| {
             ctx.window
                 .sub
                 .recovery
-                .save_backup_now(ctx.workspace, doc_id)
-        })
-        .unwrap_or(false);
+                .preserve_before_reload(ctx.workspace, doc_id, expected)
+        });
+        match status {
+            Some(Ok(true)) => {}
+            Some(Err(err)) => {
+                backup_failed(state, window_key, doc_id, &err, tx);
+                return;
+            }
+            _ => return,
+        }
+    }
+    apply_disk_version(state, window_key, doc_id, expected, dirty, tx);
+}
+
+fn backup_failed(state: &mut WorkbenchState, k: &str, id: DocumentId, error: &str, tx: &mut Tx) {
+    if state.active_doc_id(k) == Some(id) {
+        open_disk_comparison_for(state, k, id);
+    }
+    state.toast_error(
+        k,
+        crate::i18n::tr_fmt!("recovery.reload_blocked",error=>error),
+        tx,
+    );
+}
+
+pub(in crate::workbench_host) fn poll_disk_backup(
+    state: &mut WorkbenchState,
+    k: &str,
+    tx: &mut Tx,
+) -> bool {
+    let Some((req, result)) = state
+        .windows
+        .get_mut(k)
+        .and_then(|w| w.sub.recovery.poll_backup())
+    else {
+        return false;
+    };
+    if let Err(err) = result {
+        backup_failed(state, k, req.document, &err, tx);
+        return true;
+    }
+    // A different document, a new revision or a concurrent save cancels the
+    // destructive part of a completed request. Keep the backup either way.
+    if state.workspace.root() != req.root
+        || state.active_doc_id(k) != Some(req.document)
+        || state.workspace.document_path(req.document) != Some(&req.path)
+        || state.workspace.is_saving(req.document)
+        || state
+            .workspace
+            .document(req.document)
+            .is_none_or(|d| d.revision() != req.revision || !d.is_dirty())
+    {
+        state.toast_info(k, crate::i18n::tr("recovery.reload_stale"), tx);
+        return true;
+    }
+    apply_disk_version(state, k, req.document, req.disk, true, tx);
+    true
+}
+
+fn apply_disk_version(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    doc_id: DocumentId,
+    expected: Option<pica_workspace::RecoveryBase>,
+    backed_up: bool,
+    tx: &mut Tx,
+) {
     let result = match expected {
         Some(base) => state
             .workspace

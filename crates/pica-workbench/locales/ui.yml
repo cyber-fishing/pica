@@ -1732,6 +1732,27 @@ disk:
     zh-CN: "实时文件监听已停止：%{reason}。窗口重新激活时仍会检查文件变化。"
 
 recovery:
+  scan_failed:
+    en: "Couldn’t check recovery drafts. Save your notes manually. %{error}"
+    zh-CN: "无法检查恢复草稿，请手动保存笔记。%{error}"
+  unreadable:
+    en: "Couldn’t read %{count} recovery files. The originals were kept."
+    zh-CN: "有 %{count} 份恢复文件无法读取，已保留原件。"
+  storage_full:
+    en: "Recovery storage is full. Save manually and review existing drafts."
+    zh-CN: "恢复草稿已达上限，请手动保存并检查已有草稿。"
+  unavailable:
+    en: "Recovery storage isn’t ready."
+    zh-CN: "恢复草稿暂不可用。"
+  busy:
+    en: "Backing up…"
+    zh-CN: "正在备份…"
+  reload_blocked:
+    en: "Couldn’t back up your edits. Save a copy before reloading. %{error}"
+    zh-CN: "未能备份，已保留当前编辑。请先另存副本。%{error}"
+  reload_stale:
+    en: "The note changed during backup. Your new edits and the backup were kept."
+    zh-CN: "备份期间笔记有变化，已保留当前编辑和备份。"
   changed:
     en: "The draft changed or is unavailable. No content was replaced."
     zh-CN: "草稿有更新或暂时无法读取，已保留现有内容。"

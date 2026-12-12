@@ -30,13 +30,13 @@ pub(crate) use self::navigation::{
 pub(super) use self::navigation::{
     jump_active_document_to_heading, open_heading, projection_from_view_mode,
 };
-#[allow(unused_imports)]
-pub(super) use self::reconcile::load_compared_disk_version;
 pub(crate) use self::reconcile::{
     compare_recovery_draft, confirm_discard_recovery_draft, hide_conflict_banner,
     load_disk_for_conflict, reconcile_open_documents, request_discard_recovery_draft,
     restore_recovery_draft,
 };
+#[allow(unused_imports)]
+pub(super) use self::reconcile::{load_compared_disk_version, poll_disk_backup};
 #[allow(unused_imports)]
 pub(crate) use self::restore::{
     apply_restored_text_position, restore_session_state, snap_restored_offset,

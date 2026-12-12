@@ -10,7 +10,9 @@ use rune::Waker;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+pub(crate) mod backup;
 mod writer;
+use backup::Backup;
 use writer::{Job, Writer};
 
 /// Debounced crash-recovery draft controller backed by [`RecoveryStore`].
@@ -23,7 +25,9 @@ pub(crate) struct RecoveryController {
     worker: Writer,
     live_slots: BTreeMap<(PathBuf, WorkspacePath), u32>,
     last_failure: Option<String>,
-    scan_task: TaskSlot<Option<RecoveryIndex>>,
+    scan_task: TaskSlot<Result<RecoveryIndex, String>>,
+    startup_issue: Option<String>,
+    backup: Backup,
     scan_started: bool,
     scan_notified: bool,
 }
@@ -48,6 +52,8 @@ impl RecoveryController {
             live_slots: BTreeMap::new(),
             last_failure: None,
             scan_task: TaskSlot::new(),
+            startup_issue: None,
+            backup: Backup::default(),
             scan_started: true,
             scan_notified: true,
         }
@@ -58,17 +64,20 @@ impl RecoveryController {
     #[must_use]
     pub(crate) fn open(dir: PathBuf) -> Self {
         let store = RecoveryStore::new(dir.clone());
-        let report = store.scan_index().ok();
+        let report = store.scan_index();
+        let startup_issue = report.as_ref().err().map(ToString::to_string);
         Self {
             dir: Some(dir),
             store: Some(store),
             pending: BTreeMap::new(),
-            startup_report: report,
+            startup_report: report.ok(),
             async_io: false,
             worker: Writer::default(),
             live_slots: BTreeMap::new(),
             last_failure: None,
             scan_task: TaskSlot::new(),
+            startup_issue,
+            backup: Backup::default(),
             scan_started: true,
             scan_notified: false,
         }
@@ -92,6 +101,8 @@ impl RecoveryController {
             live_slots: BTreeMap::new(),
             last_failure: None,
             scan_task: TaskSlot::new(),
+            startup_issue: None,
+            backup: Backup::default(),
             scan_started: false,
             scan_notified: false,
         }
@@ -107,10 +118,16 @@ impl RecoveryController {
             return;
         };
         self.worker.install_waker(waker.clone());
+        self.backup.worker.install_waker(waker.clone());
         self.scan_task.install_waker(waker);
-        self.scan_task.spawn("pica-recovery-scan", move || {
-            RecoveryStore::new(dir).scan_index().ok()
-        });
+        if let Err(err) = self.scan_task.start("pica-recovery-scan", move || {
+            RecoveryStore::new(dir)
+                .scan_index()
+                .map_err(|err| err.to_string())
+        }) {
+            self.startup_issue =
+                Some(crate::i18n::tr_fmt!("recovery.scan_failed",error=>err.to_string()));
+        }
     }
 
     /// Polls for a completed background recovery scan. Returns `true` when new drafts arrived.
@@ -118,9 +135,23 @@ impl RecoveryController {
         let Some(report) = self.scan_task.poll() else {
             return false;
         };
-        let has_drafts = report.as_ref().is_some_and(|r| !r.drafts.is_empty());
-        self.startup_report = report;
-        has_drafts
+        match report {
+            Ok(report) => {
+                let changed = !report.drafts.is_empty() || !report.warnings.is_empty();
+                if !report.warnings.is_empty() {
+                    self.startup_issue = Some(
+                        crate::i18n::tr_fmt!("recovery.unreadable",count=>report.warnings.len()),
+                    );
+                }
+                self.startup_report = Some(report);
+                changed
+            }
+            Err(error) => {
+                self.startup_issue =
+                    Some(crate::i18n::tr_fmt!("recovery.scan_failed",error=>error));
+                true
+            }
+        }
     }
 
     /// Returns `true` once when non-empty recovery drafts exist for `workspace_root`
@@ -139,6 +170,10 @@ impl RecoveryController {
         self.startup_report.as_ref()
     }
 
+    pub(crate) fn take_startup_issue(&mut self) -> Option<String> {
+        self.startup_issue.take()
+    }
+
     pub(crate) fn take_failure(&mut self) -> Option<String> {
         while let Some(error) = self.worker.take_error() {
             if self.last_failure.as_ref() != Some(&error) {
@@ -152,20 +187,17 @@ impl RecoveryController {
     fn slot_for(&mut self, root: &Path, path: &WorkspacePath) -> Option<(RecoveryStore, u32)> {
         let store = self.store.as_ref()?;
         let report = self.startup_report.as_ref()?;
-        let slot = *self
-            .live_slots
-            .entry((root.to_owned(), path.clone()))
-            .or_insert_with(|| {
-                let mut slot = 0;
-                while report
-                    .drafts
-                    .iter()
-                    .any(|e| e.slot == slot && e.workspace == root && e.path == *path)
-                {
-                    slot += 1;
-                }
-                slot
-            });
+        let key = (root.to_owned(), path.clone());
+        let slot = if let Some(slot) = self.live_slots.get(&key) {
+            *slot
+        } else {
+            let Some(slot) = store.available_slot(report, root, path) else {
+                self.startup_issue = Some(crate::i18n::tr("recovery.storage_full"));
+                return None;
+            };
+            self.live_slots.insert(key, slot);
+            slot
+        };
         Some((store.in_slot(slot), slot))
     }
 
@@ -208,6 +240,9 @@ impl RecoveryController {
             .collect();
         let mut flushed = 0;
         for id in due {
+            if self.backing_up(id) {
+                continue;
+            }
             self.pending.remove(&id);
             let Some(doc) = workspace.document(id) else {
                 continue;
@@ -233,7 +268,8 @@ impl RecoveryController {
     pub(crate) fn can_clean_media(&self, root: &Path) -> bool {
         self.dir.is_none()
             || self.startup_report().is_some_and(|report| {
-                report.warnings.is_empty()
+                !self.backup.worker.is_running()
+                    && report.warnings.is_empty()
                     && !report.drafts.iter().any(|draft| draft.workspace == root)
             })
     }
@@ -279,6 +315,7 @@ impl RecoveryController {
         Some((self.store.clone()?, self.draft_ref(root, path)?.clone()))
     }
 
+    #[cfg(test)]
     /// Captures and writes an immediate recovery backup of `document` (used before
     /// destructive Load Disk so overwritten unsaved edits remain restorable).
     pub(crate) fn save_backup_now(
@@ -305,6 +342,9 @@ impl RecoveryController {
     /// Clean only the version produced by this session, never a startup draft
     /// the user has not resolved yet.
     pub(crate) fn discard(&mut self, root: &Path, path: &WorkspacePath) {
+        if self.backup.holds(root, path) {
+            return;
+        }
         let Some(store) = &self.store else {
             return;
         };
