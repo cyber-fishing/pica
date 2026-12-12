@@ -31,13 +31,13 @@
 | --- | --- | --- |
 | `源码` / `实时预览` / `只读` 三模态编辑 | 已实装 | 单一增量无损 Green/Red CST（CommonMark 652/652 全通过），支持 GFM、YAML/TOML Frontmatter、CJK 友好强调、`==高亮==`、Callout、上下标、脚注与基础名词解释；源码与代码块均带左侧等宽行号，只读模式锁定内容同时保留选区与复制 |
 | 智能成对输入、选区包裹与 2D 表格连续流 | 已实装 | 选中文本按 `*`/`~`/`=`/`$`/`` ` `` 及中英文成对括号引号自动包裹；IME 组合态自动冻结防误触；2D GFM 表格支持单元格编辑、行列增删/对齐菜单、单元格内公式与脚注，末格 `Tab`/`Enter` 自动续行 |
-| RaTeX 数学公式与原生 GPU 矢量 Mermaid | 已实装 | 支持行内 `$...$` 与行间 `$$...$$` 数学公式，独立行间公式自动右对齐编号 `(1)/(2)` 并兼容 `\tag{...}`，编辑期就地悬浮实时预览；Mermaid 图表原生 GPU 矢量绘制并支持缩放平移（后台线程异步化跟踪于 [#419](https://github.com/shihuaidexianyu/pica/issues/419)） |
-| 围栏代码语法高亮与无损文档格式化 | 已实装 | 支持后台高亮与一键复制（当前内置 4 种 Tree-sitter 语言，扩展至 50+ 语言跟踪于 [#421](https://github.com/shihuaidexianyu/pica/issues/421)）；`Shift+Alt+F` 与 `pica format` 基于同一 CST 无损格式化，单事务可撤销 |
+| RaTeX 数学公式与原生 GPU 矢量 Mermaid | 已实装 | 支持行内 `$...$` 与行间 `$$...$$` 数学公式，独立行间公式自动右对齐编号 `(1)/(2)` 并兼容 `\tag{...}`，编辑期就地悬浮实时预览；Mermaid 图表原生 GPU 矢量绘制并支持缩放平移（后台线程异步化跟踪于 [#419](https://github.com/cyber-fishing/pica/issues/419)） |
+| 围栏代码语法高亮与无损文档格式化 | 已实装 | 支持后台高亮与一键复制（当前内置 4 种 Tree-sitter 语言，扩展至 50+ 语言跟踪于 [#421](https://github.com/cyber-fishing/pica/issues/421)）；`Shift+Alt+F` 与 `pica format` 基于同一 CST 无损格式化，单事务可撤销 |
 | 统一排版引擎与侧边栏样式工坊 | 已实装 | `DocumentStyleSheet` 统一计算行高安全余量与块盒模型（由 `layout_audit` 永久守护零重叠）；内置 5 套非绿色预设，支持按 17 种内置语法自定义 `#RRGGBB` 色彩/间距/字号/字体族、TOML 导入导出、`pica style` 实时热重载，以及侧边栏对照完整样本文档实时微调 |
 | 大文档虚拟化无极滚动与超长单块安全阀 | 已实装 | >64 块自动切换 `El::virtual_rows` 虚拟滚动、平滑动量与零重建顶部阅读进度发丝条；4 万字增量打字 `< 4 ms`；>64 KiB 单块启用 8 KiB 有界视窗安全阀 |
 | 脚注与独立词库小仓库（`.pica-glossary/`） | 已实装 | 支持 `[^id]`、`*[术语]: 释义` 与行内 `[[term:术语\|显示文本]]` 显式引用，支持工作区 `.pica-glossary/`（兼容 `.pica-glossary.md`）+ 可选全局词库、Aho-Corasick 2,000+ 词条毫秒级匹配、卡片内一键收录/标为已掌握/打开完整笔记、词库浏览检索面板、`pica glossary` CLI 及 Markdown/HTML/PDF 三种导出模式（`plain` / `footnotes` / `appendix`） |
 | 本地历史时间线与三视图差异对比 | 已实装 | 打开/保存自动去重留存本地快照（隔离存放于 `user_data_dir()/history/<ws-hash>/`），支持行内词/CJK 级差异、左右分栏居中定位对比与历史全文，逐段或整篇还原均支持 `Mod+Z` 撤销 |
-| 用户自定义语法规则、冲突检查器与自定义排版块 | 规划中 | 详见 [#423](https://github.com/shihuaidexianyu/pica/issues/423) |
+| 用户自定义语法规则、冲突检查器与自定义排版块 | 规划中 | 详见 [#423](https://github.com/cyber-fishing/pica/issues/423) |
 
 ---
 
@@ -48,8 +48,8 @@
 | 统一分类隐藏媒体库（`.pica-assets/`） | 已实装 | 导入图片（含 SVG）/音频/视频按探测类型自动收纳至 `.pica-assets/{images,audio,video}/` 并写入 `ledger.json`（SHA-256 唯一溯源与发布 URL 映射）；文件树与目录页默认隐藏该库；支持图片宽度调整（`![alt\|width]` 与 `<img width>`） |
 | 既有目录散落媒体一键收纳与孤立清理 | 已实装 | 后台无损 CST 扫描旧目录散落媒体，支持一键多线程流式去重收纳并无损改写链接（已打开笔记可 `Mod+Z` 撤销、原空 `assets/` 目录自动移入回收站）；支持启动宽限期自动清理与手动 `pica media gc` 清理未引用孤立资源 |
 | 工作区空文件夹一键清理 | 已实装 | 文件树菜单、命令面板、「设置 → 数据统计」与 `pica clean [--dry-run]` 均可安全移除嵌套空目录（严格保护 `.git`、`.pica-*`、隐藏目录、符号链接与非空目录） |
-| 独立媒体查看与内嵌音视频播放 | 已实装 | 非 Markdown UTF-8 文本复用 `Rope` 源码编辑；图片支持缩放平移查看；内嵌与独立音视频通过 Rune 跨平台播放器播放（已修复 macOS 播放时遮挡帧自唤醒卡死问题 [#417](https://github.com/shihuaidexianyu/pica/issues/417)） |
-| 纯 Rust PDF 分屏阅读（`hayro`） | 已实装 | 支持分屏、连续滚动、缩放、页码跳转与 Markdown `[批注](file.pdf#page=3)` 联动；接入 Rune `positioned_text` 实现直接拖选复制文字跟踪于 [#421](https://github.com/shihuaidexianyu/pica/issues/421) |
+| 独立媒体查看与内嵌音视频播放 | 已实装 | 非 Markdown UTF-8 文本复用 `Rope` 源码编辑；图片支持缩放平移查看；内嵌与独立音视频通过 Rune 跨平台播放器播放（已修复 macOS 播放时遮挡帧自唤醒卡死问题 [#417](https://github.com/cyber-fishing/pica/issues/417)） |
+| 纯 Rust PDF 分屏阅读（`hayro`） | 已实装 | 支持分屏、连续滚动、缩放、页码跳转与 Markdown `[批注](file.pdf#page=3)` 联动；接入 Rune `positioned_text` 实现直接拖选复制文字跟踪于 [#421](https://github.com/cyber-fishing/pica/issues/421) |
 | 嵌入式内容寻址去重备份与同步（`pica-sync`） | 已实装 | 取代旧 Git 面板，作为默认开启的官方插件呈现于「设置 → 备份与同步」；默认免加密高速备份至 `Documents/Pica Backups/<工作区名>`，支持手动与定时静默备份、历史快照还原、孤立块 GC，以及 S3 / R2 / OSS / MinIO / WebDAV 与可选端到端加密（同步配套 `pica backup` CLI） |
 
 ---
@@ -75,9 +75,9 @@
 | 状态栏实时字数统计与「设置 → 数据统计」 | 已实装 | 实时显示中英混排字数与阅读时长（选中文本切换 `已选 / 总字数`）；离线统计累计使用时长、每日打开频率、工作区总行数/万字规模、媒体分布与仓库体积 |
 | 16 个官方内置插件与运行时热启停 | 已实装 | 在「设置 → 官方插件」按场景分组管理，启停立即生效并回收对应缓存/播放器；`backup_sync` 默认开启，其余 15 项默认关闭 |
 | `pica` CLI 控制面、多模态阅读与行内审阅 | 已实装 | 16 组顶层命令（`status / open / ui / style / doc / proposal / call / check / format / search / export / export-site / publish-site / backup / media / clean`）；桌面在线直连本地 Unix IPC，默认 `inline-review` 行内逐处保留/撤销；`pica doc read --multimodal` 严格按原文顺序输出图文；配套单一 [`skills/pica/SKILL.md`](../skills/pica/SKILL.md) |
-| 独立 `pica daemon` 与 Windows IPC | 规划中 | 详见 [#420](https://github.com/shihuaidexianyu/pica/issues/420) |
-| 第三方沙箱插件生态与插件性能监控 | 已实装 | 单一真相源 `plugin-contract.json` + Codegen 防漂移；支持 Layer 0 声明式 `pica-pack.toml`/`action.toml`、纯 Rust `rune-psychoscript` 休眠态外部插件运行时（冷启动 0 VM / 非响应式 `64 KiB` 休眠队列 / 空闲自动回收）、3 原语事务桥（`__pica`/`__print`/`__guide`，单步 `Mod+Z` 原子撤销 + 异常全量回滚）、`@rune/ui` 零 VDOM 原生面板与 `saveHotState`/`loadHotState` 热重载、`DecisionCard` + `450 ms` `SettleGuard` 高危权限 SHA-256 哈希审批、`{{secret:name}}` 零明文泄露密钥代理、硬资源限流与 3-Strike 熔断，以及预留纯 Rust `wasmi` `PluginBackend` 挂载点与 2 个真实外部示例插件（`examples/plugins/`），详见 [#422](https://github.com/shihuaidexianyu/pica/issues/422)、[#502](https://github.com/shihuaidexianyu/pica/issues/502) |
-| Markdown Artifact 发布与自定义 AI 提示词注入 | 规划中 | 详见 [#425](https://github.com/shihuaidexianyu/pica/issues/425) |
+| 独立 `pica daemon` 与 Windows IPC | 规划中 | 详见 [#420](https://github.com/cyber-fishing/pica/issues/420) |
+| 第三方沙箱插件生态与插件性能监控 | 已实装 | 单一真相源 `plugin-contract.json` + Codegen 防漂移；支持 Layer 0 声明式 `pica-pack.toml`/`action.toml`、纯 Rust `rune-psychoscript` 休眠态外部插件运行时（冷启动 0 VM / 非响应式 `64 KiB` 休眠队列 / 空闲自动回收）、3 原语事务桥（`__pica`/`__print`/`__guide`，单步 `Mod+Z` 原子撤销 + 异常全量回滚）、`@rune/ui` 零 VDOM 原生面板与 `saveHotState`/`loadHotState` 热重载、`DecisionCard` + `450 ms` `SettleGuard` 高危权限 SHA-256 哈希审批、`{{secret:name}}` 零明文泄露密钥代理、硬资源限流与 3-Strike 熔断，以及预留纯 Rust `wasmi` `PluginBackend` 挂载点与 2 个真实外部示例插件（`examples/plugins/`），详见 [#422](https://github.com/cyber-fishing/pica/issues/422)、[#502](https://github.com/cyber-fishing/pica/issues/502) |
+| Markdown Artifact 发布与自定义 AI 提示词注入 | 规划中 | 详见 [#425](https://github.com/cyber-fishing/pica/issues/425) |
 
 ---
 
@@ -87,5 +87,5 @@
 | --- | --- | --- |
 | 三平台打包脚本（macOS DMG / Linux tar.gz / Windows zip）与更新检查 | 部分实装 | 打包脚本、校验和、CI 手动触发工作流与用户主动触发的 `pica-github::release` 更新检查已落地；三平台代码签名、公证与自动静默更新尚未配置 |
 | 8 场景自动化 GPU 视觉与性能门禁（`pica-visual-check.py`） | 已实装 | 每次迭代自动检验深浅色极性、macOS 交通灯零重叠、零空闲重绘、零无键兄弟位移与 4 万字文档布局节点上限 |
-| 性能与内存专项（对标 `quiet-md`、CST ≤ 4 B/char、真机内存治理） | 规划中 | 详见 [#419](https://github.com/shihuaidexianyu/pica/issues/419) 与 [内存基线记录](memory-baseline.zh-CN.md) |
-| 释放 Rune 深度特性（`Tracked`/`region`、PDF 选字、80 语言高亮等） | 规划中 | 详见 [#421](https://github.com/shihuaidexianyu/pica/issues/421) |
+| 性能与内存专项（对标 `quiet-md`、CST ≤ 4 B/char、真机内存治理） | 规划中 | 详见 [#419](https://github.com/cyber-fishing/pica/issues/419) 与 [内存基线记录](memory-baseline.zh-CN.md) |
+| 释放 Rune 深度特性（`Tracked`/`region`、PDF 选字、80 语言高亮等） | 规划中 | 详见 [#421](https://github.com/cyber-fishing/pica/issues/421) |

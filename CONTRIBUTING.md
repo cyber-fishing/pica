@@ -31,7 +31,7 @@ Workspace（19 个 Crate）的依赖方向由 [`scripts/check-boundaries.sh`](sc
 - `pica-ui` 中的 `rune-kit` 必须保持 `default-features = false`（禁止引入 `markdown` / `pulldown-cmark`）；文档正文必须直接由 `DocumentSession` 与 `pica-markdown` CST 驱动，禁止用 `rune::TextEdit` 维护第二份正文副本。
 - `pica-markdown` 不得执行文件 IO 或网络请求，全仓库禁止第二套 Markdown 解析器或基于正则的 Markdown 字符串预处理。
 - 不得跨层传递裸 `usize` 坐标，必须显式区分 `BufferOffset` 与 `DisplayOffset` / `DisplayPoint`。
-- 整个 Workspace 强制 `unsafe_code = "forbid"`，并保持 `pica-ui --no-default-features`（关闭可选 Tree-sitter 高亮）干净编译与通过测试。
+- 整个 Workspace 强制 `unsafe_code = "forbid"`，并保持 `pica-ui --no-default-features`（关闭可选 `rune-highlights` 高亮）干净编译与通过测试。
 - 严禁在任何 `poll()` 轮询函数内部同步调用 Rune `Waker`（会造成主线程 0 ms 无限自唤醒与 macOS 遮挡帧卡死）。
 
 ## 4. 改动检查矩阵

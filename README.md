@@ -108,16 +108,16 @@ pica export-site --workspace /path/to/notes -o dist/site
              启动器 / 三层壳层 / DocumentStyleSheet / 虚拟化正文 / 异步富媒体 Islands
 ```
 
-- **编译期边界强制守护**：整个 Workspace（20 个 Crate）强制 `unsafe_code = "forbid"`，禁止任何 GPUI 依赖与第三方 Markdown 解析器，只有 `pica-ui` 与 `pica-desktop` 允许链接 Rune；核心与 `pica-workbench` 完全无 UI 依赖、可纯 Rust 无头测试。以上全部由 [`scripts/check-boundaries.sh`](scripts/check-boundaries.sh) 自动检验。
+- **编译期边界强制守护**：整个 Workspace（19 个 Crate）强制 `unsafe_code = "forbid"`，禁止任何 GPUI 依赖、MPL-2.0 依赖与第三方 Markdown 解析器，只有 `pica-ui` 与 `pica-desktop` 允许链接 Rune；核心与 `pica-workbench` 完全无 UI 依赖、可纯 Rust 无头测试。以上全部由 [`scripts/check-boundaries.sh`](scripts/check-boundaries.sh) 自动检验。
 
 ---
 
 ## 快速开始
 
-最低支持 Rust 版本（MSRV）为 **1.92**（见 [`Cargo.toml`](Cargo.toml)）。
+最低支持 Rust 版本（MSRV）为 **1.99.1**（见 [`Cargo.toml`](Cargo.toml)）。
 
 ```bash
-git clone https://github.com/shihuaidexianyu/pica.git
+git clone https://github.com/cyber-fishing/pica.git
 cd pica
 
 # 构建桌面端与 CLI
@@ -142,19 +142,19 @@ python3 scripts/pica-visual-check.py --build
 
 Pica 正在按以下公开 Issue 持续迭代（详见 [能力状态清单](docs/feature-status.zh-CN.md)）：
 
-- **性能与内存专项**（[#419](https://github.com/shihuaidexianyu/pica/issues/419)）：对照 `quiet-md` 建立 10 万 / 100 万字与真机内存基准，压缩 CST 内存（目标 ≤ 4 B/char）、共享公式字体、建立全进程缓存上限与后台 Mermaid 渲染。
-- **CLI 常驻服务与 AI 协作升级**（[#420](https://github.com/shihuaidexianyu/pica/issues/420)）：独立 `pica daemon`、Windows IPC 管道、统一 `--dry-run`/`--json`、`pica watch` 与已有标签复用辅助。
-- **深度释放 Rune 框架能力**（[#421](https://github.com/shihuaidexianyu/pica/issues/421)）：`Tracked`/`region` 局部刷新、`prewarm_gpu`/`on_ready`、PDF 可选复制文字层（`positioned_text`）、80 语言纯 Rust 高亮（`rune-highlights`）与原生系统材质/打印/浮窗。
-- **第三方插件体系**（[#422](https://github.com/shihuaidexianyu/pica/issues/422)）：4 项可量化插件指标、后台隔离与超时熔断，以及「零代码配置包 + WASM 声明式 UI 沙箱（无 WebView）+ 外部 CLI」三层协议。
-- **用户自定义语法与排版块**（[#423](https://github.com/shihuaidexianyu/pica/issues/423)）：线性时间自定义语法规则、保存前冲突检查器、自定义块盒模型属性与导出可读转换。
-- **独立词库与名词解释机制**（[#424](https://github.com/shihuaidexianyu/pica/issues/424)）：本地词条小仓库、一键收录记笔记与 `pica glossary` 日报联动。
-- **Markdown Artifact 发布与提示词注入**（[#425](https://github.com/shihuaidexianyu/pica/issues/425)）：在设置里管理 AI 输出规范与提示词模板，经 `pica prompt` 注入并用 `pica artifact publish` 发布和对比修订版本。
+- **性能与内存专项**（[#419](https://github.com/cyber-fishing/pica/issues/419)）：对照 `quiet-md` 建立 10 万 / 100 万字与真机内存基准，压缩 CST 内存（目标 ≤ 4 B/char）、共享公式字体、建立全进程缓存上限与后台 Mermaid 渲染。
+- **CLI 常驻服务与 AI 协作升级**（[#420](https://github.com/cyber-fishing/pica/issues/420)）：独立 `pica daemon`、Windows IPC 管道、统一 `--dry-run`/`--json`、`pica watch` 与已有标签复用辅助。
+- **深度释放 Rune 框架能力**（[#421](https://github.com/cyber-fishing/pica/issues/421)）：`Tracked`/`region` 局部刷新、`prewarm_gpu`/`on_ready`、PDF 可选复制文字层（`positioned_text`）、80 语言纯 Rust 高亮（`rune-highlights`）与原生系统材质/打印/浮窗。
+- **第三方插件体系**（[#422](https://github.com/cyber-fishing/pica/issues/422)）：4 项可量化插件指标、后台隔离与超时熔断，以及「零代码配置包 + `rune-psychoscript` 声明式 UI 沙箱（无 WebView）+ 外部 CLI」三层协议。
+- **用户自定义语法与排版块**（[#423](https://github.com/cyber-fishing/pica/issues/423)）：线性时间自定义语法规则、保存前冲突检查器、自定义块盒模型属性与导出可读转换。
+- **独立词库与名词解释机制**（[#424](https://github.com/cyber-fishing/pica/issues/424)）：本地词条小仓库、一键收录记笔记与 `pica glossary` 日报联动。
+- **Markdown Artifact 发布与提示词注入**（[#425](https://github.com/cyber-fishing/pica/issues/425)）：在设置里管理 AI 输出规范与提示词模板，经 `pica prompt` 注入并用 `pica artifact publish` 发布和对比修订版本。
 
 ---
 
 ## 文档导航
 
-- [技术设计总索引](docs/README.md)：架构铁律、20-Crate 关系与文档阅读顺序。
+- [技术设计总索引](docs/README.md)：架构铁律、19-Crate 关系与文档阅读顺序。
 - [系统架构设计](docs/architecture.zh-CN.md)：核心引擎、无 UI 工作台、Rune 桌面宿主、媒体库、备份与 CLI 控制面完整说明。
 - [核心契约与性能基线](docs/core-contract.zh-CN.md)：核心范围、不变量、实测数据与已知缺口。
 - [能力状态清单](docs/feature-status.zh-CN.md)：每项功能的当前状态（已实装 / 部分实装 / 规划中）。
@@ -166,4 +166,7 @@ Pica 正在按以下公开 Issue 持续迭代（详见 [能力状态清单](docs
 
 ## 许可
 
-Pica 目前闭源，版权所有，保留一切权利。仓库不附带开源许可证，未经授权不得复制、分发或用于其他产品。
+- **主仓库代码**：采用 [Apache License 2.0](LICENSE) 开源（第三方声明见 [NOTICE](NOTICE)）。
+- **插件契约与示例**：[`examples/plugins/`](examples/plugins/)、[`plugin-contract.json`](crates/pica-workbench/plugin-contract.json) 与 [`pica.d.ts`](crates/pica-workbench/pica.d.ts) 额外提供 [MIT License](examples/plugins/LICENSE)，方便第三方插件作者自由复制、修改与以任意协议发布插件。
+
+> 隶属 [**cyber-fishing**](https://github.com/cyber-fishing) —— *Vibe coding is the new fishing.*

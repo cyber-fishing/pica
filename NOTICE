@@ -1,0 +1,24 @@
+Pica
+Copyright 2026 cyber-fishing contributors (https://github.com/cyber-fishing/pica)
+
+This product includes software developed by cyber-fishing and contributors,
+licensed under the Apache License, Version 2.0.
+
+Plugin examples under `examples/plugins/` and the plugin contract declarations
+(`crates/pica-workbench/plugin-contract.json`, `crates/pica-workbench/pica.d.ts`)
+are additionally available under the MIT License (see `examples/plugins/LICENSE`)
+so third-party plugin authors may freely copy, adapt, and distribute them under
+any license.
+
+---
+
+Third-Party Attributions
+========================
+
+1. English Lexicon (`crates/pica-workbench/assets/en_lexicon.bin`)
+   Derived from the curated English dictionary of Harper (`harper-core` v3.2.0),
+   developed by Automattic and contributors:
+     Repository: https://github.com/automattic/harper
+     License:    Apache License, Version 2.0
+   See `crates/pica-workbench/assets/NOTICE-HARPER-DICTIONARY.txt` for details
+   of offline front-coding modifications made for Pica.

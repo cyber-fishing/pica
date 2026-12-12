@@ -39,7 +39,7 @@ Linux 安装脚本只复制到用户明确选择的绝对路径前缀（默认 `
 
 `pica-github::release` 是无 UI 框架依赖的纯 Rust 模块。About 页的“检查更新”由用户显式触发，在后台执行：
 
-1. 仅访问固定的 `https://api.github.com/repos/shihuaidexianyu/pica/releases/latest`，使用 HTTPS、Pica User-Agent、5 秒超时、不跟随重定向、不携带 Cookie 或凭据。
+1. 仅访问固定的 `https://api.github.com/repos/cyber-fishing/pica/releases/latest`，使用 HTTPS、Pica User-Agent、5 秒超时、不跟随重定向、不携带 Cookie 或凭据。
 2. 响应最多读取 64 KiB，解析 `tag_name` / `html_url` / `draft` / `prerelease`；草稿和预发布不进入 stable 更新通道。
 3. 标签按 SemVer 比较，允许一个前导 `v`；仅 latest > current 时提示新版本。release URL 必须位于本仓库 GitHub Releases 的 HTTPS 路径，打开前仍经过编辑器的 URL 白名单。
 4. 离线、超时、限流、损坏响应和不安全 URL 都返回结构化错误；UI 只显示非阻塞的“暂时无法检查”，不弹模态框、不改变文档、不重试风暴。

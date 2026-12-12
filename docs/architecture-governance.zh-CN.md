@@ -58,7 +58,7 @@
 ## 4. 当前治理议题池
 
 开放中的结构性治理工作与 GitHub Issue 一一对应：
-- **缓存与内存总预算治理**（[#419](https://github.com/shihuaidexianyu/pica/issues/419)）：移除新 UI 未使用的 `HeightSumTree`、共享公式系统字体、建立全进程缓存上限、将 Mermaid 移出主线程。
-- **跨平台常驻服务与 IPC 治理**（[#420](https://github.com/shihuaidexianyu/pica/issues/420)）：拆分独立 `pica daemon`、补齐 Windows IPC。
-- **Rune 局部刷新与原生能力治理**（[#421](https://github.com/shihuaidexianyu/pica/issues/421)）：用 `Tracked`/`region` 消除整窗重建、用 `rune-highlights` 替代少量 C 版 tree-sitter 绑定。
-- **插件接缝解耦**（[#422](https://github.com/shihuaidexianyu/pica/issues/422)）：把 `pica-ui` 中散落的官方插件条件分支收口到统一注册插槽，并让 CLI 感知 `[plugins]`。
+- **缓存与内存总预算治理**（[#419](https://github.com/cyber-fishing/pica/issues/419)）：移除新 UI 未使用的 `HeightSumTree`、共享公式系统字体、建立全进程缓存上限、将 Mermaid 移出主线程。
+- **跨平台常驻服务与 IPC 治理**（[#420](https://github.com/cyber-fishing/pica/issues/420)）：拆分独立 `pica daemon`、补齐 Windows IPC。
+- **Rune 局部刷新与原生能力治理**（[#421](https://github.com/cyber-fishing/pica/issues/421)）：用 `Tracked`/`region` 消除整窗重建、用 `rune-highlights` 替代少量 C 版 tree-sitter 绑定。
+- **插件接缝解耦**（[#422](https://github.com/cyber-fishing/pica/issues/422)）：把 `pica-ui` 中散落的官方插件条件分支收口到统一注册插槽，并让 CLI 感知 `[plugins]`。
