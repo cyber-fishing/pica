@@ -21,8 +21,14 @@ pub(super) fn analyse(
     cancelled: impl Fn() -> bool,
 ) -> DiagnosticSet {
     let mut out = Vec::new();
-    let mut stack = vec![tree.root()];
-    while let Some(node) = stack.pop().filter(|_| !cancelled()) {
+    let root = tree.root();
+    let mut blocks = root.child_nodes();
+    let mut stack = Vec::new();
+    while let Some(node) = stack
+        .pop()
+        .or_else(|| blocks.next())
+        .filter(|_| !cancelled())
+    {
         match node.kind() {
             SyntaxKind::MathBlock => {
                 if let Some(body) = child_of_kind(&node, SyntaxKind::MathBody) {
@@ -84,18 +90,24 @@ fn is_mermaid(source: &(impl TextSource + ?Sized), node: &RedNode) -> bool {
     })
 }
 
-/// Text after removing container prefixes, with a source offset for every
-/// byte boundary. A CRLF pair becomes one `\n`, as in the HTML/math consumers.
+/// Only skipped prefixes and normalized CRLFs change the translation
+/// from parser byte offsets back to the source. A plain block of any
+/// length needs no extra allocation for its map.
 struct MappedText {
     text: String,
-    offsets: Vec<BufferOffset>,
+    origin: usize,
+    // Pairs of (normalized byte offset, source offset minus normalized offset).
+    shifts: Vec<(usize, usize)>,
+    trailing_cr: Option<usize>,
 }
 
 impl MappedText {
     fn new(source: &(impl TextSource + ?Sized), node: &RedNode) -> Self {
         let mut mapped = Self {
             text: String::new(),
-            offsets: vec![node.range().start],
+            origin: node.range().start.get(),
+            shifts: Vec::new(),
+            trailing_cr: None,
         };
         mapped.push_node(source, node);
         mapped
@@ -108,46 +120,51 @@ impl MappedText {
                 RedElement::Node(child) => self.push_node(source, &child),
                 RedElement::Token(token) => {
                     let range = token.range();
-                    let text = source.slice(range.clone());
                     let base = range.start.get();
-                    let mut chars = text.char_indices().peekable();
-                    while let Some((relative, c)) = chars.next() {
-                        let start = base + relative;
-                        let end = start + c.len_utf8();
-                        match c {
-                            '\r' if chars.peek().is_some_and(|(_, next)| *next == '\n') => {}
-                            '\r' => {
-                                self.text.push('\n');
-                                self.offsets.push(BufferOffset::new(end));
-                            }
-                            '\n' if start > range.start.get()
-                                && text
-                                    .get(..relative)
-                                    .is_some_and(|before| before.ends_with('\r')) =>
-                            {
-                                self.text.push('\n');
-                                if let Some(last) = self.offsets.last_mut() {
-                                    *last = BufferOffset::new(end);
-                                }
-                            }
-                            _ => {
-                                self.text.push(c);
-                                for offset in start + 1..=end {
-                                    self.offsets.push(BufferOffset::new(offset));
-                                }
-                            }
-                        }
-                    }
+                    self.push_text(base, &source.slice(range));
                 }
             }
         }
     }
 
+    fn push_text(&mut self, base: usize, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let mut from = usize::from(self.trailing_cr == Some(base) && text.starts_with('\n'));
+        self.record_offset(base + from);
+        for (i, _) in text.match_indices('\r') {
+            self.text.push_str(&text[from..i]);
+            self.text.push('\n');
+            from = i + 1;
+            if text.as_bytes().get(from) == Some(&b'\n') {
+                from += 1;
+                self.record_offset(base + from);
+            }
+        }
+        self.text.push_str(&text[from..]);
+        self.trailing_cr = text.ends_with('\r').then_some(base + text.len());
+    }
+
+    fn record_offset(&mut self, source: usize) {
+        let at = self.text.len();
+        let shift = source - at;
+        if at == 0 {
+            self.origin = shift;
+        } else if self.shifts.last().map_or(self.origin, |p| p.1) != shift {
+            if let Some(last) = self.shifts.last_mut().filter(|last| last.0 == at) {
+                last.1 = shift;
+            } else {
+                self.shifts.push((at, shift));
+            }
+        }
+    }
+
     fn offset(&self, at: usize) -> BufferOffset {
-        self.offsets
-            .get(at.min(self.text.len()))
-            .copied()
-            .unwrap_or_else(|| self.offsets.last().copied().unwrap_or(BufferOffset::ZERO))
+        let at = at.min(self.text.len());
+        let n = self.shifts.partition_point(|p| p.0 <= at);
+        let shift = self.shifts[..n].last().map_or(self.origin, |p| p.1);
+        BufferOffset::new(at + shift)
     }
 
     fn range(&self, range: Range<usize>) -> Range<BufferOffset> {
@@ -224,5 +241,49 @@ fn mermaid(source: &(impl TextSource + ?Sized), body: &RedNode, out: &mut Vec<Di
             ],
             format!("Invalid Mermaid: {error}"),
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_line_needs_no_offset_per_byte_and_split_crlf_maps_once() {
+        let mut mapped = MappedText {
+            text: String::new(),
+            origin: 0,
+            shifts: Vec::new(),
+            trailing_cr: None,
+        };
+        let line = "甲🙂".repeat(100_000);
+        mapped.push_text(45, &line);
+        assert!(mapped.shifts.is_empty());
+        let at = 45 + line.len();
+        mapped.push_text(at, "\r");
+        mapped.push_text(at + 1, "\nZ\r\n\rA");
+        assert_eq!(&mapped.text[line.len()..], "\nZ\n\nA");
+        assert_eq!(mapped.offset(line.len()).get(), at);
+        assert_eq!(mapped.offset(line.len() + 1).get(), at + 2);
+        assert_eq!(mapped.offset(line.len() + 4).get(), at + 6);
+        assert_eq!(mapped.shifts.len(), 2);
+    }
+
+    #[test]
+    fn diagnostics_point_at_exact_utf8_bytes_after_prefix_and_crlf() {
+        let doc = "> ~~~mermaid\r\n> flowchart TD\r\n>   甲🙂 --> 乙\r\n>   C\r\n> ~~~\r\n";
+        let tree = SyntaxTree::parse(doc, pica_markdown::DialectFlags::pica());
+        let quote = child_of_kind(&tree.root(), SyntaxKind::BlockQuote).unwrap();
+        let fence = child_of_kind(&quote, SyntaxKind::FencedCodeBlock).unwrap();
+        let body = child_of_kind(&fence, SyntaxKind::CodeBody).unwrap();
+        let mapped = MappedText::new(doc, &body);
+        assert_eq!(mapped.text, "flowchart TD\n  甲🙂 --> 乙\n  C\n");
+        for label in ["flowchart", "甲", "🙂", "乙", "C"] {
+            let at = mapped.text.find(label).unwrap();
+            let span = mapped.range(at..at + label.len());
+            assert_eq!(&doc[span.start.get()..span.end.get()], label);
+        }
+        assert_eq!(mapped.line_range(2, 4).start.get(), doc.find('🙂').unwrap());
+        assert_eq!(mapped.line_range(3, 1).start.get(), doc.find('C').unwrap());
     }
 }
