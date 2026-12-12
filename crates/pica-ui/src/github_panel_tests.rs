@@ -5,7 +5,7 @@ use pica_export::BundledEnvironment;
 use rune::{App, AppSpec, Env};
 use secrecy::SecretString;
 
-use super::fake::{FakeGitHubService, PollScript};
+use self::fake::{FakeGitHubService, PollScript};
 use super::*;
 
 fn wait_until(host: &mut GitHubHostState, pred: impl Fn(&GitHubHostState) -> bool) {
@@ -535,4 +535,288 @@ fn headless_rune_runtime_renders_account_menu_and_dialogs() {
     .headless_runtime((960.0, 640.0), Env::new(true, 1.0));
     runtime.frame(0.0);
     assert!(runtime.state.github.create_repo_dialog.is_some());
+}
+
+// ---------------------------------------------------------------------------
+// Deterministic FakeGitHubService for unit & integration tests (zero network)
+// ---------------------------------------------------------------------------
+
+pub(crate) mod fake {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::Duration;
+
+    use pica_git::HttpsAuth;
+    use pica_github::{NewRepo, Repo, User};
+    use pica_workspace::ScanCancel;
+
+    use super::{
+        AccountError, DocsRepository, GitHubService, SavedSignIn, SignInCode, lock_or_recover,
+    };
+
+    /// Synchronisation gate used by [`PollScript::WaitUntilReleased`].
+    pub(crate) type PollGate = Arc<(Mutex<Option<Result<User, AccountError>>>, Condvar)>;
+
+    /// Controls when [`FakeGitHubService::poll_device_flow`] completes.
+    #[derive(Clone)]
+    pub(crate) enum PollScript {
+        Immediate(Result<User, AccountError>),
+        WaitUntilReleased(PollGate),
+    }
+
+    /// Deterministic in-memory GitHub fake — performs zero network I/O.
+    pub(crate) struct FakeGitHubService {
+        state: Mutex<FakeState>,
+        gen_seq: AtomicU64,
+        persist_warning: AtomicBool,
+    }
+
+    struct FakeState {
+        current: Option<User>,
+        persistent: Option<bool>,
+        restore_result: Option<Result<Option<User>, AccountError>>,
+        start_result: Result<SignInCode, AccountError>,
+        poll_script: PollScript,
+        sign_out_result: Result<(), AccountError>,
+        create_repo_result: Option<Result<Repo, AccountError>>,
+        docs_repo: Result<DocsRepository, AccountError>,
+        create_docs_result: Option<Result<Repo, AccountError>>,
+        pages_address: Result<Option<String>, AccountError>,
+        ensure_pages_result: Result<String, AccountError>,
+        git_auth_result: Result<Option<HttpsAuth>, AccountError>,
+        created_repos: Vec<NewRepo>,
+        ensure_pages_calls: usize,
+    }
+
+    impl Default for FakeGitHubService {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
+    impl FakeGitHubService {
+        #[must_use]
+        pub(crate) fn new() -> Self {
+            Self {
+                state: Mutex::new(FakeState {
+                    current: None,
+                    persistent: Some(true),
+                    restore_result: None,
+                    start_result: Ok(SignInCode {
+                        user_code: "WDJB-MJHT".to_owned(),
+                        verification_uri: "https://github.com/login/device".to_owned(),
+                        expires_in: Duration::from_secs(900),
+                    }),
+                    poll_script: PollScript::Immediate(Ok(User {
+                        id: 42,
+                        login: "octo-cat".to_owned(),
+                        name: Some("Octo 猫".to_owned()),
+                    })),
+                    sign_out_result: Ok(()),
+                    create_repo_result: None,
+                    docs_repo: Ok(DocsRepository::Absent {
+                        owner: "octo-cat".to_owned(),
+                    }),
+                    create_docs_result: None,
+                    pages_address: Ok(None),
+                    ensure_pages_result: Ok("https://octo-cat.github.io/docs/".to_owned()),
+                    git_auth_result: Ok(None),
+                    created_repos: Vec::new(),
+                    ensure_pages_calls: 0,
+                }),
+                gen_seq: AtomicU64::new(1),
+                persist_warning: AtomicBool::new(false),
+            }
+        }
+
+        #[must_use]
+        pub(crate) fn signed_in_as(self, user: User) -> Self {
+            lock_or_recover(&self.state).current = Some(user);
+            self
+        }
+
+        #[must_use]
+        pub(crate) fn with_persistent(self, persistent: Option<bool>) -> Self {
+            lock_or_recover(&self.state).persistent = persistent;
+            self
+        }
+
+        #[must_use]
+        pub(crate) fn with_poll_script(self, script: PollScript) -> Self {
+            lock_or_recover(&self.state).poll_script = script;
+            self
+        }
+
+        #[must_use]
+        pub(crate) fn with_ensure_pages_result(self, res: Result<String, AccountError>) -> Self {
+            lock_or_recover(&self.state).ensure_pages_result = res;
+            self
+        }
+
+        #[must_use]
+        pub(crate) fn with_git_auth_result(
+            self,
+            res: Result<Option<HttpsAuth>, AccountError>,
+        ) -> Self {
+            lock_or_recover(&self.state).git_auth_result = res;
+            self
+        }
+
+        pub(crate) fn set_ensure_pages_result(&self, res: Result<String, AccountError>) {
+            lock_or_recover(&self.state).ensure_pages_result = res;
+        }
+
+        #[must_use]
+        pub(crate) fn created_repos(&self) -> Vec<NewRepo> {
+            lock_or_recover(&self.state).created_repos.clone()
+        }
+
+        #[must_use]
+        pub(crate) fn ensure_pages_calls(&self) -> usize {
+            lock_or_recover(&self.state).ensure_pages_calls
+        }
+    }
+
+    impl GitHubService for FakeGitHubService {
+        fn current(&self) -> Option<User> {
+            lock_or_recover(&self.state).current.clone()
+        }
+
+        fn restore(&self) -> Result<Option<User>, AccountError> {
+            let st = lock_or_recover(&self.state);
+            match &st.restore_result {
+                Some(res) => res.clone(),
+                None => Ok(st.current.clone()),
+            }
+        }
+
+        fn start_device_flow(&self) -> Result<SignInCode, AccountError> {
+            lock_or_recover(&self.state).start_result.clone()
+        }
+
+        fn poll_device_flow(&self, cancel: Arc<AtomicBool>) -> Result<SavedSignIn, AccountError> {
+            let script = lock_or_recover(&self.state).poll_script.clone();
+            let outcome = match script {
+                PollScript::Immediate(res) => {
+                    if cancel.load(Ordering::SeqCst) {
+                        Err(AccountError::Cancelled)
+                    } else {
+                        res
+                    }
+                }
+                PollScript::WaitUntilReleased(gate) => {
+                    let (lock, cv) = &*gate;
+                    let mut guard = lock_or_recover(lock);
+                    while guard.is_none() {
+                        if cancel.load(Ordering::SeqCst) {
+                            return Err(AccountError::Cancelled);
+                        }
+                        let (next, _) = cv
+                            .wait_timeout(guard, Duration::from_millis(10))
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        guard = next;
+                    }
+                    guard.clone().unwrap_or(Err(AccountError::Cancelled))
+                }
+            };
+            let user = outcome?;
+            let generation = self.gen_seq.fetch_add(1, Ordering::SeqCst);
+            lock_or_recover(&self.state).current = Some(user.clone());
+            Ok(SavedSignIn { user, generation })
+        }
+
+        fn undo_sign_in(&self, _saved: &SavedSignIn) -> Result<(), AccountError> {
+            let mut st = lock_or_recover(&self.state);
+            st.current = None;
+            Ok(())
+        }
+
+        fn sign_out(&self) -> Result<(), AccountError> {
+            let mut st = lock_or_recover(&self.state);
+            let res = st.sign_out_result.clone();
+            if res.is_ok() {
+                st.current = None;
+            }
+            res
+        }
+
+        fn persistent(&self) -> Option<bool> {
+            lock_or_recover(&self.state).persistent
+        }
+
+        fn take_persist_warning(&self) -> bool {
+            self.persist_warning.swap(false, Ordering::SeqCst)
+        }
+
+        fn create_repo(&self, request: &NewRepo) -> Result<Repo, AccountError> {
+            let mut st = lock_or_recover(&self.state);
+            st.created_repos.push(request.clone());
+            if let Some(res) = &st.create_repo_result {
+                return res.clone();
+            }
+            let owner = st
+                .current
+                .as_ref()
+                .map_or_else(|| "octo-cat".to_owned(), |u| u.login.clone());
+            Ok(Repo {
+                owner: owner.clone(),
+                name: request.name.clone(),
+                clone_url: format!("https://github.com/{owner}/{}.git", request.name),
+                html_url: format!("https://github.com/{owner}/{}", request.name),
+                default_branch: None,
+                private: request.private,
+            })
+        }
+
+        fn find_docs_repo(&self) -> Result<DocsRepository, AccountError> {
+            lock_or_recover(&self.state).docs_repo.clone()
+        }
+
+        fn create_docs_repo(&self) -> Result<Repo, AccountError> {
+            let mut st = lock_or_recover(&self.state);
+            if let Some(res) = &st.create_docs_result {
+                return res.clone();
+            }
+            let owner = st
+                .current
+                .as_ref()
+                .map_or_else(|| "octo-cat".to_owned(), |u| u.login.clone());
+            let repo = Repo {
+                owner: owner.clone(),
+                name: "docs".to_owned(),
+                clone_url: format!("https://github.com/{owner}/docs.git"),
+                html_url: format!("https://github.com/{owner}/docs"),
+                default_branch: None,
+                private: false,
+            };
+            st.docs_repo = Ok(DocsRepository::Present(repo.clone()));
+            Ok(repo)
+        }
+
+        fn pages_address(&self, _repo: &Repo) -> Result<Option<String>, AccountError> {
+            lock_or_recover(&self.state).pages_address.clone()
+        }
+
+        fn ensure_pages(&self, _repo: &Repo, cancel: &ScanCancel) -> Result<String, AccountError> {
+            if cancel.is_cancelled() {
+                return Err(AccountError::Cancelled);
+            }
+            let mut st = lock_or_recover(&self.state);
+            st.ensure_pages_calls += 1;
+            st.ensure_pages_result.clone()
+        }
+
+        fn git_auth(&self) -> Result<Option<HttpsAuth>, AccountError> {
+            let st = lock_or_recover(&self.state);
+            match &st.git_auth_result {
+                Ok(Some(auth)) => Ok(Some(HttpsAuth {
+                    username: auth.username.clone(),
+                    password: auth.password.clone(),
+                    askpass: auth.askpass.clone(),
+                })),
+                Ok(None) => Ok(None),
+                Err(err) => Err(err.clone()),
+            }
+        }
+    }
 }

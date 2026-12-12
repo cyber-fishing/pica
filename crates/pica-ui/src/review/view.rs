@@ -1,0 +1,362 @@
+use std::rc::Rc;
+
+use pica_workbench::review_engine::{
+    AgentAttribution, EffectiveVerdict, RiskLevel, classify_paths,
+};
+use rune::{El, ScrollSpec, Tx, col, row, spacer, text};
+use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Kit, ScrollBar as _};
+
+use crate::i18n::{tr, tr_fmt};
+use crate::theme::WorkbenchTheme;
+use crate::ui_kit::button_base;
+
+use super::state::ReviewState;
+use super::types::{RenameUpdateSummary, ReviewCommand};
+use super::view_detail::render_detail_pane;
+use super::view_widgets::{
+    render_decisions, render_rereview_queue, risk_badge_el, status_badge, verdict_badge_el,
+};
+use super::{REVIEW_LIST_KEY, REVIEW_PAGE_KEY};
+
+/// Builds the Rune-native Agent Review Center main-pane page.
+pub(crate) fn view<S: 'static>(
+    state: &S,
+    theme: WorkbenchTheme,
+    get: impl Fn(&S) -> &ReviewState + Clone + 'static,
+    get_mut: impl Fn(&mut S) -> &mut ReviewState + Clone + 'static,
+    on_command: impl Fn(&mut S, ReviewCommand, &mut Tx) + Clone + 'static,
+) -> El {
+    let kit = Rc::new(theme.kit());
+    let panel = get(state);
+    let pending = panel.pending_count();
+    let title = tr_fmt!("review.title", count => pending);
+
+    let mut header_row = row()
+        .w_full()
+        .items_center()
+        .gap(8.0)
+        .child(text(title).font(theme.heading_md).color(theme.ink))
+        .child(
+            Badge::new(pending.to_string())
+                .variant(if pending > 0 {
+                    BadgeVariant::Accent
+                } else {
+                    BadgeVariant::Neutral
+                })
+                .mono()
+                .build(&kit)
+                .key("agent-review-pending-badge"),
+        )
+        .child(spacer());
+    if pending > 0 {
+        let on_reject_all = on_command.clone();
+        let on_accept_all = on_command.clone();
+        header_row = header_row
+            .child(
+                Button::new(tr("review.reject_all"))
+                    .variant(ButtonVariant::Ghost)
+                    .control_size(ControlSize::Small)
+                    .on_press(move |s: &mut S, tx: &mut Tx| {
+                        on_reject_all(s, ReviewCommand::RejectAll, tx)
+                    })
+                    .build(&kit)
+                    .key("agent-review-reject-all"),
+            )
+            .child(
+                Button::new(tr("review.accept_all"))
+                    .variant(ButtonVariant::Submit)
+                    .control_size(ControlSize::Small)
+                    .on_press(move |s: &mut S, tx: &mut Tx| {
+                        on_accept_all(s, ReviewCommand::AcceptAll, tx)
+                    })
+                    .build(&kit)
+                    .key("agent-review-accept-all"),
+            );
+    }
+
+    let header = col()
+        .key("agent-review-header")
+        .w_full()
+        .px(20.0)
+        .py(14.0)
+        .gap(6.0)
+        .fill(theme.paper)
+        .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule)
+        .child(header_row)
+        .child(
+            text(tr("review.page_description"))
+                .font(theme.detail)
+                .color(theme.muted)
+                .wrap_anywhere(),
+        );
+
+    let mut page = col()
+        .key(REVIEW_PAGE_KEY)
+        .w_full()
+        .h_full()
+        .min_w(0.0)
+        .min_h(0.0)
+        .fill(theme.canvas)
+        .child(header);
+
+    if let Some(error) = panel.error() {
+        page = page.child(
+            row()
+                .key("agent-review-error")
+                .w_full()
+                .px(20.0)
+                .py(10.0)
+                .fill(theme.error.alpha(if theme.dark { 0.16 } else { 0.10 }))
+                .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule)
+                .child(
+                    text(error.to_owned())
+                        .font(theme.detail)
+                        .color(theme.error)
+                        .wrap_anywhere(),
+                ),
+        );
+    }
+
+    if let Some(summary) = panel.rename_summary() {
+        page = page.child(render_rename_summary(
+            summary,
+            theme,
+            &kit,
+            on_command.clone(),
+        ));
+    }
+
+    if panel.manifests.is_empty() {
+        let mut empty = col()
+            .key("agent-review-empty")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .px(20.0)
+            .py(20.0)
+            .gap(16.0)
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            });
+        if panel.recent_decisions.is_empty() && panel.rereview_queue.is_empty() {
+            empty = empty.center();
+        }
+        if !panel.rereview_queue.is_empty() {
+            empty = empty.child(render_rereview_queue(
+                panel,
+                theme,
+                &kit,
+                on_command.clone(),
+            ));
+        }
+        empty = empty.child(
+            text(tr("review.empty"))
+                .font(theme.ui)
+                .color(theme.muted)
+                .wrap_anywhere(),
+        );
+        if !panel.recent_decisions.is_empty() {
+            empty = empty.child(render_decisions(&panel.recent_decisions, theme, &kit));
+        }
+        return page.child(empty.scroll_bar(&kit));
+    }
+
+    let list_col = render_proposal_list(panel, theme, &kit, on_command.clone());
+    let detail_col = render_detail_pane(state, panel, theme, &kit, get, get_mut, on_command);
+    page.child(
+        row()
+            .key("agent-review-body")
+            .w_full()
+            .grow(1.0)
+            .min_w(0.0)
+            .min_h(0.0)
+            .child(list_col)
+            .child(detail_col),
+    )
+}
+
+fn render_rename_summary<S: 'static>(
+    summary: &RenameUpdateSummary,
+    theme: WorkbenchTheme,
+    kit: &Kit,
+    on_command: impl Fn(&mut S, ReviewCommand, &mut Tx) + Clone + 'static,
+) -> El {
+    let tone = if summary.has_remaining || !summary.save_failed.is_empty() {
+        theme.warning
+    } else {
+        theme.saved
+    };
+    let mut card = col()
+        .key("agent-rename-summary")
+        .w_full()
+        .px(20.0)
+        .py(10.0)
+        .gap(4.0)
+        .fill(tone.alpha(if theme.dark { 0.14 } else { 0.08 }))
+        .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule)
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap(8.0)
+                .child(
+                    text(format!(
+                        "{} → {} ({}/{})",
+                        summary.from, summary.to, summary.applied, summary.total
+                    ))
+                    .font(theme.ui)
+                    .color(tone)
+                    .truncate()
+                    .shrink(),
+                )
+                .child(
+                    Button::new(tr("components.close"))
+                        .variant(ButtonVariant::GhostMuted)
+                        .control_size(ControlSize::Small)
+                        .on_press(move |s: &mut S, tx: &mut Tx| {
+                            on_command(s, ReviewCommand::DismissRenameSummary, tx)
+                        })
+                        .build(kit)
+                        .key("agent-rename-summary-close"),
+                ),
+        );
+    for (idx, (path, err)) in summary.failed.iter().enumerate() {
+        card = card.child(
+            text(format!("{path}: {err}"))
+                .key(format!("rename-failed-{idx}"))
+                .font(theme.detail)
+                .color(theme.error)
+                .wrap_anywhere(),
+        );
+    }
+    for (idx, (path, err)) in summary.save_failed.iter().enumerate() {
+        card = card.child(
+            text(format!("{path}: {err}"))
+                .key(format!("rename-save-failed-{idx}"))
+                .font(theme.detail)
+                .color(theme.warning)
+                .wrap_anywhere(),
+        );
+    }
+    if let Some(retry_id) = summary.retry_id {
+        card = card.child(
+            text(format!("#{}", retry_id.get()))
+                .key("rename-retry-id")
+                .font(theme.detail)
+                .color(theme.muted),
+        );
+    }
+    card
+}
+
+fn render_proposal_list<S: 'static>(
+    panel: &ReviewState,
+    theme: WorkbenchTheme,
+    kit: &Kit,
+    on_command: impl Fn(&mut S, ReviewCommand, &mut Tx) + Clone + 'static,
+) -> El {
+    let mut list = col()
+        .key(REVIEW_LIST_KEY)
+        .w(300.0)
+        .h_full()
+        .min_h(0.0)
+        .pl(10.0)
+        .pr(14.0)
+        .py(10.0)
+        .gap(8.0)
+        .fill(theme.canvas)
+        .border_sides([0.0, 1.0, 0.0, 0.0], theme.rule)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        });
+
+    for manifest in &panel.manifests {
+        let id = manifest.id;
+        let active = panel.selected == Some(id);
+        let (status_label, status_var) = status_badge(&manifest.status);
+        let cmd = on_command.clone();
+        let display_client = AgentAttribution::from_client(&manifest.client).display_name;
+        let client_kind =
+            tr_fmt!("review.client_kind", client => display_client, kind => manifest.kind);
+        let counts = tr_fmt!("review.files_edits", files => manifest.file_count, edits => manifest.edit_count);
+        let risk = classify_paths(&manifest.paths);
+        let verdict = panel.effective_verdict_for_manifest(manifest);
+        let mut card_col = col()
+            .w_full()
+            .min_w(0.0)
+            .gap(4.0)
+            .child(
+                row()
+                    .w_full()
+                    .min_w(0.0)
+                    .items_center()
+                    .justify_between()
+                    .gap(6.0)
+                    .child(
+                        text(client_kind)
+                            .font(theme.detail)
+                            .color(theme.muted)
+                            .truncate()
+                            .min_w(0.0)
+                            .shrink(),
+                    )
+                    .child(Badge::new(status_label).variant(status_var).build(kit)),
+            )
+            .child(
+                text(manifest.paths.join(", "))
+                    .font(theme.ui_strong)
+                    .color(theme.ink)
+                    .wrap_anywhere(),
+            );
+        if risk.level != RiskLevel::Normal || !matches!(verdict, EffectiveVerdict::Pending) {
+            let mut meta_badges = row()
+                .w_full()
+                .min_w(0.0)
+                .flex_wrap()
+                .items_center()
+                .gap(6.0);
+            if let Some(rb) = risk_badge_el(risk, theme, kit) {
+                meta_badges = meta_badges.child(rb);
+            }
+            if let Some(vb) = verdict_badge_el(&verdict, kit) {
+                meta_badges = meta_badges.child(vb);
+            }
+            card_col = card_col.child(meta_badges);
+        }
+        card_col = card_col.child(text(counts).font(theme.detail).color(theme.muted));
+        list = list.child(
+            button_base(
+                format!("agent-proposal-{}", id.get()),
+                manifest.paths.join(", "),
+                theme,
+            )
+            .w_full()
+            .px(12.0)
+            .py(10.0)
+            .radius(8.0)
+            .fill(if active {
+                theme.active_tab
+            } else {
+                theme.paper
+            })
+            .hover_fill(if active {
+                theme.active_tab
+            } else {
+                theme.hover
+            })
+            .border(1.0, if active { theme.accent } else { theme.rule })
+            .on_press(move |s: &mut S, tx: &mut Tx| cmd(s, ReviewCommand::Select(id), tx))
+            .child(card_col),
+        );
+    }
+
+    if !panel.rereview_queue.is_empty() {
+        list = list.child(render_rereview_queue(panel, theme, kit, on_command));
+    }
+
+    if !panel.recent_decisions.is_empty() {
+        list = list.child(render_decisions(&panel.recent_decisions, theme, kit));
+    }
+    list.scroll_bar(kit)
+}
