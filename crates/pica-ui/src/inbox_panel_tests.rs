@@ -254,15 +254,52 @@ fn mod_n_semantics_and_single_file_storage_isolation() {
     assert_ne!(first_rel, second_rel);
     assert!(inbox.join(&first_rel).is_file() && inbox.join(&second_rel).is_file());
 
-    // 2. Full Workspace Mod+N keeps the explicit New Note naming dialog flow.
+    // 2. Workspace Mod+N opens an editable note without changing the sidebar.
     let mut rt_ws = TestRuntime::from_state(
         WorkbenchState::open_for_tests(&ws_dir).unwrap(),
         WORKBENCH_DEFAULT_SIZE,
         false,
     );
+    let collapsed = rt_ws.main_win().sub.sidebar_collapsed;
+    let stamp = || chrono::Local::now().format("%Y-%m-%d-%H%M.md").to_string();
+    let before = stamp();
     rt_ws.press_cmd('n');
+    let rel = active_rel(&rt_ws);
+    assert!(rel == before || rel == stamp(), "{rel}");
+    assert!(ws_dir.join(&rel).is_file());
     assert!(rt_ws.main_win().sub.session_mode.is_workspace());
-    assert!(rt_ws.main_win().sub.files_panel.has_active_dialog());
+    assert!(!rt_ws.main_win().sub.files_panel.has_active_dialog());
+    assert_eq!(rt_ws.main_win().sub.sidebar_collapsed, collapsed);
+    assert!(rt_ws.element(crate::view::EDITOR_KEY).focused);
+    rt_ws.press_key(rune::Key::Text("第一句话".into()));
+    assert_eq!(rt_ws.active_text(), "第一句话");
+    let first = rt_ws.active_doc();
+    rt_ws.press_cmd('n');
+    assert_ne!(rel, active_rel(&rt_ws));
+    assert_eq!(rt_ws.doc_text(first), "第一句话");
+    assert!(rt_ws.active_text().is_empty());
+    assert!(rt_ws.main_win().sub.unsaved_prompt.is_none());
+}
+
+#[test]
+fn workspace_new_note_uses_selected_folder_and_avoids_read_only_default() {
+    let mut rt = crate::test_support::TestWorkbench::new()
+        .with_file("课程/第一讲.md", "原文")
+        .open_markdown("课程/第一讲.md")
+        .boot(WORKBENCH_DEFAULT_SIZE, true);
+    update_test_settings(&mut rt.state, |s| {
+        s.editor.default_markdown_view = pica_settings::MarkdownViewMode::Reading
+    });
+    let folder = rt.state.workspace.resolve("课程").unwrap();
+    rt.main_win_mut().sub.files_panel.set_active(Some(folder));
+    rt.press_cmd('n');
+    assert!(active_rel(&rt).starts_with("课程/"));
+    assert_eq!(
+        rt.state.projection(),
+        Some(pica_editor::ProjectionPolicy::LiveWysiwyg)
+    );
+    rt.press_key(rune::Key::Text("新的想法".into()));
+    assert_eq!(rt.active_text(), "新的想法");
 }
 
 #[test]

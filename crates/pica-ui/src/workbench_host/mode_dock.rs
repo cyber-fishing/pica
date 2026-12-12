@@ -167,44 +167,43 @@ pub(crate) fn promote_single_file_to_workspace(
     );
 }
 
-/// Creates a new untitled blank Markdown note in the current Workspace root and opens it.
+/// Open a writable note immediately, keeping the current pane and sidebar layout.
 pub(crate) fn create_quick_blank_note_in_workspace(
     state: &mut WorkbenchState,
     window_key: &str,
     tx: &mut Tx,
 ) {
-    if !state.has_workspace {
+    if !state.is_workspace_session(window_key) {
         start_quick_note(state, window_key, tx);
         return;
     }
-    let stem = crate::i18n::tr("shell.untitled_stem");
-    let root = state.workspace.root().to_path_buf();
-    let mut rel = format!("{stem}.md");
-    let mut suffix = 2u32;
-    while root.join(&rel).exists() {
-        rel = format!("{stem}-{suffix}.md");
-        suffix += 1;
+    let Some(w) = state.windows.get_mut(window_key) else {
+        return;
+    };
+    if w.sub.files_panel.has_active_dialog() || w.sub.unsaved_prompt.is_some() {
+        return;
     }
-    if let Err(err) = std::fs::write(root.join(&rel), "") {
+    let directory = w.sub.files_panel.creation_directory();
+    let path = match state.workspace.create_timestamped_note(directory.as_ref()) {
+        Ok(path) => path,
+        Err(err) => return state.toast_error(window_key, err.to_string(), tx),
+    };
+    let changes = pica_workspace::FileChanges::Paths([path.clone()].into());
+    w.sub.files_panel.close_menus();
+    w.sub
+        .files_panel
+        .refresh_changes(&changes, &state.workspace);
+    dispatch_files_action(state, window_key, FilesAction::FilesMutated, tx);
+    if let Err(err) = open_workspace_path(state, window_key, path.as_str(), false, tx) {
         state.toast_error(window_key, err.to_string(), tx);
         return;
     }
-    state.with_window_ctx(window_key, |ctx| {
-        let site_enabled = ctx
-            .applied_settings()
-            .plugins
-            .enabled(plugin_ids::SITE_PUBLISHING);
-        ctx.window
-            .sub
-            .files_panel
-            .sync_from_session(ctx.workspace, site_enabled);
-    });
-    if open_workspace_path(state, window_key, &rel, false, tx).is_ok() {
-        state.route(window_key, |w| {
+    state.route(window_key, |w| {
+        if w.is_read_only() {
             w.set_projection(pica_editor::ProjectionPolicy::LiveWysiwyg);
-        });
-        tx.focus(crate::view::EDITOR_KEY, false);
-    }
+        }
+    });
+    tx.focus_when_shown(crate::view::EDITOR_KEY, false);
     schedule_empty_stage_recent_notes(state, window_key);
     sync_window_title(state, window_key, tx);
 }

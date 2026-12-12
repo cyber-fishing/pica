@@ -239,7 +239,40 @@ pub(super) fn note_label(
         } else {
             summary.to_owned()
         })
+    } else if !single_tab(state)
+        && let Some(short) = timestamp_tab(title)
+    {
+        text(short)
     } else {
         text(title)
     }
+}
+
+// Keep the disambiguating suffix inside a fixed-width tab. Hover still shows the path.
+fn timestamp_tab(title: &str) -> Option<String> {
+    let stem = title.strip_suffix(".md")?;
+    let stamp = stem.get(..15)?;
+    let suffix = stem.get(15..)?;
+    if !suffix.is_empty() {
+        let n = suffix.strip_prefix('-')?.parse::<u32>().ok()?;
+        if !(2..=9999).contains(&n) || suffix != format!("-{n}") {
+            return None;
+        }
+    }
+    let time = chrono::NaiveDateTime::parse_from_str(stamp, "%Y-%m-%d-%H%M").ok()?;
+    Some(format!("{}{suffix}", time.format("%m-%d %H:%M")))
+}
+
+#[test]
+fn timestamp_tabs_keep_sequence_numbers_and_ignore_other_titles() {
+    assert_eq!(
+        timestamp_tab("2026-12-13-0013-2.md").as_deref(),
+        Some("12-13 00:13-2")
+    );
+    assert_eq!(
+        timestamp_tab("2026-12-13-0013.md").as_deref(),
+        Some("12-13 00:13")
+    );
+    assert_eq!(timestamp_tab("2026-12-13-0013-草稿.md"), None);
+    assert_eq!(timestamp_tab("2026-12-13-2580.md"), None);
 }

@@ -1526,9 +1526,6 @@ shell:
   open_file_title:
     en: "Open File"
     zh-CN: "打开文件"
-  untitled_stem:
-    en: "Untitled"
-    zh-CN: "未命名"
 
 welcome:
   quick_note:

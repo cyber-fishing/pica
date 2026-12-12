@@ -776,18 +776,15 @@ impl FilesPanel {
 
     /// Opens the Create modal dialog using the current tree selection or focused drill-down folder.
     pub(crate) fn start_create_in_selection(&mut self, kind: CreateKind) {
-        let directory = if self.nav_mode == FilesNavMode::DrillDown {
-            self.focused_dir.clone()
-        } else {
-            self.selected.as_ref().and_then(|path| {
-                if self.selected_kind == Some(EntryKind::Directory) {
-                    Some(path.clone())
-                } else {
-                    path.parent()
-                }
-            })
-        };
-        self.start_create(kind, directory);
+        self.start_create(kind, self.creation_directory());
+    }
+
+    pub(crate) fn creation_directory(&self) -> Option<WorkspacePath> {
+        match (self.nav_mode, self.selected_kind) {
+            (FilesNavMode::DrillDown, _) => self.focused_dir.clone(),
+            (_, Some(EntryKind::Directory)) => self.selected.clone(),
+            _ => self.selected.as_ref()?.parent(),
+        }
     }
 
     /// Validates and creates the entry in the active Create dialog.

@@ -350,6 +350,11 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
     let hide_ws_chrome = window_view.window.sub.session_mode.hide_workspace_chrome();
     let is_quick_note = window_view.window.sub.session_mode.is_quick_note();
     let tool_page = window.syntax_studio.is_open() || window.settings_panel.is_open();
+    let paper_radius = if !tool_page && matches!(active_surface, ActiveSurface::Document) {
+        12.
+    } else {
+        0.
+    };
     let menubar = ((!writing && !tool_page && !window.search_open) || window.menu_expanded)
         .then(|| menubar_section(state, &window_key, theme, &mut overlays));
     let activity = if !crate::workbench_chrome::actions::activity_visible(window) {
@@ -488,7 +493,8 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
                                 .w_full()
                                 .grow(1.0)
                                 .min_h(0.0)
-                                .clip_rounded(0.0)
+                                .radius(paper_radius)
+                                .clip_rounded(paper_radius)
                                 .fill(theme.paper)
                                 .child(recovery_banner)
                                 .children(

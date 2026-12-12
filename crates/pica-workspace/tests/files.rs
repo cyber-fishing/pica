@@ -40,6 +40,21 @@ fn create_file_makes_parents_and_refuses_overwrite() {
 }
 
 #[test]
+fn rapid_timestamped_notes_do_not_replace_open_or_existing_files() {
+    let (_dir, mut ws) = workspace();
+    let folder = path(&ws, "notes");
+    ws.create_dir(&folder).unwrap();
+    let first = ws.create_timestamped_note(Some(&folder)).unwrap();
+    fs::write(ws.absolute(&first), "keep me").unwrap();
+    let second = ws.create_timestamped_note(Some(&folder)).unwrap();
+    assert_ne!(first, second);
+    assert_eq!(second.parent().as_ref(), Some(&folder));
+    assert_eq!(fs::read_to_string(ws.absolute(&first)).unwrap(), "keep me");
+    assert_eq!(fs::read(ws.absolute(&second)).unwrap(), b"");
+    assert!(ws.create_timestamped_note(Some(&first)).is_err());
+}
+
+#[test]
 fn create_dir_creates_and_reports_existing() {
     let (_dir, mut ws) = workspace();
     let dir = path(&ws, "x/y");

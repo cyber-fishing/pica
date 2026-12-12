@@ -668,21 +668,7 @@ pub(crate) fn dispatch_command_effect(
                 },
             );
         }
-        CommandEffect::NewNote => {
-            if !state.is_workspace_session(window_key) {
-                start_quick_note(state, window_key, tx);
-            } else {
-                state.with_window_mut(window_key, |window| {
-                    window.sub.sidebar_collapsed = false;
-                    window.sub.sidebar_tab = SidebarTab::Files;
-                    window
-                        .sub
-                        .files_panel
-                        .start_create_in_selection(crate::files_panel::CreateKind::MarkdownFile);
-                });
-                tx.focus_when_shown(crate::files_panel::FILES_DIALOG_INPUT_KEY, false);
-            }
-        }
+        CommandEffect::NewNote => create_quick_blank_note_in_workspace(state, window_key, tx),
         CommandEffect::SplitRight => dispatch_split_right(state, window_key, tx),
         CommandEffect::FocusNextPane => {
             let focused_doc = state

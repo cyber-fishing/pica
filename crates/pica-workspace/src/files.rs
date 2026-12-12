@@ -41,6 +41,43 @@ impl WorkspaceSession {
         write_atomic(&real, content.as_bytes())
     }
 
+    /// Creates an empty note in an existing workspace directory (or the root).
+    /// The local minute is followed by a numeric suffix on collision.
+    ///
+    /// # Errors
+    ///
+    /// Returns a workspace error for an invalid directory, exhausted names or I/O failure.
+    pub fn create_timestamped_note(
+        &mut self,
+        directory: Option<&WorkspacePath>,
+    ) -> Result<WorkspacePath, WorkspaceError> {
+        use crate::inbox::{
+            DEFAULT_MAX_NAME_ATTEMPTS, create_empty_note, format_numbered_filename, local_note_stem,
+        };
+        let stem = local_note_stem();
+        for attempt in 1..=DEFAULT_MAX_NAME_ATTEMPTS {
+            let name = format_numbered_filename(&stem, "md", attempt);
+            let path = match directory {
+                Some(dir) => dir.join(&name),
+                None => self.resolve(&name)?,
+            };
+            let real = match self.creation_target(&path, false) {
+                Err(WorkspaceError::AlreadyExists { .. } | WorkspaceError::DocumentOpen { .. }) => {
+                    continue;
+                }
+                result => result?,
+            };
+            match create_empty_note(&real) {
+                Ok(()) => return Ok(path),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(WorkspaceError::from_io(shown(&path), e)),
+            }
+        }
+        Err(WorkspaceError::AlreadyExists {
+            path: PathBuf::from(format!("{stem}.md")),
+        })
+    }
+
     /// Checks every precondition of [`WorkspaceSession::create_file`] without
     /// `overwrite` and changes nothing: no directory is created.
     ///

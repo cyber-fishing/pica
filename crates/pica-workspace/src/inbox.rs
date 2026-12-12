@@ -20,7 +20,6 @@ mod list;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use pica_buffer::{Rope, TextSource};
 use pica_markdown::frontmatter::Frontmatter;
@@ -91,7 +90,11 @@ pub fn resolve_inbox_dir(configured: &str) -> PathBuf {
     }
 }
 
-/// Atomically creates a new empty UTC-timestamped Markdown file inside `inbox_dir`
+pub(crate) fn local_note_stem() -> String {
+    chrono::Local::now().format("%Y-%m-%d-%H%M").to_string()
+}
+
+/// Atomically creates a new empty Markdown file named in local time inside `inbox_dir`
 /// (`YYYY-MM-DD-HHMM.md`, `-2.md`, `-3.md`, ...) using `OpenOptions::create_new(true)`
 /// in a bounded retry loop.
 ///
@@ -104,10 +107,7 @@ pub fn resolve_inbox_dir(configured: &str) -> PathBuf {
 /// Returns [`WorkspaceError`] if `inbox_dir` cannot be created/canonicalized,
 /// file creation fails with an I/O error, or all bounded suffix attempts collide.
 pub fn create_quick_note_file(inbox_dir: &Path) -> Result<CreatedInboxNote, WorkspaceError> {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    create_quick_note_file_at(inbox_dir, secs)
+    create_unique_markdown_file_atomic(inbox_dir, &local_note_stem(), DEFAULT_MAX_NAME_ATTEMPTS)
 }
 
 /// Deterministic variant of [`create_quick_note_file`] that derives the UTC
@@ -152,21 +152,8 @@ pub(crate) fn create_unique_markdown_file_atomic(
         let candidate = canonical_dir.join(&filename);
         last_candidate = candidate.clone();
 
-        let mut opts = OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(NEW_NOTE_MODE);
-        }
-        match opts.open(&candidate) {
-            Ok(mut file) => {
-                if let Err(source) = file.flush().and_then(|()| file.sync_all()) {
-                    drop(file);
-                    let _ = std::fs::remove_file(&candidate);
-                    return Err(WorkspaceError::from_io(&candidate, source));
-                }
-                atomic::sync_directory(&canonical_dir);
+        match create_empty_note(&candidate) {
+            Ok(()) => {
                 return Ok(CreatedInboxNote {
                     rel_path: filename,
                     abs_path: candidate,
@@ -182,17 +169,34 @@ pub(crate) fn create_unique_markdown_file_atomic(
     })
 }
 
+/// Reserve a name without following an existing file or truncating a concurrent write.
+pub(crate) fn create_empty_note(candidate: &Path) -> std::io::Result<()> {
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(NEW_NOTE_MODE);
+    }
+    let mut file = opts.open(candidate)?;
+    if let Err(source) = file.flush().and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = std::fs::remove_file(candidate);
+        return Err(source);
+    }
+    if let Some(parent) = candidate.parent() {
+        atomic::sync_directory(parent);
+    }
+    Ok(())
+}
+
 /// Generates a clean, non-colliding timestamped Markdown filename inside `dir`
 /// (for example `2026-12-10-1845.md` or `2026-12-10-1845-2.md`).
 ///
 /// Prefer [`create_quick_note_file`] for atomic no-clobber creation on disk.
 #[must_use]
 pub fn next_quick_note_filename(dir: &Path) -> String {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    let stem = format_utc_note_stem(secs);
-    unique_markdown_filename(dir, &stem)
+    unique_markdown_filename(dir, &local_note_stem())
 }
 
 /// Produces a sanitized `.md` filename suggestion from a note's H1/frontmatter
