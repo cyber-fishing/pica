@@ -621,6 +621,7 @@ struct BlockRenderCtx<'a> {
     protected_ranges: &'a [Range<usize>],
     html_details_blocks: &'a [HtmlDetailsBlock],
     active_diags: &'a [crate::problems::ProblemRow],
+    spell_diags: &'a [pica_workbench::SpellDiagnostic],
     doc_path: Option<&'a pica_workspace::WorkspacePath>,
     doc_rel: &'a str,
     note_media_enabled: bool,
@@ -1067,6 +1068,15 @@ impl<'a> BlockRenderCtx<'a> {
         } else {
             None
         };
+        let spell_diags = if preedit.is_some() {
+            &[]
+        } else {
+            state
+                .window
+                .sub
+                .spell
+                .diagnostics_for_doc(id, document.revision())
+        };
         Self {
             host,
             state,
@@ -1097,6 +1107,7 @@ impl<'a> BlockRenderCtx<'a> {
             protected_ranges: &shared.protected_ranges,
             html_details_blocks: &shared.html_details_blocks,
             active_diags,
+            spell_diags,
             doc_path: shared.doc_path.as_ref(),
             doc_rel: &shared.doc_rel,
             note_media_enabled: shared.note_media_enabled,
@@ -1117,6 +1128,7 @@ struct LeafDisplay {
     text: String,
     spans: Vec<Span>,
     strikes: Vec<(usize, usize, Option<Color>)>,
+    text_decorations: Vec<rune::TextDecoration>,
     baseline_offsets: Vec<(Range<usize>, f32)>,
     span_boxes: Vec<(Range<usize>, rune::SpanBox)>,
     caret_at: Option<usize>,

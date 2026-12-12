@@ -19,6 +19,7 @@ pub(super) fn leaf_display(
         &'static str,
         String,
     )],
+    spell_diags: &[&pica_workbench::SpellDiagnostic],
     code_highlights: Option<&[(Range<BufferOffset>, Color)]>,
     inline_replacements: Vec<(Range<BufferOffset>, f32, f32, f32, El)>,
     inline_images: Vec<(Range<BufferOffset>, rune::InlineImage)>,
@@ -34,6 +35,7 @@ pub(super) fn leaf_display(
     let mut content = String::new();
     let mut spans = Vec::new();
     let mut strikes: Vec<(usize, usize, Option<Color>)> = Vec::new();
+    let mut text_decorations: Vec<rune::TextDecoration> = Vec::new();
     let mut baseline_offsets: Vec<(Range<usize>, f32)> = Vec::new();
     let mut span_boxes: Vec<(Range<usize>, rune::SpanBox)> = Vec::new();
     let mut caret_at = None;
@@ -478,6 +480,19 @@ pub(super) fn leaf_display(
                 highlights.push((d, sev_color.alpha(0.10)));
             }
         }
+        if preedit.is_none() {
+            for sd in spell_diags {
+                let buf_range = BufferOffset::new(sd.range.start)..BufferOffset::new(sd.range.end);
+                if let Some(mapped) = map_buf_range(&buf_range, &content) {
+                    let color = match sd.kind {
+                        pica_workbench::SpellDiagKind::Spelling => theme.error.alpha(0.86),
+                        pica_workbench::SpellDiagKind::Grammar => theme.info.alpha(0.86),
+                    };
+                    text_decorations
+                        .push(rune::TextDecoration::underline(mapped).wavy().color(color));
+                }
+            }
+        }
     }
     if policy.is_read_only() {
         caret_at = None;
@@ -535,6 +550,7 @@ pub(super) fn leaf_display(
         text: content,
         spans,
         strikes,
+        text_decorations,
         baseline_offsets,
         span_boxes,
         caret_at,
@@ -668,6 +684,7 @@ pub(super) fn leaf_element(
         text: content,
         spans,
         strikes,
+        text_decorations,
         baseline_offsets,
         span_boxes,
         caret_at,
@@ -759,6 +776,9 @@ pub(super) fn leaf_element(
     }
     if !span_boxes.is_empty() {
         element = element.span_boxes(span_boxes);
+    }
+    if !text_decorations.is_empty() {
+        element = element.text_decorations(text_decorations);
     }
     let code_wrap = is_live_code_block && code_overlay.as_ref().is_some_and(|o| o.code_wrap);
     let code_folded =

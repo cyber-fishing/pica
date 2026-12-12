@@ -579,10 +579,36 @@ fn apply_resolved_hit<S: WindowHost>(
             }
             if clicks >= 3 {
                 window.select_block_at(hit);
+                window.window.sub.spell.close_popover();
             } else if clicks == 2 {
                 window.select_word_at(hit);
+                window.window.sub.spell.close_popover();
             } else {
                 window.select_buffer_range(hit..hit, shift);
+                if !shift
+                    && !window.is_read_only()
+                    && window.composition_text().is_none()
+                    && let Some(doc_id) = window.active_document()
+                    && let Some(pane_id) = window.window.active_pane_id(doc_id)
+                    && let Some(doc) = window.workspace.document(doc_id)
+                {
+                    let rev = doc.revision();
+                    let anchor_key = match leaf_hit {
+                        LeafHit::Indexed { block, leaf } => {
+                            crate::document::indexed_leaf_key(*block, *leaf)
+                        }
+                        LeafHit::Range { .. } | LeafHit::Trailing => {
+                            crate::view::EDITOR_KEY.to_owned()
+                        }
+                    };
+                    window
+                        .window
+                        .sub
+                        .spell
+                        .open_popover_at(doc_id, pane_id, rev, hit, anchor_key);
+                } else {
+                    window.window.sub.spell.close_popover();
+                }
             }
             tx.focus(crate::view::EDITOR_KEY, false);
             tx.instant();
@@ -648,6 +674,7 @@ fn is_opaque_above_leaf(key: &str) -> bool {
         || base.starts_with("rich-table-")
         || base.starts_with("table-")
         || base.starts_with("diag-squiggle-")
+        || base.starts_with("spell-quickfix-")
         || base.starts_with("media-")
         || base.starts_with("rich-media-")
         || base.starts_with("document-margin-drag")

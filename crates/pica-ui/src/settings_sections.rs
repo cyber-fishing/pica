@@ -10,6 +10,7 @@ use std::rc::Rc;
 use pica_export::RuntimeStatus;
 use pica_settings::{
     AutoSaveMode, FileOpenGesture, FileOpenLocation, Language, LaunchBehavior, MarkdownViewMode,
+    SpellCheckLevel,
 };
 use pica_workbench::actions::rebindable_actions;
 use pica_workbench::plugin_host::{PluginHealthSeverity, PluginRuntimeStatus};
@@ -143,7 +144,9 @@ impl SettingsSection {
             Self::General => {
                 "general language locale english chinese launch startup launcher quick note inbox tray menu bar 通用 语言 简体中文 启动 启动台 随手记 收件箱 菜单栏 托盘"
             }
-            Self::Editor => "editor markdown view live source wysiwyg 编辑器 视图 实时 源码",
+            Self::Editor => {
+                "editor markdown view live source wysiwyg spell grammar dictionary 编辑器 视图 实时 源码 拼写 语法 词典"
+            }
             Self::Files => {
                 "files open click preview autosave delay assets folder 文件 自动保存 延迟 资源目录"
             }
@@ -395,7 +398,8 @@ pub(crate) fn general_section<S: 'static>(
         .child(keep_running_item)
 }
 
-/// Builds the Editor section (Default Markdown View).
+/// Builds the Editor section (Default Markdown View, Spell & Grammar Check,
+/// and Custom User Dictionary).
 pub(crate) fn editor_section<S: 'static>(
     panel: &SettingsPanel,
     theme: WorkbenchTheme,
@@ -434,7 +438,183 @@ pub(crate) fn editor_section<S: 'static>(
             }
         },
     );
-    section_heading_block(tr("settings.section_editor"), theme).child(view_item)
+
+    let spell_choices = [
+        (SpellCheckLevel::Off, tr("settings.spell_check_off")),
+        (
+            SpellCheckLevel::SystemOnly,
+            tr("settings.spell_check_system"),
+        ),
+        (
+            SpellCheckLevel::SystemAndGrammar,
+            tr("settings.spell_check_system_grammar"),
+        ),
+    ];
+    let spell_labels: Vec<String> = spell_choices.iter().map(|(_, l)| l.clone()).collect();
+    let spell_sel = spell_choices
+        .iter()
+        .position(|(lvl, _)| *lvl == panel.draft().editor.spell_check);
+    let spell_lens = Rc::clone(&lens);
+    let spell_item = setting_item::segmented_item(
+        SettingItemMeta::new("settings-spell-check-group", tr("settings.spell_check"))
+            .description(tr("settings.spell_check_description"))
+            .stacked(),
+        &spell_labels,
+        spell_sel,
+        Some(520.0),
+        theme,
+        move |host: &mut S, idx, _tx| {
+            if let Some((lvl, _)) = spell_choices.get(idx) {
+                spell_lens(host).set_spell_check_level(*lvl);
+            }
+        },
+    );
+
+    let dict_words = panel.spell_dict_words();
+    let dict_count_label = tr_fmt!(
+        "settings.spell_dictionary_count",
+        count => dict_words.len();
+        "Custom words"
+    );
+    let add_lens = Rc::clone(&lens);
+    let add_btn = small_button(
+        "settings-spell-dict-add",
+        tr("settings.spell_dictionary_add"),
+        theme,
+        move |host: &mut S, _tx| {
+            add_lens(host).submit_spell_dict_add();
+        },
+    );
+    let dict_edit_lens = Rc::clone(&lens);
+    let dict_submit_lens = Rc::clone(&lens);
+    let dict_input_row = row()
+        .w_full()
+        .min_w(0.0)
+        .items_center()
+        .gap(8.0)
+        .child(
+            text_input(&panel.core_form().spell_dict_input, theme.detail)
+                .key("settings-spell-dict-input")
+                .label(tr("settings.spell_dictionary"))
+                .placeholder(tr("settings.spell_dictionary_placeholder"), theme.muted)
+                .color(theme.ink)
+                .grow(1.0)
+                .min_w(0.0)
+                .max_w(320.0)
+                .h(28.0)
+                .px(8.0)
+                .radius(5.0)
+                .fill(theme.canvas)
+                .border(1.0, theme.rule)
+                .focus_ring(1.5, 1.0, focus_color(theme))
+                .on_edit(move |host: &mut S| {
+                    &mut dict_edit_lens(host).core_form_mut().spell_dict_input
+                })
+                .on_submit(move |host: &mut S, _tx| {
+                    dict_submit_lens(host).submit_spell_dict_add();
+                }),
+        )
+        .child(add_btn);
+
+    let mut dict_card = col()
+        .key("settings-spell-dictionary")
+        .w_full()
+        .min_w(0.0)
+        .gap(6.0)
+        .pt(4.0)
+        .child(
+            row()
+                .w_full()
+                .min_w(0.0)
+                .items_center()
+                .justify_between()
+                .gap(8.0)
+                .child(
+                    text(tr("settings.spell_dictionary"))
+                        .font(theme.label_sm)
+                        .color(theme.ink)
+                        .min_w(0.0)
+                        .shrink(),
+                )
+                .child(
+                    text(dict_count_label)
+                        .key("settings-spell-dict-count")
+                        .font(theme.caption)
+                        .color(theme.muted)
+                        .shrink_by(0.0),
+                ),
+        )
+        .child(
+            text(tr("settings.spell_dictionary_description"))
+                .font(theme.detail)
+                .color(theme.muted)
+                .wrap_anywhere(),
+        )
+        .child(dict_input_row);
+
+    if dict_words.is_empty() {
+        dict_card = dict_card.child(
+            text(tr("settings.spell_dictionary_empty"))
+                .key("settings-spell-dict-empty")
+                .font(theme.caption)
+                .color(theme.muted)
+                .wrap_anywhere(),
+        );
+    } else {
+        let mut chips = row()
+            .key("settings-spell-dict-chips")
+            .w_full()
+            .min_w(0.0)
+            .flex_wrap()
+            .gap(6.0);
+        for (idx, word) in dict_words.iter().take(40).enumerate() {
+            let rm_lens = Rc::clone(&lens);
+            let rm_word = word.clone();
+            let rm_label = tr_fmt!(
+                "settings.spell_dictionary_remove",
+                word => word.clone();
+                "Remove word"
+            );
+            chips = chips.child(
+                row()
+                    .key(format!("settings-spell-dict-chip-{idx}"))
+                    .items_center()
+                    .gap(4.0)
+                    .pl(8.0)
+                    .pr(4.0)
+                    .py(2.0)
+                    .radius(4.0)
+                    .fill(theme.canvas)
+                    .border(1.0, theme.rule)
+                    .child(text(word.clone()).font(theme.caption).color(theme.ink))
+                    .child(
+                        crate::ui_kit::button_base(
+                            format!("settings-spell-dict-remove-{idx}"),
+                            rm_label,
+                            theme,
+                        )
+                        .size(16.0, 16.0)
+                        .center()
+                        .radius(3.0)
+                        .on_press(move |host: &mut S, _tx: &mut Tx| {
+                            rm_lens(host).requests_mut().spell_dict_remove = Some(rm_word.clone());
+                        })
+                        .child(
+                            text("×")
+                                .font(theme.caption)
+                                .color(theme.muted)
+                                .a11y_hidden(),
+                        ),
+                    ),
+            );
+        }
+        dict_card = dict_card.child(chips);
+    }
+
+    section_heading_block(tr("settings.section_editor"), theme)
+        .child(view_item)
+        .child(spell_item)
+        .child(dict_card)
 }
 
 /// Builds the Files section (Open gesture, Open location, Auto-save, Auto-save delay).

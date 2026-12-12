@@ -1,0 +1,19 @@
+English Lexicon Attribution Notice
+==================================
+
+`en_lexicon.bin` is a compact front-coded English word list derived from the
+curated English dictionary (`dictionary.dict`, `annotations.json`,
+`irregular_nouns.json`, and `irregular_verbs.json`) of Harper (`harper-core`
+v3.2.0), developed by Automattic and contributors:
+
+  Repository: https://github.com/automattic/harper
+  License:    Apache License, Version 2.0
+              https://www.apache.org/licenses/LICENSE-2.0
+
+Modifications made for Pica:
+- Expanded affix rules and irregular word forms offline into a sorted,
+  ASCII lowercase front-coded binary table (`[prefix_len: u8, suffix_len: u8,
+  suffix_bytes...]`) for zero-dependency pure-Rust offline lookup inside
+  `pica-workbench`.
+- Removed `pulldown-cmark`, `ammonia`, and `harper-brill` runtime dependencies
+  to uphold Pica's single-CST Markdown parser and zero-MPL-2.0 boundaries.

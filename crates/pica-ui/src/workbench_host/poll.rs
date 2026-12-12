@@ -111,6 +111,7 @@ pub(crate) fn poll_all(
             active_rev,
             now,
         );
+        changed |= poll_spell_checker(&mut ctx, &applied, active_id, active_path.as_ref());
         changed |= poll_backup_and_workspace_stats(
             &mut ctx,
             &applied,
@@ -755,6 +756,62 @@ fn poll_active_doc_and_channels(
     {
         session_placeholders.remove(path.as_str());
     }
+    changed
+}
+
+fn poll_spell_checker(
+    ctx: &mut WindowCtx<'_>,
+    applied: &Settings,
+    active_id: Option<DocumentId>,
+    active_path: Option<&WorkspacePath>,
+) -> bool {
+    let mut changed = false;
+    if let Some(word) = ctx
+        .window
+        .settings_panel
+        .requests_mut()
+        .spell_dict_add
+        .take()
+        && matches!(ctx.window.sub.spell.add_user_word(&word), Ok(true))
+    {
+        changed = true;
+    }
+    if let Some(word) = ctx
+        .window
+        .settings_panel
+        .requests_mut()
+        .spell_dict_remove
+        .take()
+        && matches!(ctx.window.sub.spell.remove_user_word(&word), Ok(true))
+    {
+        changed = true;
+    }
+    if ctx.window.settings_panel.is_open() {
+        let words = ctx.window.sub.spell.user_dictionary().list_words();
+        changed |= ctx.window.settings_panel.sync_spell_dict_words(words);
+    }
+
+    let level = applied.editor.spell_check;
+    if !level.is_enabled() {
+        changed |= ctx.window.sub.spell.disable_and_clear();
+        return changed;
+    }
+    let ime_composing = ctx.window.composition_doc().is_some();
+    let is_markdown = active_path.is_none_or(WorkspacePath::is_markdown);
+    let md_id = active_id.filter(|_| is_markdown);
+    let session = md_id.and_then(|id| ctx.workspace.document(id));
+    let visible = ctx.window.sub.last_visible_row_range.clone();
+    let waker = ctx.window.sub.waker.clone();
+    let opts = pica_markdown::SpellRangeOptions::default();
+    changed |= ctx.window.sub.spell.poll_document(
+        level,
+        md_id,
+        session,
+        visible,
+        ime_composing,
+        &opts,
+        waker,
+    );
     changed
 }
 

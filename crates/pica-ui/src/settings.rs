@@ -32,7 +32,7 @@ use pica_settings::{
     LINE_HEIGHT_MIN, Language, LaunchBehavior, MAX_LINE_WIDTH_MAX, MAX_LINE_WIDTH_MIN,
     MarkdownViewMode, PAGE_MARGIN_MAX, PAGE_MARGIN_MIN, PARAGRAPH_SPACING_MAX,
     PARAGRAPH_SPACING_MIN, PromptTemplate, Settings, SettingsChange, SettingsError, SettingsNotice,
-    SettingsStore, ThemeSetting, TypographySettings,
+    SettingsStore, SpellCheckLevel, ThemeSetting, TypographySettings,
 };
 use pica_workbench::actions::rebindable_actions;
 use pica_workbench::keybindings::KeyChord;
@@ -599,6 +599,7 @@ pub(crate) struct CoreSettingsForm {
     pub inbox_directory: TextEdit,
     pub auto_save_delay: NumberFieldState,
     pub feishu_cli_path: TextEdit,
+    pub spell_dict_input: TextEdit,
 }
 
 impl CoreSettingsForm {
@@ -610,6 +611,7 @@ impl CoreSettingsForm {
                 f64::from(settings.files.auto_save_delay_ms),
             ),
             feishu_cli_path: TextEdit::new(settings.feishu.cli_path.clone()),
+            spell_dict_input: TextEdit::default(),
         }
     }
 
@@ -711,6 +713,8 @@ pub(crate) struct SettingsHostRequests {
     pub clean_empty_dirs: bool,
     pub media_collect: Option<pica_workspace::CollectDisposition>,
     pub open_syntax_studio: Option<crate::syntax_studio::StudioLaunchTarget>,
+    pub spell_dict_add: Option<String>,
+    pub spell_dict_remove: Option<String>,
 }
 
 fn number_state_for(spec: NumericSpec, value: f64) -> NumberFieldState {
@@ -843,6 +847,7 @@ pub(crate) struct SettingsPanel {
     last_publish_summary: Option<String>,
     usage_insights: crate::usage_stats::UsageInsightsSnapshot,
     media_collect_keep_originals: bool,
+    spell_dict_words: Vec<String>,
     requests: SettingsHostRequests,
     waker: WakerSlot,
     export_health_task: TaskSlot<RuntimeStatus>,
@@ -909,6 +914,7 @@ impl SettingsPanel {
             last_publish_summary: None,
             usage_insights: crate::usage_stats::UsageInsightsSnapshot::default(),
             media_collect_keep_originals: false,
+            spell_dict_words: Vec::new(),
             requests: SettingsHostRequests::default(),
             export_health_task: TaskSlot::with_waker(waker.clone()),
             update_check_task: TaskSlot::with_waker(waker.clone()),
@@ -1581,6 +1587,36 @@ impl SettingsPanel {
     pub(crate) fn set_default_markdown_view(&mut self, mode: MarkdownViewMode) -> bool {
         self.draft.editor.default_markdown_view = mode;
         self.preview_draft()
+    }
+
+    /// Selects the document spellcheck & offline grammar tier and previews the draft.
+    pub(crate) fn set_spell_check_level(&mut self, level: SpellCheckLevel) -> bool {
+        self.draft.editor.spell_check = level;
+        self.preview_draft()
+    }
+
+    /// Read-only snapshot of persisted custom dictionary words displayed in Settings → Editor.
+    #[must_use]
+    pub(crate) fn spell_dict_words(&self) -> &[String] {
+        &self.spell_dict_words
+    }
+
+    /// Syncs the displayed custom dictionary word list from [`crate::spell_host::SpellHost`].
+    pub(crate) fn sync_spell_dict_words(&mut self, words: Vec<String>) -> bool {
+        if self.spell_dict_words == words {
+            return false;
+        }
+        self.spell_dict_words = words;
+        true
+    }
+
+    /// Submits the current custom-dictionary text field into [`SettingsHostRequests::spell_dict_add`].
+    pub(crate) fn submit_spell_dict_add(&mut self) {
+        let word = self.core_form.spell_dict_input.text.trim().to_owned();
+        if !word.is_empty() {
+            self.requests.spell_dict_add = Some(word);
+            self.core_form.spell_dict_input = TextEdit::default();
+        }
     }
 
     /// Selects the file-tree open gesture and previews the draft.

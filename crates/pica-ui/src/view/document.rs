@@ -1991,6 +1991,14 @@ fn memoized_block_row(
         shared.frontmatter_card_shown,
         shared.typography.paragraph_spacing.max(0.0),
     );
+    let spell_sig = if window.composition_doc().is_some() {
+        0
+    } else {
+        window
+            .sub
+            .spell
+            .block_signature(id, document.revision(), block_index)
+    };
     let width_bucket = (shared.avail_width / 16.0).round() as i32;
     let id_key = memo_id();
     let memo_ver = (
@@ -2014,7 +2022,7 @@ fn memoized_block_row(
             (is_code_block || is_container_kind).then_some(shared.sidecar_blocks_sig),
             has_comment_overlap.then_some(shared.sidecar_comments_sig),
         ),
-        diag_count,
+        (diag_count, spell_sig),
         has_find_overlap.then_some(shared.find_sig),
         has_agent_overlap.then_some((shared.agent_sig, shared.inline_review_gen)),
         (

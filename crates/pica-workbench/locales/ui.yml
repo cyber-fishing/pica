@@ -1694,6 +1694,42 @@ settings:
   markdown_view_reading:
     en: "Read-only"
     zh-CN: "只读"
+  spell_check:
+    en: "Spelling & offline grammar"
+    zh-CN: "拼写与离线语法检查"
+  spell_check_description:
+    en: "Checks natural-language prose from Pica's Markdown CST while skipping code, LaTeX math, frontmatter, URLs, and Chinese-dominant paragraphs."
+    zh-CN: "基于 Pica 无损 Markdown CST 检查正文自然语言，自动跳过代码块、LaTeX 公式、Frontmatter、URL 与中文主导段落。"
+  spell_check_off:
+    en: "Off"
+    zh-CN: "关闭"
+  spell_check_system:
+    en: "System spelling"
+    zh-CN: "仅系统拼写"
+  spell_check_system_grammar:
+    en: "System + offline grammar"
+    zh-CN: "系统拼写 + 离线语法"
+  spell_dictionary:
+    en: "Custom dictionary"
+    zh-CN: "用户自定义词典"
+  spell_dictionary_description:
+    en: "Words saved here are stored locally in user-dictionary.txt and never flagged as spelling errors."
+    zh-CN: "添加的词条会持久化保存在本地 user-dictionary.txt，不再标记拼写红线。"
+  spell_dictionary_count:
+    en: "%{count} words"
+    zh-CN: "%{count} 个词条"
+  spell_dictionary_placeholder:
+    en: "Add a custom word…"
+    zh-CN: "输入自定义词汇…"
+  spell_dictionary_add:
+    en: "Add"
+    zh-CN: "添加"
+  spell_dictionary_empty:
+    en: "No custom words yet. You can also add words from the editor QuickFix popover."
+    zh-CN: "暂无自定义词条，也可以在正文快速修复弹窗中一键加入词典。"
+  spell_dictionary_remove:
+    en: "Remove %{word}"
+    zh-CN: "移除 %{word}"
   file_open_location:
     en: "Open files in"
     zh-CN: "文件打开位置"
@@ -5180,5 +5216,22 @@ artifacts:
   version_meta:
     en: "v%{version} · %{author}"
     zh-CN: "v%{version} · %{author}"
+
+spell:
+  kind_spelling:
+    en: "Spelling"
+    zh-CN: "拼写"
+  kind_grammar:
+    en: "Grammar"
+    zh-CN: "语法"
+  no_suggestions:
+    en: "No replacement suggestions available."
+    zh-CN: "暂无替换建议。"
+  ignore_once:
+    en: "Ignore once"
+    zh-CN: "忽略本次"
+  add_to_dictionary:
+    en: "Add to dictionary"
+    zh-CN: "添加到词典"
 
 

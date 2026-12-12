@@ -47,8 +47,8 @@ pub use model::{
     MAX_LINE_WIDTH_DEFAULT, MAX_LINE_WIDTH_MAX, MAX_LINE_WIDTH_MIN, MarkdownViewMode, McpSettings,
     McpWriteMode, PAGE_MARGIN_DEFAULT, PAGE_MARGIN_MAX, PAGE_MARGIN_MIN, PARAGRAPH_SPACING_MAX,
     PARAGRAPH_SPACING_MIN, PluginSettings, PushCommand, SETTINGS_VERSION, SIDEBAR_WIDTH_DEFAULT,
-    SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, Settings, SettingsSectionModel, ThemeSetting,
-    TypographySettings,
+    SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, Settings, SettingsSectionModel, SpellCheckLevel,
+    ThemeSetting, TypographySettings,
 };
 pub use official_plugins::{
     ContributionPoint, LAYER1_REFERENCE_PLUGINS, OFFICIAL_PLUGINS, PluginCategory,
@@ -79,7 +79,8 @@ pub use site_publish::SitePublishRecord;
 pub use state::{AppState, RECENT_LIMIT, RecentEntry, RecentKind, user_state_path};
 pub use store::{
     SettingsChange, SettingsNotice, SettingsNoticeKind, SettingsStore, default_user_config_dir,
-    default_user_data_dir, site_render_cache_dir, user_config_path, user_data_dir, write_atomic,
+    default_user_data_dir, site_render_cache_dir, user_config_path, user_data_dir,
+    user_dictionary_path, write_atomic,
 };
 pub use styles::{
     AccentPalette, BLOCK_BORDER_BOTTOM_MAX, BLOCK_BORDER_LEFT_MAX, BLOCK_FONT_SCALE_MAX,

@@ -429,12 +429,53 @@ pub enum MarkdownViewMode {
     Reading,
 }
 
+/// Document spellcheck and offline grammar checking level.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpellCheckLevel {
+    /// Disable spellcheck and offline grammar checking completely (zero
+    /// background work and zero visual squiggles).
+    #[default]
+    Off,
+    /// Use only the operating system's native spellchecker on CST prose spans
+    /// (macOS `NSSpellChecker` / Windows `ISpellChecker`; no-op on Linux where
+    /// MPL-2.0 Hunspell is strictly excluded).
+    SystemOnly,
+    /// Combine native OS spellcheck (where available) with Pica's pure-Rust
+    /// offline English spelling and grammar worker on CST prose spans across
+    /// all platforms.
+    SystemAndGrammar,
+}
+
+impl SpellCheckLevel {
+    /// Returns `true` when any spell or grammar checking layer is active.
+    #[must_use]
+    pub const fn is_enabled(self) -> bool {
+        !matches!(self, Self::Off)
+    }
+
+    /// Returns `true` when Layer 1 (native OS spellcheck) should run.
+    #[must_use]
+    pub const fn uses_system_spell(self) -> bool {
+        matches!(self, Self::SystemOnly | Self::SystemAndGrammar)
+    }
+
+    /// Returns `true` when Layer 2 (offline pure-Rust spell & grammar worker)
+    /// should run.
+    #[must_use]
+    pub const fn uses_offline_grammar(self) -> bool {
+        matches!(self, Self::SystemAndGrammar)
+    }
+}
+
 /// Editor preferences.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct EditorSettings {
     /// The view selected when opening a new Markdown tab.
     pub default_markdown_view: MarkdownViewMode,
+    /// Active document spellcheck and offline grammar checking tier.
+    pub spell_check: SpellCheckLevel,
 }
 
 impl SettingsSectionModel for EditorSettings {
@@ -1230,5 +1271,32 @@ digest = \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"
             invalid.typography.font_family = Some(bad.to_owned());
             assert_field_err(&invalid, "typography.font_family");
         }
+    }
+
+    #[test]
+    fn spell_check_level_round_trips_and_defaults_compatibly() {
+        let legacy = "version = 18\n[editor]\ndefault_markdown_view = \"live\"\n";
+        let parsed = Settings::from_toml(legacy).expect("parse legacy v18 without spell_check");
+        assert_eq!(parsed.editor.spell_check, SpellCheckLevel::Off);
+        assert!(!parsed.editor.spell_check.is_enabled());
+
+        for (level, token) in [
+            (SpellCheckLevel::Off, "spell_check = \"off\""),
+            (SpellCheckLevel::SystemOnly, "spell_check = \"system_only\""),
+            (
+                SpellCheckLevel::SystemAndGrammar,
+                "spell_check = \"system_and_grammar\"",
+            ),
+        ] {
+            let mut s = Settings::default();
+            s.editor.spell_check = level;
+            let toml = s.to_toml().expect("serialize");
+            assert!(toml.contains(token), "expected {token} in:\n{toml}");
+            assert_eq!(Settings::from_toml(&toml).expect("roundtrip"), s);
+        }
+        assert!(SpellCheckLevel::SystemOnly.uses_system_spell());
+        assert!(!SpellCheckLevel::SystemOnly.uses_offline_grammar());
+        assert!(SpellCheckLevel::SystemAndGrammar.uses_system_spell());
+        assert!(SpellCheckLevel::SystemAndGrammar.uses_offline_grammar());
     }
 }

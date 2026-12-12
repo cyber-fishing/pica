@@ -419,6 +419,7 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
                 state.window.sub.definition_popover = None;
                 true
             }
+            Key::Escape if state.window.sub.spell.close_popover() => true,
             _ => false,
         }
     };
@@ -449,6 +450,9 @@ fn ime_window(state: &mut WindowViewMut<'_>, event: &Ime, tx: &mut Tx) -> bool {
             if state.active_document().is_none() {
                 false
             } else {
+                if !text.is_empty() {
+                    state.window.sub.spell.close_popover();
+                }
                 state.ime_preedit(text.clone());
                 true
             }

@@ -76,6 +76,10 @@ mod sidecar_ui_tests;
 mod single_host_tests;
 mod site_export;
 mod site_visibility;
+mod spell_host;
+mod spell_popover;
+#[cfg(test)]
+mod spell_ui_tests;
 mod state;
 mod status_chrome;
 mod style_customizer;

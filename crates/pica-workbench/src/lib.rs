@@ -46,6 +46,12 @@ pub mod review_engine;
 pub mod session_cap;
 /// Static-site document visibility tree model.
 pub mod site_visibility;
+/// Compact offline English lexicon and persistent user custom dictionary.
+pub mod spell_dict;
+/// Pure-Rust offline English spelling and deterministic grammar linter over CST prose spans.
+pub mod spell_grammar;
+/// Debounced off-thread spell & grammar worker with `(doc_id, revision)` fencing.
+pub mod spell_worker;
 mod tabs;
 /// Task lifecycle state shared by UI hosts.
 pub mod tasks;
@@ -70,5 +76,11 @@ pub use review_engine::{
     summarize_collision_warnings,
 };
 pub use session_cap::{MAX_RESTORED_TABS, tabs_to_restore};
+pub use spell_dict::{EnglishLexicon, MAX_USER_DICT_WORD_BYTES, UserDictionary};
+pub use spell_grammar::{SpellDiagKind, SpellDiagSource, SpellDiagnostic, check_prose_span};
+pub use spell_worker::{
+    DEFAULT_SPELL_DEBOUNCE, PlannedBlockPayload, SpellCheckRequest, SpellCheckResult, SpellWorker,
+    build_request_from_plan, check_request_sync,
+};
 pub use tabs::TabStrip;
 pub use workspace::{WorkspacePane, WorkspacePaneError};

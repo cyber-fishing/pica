@@ -286,6 +286,64 @@ pub(crate) fn mount_overlays(
         ));
     }
 
+    // 10b. Spell & Grammar QuickFix Popover (`El::anchored_fit` frosted card)
+    if let Some(popover) = window.sub.spell.popover().cloned() {
+        let target_doc_id = popover.doc_id;
+        let target_pane_id = popover.pane_id;
+        let target_rev = popover.revision;
+        let target_range = popover.diagnostic.range.clone();
+        let target_matched = popover.diagnostic.matched_text.clone();
+        let target_read_only = state
+            .workspace
+            .document(target_doc_id)
+            .and_then(|doc| doc.pane(target_pane_id))
+            .is_none_or(|pane| pane.projection().is_read_only());
+        overlays.push(crate::spell_host::spell_quickfix_popover_view::<
+            WorkbenchState,
+        >(
+            &popover,
+            target_read_only,
+            theme,
+            wk.on_action_tx(move |s, k, replacement: String, tx| {
+                let applied_ok = s.workspace.document_mut(target_doc_id).is_some_and(|doc| {
+                    crate::spell_host::apply_spell_quickfix_replacement(
+                        doc,
+                        target_pane_id,
+                        target_rev,
+                        target_range.clone(),
+                        &target_matched,
+                        &replacement,
+                        &pica_markdown::SpellRangeOptions::default(),
+                        pica_buffer::Timestamp::from_millis((tx.clock().max(0.0) * 1000.0) as u64),
+                    )
+                });
+                s.with_window_mut(k, |w| {
+                    w.sub.spell.close_popover();
+                });
+                if applied_ok {
+                    s.notify_document_mutated(k, target_doc_id);
+                    tx.focus(crate::view::EDITOR_KEY, false);
+                }
+            }),
+            wk.on_action_tx(|s, k, word: String, _| {
+                s.with_window_mut(k, |w| {
+                    w.sub.spell.ignore_once(&word);
+                });
+            }),
+            wk.on_action_tx(|s, k, word: String, tx| {
+                let err = s
+                    .with_window_mut(k, |w| w.sub.spell.add_user_word(&word).err())
+                    .flatten();
+                if let Some(e) = err {
+                    s.toast_error(k, e.to_string(), tx);
+                }
+            }),
+            wk.on_win_tx(|w, _| {
+                w.sub.spell.close_popover();
+            }),
+        ));
+    }
+
     // 10a. Footnote & Glossary Term Popover (`El::anchored_fit` frosted card)
     if let Some(popover) = &window.sub.definition_popover {
         let math_opt = plugins

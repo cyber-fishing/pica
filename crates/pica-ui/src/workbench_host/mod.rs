@@ -824,6 +824,8 @@ pub(crate) struct WindowSubsystems {
     pub(crate) agent_decorations: AgentDecorationStore,
     /// Active anchored QuickFix popover in the editor, if any.
     pub(crate) quickfix_popover: Option<QuickFixPopover>,
+    /// Offline & OS-native spellcheck / grammar host and anchored QuickFix popover.
+    pub(crate) spell: crate::spell_host::SpellHost,
     /// Active anchored footnote / glossary term popover in the editor, if any.
     pub(crate) definition_popover: Option<crate::definitions::DefinitionPopover>,
     /// Workspace-scoped human local history snapshots (deduplicated open/save/manual).
@@ -1136,6 +1138,7 @@ impl WindowSubsystems {
             media_import: MediaImportHost::new(),
             agent_decorations: AgentDecorationStore::default(),
             quickfix_popover: None,
+            spell: crate::spell_host::SpellHost::new(isolated),
             definition_popover: None,
             local_history: crate::local_history::LocalHistoryStore::new(
                 &root,

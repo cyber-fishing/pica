@@ -262,6 +262,16 @@ pub fn user_config_path() -> PathBuf {
     default_user_config_dir().join("settings.toml")
 }
 
+/// The platform user custom spellcheck dictionary file (`user-dictionary.txt`).
+/// Honors `PICA_CONFIG_DIR` identically to [`user_config_path`].
+#[must_use]
+pub fn user_dictionary_path() -> PathBuf {
+    if let Some(directory) = std::env::var_os("PICA_CONFIG_DIR") {
+        return PathBuf::from(directory).join("user-dictionary.txt");
+    }
+    default_user_config_dir().join("user-dictionary.txt")
+}
+
 /// The platform user data directory for local crash drafts and caches.
 /// `PICA_DATA_DIR` is an explicit override for portable launches and tests.
 #[must_use]

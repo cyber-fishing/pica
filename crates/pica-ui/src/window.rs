@@ -578,6 +578,7 @@ fn command_key_capture(state: &mut WorkbenchState, event: &KeyEvent, tx: &mut Tx
                 || w.sub.tab_overflow_open.take().is_some()
                 || w.sub.location_siblings.take().is_some()
                 || w.sub.quickfix_popover.take().is_some()
+                || w.sub.spell.close_popover()
                 || w.sub.definition_popover.take().is_some()
                 || w.sub.code_lang_popover.take().is_some()
                 || std::mem::take(&mut w.sub.glossary_browser.open)
