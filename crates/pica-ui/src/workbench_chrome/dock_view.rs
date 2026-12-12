@@ -102,7 +102,7 @@ pub(super) fn render_dock_pane(
             let is_preview = p.is_preview(tab);
             let dirty = matches!(tab, crate::dock::PaneTab::Document(id) if window_view.document_is_dirty(*id).unwrap_or(false));
             let title = pane_tab_title(window_view, tab);
-            let title_font = theme.tab_label_font(is_tab_active, is_preview);
+            let title_font = theme.tab_label_font(is_tab_active && is_focused, is_preview);
             let tab_click = tab.clone();
             let tab_close = tab.clone();
             let tab_ctx = tab.clone();
@@ -209,6 +209,9 @@ pub(super) fn render_dock_pane(
                     ),
                 )
                 .child(label_row);
+            if is_tab_active && is_focused {
+                split_pill = split_pill.border_sides([0., 0., 2., 0.], theme.accent.alpha(0.78));
+            }
             if let Some((oy, blur, color)) = tc.shadow {
                 split_pill = split_pill.shadow(oy, blur, color);
             }
@@ -222,11 +225,7 @@ pub(super) fn render_dock_pane(
         .px(8.0)
         .gap(4.0)
         .items_center()
-        .fill(theme.titlebar_bg())
-        .border_sides(
-            [0.0, 0.0, 1.0, 0.0],
-            theme.rule.alpha(if is_focused { 0.55 } else { 0.30 }),
-        )
+        .fill(theme.canvas)
         .child(header_tabs)
         .child(icon_button(
             format!("{}-tab-overflow", slot.key()),
@@ -373,6 +372,9 @@ pub(crate) fn render_syntax_studio_surface(
     let applied = window.settings_panel.applied_settings();
     let has_workspace = state.has_workspace && window.sub.session_mode.is_workspace();
     let active_doc = window_view.active_document();
+    let paper_theme = window.syntax_studio.preview_dark.map_or(theme, |dark| {
+        WorkbenchTheme::with_accent(dark, applied.appearance.accent)
+    });
     let active_note_preview = if window.syntax_studio.preview_source
         == crate::syntax_studio::StudioPreviewSource::ActiveNote
     {
@@ -383,7 +385,7 @@ pub(crate) fn render_syntax_studio_surface(
                 wk,
                 doc_id,
                 None,
-                theme,
+                paper_theme,
                 window.display_scale,
                 overlays,
             )
@@ -393,6 +395,7 @@ pub(crate) fn render_syntax_studio_surface(
     };
 
     let cfg = crate::syntax_studio::StudioViewConfig {
+        paper_theme,
         theme,
         base_typography: &applied.typography,
         has_workspace,
@@ -572,7 +575,7 @@ pub(super) fn render_surface(
                 let target = (doc_id, pane_slot);
                 let (proj, proj_ctrl) =
                     crate::view::projection_control(wk, window_view, target, theme, overlays);
-                if is_focused {
+                if is_focused && !window.sub.session_mode.is_quick_note() && !window.search_open {
                     let compact_actions = estimated_pane_width(window, pane_slot) < 560.0;
                     let formatter_enabled = window
                         .settings_panel

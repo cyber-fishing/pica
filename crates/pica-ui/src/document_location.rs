@@ -66,6 +66,7 @@ pub(crate) enum LocationAction {
     CompareConflict,
     /// Promote the active Single-File window's parent folder into a full Workspace.
     PromoteToWorkspace,
+    ToggleFileMenu,
     /// Open the Move-to-Workspace migration modal for the active Quick Note / Single File.
     MoveToWorkspace,
 }
@@ -204,10 +205,16 @@ pub(crate) fn view_with_projection<S: 'static>(
             }
         }
         LocationBarMode::SingleFile => {
-            left = left.child(
-                status_badge(tr("shell.single_file_badge"), Tone::Subtle, theme)
-                    .key(format!("{pfx}location-mode-single-file")),
-            );
+            let cb = on_action.clone();
+            left = left.child(action_chip_tx(
+                format!("{pfx}location-mode-single-file"),
+                format!("{}  ▾", tr("shell.single_file_badge")),
+                Tone::Subtle,
+                false,
+                false,
+                theme,
+                move |s: &mut S, tx| cb(s, LocationAction::ToggleFileMenu, tx),
+            ));
         }
         LocationBarMode::QuickNote => {
             left = left.child(
@@ -258,7 +265,7 @@ pub(crate) fn view_with_projection<S: 'static>(
                         .a11y_hidden(),
                 ),
         );
-    } else {
+    } else if props.mode != LocationBarMode::QuickNote {
         left = left.child(doc_title);
     }
 
@@ -277,30 +284,7 @@ pub(crate) fn view_with_projection<S: 'static>(
         .gap(if compact { 6.0 } else { 8.0 });
 
     match props.mode {
-        LocationBarMode::SingleFile => {
-            if !compact {
-                let cb_promote = on_action.clone();
-                right = right.child(action_chip_tx(
-                    format!("{pfx}location-promote-workspace"),
-                    tr("shell.open_folder_as_workspace"),
-                    Tone::Subtle,
-                    true,
-                    false,
-                    theme,
-                    move |s: &mut S, tx| cb_promote(s, LocationAction::PromoteToWorkspace, tx),
-                ));
-            }
-            let cb_move = on_action.clone();
-            right = right.child(action_chip_tx(
-                format!("{pfx}location-move-workspace"),
-                tr("shell.move_to_workspace"),
-                Tone::Accent,
-                false,
-                false,
-                theme,
-                move |s: &mut S, tx| cb_move(s, LocationAction::MoveToWorkspace, tx),
-            ));
-        }
+        LocationBarMode::SingleFile => {}
         LocationBarMode::QuickNote => {
             let cb_move = on_action.clone();
             right = right.child(action_chip_tx(

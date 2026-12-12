@@ -32,6 +32,8 @@ pub(crate) fn focused(w: &WindowState) -> bool {
 }
 pub(crate) fn activity_visible(w: &WindowState) -> bool {
     w.sub.session_mode.is_workspace()
+        && !w.syntax_studio.is_open()
+        && (!w.settings_panel.is_open() || w.settings_panel.show_files)
         && !focused(w)
         && (!writing(w) || w.menu_expanded || !w.sub.sidebar_collapsed || w.search_open)
 }
@@ -81,16 +83,26 @@ pub(crate) fn show(w: &mut WindowState, tab: Tab) {
     }
     w.outline_inspector_open = true;
     w.right_inspector_tab = tab;
+    w.agent_draft = None;
     w.action_filter = commands::Palette::default();
 }
+fn available_commands(s: &WorkbenchState, k: &str) -> commands::Palette {
+    let mut palette = commands::Palette::default();
+    if let Some(view) = s.view(Some(k)) {
+        palette.open();
+        palette.prioritize(|id| commands::availability(&view, id).is_ok());
+    }
+    palette
+}
 pub(crate) fn invoke(s: &mut WorkbenchState, k: &str, tx: &mut Tx) {
+    let palette = available_commands(s, k);
     if let Some(w) = s.windows.get_mut(k) {
         if writing(w) && w.sub.viewport_width >= OUTLINE_INSPECTOR_MIN_VIEWPORT {
             show(w, Tab::Actions);
             tx.focus(QUERY, false);
         } else {
             w.focus_writing = false;
-            w.palette.open();
+            w.palette = palette;
             tx.focus(commands::QUERY_KEY, false);
         }
     }
@@ -294,7 +306,10 @@ fn results(w: &WindowView<'_>, wk: &WinKey, t: WorkbenchTheme) -> El {
     }
     for spec in filter.matches() {
         let cmd = spec.command;
-        let enabled = commands::availability(w, cmd).is_ok();
+        let reason = commands::availability(w, cmd)
+            .err()
+            .map(commands::localized_reason);
+        let enabled = reason.is_none();
         let selected = filter.selected_id() == Some(cmd);
         list = list.child(
             item(
@@ -311,7 +326,7 @@ fn results(w: &WindowView<'_>, wk: &WinKey, t: WorkbenchTheme) -> El {
                 t,
             )
             .disabled(!enabled)
-            .opacity(if enabled { 1. } else { 0.45 })
+            .opacity(if enabled { 1. } else { 0.6 })
             .fill(if selected {
                 t.accent.alpha(0.11)
             } else {
@@ -319,6 +334,16 @@ fn results(w: &WindowView<'_>, wk: &WinKey, t: WorkbenchTheme) -> El {
             })
             .on_press(wk.on_tx(move |s, k, tx| run(s, k, cmd, tx))),
         );
+        if let Some(why) = reason {
+            list = list.child(
+                text(why)
+                    .font(t.caption)
+                    .color(t.muted)
+                    .pl(32.)
+                    .pb(5.)
+                    .wrap_anywhere(),
+            );
+        }
     }
     list
 }
@@ -329,6 +354,9 @@ pub(super) fn panel(
     t: WorkbenchTheme,
 ) -> El {
     let w = v.window;
+    if let Some(form) = super::agent::view(v, wk, t) {
+        return form;
+    }
     let selected = v
         .active_document()
         .and_then(|id| v.document_and_pane(id))
@@ -472,8 +500,11 @@ pub(super) fn panel(
             })),
         )
         .child(row().w_full().pt(10.).child(
-            item("desk-all", tr("desk.all"), &LIST, "", t).on_press(wk.on_win_tx(|w, tx| {
-                w.action_filter.open();
+            item("desk-all", tr("desk.all"), &LIST, "", t).on_press(wk.on_tx(|s, k, tx| {
+                let palette = available_commands(s, k);
+                if let Some(w) = s.windows.get_mut(k) {
+                    w.action_filter = palette;
+                }
                 tx.focus(QUERY, false);
             })),
         ));

@@ -1462,12 +1462,13 @@ fn workspace_launcher_single_file_quick_note_move_and_drill_down_navigation_work
         "activity-bar-hidden",
         "sidebar-hidden",
         "location-mode-single-file",
-        "location-promote-workspace",
-        "location-move-workspace",
     ] {
         assert!(rt_single.has_key(key));
     }
     assert!(!solo_dir.path().join(".pica-assets").exists());
+    assert!(!rt_single.has_key("location-move-workspace"));
+    rt_single.click_frame("location-mode-single-file");
+    assert!(rt_single.has_key("location-move-workspace"));
     rt_single.click_frame("location-promote-workspace");
     assert!(rt_single.main_win().sub.session_mode.is_workspace());
 

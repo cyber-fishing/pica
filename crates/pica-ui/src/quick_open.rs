@@ -643,74 +643,44 @@ pub(crate) fn view_with_width<S: 'static>(
             let row_action = on_action.clone();
             let path = item.path.clone();
             let name_offset = item.path.len().saturating_sub(item.name.len());
+            let recent = tr("quick_open.recent");
             let badge = if item.is_starred {
                 "★"
             } else if item.is_pdf {
                 "PDF"
             } else if item.is_recent {
-                "Recent"
+                recent.as_str()
             } else {
                 ""
             };
-            let distinct_title = item.title.as_deref().filter(|t| {
-                let stem = Path::new(&item.name)
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or(&item.name);
-                !t.is_empty() && !t.eq_ignore_ascii_case(stem)
-            });
-
-            let mut text_col = col().grow(1.0).min_w(0.0).gap(1.0);
-            if let Some(title) = distinct_title {
-                text_col = text_col
-                    .child(
-                        text(title)
-                            .font(theme.ui_strong)
-                            .color(theme.ink)
-                            .truncate(),
-                    )
-                    .child(
-                        row().w_full().min_w(0.0).gap(6.0).items_center().child(
-                            text(&item.path)
-                                .font(theme.caption)
-                                .color(theme.muted)
-                                .truncate()
-                                .grow(1.0)
-                                .min_w(0.0),
-                        ),
-                    );
-            } else {
+            let mut text_col = col().grow(1.).min_w(0.).gap(2.).child(highlighted_name(
+                &item.name,
+                name_offset,
+                &item.positions,
+                theme,
+            ));
+            let context = item
+                .matched_heading
+                .as_deref()
+                .or(item.title.as_deref())
+                .filter(|s| {
+                    !s.is_empty() && !s.eq_ignore_ascii_case(item.name.trim_end_matches(".md"))
+                });
+            let detail = match (item.directory.as_str(), context) {
+                ("", None) => String::new(),
+                ("", Some(title)) => title.to_owned(),
+                (dir, None) => dir.to_owned(),
+                (dir, Some(title)) => format!("{dir}  ·  {title}"),
+            };
+            if !detail.is_empty() {
                 text_col = text_col.child(
-                    row()
-                        .w_full()
-                        .min_w(0.0)
-                        .items_center()
-                        .gap(8.0)
-                        .child(highlighted_name(
-                            &item.name,
-                            name_offset,
-                            &item.positions,
-                            theme,
-                        ))
-                        .child(
-                            text(&item.directory)
-                                .font(theme.detail)
-                                .color(theme.muted)
-                                .truncate()
-                                .grow(1.0)
-                                .min_w(0.0),
-                        ),
-                );
-            }
-            if let Some(heading) = &item.matched_heading {
-                text_col = text_col.child(
-                    text(format!("# {heading}"))
+                    text(detail)
                         .font(theme.caption)
-                        .color(theme.accent)
+                        .color(theme.muted)
+                        .min_w(0.)
                         .truncate(),
                 );
             }
-
             list = list.child(
                 row()
                     .key(format!("quick-open-row-{index}"))

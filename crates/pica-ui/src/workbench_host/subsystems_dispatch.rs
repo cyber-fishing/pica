@@ -648,7 +648,6 @@ pub(crate) fn dispatch_result_action(
     }
 }
 
-/// Dispatches an action emitted by [`crate::document_location::location_bar_view`].
 pub(crate) fn dispatch_location_action(
     state: &mut WorkbenchState,
     window_key: &str,
@@ -692,6 +691,9 @@ pub(crate) fn dispatch_location_action(
         }
         LocationAction::RetrySave => save_active_document_with_feedback(state, window_key, tx),
         LocationAction::CompareConflict => open_disk_comparison_for_active(state, window_key),
+        LocationAction::ToggleFileMenu => {
+            state.with_window_mut(window_key, |w| w.file_menu_open = !w.file_menu_open);
+        }
         LocationAction::PromoteToWorkspace => {
             promote_single_file_to_workspace(state, window_key, tx);
         }

@@ -29,62 +29,47 @@ pub(crate) fn library_column<S: 'static>(
     lens: &StudioLens<S>,
     dispatch: &StudioDispatch<S>,
 ) -> El {
-    let presets = style_presets_section(studio, theme, lens, dispatch);
-    let builtin_section = builtin_styles_section(studio, theme, is_narrow, lens);
-    let custom_section = custom_rules_section(studio, theme, is_narrow, lens, dispatch);
-    let add_bar = add_preset_bar(theme, is_narrow, lens, dispatch);
-
+    let show_rules =
+        !studio.merged_inline_entries().is_empty() || !studio.merged_block_entries().is_empty();
+    let mut content = col()
+        .key("syntax-studio-library-scroll")
+        .w_full()
+        .grow(1.)
+        .min_w(0.)
+        .min_h(0.)
+        .scroll(ScrollSpec::default())
+        .px(6.)
+        .pb(12.)
+        .gap(16.);
+    if studio.extras_open {
+        content = content
+            .child(style_presets_section(studio, theme, lens, dispatch))
+            .child(add_preset_bar(theme, is_narrow, lens, dispatch));
+    } else {
+        content = content.child(builtin_styles_section(studio, theme, is_narrow, lens));
+    }
+    if show_rules {
+        content = content.child(custom_rules_section(
+            studio, theme, is_narrow, lens, dispatch,
+        ));
+    }
+    let l = Rc::clone(lens);
+    let labels = [tr("syntax_studio.elements"), tr("syntax_studio.extras")];
     col()
         .w_full()
         .h_full()
-        .min_w(0.0)
-        .min_h(0.0)
-        .fill(theme.sunken)
-        .child(
-            row()
-                .w_full()
-                .min_w(0.0)
-                .items_center()
-                .justify_between()
-                .gap(6.0)
-                .px(12.0)
-                .py(9.0)
-                .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.75))
-                .child(
-                    text(tr("syntax_studio.library_title"))
-                        .font(theme.label_sm)
-                        .color(theme.ink)
-                        .truncate()
-                        .min_w(0.0),
-                )
-                .child(status_badge(
-                    match studio.scope {
-                        StudioScope::Global => tr("syntax_studio.scope_global"),
-                        StudioScope::Workspace => tr("syntax_studio.scope_workspace"),
-                    },
-                    match studio.scope {
-                        StudioScope::Global => Tone::Subtle,
-                        StudioScope::Workspace => Tone::Accent,
-                    },
-                    theme,
-                )),
-        )
-        .child(
-            col()
-                .key("syntax-studio-library-scroll")
-                .w_full()
-                .grow(1.0)
-                .min_w(0.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec::default())
-                .px(10.0)
-                .py(10.0)
-                .gap(12.0)
-                .child(presets)
-                .child(builtin_section)
-                .child(custom_section),
-        )
-        .child(add_bar)
+        .min_w(0.)
+        .min_h(0.)
+        .child(row().px(8.).py(9.).child(super::view::choices(
+            "studio-library",
+            tr("syntax_studio.library_title"),
+            &labels,
+            usize::from(studio.extras_open),
+            false,
+            theme,
+            move |host: &mut S, idx, _| l(host).extras_open = idx == 1,
+        )))
+        .child(content)
 }
 
 fn style_presets_section<S: 'static>(
@@ -146,46 +131,16 @@ fn builtin_styles_section<S: 'static>(
     is_narrow: bool,
     lens: &StudioLens<S>,
 ) -> El {
-    let groups: [(&str, &[SyntaxStyleTarget]); 4] = [
-        (
-            "settings.style_studio_group_page",
-            &SyntaxStyleTarget::PAGE_GROUP,
-        ),
-        (
-            "settings.style_studio_group_headings",
-            &SyntaxStyleTarget::HEADING_GROUP,
-        ),
-        (
-            "settings.style_studio_group_blocks",
-            &SyntaxStyleTarget::BLOCK_GROUP,
-        ),
-        (
-            "settings.style_studio_group_inline",
-            &SyntaxStyleTarget::INLINE_GROUP,
-        ),
-    ];
-
-    let mut box_col = col().w_full().min_w(0.0).gap(8.0);
-    for (title_key, targets) in groups {
-        let mut list = col().w_full().min_w(0.0).gap(3.0);
+    let mut box_col = col().w_full().min_w(0.).gap(3.);
+    for targets in [
+        &SyntaxStyleTarget::PAGE_GROUP[..],
+        &SyntaxStyleTarget::HEADING_GROUP,
+        &SyntaxStyleTarget::INLINE_GROUP,
+        &SyntaxStyleTarget::BLOCK_GROUP,
+    ] {
         for &target in targets {
-            list = list.child(builtin_target_row(studio, target, theme, is_narrow, lens));
+            box_col = box_col.child(builtin_target_row(studio, target, theme, is_narrow, lens));
         }
-        box_col = box_col.child(
-            col()
-                .w_full()
-                .min_w(0.0)
-                .gap(4.0)
-                .child(
-                    text(tr(title_key))
-                        .font(theme.micro)
-                        .color(theme.muted)
-                        .w_full()
-                        .min_w(0.0)
-                        .wrap_anywhere(),
-                )
-                .child(list),
-        );
     }
     box_col
 }
@@ -198,12 +153,10 @@ fn builtin_target_row<S: 'static>(
     lens: &StudioLens<S>,
 ) -> El {
     let selected = studio.selection == StudioSelection::Builtin(target);
-    let modified = target
-        .inline_ref(&studio.draft_global.styles)
-        .is_some_and(|i| !i.is_empty())
-        || target
-            .block_ref(&studio.draft_global.styles)
-            .is_some_and(|b| !b.is_empty());
+    let draft = &studio.draft_global.styles;
+    let saved = &studio.baseline_global.styles;
+    let modified = target.inline_ref(draft) != target.inline_ref(saved)
+        || target.block_ref(draft) != target.block_ref(saved);
     let label = target.label();
     let token = builtin_token_summary(target);
     let l = Rc::clone(lens);
@@ -223,18 +176,10 @@ fn builtin_target_row<S: 'static>(
         .radius(6.0)
         .cursor(Cursor::Pointer)
         .fill(if selected {
-            theme.active_tab
+            theme.accent.alpha(0.12)
         } else {
             Color::TRANSPARENT
         })
-        .border(
-            1.0,
-            if selected {
-                theme.accent.alpha(0.55)
-            } else {
-                Color::TRANSPARENT
-            },
-        )
         .hover(theme.hover)
         .focus_ring(1.5, 1.0, focus_color(theme))
         .on_press(move |host: &mut S, _tx: &mut rune::Tx| {
@@ -245,23 +190,19 @@ fn builtin_target_row<S: 'static>(
             }
         })
         .child(
-            text(label)
-                .font(if selected {
-                    theme.caption_strong
-                } else {
-                    theme.detail
-                })
-                .color(if selected { theme.ink } else { theme.muted })
-                .grow(1.0)
-                .min_w(0.0)
-                .truncate()
+            text(token)
+                .font(theme.mono_xs)
+                .w(26.)
+                .color(if selected { theme.accent } else { theme.muted })
                 .a11y_hidden(),
         )
         .child(
-            text(token)
-                .font(theme.mono_xs)
-                .color(theme.muted.alpha(0.8))
-                .shrink_by(0.0)
+            text(label)
+                .font(theme.label_sm)
+                .color(if selected { theme.accent } else { theme.ink })
+                .grow(1.)
+                .min_w(0.)
+                .truncate()
                 .a11y_hidden(),
         );
     if modified {
@@ -278,15 +219,15 @@ fn builtin_target_row<S: 'static>(
 const fn builtin_token_summary(target: SyntaxStyleTarget) -> &'static str {
     match target {
         SyntaxStyleTarget::Paragraph => "Aa",
-        SyntaxStyleTarget::Strong => "**b**",
-        SyntaxStyleTarget::Emphasis => "*i*",
-        SyntaxStyleTarget::InlineCode => "`c`",
+        SyntaxStyleTarget::Strong => "B",
+        SyntaxStyleTarget::Emphasis => "I",
+        SyntaxStyleTarget::InlineCode => "<>",
         SyntaxStyleTarget::Link => "[a]",
-        SyntaxStyleTarget::Strikethrough => "~~s~~",
-        SyntaxStyleTarget::Highlight => "==h==",
-        SyntaxStyleTarget::H1 => "#",
-        SyntaxStyleTarget::H2 => "##",
-        SyntaxStyleTarget::H3 => "###",
+        SyntaxStyleTarget::Strikethrough => "S",
+        SyntaxStyleTarget::Highlight => "H",
+        SyntaxStyleTarget::H1 => "H1",
+        SyntaxStyleTarget::H2 => "H2",
+        SyntaxStyleTarget::H3 => "H3",
         SyntaxStyleTarget::Quote => ">",
         SyntaxStyleTarget::Callout => "[!]",
         SyntaxStyleTarget::CodeBlock => "```",
@@ -656,8 +597,6 @@ fn add_preset_bar<S: 'static>(
         .px(10.0)
         .py(8.0)
         .gap(5.0)
-        .fill(theme.raised)
-        .border_sides([1.0, 0.0, 0.0, 0.0], theme.rule.alpha(0.75))
         .child(
             text(tr("syntax_studio.add_rule_heading"))
                 .font(theme.micro)

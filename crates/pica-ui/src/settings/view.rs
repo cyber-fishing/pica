@@ -285,6 +285,7 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
             let clean_empty_lens = Rc::clone(&lens);
             body = body.child(crate::usage_stats::statistics_section_view(
                 panel.usage_insights(),
+                panel.show_media_first,
                 theme,
                 move |host| stats_lens(host).requests_mut().stats_refresh = true,
                 move |host| gc_lens(host).requests_mut().media_vault_gc = true,
@@ -435,7 +436,10 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
         .build(&kit)
         .key(SETTINGS_CLOSE_KEY);
 
-    let show_actions = visible_section != Some(SettingsSection::Statistics) || panel.dirty();
+    let invalid = TypographyField::ALL
+        .iter()
+        .any(|&f| f.spec().live_error(panel.number_state(f)).is_some());
+    let show_actions = panel.dirty() || invalid || panel.error().is_some();
     let mut root = col()
         .key(SETTINGS_PANEL_KEY)
         .role("region")
@@ -494,7 +498,7 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
                 .child(cancel),
         );
     }
-    if show_actions || panel.error().is_some() || panel.status().is_some() {
+    if show_actions || panel.preview_note().is_some() || panel.status().is_some() {
         root = root.child(footer);
     }
     root

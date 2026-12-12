@@ -126,7 +126,10 @@ pub(crate) fn document_view(
         _ => String::new(),
     };
     let doc_pane = state.document_and_pane_in_slot(pane_slot, id);
-    let projection = if is_markdown {
+    let studio_preview = state.window.syntax_studio.is_open();
+    let projection = if studio_preview && is_markdown {
+        ProjectionPolicy::Reading
+    } else if is_markdown {
         doc_pane
             .map(|(_, pane, _)| pane.projection())
             .or_else(|| state.projection())
@@ -313,6 +316,25 @@ pub(crate) fn document_view(
     let (horiz_pad, outer_max_w, avail_content_w) =
         compute_page_column_geometry(main_w, &typography);
 
+    if studio_preview {
+        return col()
+            .key("studio-note-scroll")
+            .w_full()
+            .min_w(0.)
+            .grow(1.)
+            .min_h(0.)
+            .scroll(ScrollSpec::default())
+            .items_center()
+            .child(
+                col()
+                    .w_full()
+                    .min_w(0.)
+                    .max_w(720.)
+                    .px(28.)
+                    .py(14.)
+                    .child(body),
+            );
+    }
     let wk = WinKey::new(window_key);
     let wk_drop = wk.clone();
     let editor_cursor = if is_focused_pane && state.window.mod_hovering_link {

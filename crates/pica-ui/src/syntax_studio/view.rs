@@ -5,8 +5,8 @@
 use std::rc::Rc;
 
 use pica_settings::TypographySettings;
+use rune::{Color, Cursor};
 use rune::{El, Key, Tx, col, row, text};
-use rune_kit::{SegmentedControl, State};
 
 use super::draft::SyntaxStudioState;
 use super::inspector::inspector_column;
@@ -51,8 +51,10 @@ pub(crate) enum StudioHostAction {
 pub(crate) type StudioDispatch<S> = Rc<dyn Fn(&mut S, StudioHostAction, Option<&mut Tx>)>;
 
 /// Read-only presentation context passed into [`view`].
+#[derive(Clone, Copy)]
 pub(crate) struct StudioViewConfig<'a> {
     pub theme: WorkbenchTheme,
+    pub paper_theme: WorkbenchTheme,
     pub base_typography: &'a TypographySettings,
     pub has_workspace: bool,
     pub has_active_note: bool,
@@ -104,40 +106,6 @@ pub(crate) fn view<S: 'static>(
             }
         })
         .child(header);
-    if studio.focused_style {
-        let show_library = Rc::clone(&lens);
-        root = root.child(
-            row()
-                .w_full()
-                .min_w(0.0)
-                .items_center()
-                .gap(8.0)
-                .px(14.0)
-                .py(6.0)
-                .child(
-                    text(tr("inspector.global_hint"))
-                        .font(theme.caption)
-                        .color(theme.muted)
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .wrap_anywhere(),
-                )
-                .child(action_chip_tx(
-                    "inspector-all-styles",
-                    tr("inspector.all_styles"),
-                    Tone::Subtle,
-                    false,
-                    false,
-                    theme,
-                    move |host: &mut S, _| {
-                        let st = show_library(host);
-                        st.focused_style = false;
-                        st.narrow_tab = StudioNarrowTab::Library;
-                    },
-                )),
-        );
-    }
-
     if let Some(guard) = studio.pending_guard {
         root = root.child(unsaved_guard_banner(
             guard,
@@ -197,7 +165,7 @@ fn header_bar<S: 'static>(
     dispatch: &StudioDispatch<S>,
 ) -> El {
     let theme = cfg.theme;
-    let kit = theme.kit();
+
     let dirty = studio.is_dirty();
     let save_invalid = dirty
         && studio
@@ -214,21 +182,22 @@ fn header_bar<S: 'static>(
     };
     let has_ws = cfg.has_workspace;
     let l_scope = Rc::clone(lens);
-    let mut scope_seg = SegmentedControl::new(&scope_labels, Some(scope_idx))
-        .label(tr("syntax_studio.scope_label"))
-        .width(None)
-        .on_pick(move |host: &mut S, idx, _tx| {
+    let scope_seg = choices(
+        STUDIO_SCOPE_KEY,
+        tr("syntax_studio.scope_label"),
+        &scope_labels,
+        scope_idx,
+        !has_ws,
+        theme,
+        move |host: &mut S, idx, _tx| {
             let target = if idx == 1 {
                 StudioScope::Workspace
             } else {
                 StudioScope::Global
             };
             l_scope(host).request_scope_switch(target, has_ws);
-        });
-    if !cfg.has_workspace {
-        scope_seg = scope_seg.segment_state(1, State::Disabled);
-    }
-
+        },
+    );
     let mode_labels = [
         tr("syntax_studio.mode_visual"),
         tr("syntax_studio.mode_file"),
@@ -238,17 +207,22 @@ fn header_bar<S: 'static>(
         StudioViewMode::File => 1,
     };
     let l_mode = Rc::clone(lens);
-    let mode_seg = SegmentedControl::new(&mode_labels, Some(mode_idx))
-        .label(tr("syntax_studio.mode_label"))
-        .width(None)
-        .on_pick(move |host: &mut S, idx, _tx| {
+    let mode_seg = choices(
+        STUDIO_MODE_KEY,
+        tr("syntax_studio.mode_label"),
+        &mode_labels,
+        mode_idx,
+        false,
+        theme,
+        move |host: &mut S, idx, _tx| {
             let next = if idx == 1 {
                 StudioViewMode::File
             } else {
                 StudioViewMode::Visual
             };
             l_mode(host).set_view_mode(next);
-        });
+        },
+    );
 
     let mut left = row().min_w(0.0).flex_wrap().items_center().gap(10.0).child(
         text(tr(if studio.focused_style {
@@ -261,9 +235,29 @@ fn header_bar<S: 'static>(
         .shrink_by(0.0),
     );
     if !studio.focused_style {
+        left = left.child(scope_seg).child(mode_seg);
+    } else {
+        let show = Rc::clone(lens);
         left = left
-            .child(scope_seg.build(&kit).key(STUDIO_SCOPE_KEY).shrink_by(0.0))
-            .child(mode_seg.build(&kit).key(STUDIO_MODE_KEY).shrink_by(0.0));
+            .child(
+                text(tr("inspector.global_hint"))
+                    .font(theme.caption)
+                    .color(theme.muted)
+                    .wrap_anywhere(),
+            )
+            .child(action_chip_tx(
+                "inspector-all-styles",
+                tr("inspector.all_styles"),
+                Tone::Subtle,
+                false,
+                false,
+                theme,
+                move |host: &mut S, _| {
+                    let st = show(host);
+                    st.focused_style = false;
+                    st.narrow_tab = StudioNarrowTab::Library;
+                },
+            ));
     }
 
     if !studio.focused_style && !cfg.has_workspace {
@@ -291,6 +285,27 @@ fn header_bar<S: 'static>(
     let d_close = Rc::clone(dispatch);
 
     let mut right = row().min_w(0.0).flex_wrap().items_center().gap(6.0);
+    if studio.scope == StudioScope::Global
+        && studio.draft_global.styles != studio.baseline_global.styles
+    {
+        let l = Rc::clone(lens);
+        right = right.child(action_chip_tx(
+            "studio-compare",
+            tr(if studio.comparing {
+                "syntax_studio.draft"
+            } else {
+                "syntax_studio.saved"
+            }),
+            Tone::Subtle,
+            studio.comparing,
+            false,
+            theme,
+            move |host: &mut S, _| {
+                let st = l(host);
+                st.comparing = !st.comparing;
+            },
+        ));
+    }
     if dirty {
         right = right.child(status_badge(
             tr("syntax_studio.dirty_badge"),
@@ -347,8 +362,6 @@ fn header_bar<S: 'static>(
         .gap(10.0)
         .px(14.0)
         .py(9.0)
-        .fill(theme.raised)
-        .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule)
         .child(left)
         .child(right)
 }
@@ -439,6 +452,24 @@ fn unsaved_guard_banner<S: 'static>(
         )
 }
 
+fn column_widths(width: f32) -> (f32, f32) {
+    if width >= 1180. {
+        (198., 332.)
+    } else {
+        (184., 306.)
+    }
+}
+
+pub(crate) fn preview_width(width: f32, focused: bool) -> f32 {
+    let (library, inspector) = column_widths(width);
+    let paper = if width < if focused { 680. } else { WIDE_STUDIO_MIN_WIDTH } {
+        width
+    } else {
+        width - 22. - inspector - if focused { 0. } else { library + 6. }
+    };
+    (paper.min(720.) - 56.).max(160.)
+}
+
 fn wide_body<S: 'static>(
     studio: &SyntaxStudioState,
     cfg: &StudioViewConfig<'_>,
@@ -447,17 +478,7 @@ fn wide_body<S: 'static>(
     dispatch: &StudioDispatch<S>,
 ) -> El {
     let theme = cfg.theme;
-    let lib_w = if cfg.avail_width >= 1180.0 {
-        260.0
-    } else {
-        232.0
-    };
-    let insp_w = if cfg.avail_width >= 1180.0 {
-        384.0
-    } else {
-        336.0
-    };
-
+    let (lib_w, insp_w) = column_widths(cfg.avail_width);
     let preview = preview_column(studio, cfg, active_note_preview, lens);
     let library =
         (!studio.focused_style).then(|| library_column(studio, theme, false, lens, dispatch));
@@ -469,15 +490,9 @@ fn wide_body<S: 'static>(
         .grow(1.0)
         .min_w(0.0)
         .min_h(0.0)
-        .child(
-            col()
-                .key(STUDIO_PREVIEW_COL_KEY)
-                .grow(1.0)
-                .min_w(300.0)
-                .h_full()
-                .min_h(0.0)
-                .child(preview),
-        )
+        .px(8.)
+        .pb(10.)
+        .gap(6.)
         .children(library.map(|library| {
             col()
                 .key(STUDIO_LIBRARY_COL_KEY)
@@ -485,9 +500,18 @@ fn wide_body<S: 'static>(
                 .shrink_by(0.0)
                 .h_full()
                 .min_h(0.0)
-                .border_sides([0.0, 0.0, 0.0, 1.0], theme.rule)
                 .child(library)
         }))
+        .child(
+            col()
+                .key(STUDIO_PREVIEW_COL_KEY)
+                .grow(1.0)
+                .min_w(300.0)
+                .h_full()
+                .min_h(0.0)
+                .clip_rounded(10.)
+                .child(preview),
+        )
         .child(
             col()
                 .key(STUDIO_INSPECTOR_COL_KEY)
@@ -495,9 +519,66 @@ fn wide_body<S: 'static>(
                 .shrink_by(0.0)
                 .h_full()
                 .min_h(0.0)
-                .border_sides([0.0, 0.0, 0.0, 1.0], theme.rule)
                 .child(inspector),
         )
+}
+
+pub(super) fn choices<S: 'static>(
+    key: &'static str,
+    label: String,
+    labels: &[String],
+    selected: usize,
+    disable_second: bool,
+    t: WorkbenchTheme,
+    pick: impl Fn(&mut S, usize, &mut Tx) + 'static,
+) -> El {
+    let pick = Rc::new(pick);
+    let mut group = row()
+        .key(key)
+        .role("radiogroup")
+        .label(label)
+        .gap(2.)
+        .items_center()
+        .flex_wrap()
+        .min_w(0.);
+    for (idx, name) in labels.iter().enumerate() {
+        let active = idx == selected;
+        let disabled = idx == 1 && disable_second;
+        let cb = Rc::clone(&pick);
+        let mut option = row()
+            .key(format!("{key}-{idx}"))
+            .role("radio")
+            .label(name.clone())
+            .checked(active)
+            .disabled(disabled)
+            .h(26.)
+            .px(9.)
+            .radius(6.)
+            .center()
+            .shrink_by(0.)
+            .fill(if active {
+                t.accent.alpha(0.12)
+            } else {
+                Color::TRANSPARENT
+            })
+            .child(text(name.clone()).font(t.label_sm).color(if disabled {
+                t.muted.alpha(0.55)
+            } else if active {
+                t.accent
+            } else {
+                t.muted
+            }));
+        if !disabled {
+            option = option
+                .focusable(true)
+                .focus_ring(1., 1., crate::theme::focus_color(t))
+                .hover(t.hover)
+                .cursor(Cursor::Pointer)
+                .on_press(move |host: &mut S, tx: &mut Tx| cb(host, idx, tx));
+        }
+        group = group.child(option);
+    }
+    group
 }
 
 fn narrow_body<S: 'static>(
@@ -508,7 +589,7 @@ fn narrow_body<S: 'static>(
     dispatch: &StudioDispatch<S>,
 ) -> El {
     let theme = cfg.theme;
-    let kit = theme.kit();
+
     let tab_labels = [
         tr("syntax_studio.tab_preview"),
         tr("syntax_studio.tab_library"),
@@ -520,10 +601,14 @@ fn narrow_body<S: 'static>(
         StudioNarrowTab::Inspector => 2,
     };
     let l_tab = Rc::clone(lens);
-    let tab_bar = SegmentedControl::new(&tab_labels, Some(selected_idx))
-        .label(tr("syntax_studio.narrow_tabs_label"))
-        .width(None)
-        .on_pick(move |host: &mut S, idx, _tx| {
+    let tab_bar = choices(
+        STUDIO_NARROW_TABS_KEY,
+        tr("syntax_studio.narrow_tabs_label"),
+        &tab_labels,
+        selected_idx,
+        false,
+        theme,
+        move |host: &mut S, idx, _tx| {
             let st = l_tab(host);
             if idx == 1 {
                 st.focused_style = false;
@@ -533,12 +618,8 @@ fn narrow_body<S: 'static>(
                 2 => StudioNarrowTab::Inspector,
                 _ => StudioNarrowTab::Preview,
             };
-        })
-        .build(&kit)
-        .key(STUDIO_NARROW_TABS_KEY)
-        .w_full()
-        .min_w(0.0);
-
+        },
+    );
     let panel = match studio.narrow_tab {
         StudioNarrowTab::Preview => col()
             .key(STUDIO_PREVIEW_COL_KEY)

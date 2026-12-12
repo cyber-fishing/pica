@@ -120,8 +120,10 @@ pub(crate) fn view<S: 'static>(
     theme: WorkbenchTheme,
     hooks: CommentsPanelHooks<S>,
 ) -> El {
+    let threads = active.map_or(&[][..], |a| a.resolved.comments.as_slice());
+    let empty = threads.is_empty() && workspace_enabled && has_active_doc;
     let mut header_actions = row().shrink_by(0.0).items_center().gap(4.0);
-    if workspace_enabled && has_active_doc {
+    if !empty && workspace_enabled && has_active_doc {
         let act_new = Rc::clone(&hooks.on_action);
         let act_ref = Rc::clone(&hooks.on_action);
         header_actions = header_actions
@@ -150,7 +152,6 @@ pub(crate) fn view<S: 'static>(
         .px(10.0)
         .items_center()
         .gap(6.0)
-        .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.6))
         .child(
             text(tr("comments.title"))
                 .font(theme.label_sm)
@@ -192,7 +193,32 @@ pub(crate) fn view<S: 'static>(
         ));
     }
 
-    let threads = active.map_or(&[][..], |a| a.resolved.comments.as_slice());
+    if empty && !panel.composer_open {
+        let action = Rc::clone(&hooks.on_action);
+        return root.child(
+            full_col()
+                .key("comments-empty-state")
+                .px(14.)
+                .py(22.)
+                .gap(12.)
+                .items_center()
+                .child(
+                    text(tr("comments.empty_hint"))
+                        .font(theme.detail)
+                        .color(theme.muted)
+                        .wrap_anywhere(),
+                )
+                .child(action_chip_tx(
+                    COMMENTS_NEW_BTN_KEY,
+                    tr("comments.new"),
+                    Tone::Accent,
+                    false,
+                    false,
+                    theme,
+                    move |s: &mut S, tx| action(s, CommentPanelAction::StartNewFromSelection, tx),
+                )),
+        );
+    }
     let open_n = threads
         .iter()
         .filter(|c| c.thread.status == CommentStatus::Open)
@@ -268,7 +294,7 @@ pub(crate) fn view<S: 'static>(
             theme,
         ));
     }
-    root.child(filter_bar).child(list)
+    root.children((!empty).then_some(filter_bar)).child(list)
 }
 
 fn chip_btn<S: 'static>(
@@ -341,10 +367,7 @@ fn render_filter_bar<S: 'static>(
     theme: WorkbenchTheme,
     on_action: &CommentActionFn<S>,
 ) -> El {
-    let mut bar = wrap_row(4.0)
-        .px(8.0)
-        .py(6.0)
-        .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.5));
+    let mut bar = wrap_row(4.0).px(8.0).py(6.0);
     let items = [
         (
             "comments-filter-open",

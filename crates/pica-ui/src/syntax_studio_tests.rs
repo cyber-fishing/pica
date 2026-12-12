@@ -129,7 +129,16 @@ fn open_from_settings_command_menu_and_activity_bar_replaces_old_inline_editors(
     rt.settle();
     assert!(rt.main_win().syntax_studio.is_open());
 
+    assert!(!rt.has_key(ACTIVITY_STYLE_STUDIO_KEY));
+    rt.click_frame(STUDIO_CLOSE_KEY);
+    rt.settle();
+    if !rt.has_key(ACTIVITY_STYLE_STUDIO_KEY) {
+        rt.click_settle(crate::window::TITLEBAR_SIDEBAR_KEY);
+    }
     rt.click_frame(ACTIVITY_STYLE_STUDIO_KEY);
+    rt.settle();
+    assert!(rt.main_win().syntax_studio.is_open());
+    rt.click_frame(STUDIO_CLOSE_KEY);
     rt.settle();
     assert!(!rt.main_win().syntax_studio.is_open());
 
@@ -138,6 +147,54 @@ fn open_from_settings_command_menu_and_activity_bar_replaces_old_inline_editors(
     });
     rt.settle();
     assert!(rt.main_win().syntax_studio.is_open());
+}
+
+#[test]
+fn studio_palette_tracks_one_slot_and_preview_switches_do_not_change_the_draft() {
+    let _locale = crate::i18n::lock_global_locale_for_test();
+    let mut rt = boot_studio_workbench(None, (1340., 820.), true);
+    rt.with_tx(|s, tx| {
+        dispatch_command_effect(s, MAIN_WINDOW_KEY, CommandEffect::OpenSyntaxStudio, tx)
+    });
+    rt.settle();
+    assert!(rt.has_key("studio-note-scroll"));
+    assert!(rt.has_key("studio-fg-coral"));
+    assert!(!rt.has_key("studio-bg-coral"));
+    assert!(!rt.has_key("studio-block-mt"));
+    rt.click_frame("studio-spacing");
+    assert!(rt.has_key("studio-block-mt"));
+    assert!(rt.has_key("studio-block-scale-slider"));
+    rt.click_frame("studio-bg-select");
+    assert!(rt.has_key("studio-bg-coral"));
+    assert!(!rt.has_key("studio-fg-coral"));
+    rt.click_frame("studio-bg-coral");
+    let edited = rt.main_win().syntax_studio.draft_global.clone();
+    assert_eq!(edited.styles.h1.background.as_deref(), Some("coral"));
+    rt.click_frame("studio-compare");
+    let st = &rt.main_win().syntax_studio;
+    assert_eq!(st.preview_styles(), &st.baseline_global.styles);
+    let dark = crate::settings_host::theme_for_settings(
+        &rt.main_win().settings_panel.applied_settings(),
+        rt.main_win().last_system_dark.get(),
+    )
+    .dark;
+    rt.click_frame("studio-paper");
+    rt.click_frame("studio-compare");
+    let st = &rt.main_win().syntax_studio;
+    assert_eq!(st.preview_dark, Some(!dark));
+    assert_eq!(st.preview_styles(), &edited.styles);
+    assert_eq!(st.draft_global, edited);
+    assert!(st.is_dirty());
+    rt.click_frame("studio-bg-default");
+    assert_eq!(
+        rt.main_win()
+            .syntax_studio
+            .draft_global
+            .styles
+            .h1
+            .background,
+        None
+    );
 }
 
 #[test]
@@ -595,7 +652,7 @@ fn bilingual_wide_1440_narrow_680_responsive_tabs_and_keyboard_audit() {
                 .any(|el| el.text.as_deref() == Some(title))
         );
 
-        // Wide layout mounts all 3 columns side-by-side (`x_preview < x_library < x_inspector`).
+        // Wide layout mounts all 3 columns side-by-side (`x_library < x_preview < x_inspector`).
         assert!(has_live_key(&rt, STUDIO_PREVIEW_COL_KEY));
         assert!(has_live_key(&rt, STUDIO_LIBRARY_COL_KEY));
         assert!(has_live_key(&rt, STUDIO_INSPECTOR_COL_KEY));
@@ -603,11 +660,13 @@ fn bilingual_wide_1440_narrow_680_responsive_tabs_and_keyboard_audit() {
         let r_prev = live_element(&rt, STUDIO_PREVIEW_COL_KEY).rect;
         let r_lib = live_element(&rt, STUDIO_LIBRARY_COL_KEY).rect;
         let r_insp = live_element(&rt, STUDIO_INSPECTOR_COL_KEY).rect;
-        assert!(r_prev[0] + r_prev[2] <= r_lib[0] + 1.0);
-        assert!(r_lib[0] + r_lib[2] <= r_insp[0] + 1.0);
+        assert!(r_lib[0] + r_lib[2] <= r_prev[0] + 1.0);
+        assert!(r_prev[0] + r_prev[2] <= r_insp[0] + 1.0);
         audit_runtime(&rt).assert_clean(&format!("{tag}-wide-visual-builtin"));
 
         // Add inline & block presets via `+` buttons and audit both inspectors.
+        rt.click_frame("studio-library-1");
+        rt.settle();
         rt.click_frame(STUDIO_ADD_INLINE_KEY);
         rt.settle();
         audit_runtime(&rt).assert_clean(&format!("{tag}-wide-visual-custom-inline"));

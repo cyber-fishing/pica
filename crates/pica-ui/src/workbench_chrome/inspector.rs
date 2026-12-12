@@ -246,7 +246,7 @@ pub(crate) fn outline_inspector_view(
                         .key("inspector-navigation")
                         .w_full()
                         .child(actions::back(&wk, theme))
-                        .child(tab_bar)
+                        .children(show_plugins_tab.then_some(tab_bar))
                 }),
             )
             .child(

@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use rune::{El, col, row};
+use rune::{El, col, row, text};
 
 use super::draft::SyntaxStudioState;
 use super::inspector::color_editor_item;
@@ -14,7 +14,7 @@ use super::model::{
 };
 use super::view::{StudioDispatch, StudioHostAction, StudioLens};
 use crate::i18n::tr;
-use crate::setting_item::{SettingItemMeta, boolean_item, number_item, segmented_item};
+use crate::setting_item::{SettingItemMeta, boolean_item};
 use crate::style_customizer::{StyleColorSlot, SyntaxStyleTarget};
 use crate::theme::WorkbenchTheme;
 use crate::ui_kit::{Tone, action_chip_tx, notice_banner};
@@ -104,30 +104,44 @@ pub(super) fn builtin_inspector<S: 'static>(
                 lens,
                 dispatch,
             ))
-            .child(segmented_item(
-                SettingItemMeta::new("studio-builtin-weight", tr("settings.style_weight"))
-                    .stacked()
-                    .disabled(disabled)
-                    .disabled_reason(dis_reason.clone()),
-                &weight_labels,
-                Some(weight_idx),
-                None,
-                theme,
-                {
-                    let l = Rc::clone(lens);
-                    let d = Rc::clone(dispatch);
-                    move |host: &mut S, idx, tx| {
-                        let w = WEIGHT_VALUES.get(idx).copied().flatten();
-                        if l(host).update_styles(|s| {
-                            if let Some(inl) = target.inline_mut(s) {
-                                inl.weight = w;
-                            }
-                        }) {
-                            d(host, StudioHostAction::PreviewChanged, Some(tx));
-                        }
-                    }
-                },
-            ))
+            .child(
+                row()
+                    .items_center()
+                    .w_full()
+                    .justify_between()
+                    .flex_wrap()
+                    .gap(4.)
+                    .child(
+                        text(tr("settings.style_weight"))
+                            .font(theme.label_sm)
+                            .color(theme.ink),
+                    )
+                    .child(
+                        super::view::choices(
+                            "studio-builtin-weight",
+                            tr("settings.style_weight"),
+                            &weight_labels,
+                            weight_idx,
+                            false,
+                            theme,
+                            {
+                                let l = Rc::clone(lens);
+                                let d = Rc::clone(dispatch);
+                                move |host: &mut S, idx, tx| {
+                                    let w = WEIGHT_VALUES.get(idx).copied().flatten();
+                                    if l(host).update_styles(|s| {
+                                        if let Some(inl) = target.inline_mut(s) {
+                                            inl.weight = w;
+                                        }
+                                    }) {
+                                        d(host, StudioHostAction::PreviewChanged, Some(tx));
+                                    }
+                                }
+                            },
+                        )
+                        .disabled(disabled),
+                    ),
+            )
             .child(builtin_num_row(
                 "studio-inline-scale",
                 tr("settings.style_font_scale"),
@@ -255,30 +269,44 @@ pub(super) fn builtin_inspector<S: 'static>(
                 lens,
                 dispatch,
             ))
-            .child(segmented_item(
-                SettingItemMeta::new("studio-builtin-weight", tr("settings.style_weight"))
-                    .stacked()
-                    .disabled(disabled)
-                    .disabled_reason(dis_reason.clone()),
-                &weight_labels,
-                Some(weight_idx),
-                None,
-                theme,
-                {
-                    let l = Rc::clone(lens);
-                    let d = Rc::clone(dispatch);
-                    move |host: &mut S, idx, tx| {
-                        let w = WEIGHT_VALUES.get(idx).copied().flatten();
-                        if l(host).update_styles(|s| {
-                            if let Some(blk) = target.block_mut(s) {
-                                blk.weight = w;
-                            }
-                        }) {
-                            d(host, StudioHostAction::PreviewChanged, Some(tx));
-                        }
-                    }
-                },
-            ))
+            .child(
+                row()
+                    .items_center()
+                    .w_full()
+                    .justify_between()
+                    .flex_wrap()
+                    .gap(4.)
+                    .child(
+                        text(tr("settings.style_weight"))
+                            .font(theme.label_sm)
+                            .color(theme.ink),
+                    )
+                    .child(
+                        super::view::choices(
+                            "studio-builtin-weight",
+                            tr("settings.style_weight"),
+                            &weight_labels,
+                            weight_idx,
+                            false,
+                            theme,
+                            {
+                                let l = Rc::clone(lens);
+                                let d = Rc::clone(dispatch);
+                                move |host: &mut S, idx, tx| {
+                                    let w = WEIGHT_VALUES.get(idx).copied().flatten();
+                                    if l(host).update_styles(|s| {
+                                        if let Some(blk) = target.block_mut(s) {
+                                            blk.weight = w;
+                                        }
+                                    }) {
+                                        d(host, StudioHostAction::PreviewChanged, Some(tx));
+                                    }
+                                }
+                            },
+                        )
+                        .disabled(disabled),
+                    ),
+            )
             .child(builtin_num_row(
                 "studio-block-scale",
                 tr("settings.style_font_scale"),
@@ -314,135 +342,154 @@ pub(super) fn builtin_inspector<S: 'static>(
                         blk.line_height = v.map(|x| x as f32);
                     }
                 },
-            ))
-            .child(builtin_num_row(
-                "studio-block-mt",
-                tr("settings.style_margin_top"),
-                &studio.form.margin_top,
-                Some(b.margin_top.map_or(dmt, f64::from)),
-                SPEC_BLOCK_MARGIN,
-                disabled,
-                &dis_reason,
-                theme,
-                lens,
-                dispatch,
-                |f| &mut f.margin_top,
-                move |s, v| {
-                    if let Some(blk) = target.block_mut(s) {
-                        blk.margin_top = v.map(|x| x as f32);
-                    }
-                },
-            ))
-            .child(builtin_num_row(
-                "studio-block-mb",
-                tr("settings.style_margin_bottom"),
-                &studio.form.margin_bottom,
-                Some(b.margin_bottom.map_or(dmb, f64::from)),
-                SPEC_BLOCK_MARGIN,
-                disabled,
-                &dis_reason,
-                theme,
-                lens,
-                dispatch,
-                |f| &mut f.margin_bottom,
-                move |s, v| {
-                    if let Some(blk) = target.block_mut(s) {
-                        blk.margin_bottom = v.map(|x| x as f32);
-                    }
-                },
-            ))
-            .child(builtin_num_row(
-                "studio-block-px",
-                tr("settings.style_padding_x"),
-                &studio.form.padding_x,
-                Some(b.padding_x.map_or(dpx, f64::from)),
-                SPEC_BLOCK_PADDING_X,
-                disabled,
-                &dis_reason,
-                theme,
-                lens,
-                dispatch,
-                |f| &mut f.padding_x,
-                move |s, v| {
-                    if let Some(blk) = target.block_mut(s) {
-                        blk.padding_x = v.map(|x| x as f32);
-                    }
-                },
-            ))
-            .child(builtin_num_row(
-                "studio-block-py",
-                tr("settings.style_padding_y"),
-                &studio.form.padding_y,
-                Some(b.padding_y.map_or(dpy, f64::from)),
-                SPEC_BLOCK_PADDING_Y,
-                disabled,
-                &dis_reason,
-                theme,
-                lens,
-                dispatch,
-                |f| &mut f.padding_y,
-                move |s, v| {
-                    if let Some(blk) = target.block_mut(s) {
-                        blk.padding_y = v.map(|x| x as f32);
-                    }
-                },
-            ))
-            .child(builtin_num_row(
-                "studio-block-bl",
-                tr("settings.style_border_left"),
-                &studio.form.border_left,
-                Some(b.border_left.map_or(dbl, f64::from)),
-                SPEC_BLOCK_BORDER_LEFT,
-                disabled,
-                &dis_reason,
-                theme,
-                lens,
-                dispatch,
-                |f| &mut f.border_left,
-                move |s, v| {
-                    if let Some(blk) = target.block_mut(s) {
-                        blk.border_left = v.map(|x| x as f32);
-                    }
-                },
-            ))
-            .child(builtin_num_row(
-                "studio-block-bb",
-                tr("settings.style_border_bottom"),
-                &studio.form.border_bottom,
-                Some(b.border_bottom.map_or(dbb, f64::from)),
-                SPEC_BLOCK_BORDER_BOTTOM,
-                disabled,
-                &dis_reason,
-                theme,
-                lens,
-                dispatch,
-                |f| &mut f.border_bottom,
-                move |s, v| {
-                    if let Some(blk) = target.block_mut(s) {
-                        blk.border_bottom = v.map(|x| x as f32);
-                    }
-                },
-            ))
-            .child(builtin_num_row(
-                "studio-block-radius",
-                tr("settings.style_radius"),
-                &studio.form.radius,
-                Some(b.radius.map_or(dr, f64::from)),
-                SPEC_BLOCK_RADIUS,
-                disabled,
-                &dis_reason,
-                theme,
-                lens,
-                dispatch,
-                |f| &mut f.radius,
-                move |s, v| {
-                    if let Some(blk) = target.block_mut(s) {
-                        blk.radius = v.map(|x| x as f32);
-                    }
-                },
             ));
+        let l = Rc::clone(lens);
+        stack = stack.child(action_chip_tx(
+            "studio-spacing",
+            format!(
+                "{}  {}",
+                if studio.spacing_open { "−" } else { "+" },
+                tr("syntax_studio.spacing")
+            ),
+            Tone::Subtle,
+            studio.spacing_open,
+            false,
+            theme,
+            move |host: &mut S, _| {
+                let st = l(host);
+                st.spacing_open = !st.spacing_open;
+            },
+        ));
+        if studio.spacing_open {
+            stack = stack
+                .child(builtin_num_row(
+                    "studio-block-mt",
+                    tr("settings.style_margin_top"),
+                    &studio.form.margin_top,
+                    Some(b.margin_top.map_or(dmt, f64::from)),
+                    SPEC_BLOCK_MARGIN,
+                    disabled,
+                    &dis_reason,
+                    theme,
+                    lens,
+                    dispatch,
+                    |f| &mut f.margin_top,
+                    move |s, v| {
+                        if let Some(blk) = target.block_mut(s) {
+                            blk.margin_top = v.map(|x| x as f32);
+                        }
+                    },
+                ))
+                .child(builtin_num_row(
+                    "studio-block-mb",
+                    tr("settings.style_margin_bottom"),
+                    &studio.form.margin_bottom,
+                    Some(b.margin_bottom.map_or(dmb, f64::from)),
+                    SPEC_BLOCK_MARGIN,
+                    disabled,
+                    &dis_reason,
+                    theme,
+                    lens,
+                    dispatch,
+                    |f| &mut f.margin_bottom,
+                    move |s, v| {
+                        if let Some(blk) = target.block_mut(s) {
+                            blk.margin_bottom = v.map(|x| x as f32);
+                        }
+                    },
+                ))
+                .child(builtin_num_row(
+                    "studio-block-px",
+                    tr("settings.style_padding_x"),
+                    &studio.form.padding_x,
+                    Some(b.padding_x.map_or(dpx, f64::from)),
+                    SPEC_BLOCK_PADDING_X,
+                    disabled,
+                    &dis_reason,
+                    theme,
+                    lens,
+                    dispatch,
+                    |f| &mut f.padding_x,
+                    move |s, v| {
+                        if let Some(blk) = target.block_mut(s) {
+                            blk.padding_x = v.map(|x| x as f32);
+                        }
+                    },
+                ))
+                .child(builtin_num_row(
+                    "studio-block-py",
+                    tr("settings.style_padding_y"),
+                    &studio.form.padding_y,
+                    Some(b.padding_y.map_or(dpy, f64::from)),
+                    SPEC_BLOCK_PADDING_Y,
+                    disabled,
+                    &dis_reason,
+                    theme,
+                    lens,
+                    dispatch,
+                    |f| &mut f.padding_y,
+                    move |s, v| {
+                        if let Some(blk) = target.block_mut(s) {
+                            blk.padding_y = v.map(|x| x as f32);
+                        }
+                    },
+                ))
+                .child(builtin_num_row(
+                    "studio-block-bl",
+                    tr("settings.style_border_left"),
+                    &studio.form.border_left,
+                    Some(b.border_left.map_or(dbl, f64::from)),
+                    SPEC_BLOCK_BORDER_LEFT,
+                    disabled,
+                    &dis_reason,
+                    theme,
+                    lens,
+                    dispatch,
+                    |f| &mut f.border_left,
+                    move |s, v| {
+                        if let Some(blk) = target.block_mut(s) {
+                            blk.border_left = v.map(|x| x as f32);
+                        }
+                    },
+                ))
+                .child(builtin_num_row(
+                    "studio-block-bb",
+                    tr("settings.style_border_bottom"),
+                    &studio.form.border_bottom,
+                    Some(b.border_bottom.map_or(dbb, f64::from)),
+                    SPEC_BLOCK_BORDER_BOTTOM,
+                    disabled,
+                    &dis_reason,
+                    theme,
+                    lens,
+                    dispatch,
+                    |f| &mut f.border_bottom,
+                    move |s, v| {
+                        if let Some(blk) = target.block_mut(s) {
+                            blk.border_bottom = v.map(|x| x as f32);
+                        }
+                    },
+                ))
+                .child(builtin_num_row(
+                    "studio-block-radius",
+                    tr("settings.style_radius"),
+                    &studio.form.radius,
+                    Some(b.radius.map_or(dr, f64::from)),
+                    SPEC_BLOCK_RADIUS,
+                    disabled,
+                    &dis_reason,
+                    theme,
+                    lens,
+                    dispatch,
+                    |f| &mut f.radius,
+                    move |s, v| {
+                        if let Some(blk) = target.block_mut(s) {
+                            blk.radius = v.map(|x| x as f32);
+                        }
+                    },
+                ));
+        }
     }
-
     let l_rst = Rc::clone(lens);
     let d_rst = Rc::clone(dispatch);
     let l_rst_all = Rc::clone(lens);
@@ -454,7 +501,6 @@ pub(super) fn builtin_inspector<S: 'static>(
             .flex_wrap()
             .gap(6.0)
             .pt(6.0)
-            .border_sides([1.0, 0.0, 0.0, 0.0], theme.rule.alpha(0.5))
             .child(action_chip_tx(
                 "settings-style-reset-target",
                 tr("settings.style_reset_one"),
@@ -508,28 +554,84 @@ fn builtin_num_row<S: 'static>(
     let a_chg = apply_fn.clone();
     let l_com = Rc::clone(lens);
     let d_com = Rc::clone(dispatch);
-    let a_com = apply_fn;
-
-    number_item(
-        SettingItemMeta::new(key, title)
-            .disabled(disabled)
-            .disabled_reason(disabled_reason.to_owned()),
-        state,
-        controlled,
-        spec,
-        theme,
-        move |host: &mut S| f_edit(&mut l_edit(host).form),
-        move |host: &mut S, val, tx| {
+    let a_com = apply_fn.clone();
+    let drag = Rc::clone(lens);
+    let preview = Rc::clone(dispatch);
+    let kit = theme.kit();
+    let error = spec.live_error(state);
+    let slider = rune_kit::Slider::new(
+        format!("{key}-slider"),
+        controlled.unwrap_or(spec.min) as f32,
+    )
+    .label(title.clone())
+    .range(spec.min as f32..=spec.max as f32)
+    .step(spec.step as f32)
+    .keyboard_step(spec.step as f32)
+    .hide_label()
+    .fill()
+    .disabled(disabled)
+    .on_change_tx(move |host: &mut S, value, _, tx| {
+        if drag(host).update_styles(|styles| apply_fn(styles, Some(f64::from(value)))) {
+            preview(host, StudioHostAction::PreviewChanged, Some(tx));
+        }
+    })
+    .build(&kit);
+    let mut field = rune_kit::NumberField::new(state)
+        .label(title.clone())
+        .range(spec.min..=spec.max)
+        .step(spec.step)
+        .decimals(spec.decimals)
+        .fixed_decimals(spec.fixed_decimals)
+        .allow_empty(spec.allow_empty)
+        .stepper(false)
+        .width(None)
+        .disabled(disabled)
+        .invalid(error.is_some())
+        .controlled_value(controlled)
+        .on_edit(move |host: &mut S| f_edit(&mut l_edit(host).form))
+        .on_change_tx(move |host: &mut S, val, tx| {
             if let Some(v) = val
                 && l_chg(host).update_styles_live(|s| a_chg(s, Some(v)))
             {
                 d_chg(host, StudioHostAction::PreviewChanged, Some(tx));
             }
-        },
-        move |host: &mut S, val, tx| {
+        })
+        .on_commit_tx(move |host: &mut S, val, tx| {
             if l_com(host).update_styles(|s| a_com(s, val)) {
                 d_com(host, StudioHostAction::PreviewChanged, Some(tx));
             }
-        },
-    )
+        });
+    if let Some(unit) = spec.unit {
+        field = field.suffix(unit);
+    }
+    if disabled {
+        field = field.description(disabled_reason.to_owned());
+    }
+    col()
+        .key(format!("{key}-row"))
+        .w_full()
+        .min_w(0.)
+        .gap(3.)
+        .child(
+            row()
+                .w_full()
+                .min_w(0.)
+                .gap(10.)
+                .items_center()
+                .child(
+                    text(title)
+                        .w(80.)
+                        .font(theme.label_sm)
+                        .color(theme.ink)
+                        .wrap_anywhere(),
+                )
+                .child(row().min_w(0.).grow(1.).child(slider))
+                .child(field.build(&kit).key(key).w(74.).shrink_by(0.)),
+        )
+        .children(error.map(|err| {
+            text(err)
+                .font(theme.caption)
+                .color(theme.error)
+                .wrap_anywhere()
+        }))
 }

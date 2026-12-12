@@ -148,7 +148,7 @@ pub(crate) struct LibraryRuleEntry {
 }
 
 /// Currently inspected syntax target across built-in styles and custom rules.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum StudioSelection {
     Builtin(SyntaxStyleTarget),
     CustomInline { id: String, fallback_idx: usize },

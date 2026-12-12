@@ -170,7 +170,16 @@ pub(super) fn memoized_block_row(
             is_copied_code,
             is_callout_toggled,
         ),
-        shared.theme_epoch,
+        (
+            shared.theme_epoch,
+            window.syntax_studio.is_open(),
+            window.syntax_studio.preview_dark,
+            window.syntax_studio.comparing,
+            window
+                .syntax_studio
+                .is_open()
+                .then_some(&window.syntax_studio.selection),
+        ),
         has_math.then_some((shared.math_epoch, shared.math_num_sig)),
         has_code.then_some((shared.highlight_epoch, shared.mermaid_epoch)),
         (

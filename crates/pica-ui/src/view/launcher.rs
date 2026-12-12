@@ -461,6 +461,8 @@ type LauncherPressHandler = Box<dyn Fn(&mut WorkbenchState, &mut Tx)>;
 
 #[derive(Clone, Copy)]
 struct LauncherCtx<'a> {
+    digits: bool,
+    index: usize,
     wk: &'a WinKey,
     theme: WorkbenchTheme,
     kit: &'a rune_kit::Kit,
@@ -560,6 +562,10 @@ impl LauncherCtx<'_> {
                     .child(icon_badge)
                     .child(text_block),
             )
+            .children((self.digits && self.index < 9).then(|| {
+                shortcut_hint(&(self.index + 1).to_string(), is_selected, theme)
+                    .key(format!("launcher-digit-{}", self.index + 1))
+            }))
             .child(trailing)
     }
 
@@ -928,11 +934,15 @@ impl LauncherCtx<'_> {
         let (mut has_primary, mut has_recent_ws, mut has_recent_files) = (false, false, false);
 
         for (flat_idx, item) in items.iter().enumerate() {
+            let indexed = Self {
+                index: flat_idx,
+                ..*self
+            };
             let is_selected = flat_idx == selected_idx;
             match &item.action {
                 LauncherAction::QuickNote => {
                     has_primary = true;
-                    primary_rows = primary_rows.child(self.command_row(
+                    primary_rows = primary_rows.child(indexed.command_row(
                         item.key.clone(),
                         is_selected,
                         &ICON_QUICK_WRITE,
@@ -948,7 +958,7 @@ impl LauncherCtx<'_> {
                 }
                 LauncherAction::OpenWorkspace => {
                     has_primary = true;
-                    primary_rows = primary_rows.child(self.command_row(
+                    primary_rows = primary_rows.child(indexed.command_row(
                         item.key.clone(),
                         is_selected,
                         &rune_kit::glyphs::FOLDER,
@@ -976,7 +986,7 @@ impl LauncherCtx<'_> {
                     ws_idx,
                 } => {
                     has_recent_ws = true;
-                    recent_ws_rows = recent_ws_rows.child(self.recent_workspace_row(
+                    recent_ws_rows = recent_ws_rows.child(indexed.recent_workspace_row(
                         item.key.clone(),
                         path,
                         *pinned,
@@ -986,7 +996,7 @@ impl LauncherCtx<'_> {
                     ));
                 }
                 LauncherAction::OpenSingleFile => {
-                    single_file_open_row = Some(self.command_row(
+                    single_file_open_row = Some(indexed.command_row(
                         item.key.clone(),
                         is_selected,
                         &rune_kit::glyphs::FILE,
@@ -1017,7 +1027,7 @@ impl LauncherCtx<'_> {
                     file_idx,
                 } => {
                     has_recent_files = true;
-                    recent_file_rows = recent_file_rows.child(self.recent_file_row(
+                    recent_file_rows = recent_file_rows.child(indexed.recent_file_row(
                         item.key.clone(),
                         path,
                         *exists,
@@ -1137,13 +1147,7 @@ fn launcher_settings_view(
         .fill(theme.canvas)
         .on_key(input::key::<WorkbenchState>)
         .on_layout_tx(wk.on_action_tx(record_launcher_layout))
-        .child(
-            col()
-                .key("workspace-chrome")
-                .w_full()
-                .child(titlebar)
-                .child(el().w_full().h(1.0).fill(theme.rule.alpha(0.45))),
-        )
+        .child(col().key("workspace-chrome").w_full().child(titlebar))
         .child(menubar)
         .child(col().w_full().grow(1.0).min_h(0.0).child(settings_body));
     rune_kit::root(root_el, overlays.clone())
@@ -1188,22 +1192,17 @@ fn launcher_syntax_studio_view(
 }
 
 fn launcher_footer(filter_active: bool, mod_key: &str, theme: WorkbenchTheme) -> El {
-    let footer_hint_left = if filter_active {
-        format!(
-            "{}  ·  {}  ·  {}",
-            crate::i18n::tr("welcome.launcher_footer_nav"),
-            crate::i18n::tr("welcome.launcher_footer_open"),
-            crate::i18n::tr("welcome.launcher_footer_clear"),
-        )
+    let nav = crate::i18n::tr("welcome.launcher_footer_nav");
+    let open = crate::i18n::tr("welcome.launcher_footer_open");
+    let end = if filter_active {
+        crate::i18n::tr("welcome.launcher_footer_clear")
     } else {
         format!(
-            "{}  ·  {}  ·  {}{}",
-            crate::i18n::tr("welcome.launcher_footer_nav"),
-            crate::i18n::tr("welcome.launcher_footer_open"),
-            mod_key,
-            crate::i18n::tr("welcome.launcher_footer_direct"),
+            "{mod_key}{}",
+            crate::i18n::tr("welcome.launcher_footer_direct")
         )
     };
+    let footer_hint_left = format!("{nav}  ·  {open}  ·  {end}");
     let footer_hint_right = format!(
         "{mod_key}, {}",
         crate::i18n::tr("welcome.launcher_footer_settings")
@@ -1217,7 +1216,6 @@ fn launcher_footer(filter_active: bool, mod_key: &str, theme: WorkbenchTheme) ->
         .gap(12.0)
         .items_center()
         .justify_between()
-        .fill(theme.titlebar_bg())
         .child(
             text(footer_hint_left)
                 .font(theme.caption)
@@ -1248,6 +1246,8 @@ pub(super) fn welcome_window_view(
     mount_overlays(state, window_view, cx, window_key, theme, overlays);
 
     let lctx = LauncherCtx {
+        digits: window_view.window.launcher_digits,
+        index: usize::MAX,
         wk: &wk,
         theme,
         kit: &kit,
@@ -1289,7 +1289,6 @@ pub(super) fn welcome_window_view(
         .max_w(640.0)
         .grow(1.0)
         .min_h(0.0)
-        .fill(theme.canvas)
         .child(lctx.search_bar(window_view, filter_active))
         .child(el().w_full().h(1.0).fill(theme.rule.alpha(0.45)))
         .child(

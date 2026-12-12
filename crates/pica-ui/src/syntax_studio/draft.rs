@@ -21,6 +21,11 @@ const DEFAULT_CUSTOM_SAMPLE: &str = "示例正文包含 @@重点标记@@、**粗
 pub(crate) struct SyntaxStudioState {
     pub(crate) open: bool,
     pub(crate) focused_style: bool,
+    pub(crate) color_slot: (crate::style_customizer::StyleColorSlot, bool),
+    pub(crate) extras_open: bool,
+    pub(crate) spacing_open: bool,
+    pub(crate) comparing: bool,
+    pub(crate) preview_dark: Option<bool>,
     pub(crate) scope: StudioScope,
     pub(crate) view_mode: StudioViewMode,
     pub(crate) narrow_tab: StudioNarrowTab,
@@ -54,6 +59,11 @@ impl SyntaxStudioState {
         let mut s = Self {
             open: false,
             focused_style: false,
+            color_slot: (crate::style_customizer::StyleColorSlot::Foreground, false),
+            extras_open: false,
+            spacing_open: false,
+            comparing: false,
+            preview_dark: None,
             scope: StudioScope::Global,
             view_mode: StudioViewMode::Visual,
             narrow_tab: StudioNarrowTab::Preview,
@@ -79,6 +89,16 @@ impl SyntaxStudioState {
     }
 
     #[must_use]
+    pub(crate) fn preview_styles(&self) -> &pica_settings::SyntaxStylesSettings {
+        if self.comparing
+            && self.scope == StudioScope::Global
+            && self.draft_global.styles != self.baseline_global.styles
+        {
+            &self.baseline_global.styles
+        } else {
+            &self.draft_global.styles
+        }
+    }
     pub(crate) const fn is_open(&self) -> bool {
         self.open
     }
@@ -96,6 +116,7 @@ impl SyntaxStudioState {
             self.sync_baselines(committed, workspace_rules);
         }
         self.open = true;
+        self.preview_dark = None;
         self.pending_guard = None;
         self.error_message = None;
         self.status_message = None;
@@ -104,8 +125,17 @@ impl SyntaxStudioState {
             self.sync_file_from_active_draft();
         }
         self.focused_style = false;
+        self.extras_open = matches!(target, StudioLaunchTarget::CustomRules(_));
+        self.spacing_open = false;
+        self.color_slot = (crate::style_customizer::StyleColorSlot::Foreground, false);
+        self.comparing = false;
         match target {
-            StudioLaunchTarget::Default => {}
+            StudioLaunchTarget::Default => {
+                if !self.is_dirty() {
+                    self.preview_source = StudioPreviewSource::ActiveNote;
+                    self.selection = StudioSelection::Builtin(SyntaxStyleTarget::H1);
+                }
+            }
             StudioLaunchTarget::DocumentStyle(style) => {
                 // Never replace pending TOML, validation errors or a workspace draft.
                 if self.is_dirty() {
@@ -129,6 +159,7 @@ impl SyntaxStudioState {
                 }
             }
             StudioLaunchTarget::CustomRules(desired_scope) => {
+                self.preview_source = StudioPreviewSource::Showcase;
                 let effective = if desired_scope == StudioScope::Workspace && !has_workspace {
                     StudioScope::Global
                 } else {
@@ -282,6 +313,9 @@ impl SyntaxStudioState {
 
     pub(crate) fn select(&mut self, selection: StudioSelection) {
         self.selection = selection;
+        self.spacing_open = false;
+        self.color_slot = (crate::style_customizer::StyleColorSlot::Foreground, false);
+        self.comparing = false;
         self.form.hex_error = None;
         self.sync_form_from_selection();
     }

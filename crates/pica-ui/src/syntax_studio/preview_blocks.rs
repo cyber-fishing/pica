@@ -9,36 +9,13 @@ use crate::theme::{CalloutFamily, WorkbenchTheme, cjk_punctuation_span_styles};
 
 pub(super) fn build_heading_preview(
     sheet: &DocumentStyleSheet,
-    theme: WorkbenchTheme,
+    _theme: WorkbenchTheme,
     font_family: Option<&str>,
     level: u8,
     title_str: &'static str,
     key: &'static str,
 ) -> El {
     let hb = sheet.heading(level);
-    let badge_pad = ((hb.font.line_px() - 16.0) * 0.5).max(0.0);
-    let (bf, bb, bi) = theme.heading_badge_colors(level, false);
-    let badge_key = if key == "settings-preview-heading-level" {
-        key.to_owned()
-    } else {
-        format!("{key}-badge")
-    };
-    let badge = col().pt(badge_pad).shrink_by(0.0).child(
-        row()
-            .key(badge_key)
-            .w(24.0)
-            .h(16.0)
-            .center()
-            .radius(4.0)
-            .fill(bf)
-            .border(1.0, bb)
-            .child(
-                text(format!("H{level}"))
-                    .font(TextStyle::new(9.5, 620.0).lh(12.0).mono())
-                    .color(bi)
-                    .a11y_hidden(),
-            ),
-    );
     let mut h_box = col()
         .w_full()
         .min_w(0.0)
@@ -66,15 +43,7 @@ pub(super) fn build_heading_preview(
     if !cjk_styles.is_empty() {
         t = t.span_styles(cjk_styles);
     }
-    h_box.child(
-        row()
-            .w_full()
-            .min_w(0.0)
-            .items_start()
-            .gap(8.0)
-            .child(badge)
-            .child(col().grow(1.0).min_w(0.0).child(t)),
-    )
+    h_box.key(key).child(t)
 }
 
 pub(super) fn build_rich_paragraph_preview(

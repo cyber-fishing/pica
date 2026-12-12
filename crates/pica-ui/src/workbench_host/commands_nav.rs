@@ -226,7 +226,7 @@ pub(crate) fn sync_native_menu(state: &mut WorkbenchState, window_key: &str) {
 }
 
 /// Cleans up per-pane PDF or Mermaid zoom caches when opening a tab evicts a preview tab.
-pub(super) fn cleanup_evicted_tab(
+pub(crate) fn cleanup_evicted_tab(
     window: &mut crate::state::WindowState,
     slot: crate::dock::PaneSlotId,
     evicted: Option<PaneTab>,
@@ -713,6 +713,11 @@ pub(crate) fn dispatch_command_effect(
         CommandEffect::ToggleSidebar => {
             if state.is_workspace_session(window_key) {
                 state.with_window_ctx(window_key, |ctx| {
+                    if ctx.window.settings_panel.is_open() {
+                        let panel = &mut ctx.window.settings_panel;
+                        panel.show_files = !panel.show_files;
+                        return;
+                    }
                     ctx.window.sub.sidebar_collapsed =
                         !ctx.window.focus_writing && !ctx.window.sub.sidebar_collapsed;
                     ctx.window.focus_writing = false;

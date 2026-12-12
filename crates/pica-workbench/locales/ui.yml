@@ -1,6 +1,24 @@
 _version: 2
 
 desk:
+  prepare:
+    en: "Prepare for Agent"
+    zh-CN: "准备发给 Agent"
+  instruction:
+    en: "What should the Agent do?"
+    zh-CN: "希望 Agent 做什么？"
+  excerpt:
+    en: "Excerpt"
+    zh-CN: "摘录"
+  handoff:
+    en: "Only the instruction and excerpt below will be copied. Paste them into your Agent to send."
+    zh-CN: "只复制下方指令和摘录。粘贴到 Agent 后再发送。"
+  copy_prompt:
+    en: "Copy for Agent"
+    zh-CN: "复制给 Agent"
+  return_actions:
+    en: "Back to actions"
+    zh-CN: "返回操作"
   tasks:
     en: "Task center"
     zh-CN: "任务中心"
@@ -755,6 +773,21 @@ files:
     zh-CN: "从侧栏打开一个 Markdown 或 PDF 文件。"
 
 search:
+  sources:
+    en: "Sources"
+    zh-CN: "来源"
+  compare:
+    en: "Read alongside"
+    zh-CN: "并读"
+  replace_comparison:
+    en: "Switch comparison"
+    zh-CN: "换一篇"
+  end_comparison:
+    en: "End comparison"
+    zh-CN: "结束并读"
+  originals:
+    en: "Original files"
+    zh-CN: "原始文件"
   more_hits:
     en: "Show more matches (%{count})"
     zh-CN: "展开其余 %{count} 处"
@@ -1312,6 +1345,9 @@ shell:
   quick_note_badge:
     en: "Quick Note"
     zh-CN: "随手记"
+  new_quick_note:
+    en: "New quick note"
+    zh-CN: "新随手记"
   single_file_badge:
     en: "Single File"
     zh-CN: "单文件"
@@ -1320,10 +1356,10 @@ shell:
     zh-CN: "单文件模式不会在当前目录创建媒体库，请先将笔记移入 Workspace 后再粘贴截图。"
   open_folder_as_workspace:
     en: "Open Folder as Workspace"
-    zh-CN: "以 Workspace 打开所在目录"
+    zh-CN: "打开所在文件夹为工作区"
   move_to_workspace:
     en: "Move to Workspace…"
-    zh-CN: "移入 Workspace…"
+    zh-CN: "移入工作区…"
   open_launcher:
     en: "Open Launcher"
     zh-CN: "打开启动台"
@@ -1946,18 +1982,6 @@ settings:
   max_line_width:
     en: "Max reading width"
     zh-CN: "正文最大宽度"
-  style_studio_group_page:
-    en: "Page & Margins"
-    zh-CN: "页面与边距"
-  style_studio_group_headings:
-    en: "Headings"
-    zh-CN: "标题层级"
-  style_studio_group_blocks:
-    en: "Block Modules"
-    zh-CN: "块级模块"
-  style_studio_group_inline:
-    en: "Inline Modules"
-    zh-CN: "行内语法"
   image_resize_hint:
     en: "Select the image to adjust its width, or drag the right edge"
     zh-CN: "选中图片后在右栏调整宽度，也可拖动右侧边缘"
@@ -2772,6 +2796,9 @@ mermaid:
     zh-CN: "Mermaid 预览不可用"
 
 quick_open:
+  recent:
+    en: "Recent"
+    zh-CN: "最近"
   placeholder_enhanced:
     en: "Search by title, filename, path, or heading…"
     zh-CN: "按标题、文件名、路径或章节标题搜索…"
@@ -3581,6 +3608,9 @@ publish_progress:
     zh-CN: "推送已取消，远端可能已接收提交。请先重新比较远端分支，再次确认发布。"
 
 tasks:
+  attention:
+    en: "Needs attention"
+    zh-CN: "需要处理"
   actor_core:
     en: "Core"
     zh-CN: "核心"
@@ -3644,9 +3674,6 @@ tasks:
   recent:
     en: "Recent"
     zh-CN: "最近任务"
-  completed_unread:
-    en: "Completed · Unread"
-    zh-CN: "已完成 · 待查看"
   unread_label:
     en: "Task Center · %{count} completed"
     zh-CN: "任务中心 · %{count} 项已完成待查看"
@@ -3656,9 +3683,6 @@ tasks:
   dismiss:
     en: "Dismiss task"
     zh-CN: "关闭任务"
-  auto_clean_hint:
-    en: "Reviewed tasks clear automatically when closed"
-    zh-CN: "关闭面板后将自动清理已查看的任务"
   empty:
     en: "No recent tasks"
     zh-CN: "暂无最近任务"
@@ -4913,6 +4937,30 @@ custom_syntax:
     zh-CN: "编辑源码"
 
 syntax_studio:
+  extras:
+    en: "Presets and rules"
+    zh-CN: "预设与规则"
+  elements:
+    en: "Document elements"
+    zh-CN: "文档元素"
+  inherited:
+    en: "Inherit"
+    zh-CN: "继承"
+  spacing:
+    en: "Spacing and borders"
+    zh-CN: "间距与边框"
+  saved:
+    en: "Compare with saved"
+    zh-CN: "对比上次保存"
+  draft:
+    en: "Back to draft"
+    zh-CN: "返回草稿"
+  dark_paper:
+    en: "Dark paper"
+    zh-CN: "深色纸面"
+  light_paper:
+    en: "Light paper"
+    zh-CN: "浅色纸面"
   title:
     en: "Syntax Studio"
     zh-CN: "语法工作台"
@@ -5000,9 +5048,6 @@ syntax_studio:
   guard_stay:
     en: "Stay"
     zh-CN: "留在此处"
-  preview_heading:
-    en: "Live Preview"
-    zh-CN: "实时预览"
   preview_source_label:
     en: "Preview source"
     zh-CN: "预览来源"
@@ -5039,12 +5084,6 @@ syntax_studio:
   custom_block_group:
     en: "Block Rules"
     zh-CN: "块级规则"
-  custom_inline_badge:
-    en: "Inline"
-    zh-CN: "行内"
-  custom_block_badge:
-    en: "Block"
-    zh-CN: "块级"
   provenance_global:
     en: "Global"
     zh-CN: "全局"
@@ -5075,9 +5114,6 @@ syntax_studio:
   add_columns:
     en: "+ Columns"
     zh-CN: "+ 多栏块"
-  inspector_title:
-    en: "Inspector"
-    zh-CN: "属性检查器"
   file_title:
     en: "TOML Configuration"
     zh-CN: "TOML 配置"
@@ -5284,8 +5320,8 @@ comments:
     en: "No comments yet"
     zh-CN: "暂无批注"
   empty_hint:
-    en: "Select text in the note and click + to anchor a thread without changing the Markdown file."
-    zh-CN: "选中正文文字后点击 +，即可在不修改 Markdown 原文的前提下锚定讨论。"
+    en: "Select text in the note to add a comment."
+    zh-CN: "选择一段文字，添加批注。"
   composer_placeholder:
     en: "Write a comment…"
     zh-CN: "输入批注内容…"

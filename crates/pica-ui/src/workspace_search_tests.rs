@@ -629,3 +629,29 @@ fn outline_view_with_math_renders_inline_formulas_in_headings() {
         );
     }
 }
+
+#[test]
+fn keyboard_traverses_only_revealed_hits_and_resets_with_the_query() {
+    let fixture = Fixture::new(&[("a.md", "alpha alpha"), ("b.md", "alpha")]);
+    let mut search = search_with("alpha");
+    let task = search.begin(fixture.session.snapshot()).unwrap();
+    publish_search(&fixture, &mut search, task);
+    let hits = hit_rows(&search);
+    assert_eq!(hits.len(), 3);
+    search.step_hit(true).unwrap();
+    assert_eq!(
+        search.selected_request().unwrap().range,
+        Some(hits[0].1.clone())
+    );
+    search.step_hit(true).unwrap();
+    assert_eq!(search.selected_request().unwrap().path, hits[2].0);
+    search.toggle_group(&hits[0].0);
+    search.step_hit(true).unwrap();
+    search.step_hit(true).unwrap();
+    assert_eq!(
+        search.selected_request().unwrap().range,
+        Some(hits[1].1.clone())
+    );
+    search.clear();
+    assert!(search.selected_request().is_none());
+}
