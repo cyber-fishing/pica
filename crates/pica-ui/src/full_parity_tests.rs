@@ -965,14 +965,17 @@ fn m3_tab_context_menu_keep_open_close_others_right_all_and_reopen() {
     let three_tab = rt.main_win().sub.dock.active_tab().cloned().unwrap();
     assert!(rt.main_win().sub.dock.panes[&slot].is_preview(&three_tab));
 
-    crate::workbench_host::open_tab_context_menu(
-        &mut rt.state,
-        MAIN_WINDOW_KEY,
-        slot,
-        three_tab.clone(),
-        [120.0, 44.0],
-    );
-    rt.step();
+    let right_click_tab = |rt: &mut TestRuntime, tab: &crate::dock::PaneTab| {
+        let crate::dock::PaneTab::Document(id) = tab else {
+            panic!("expected a document tab");
+        };
+        rt.settle();
+        let (x, y) = rt.find(&format!("tab-{id:?}")).unwrap();
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        rt.step();
+    };
+    right_click_tab(&mut rt, &three_tab);
     assert!(rt.has_key("tab-context-menu") && rt.has_key("tab-ctx-keep-open"));
     rt.click_frame("tab-ctx-keep-open");
     assert!(!rt.main_win().sub.dock.panes[&slot].is_preview(&three_tab));
@@ -980,14 +983,7 @@ fn m3_tab_context_menu_keep_open_close_others_right_all_and_reopen() {
     let first_tab = rt.main_win().sub.dock.panes[&slot].ordered_tabs()[0]
         .1
         .clone();
-    crate::workbench_host::open_tab_context_menu(
-        &mut rt.state,
-        MAIN_WINDOW_KEY,
-        slot,
-        first_tab,
-        [80.0, 44.0],
-    );
-    rt.step();
+    right_click_tab(&mut rt, &first_tab);
     rt.click_frame("tab-ctx-close-others");
     assert_eq!(rt.main_win().sub.dock.panes[&slot].ordered_tabs().len(), 1);
 
