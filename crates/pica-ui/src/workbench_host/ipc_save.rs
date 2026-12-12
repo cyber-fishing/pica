@@ -634,6 +634,12 @@ fn cli_ui_status_value(state: &WorkbenchState, window_key: &str) -> serde_json::
     commands.extend(state.workspace.mcp().available_commands());
     let workspaces: Vec<String> = active_root.iter().cloned().collect();
     let cached_documents = state.workspace.open_documents().count();
+    let usage = procwatch::memory_usage();
+    let history_bytes: usize = state
+        .windows
+        .values()
+        .map(|w| w.sub.local_history.cached_body_bytes())
+        .sum();
     let http_port = state
         .app
         .single_instance
@@ -668,6 +674,14 @@ fn cli_ui_status_value(state: &WorkbenchState, window_key: &str) -> serde_json::
         "workspace": active_root,
         "workspaces": workspaces,
         "cached_documents": cached_documents,
+        "memory": {
+            "rss_bytes": usage.resident,
+            "anonymous_resident_bytes": usage.anonymous_resident,
+            "physical_footprint_bytes": usage.footprint,
+            "peak_physical_footprint_bytes": usage.footprint_peak,
+            "history_ui_body_bytes": history_bytes,
+            "rich_island_cache_bytes": state.app.islands.budget.total_bytes(),
+        },
         "active_surface": active_surface,
         "active_document": active_doc_path,
         "active_document_dirty": active_doc_dirty,
@@ -1677,14 +1691,11 @@ pub(crate) fn open_local_history_dialog(
     state.with_window_mut(window_key, |window| {
         let _ = window.sub.local_history.drain_updates();
         if window.sub.local_history.is_disk_backed() {
-            if window.sub.local_history.snapshots(&rel_path).is_empty() {
-                window
-                    .sub
-                    .local_history
-                    .ensure_baseline_rope_async(&rel_path, live_rope.clone());
-            } else {
-                window.sub.local_history.request_load_async(&rel_path);
-            }
+            window
+                .sub
+                .local_history
+                .ensure_baseline_rope_async(&rel_path, live_rope.clone());
+            window.sub.local_history.request_load_async(&rel_path);
         } else {
             let live_text = live_rope.to_string();
             window
@@ -1692,16 +1703,10 @@ pub(crate) fn open_local_history_dialog(
                 .local_history
                 .ensure_baseline(&rel_path, &live_text);
         }
-        let snaps = window.sub.local_history.snapshots(&rel_path);
-        let initial_id = if snaps.len() >= 2
-            && snaps[0].content.len() == live_rope.len()
-            && snaps[0].content == live_rope.to_string()
-        {
-            Some(snaps[1].id)
-        } else {
-            snaps.first().map(|s| s.id)
-        };
-        window.sub.history_ui.selected_id = initial_id;
+        window.sub.history_ui.selected_id = window
+            .sub
+            .local_history
+            .initial_selection(&rel_path, &live_rope);
         window.sub.history_ui.open = true;
     });
 }

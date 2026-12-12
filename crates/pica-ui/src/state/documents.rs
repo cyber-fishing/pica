@@ -130,6 +130,10 @@ impl WindowViewMut<'_> {
                 .discard(self.workspace.root(), &rel);
         }
         self.window.sub.autosave.clear_conflict(id);
+        self.detach_document(id)
+    }
+
+    fn detach_document(&mut self, id: DocumentId) -> Option<DocumentId> {
         self.ime_cancel();
         self.clear_vertical_goal();
         let extra_panes: Vec<PaneId> = self
@@ -150,6 +154,21 @@ impl WindowViewMut<'_> {
             {
                 doc.detach_pane(pid);
             }
+        }
+        self.window.virtual_height_table.borrow_mut().remove_doc(id);
+        self.window
+            .snapshot_cache
+            .borrow_mut()
+            .retain(|_, snapshot| snapshot.id != id);
+        let sub = &mut self.window.sub;
+        sub.ephemeral_code_wrap.retain(|(doc, _)| *doc != id);
+        sub.ephemeral_folded_code.retain(|(doc, _)| *doc != id);
+        sub.doc_line_word_watermarks.remove(&id);
+        sub.saved_doc_scroll_anchors
+            .retain(|&(_, doc), _| doc != id);
+        if self.window.pane.tabs().active() == Some(id) {
+            sub.history_ui.dismiss();
+            sub.local_history.dismiss_timeline();
         }
         self.window.sub.mermaid_zoom.remove_document(id);
         self.window.sub.toggled_callouts.retain(|(d, _)| *d != id);
@@ -179,6 +198,7 @@ impl WindowViewMut<'_> {
             drop(self.workspace.close_document(id));
         }
         let active = self.window.pane.tabs().active();
+        debug_assert!(self.document_and_pane(id).is_none());
         self.window.status = None;
         self.window
             .sub
@@ -272,73 +292,7 @@ impl WindowViewMut<'_> {
             return Err(error);
         }
 
-        self.ime_cancel();
-        self.clear_vertical_goal();
-        let extra_panes: Vec<PaneId> = self
-            .window
-            .sub
-            .dock
-            .panes
-            .values_mut()
-            .filter_map(|p| {
-                p.close_tab(&crate::dock::PaneTab::Document(id));
-                p.editor_panes.remove(&id)
-            })
-            .collect();
-        let primary = self.window.pane.pane(id);
-        for pid in extra_panes {
-            if Some(pid) != primary
-                && let Some(doc) = self.workspace.document_mut(id)
-            {
-                doc.detach_pane(pid);
-            }
-        }
-        self.window.sub.mermaid_zoom.remove_document(id);
-        self.window.sub.toggled_callouts.retain(|(d, _)| *d != id);
-        self.window
-            .sub
-            .toggled_custom_blocks
-            .retain(|(d, _)| *d != id);
-        self.window
-            .sub
-            .toggled_details_blocks
-            .retain(|(d, _)| *d != id);
-        if self
-            .window
-            .sub
-            .code_lang_popover
-            .as_ref()
-            .is_some_and(|p| p.doc_id == id)
-        {
-            self.window.sub.code_lang_popover = None;
-        }
-        let last = WorkspacePane::is_last_pane(self.workspace, id);
-        self.window.pane.detach_pane(self.workspace, id);
-        if last {
-            if let Some(highlight) = self.highlight {
-                highlight.cancel_owner(id);
-            }
-            drop(self.workspace.close_document(id));
-        }
-        let active = self.window.pane.tabs().active();
-        debug_assert!(self.document_and_pane(id).is_none());
-        self.window.status = None;
-        self.window
-            .sub
-            .problems
-            .set_active_document(active, self.workspace);
-        self.window
-            .sub
-            .files_panel
-            .sync_open_documents(self.workspace);
-        if let Some(next_id) = active {
-            self.sync_table_menu(next_id);
-        } else {
-            self.window.sub.table_menu.close();
-            self.window.sub.table_menu.table_range = None;
-            self.window.sub.table_menu.active_cell = None;
-        }
-        Ok(active)
+        Ok(self.detach_document(id))
     }
 
     /// Starts a non-blocking atomic save of the active document through

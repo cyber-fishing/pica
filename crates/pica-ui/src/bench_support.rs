@@ -378,6 +378,8 @@ pub struct PerfBenchReport {
     pub peak_rss_bytes: Option<u64>,
     /// Process RSS after closing all tabs and waiting `close_wait_secs` (bytes).
     pub after_close_rss_bytes: Option<u64>,
+    /// RSS after Rune has retired outgoing views and released unused runtime caches.
+    pub after_rest_rss_bytes: Option<u64>,
     /// Configured `RichIslandMemoryBudget` ceiling in bytes.
     pub island_budget_limit_bytes: usize,
     /// Active island cache bytes after open + scroll.
@@ -387,31 +389,7 @@ pub struct PerfBenchReport {
 }
 
 fn current_rss_bytes() -> Option<u64> {
-    #[cfg(target_os = "linux")]
-    {
-        let status = fs::read_to_string("/proc/self/status").ok()?;
-        let kib = status
-            .lines()
-            .find(|line| line.starts_with("VmRSS:"))
-            .and_then(|line| line.split_whitespace().nth(1))
-            .and_then(|value| value.parse::<u64>().ok())?;
-        kib.checked_mul(1024)
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let pid = std::process::id().to_string();
-        let output = std::process::Command::new("ps")
-            .args(["-o", "rss=", "-p", &pid])
-            .output()
-            .ok()?;
-        let text = String::from_utf8(output.stdout).ok()?;
-        let kib = text.trim().parse::<u64>().ok()?;
-        kib.checked_mul(1024)
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        None
-    }
+    procwatch::memory_usage().resident
 }
 
 /// Runs a full headless release benchmark against `workspace_dir` opening `files`,
@@ -422,6 +400,22 @@ pub fn run_workspace_perf_bench(
     files: &[String],
     close_wait_secs: u64,
 ) -> Result<PerfBenchReport, String> {
+    run_workspace_perf_cycles(workspace_dir, files, close_wait_secs, 1)?
+        .pop()
+        .ok_or_else(|| "missing benchmark cycle".to_owned())
+}
+
+/// Repeats the same workload in one process and window to expose retained state.
+/// The initial cold-start time is shared by all samples.
+pub fn run_workspace_perf_cycles(
+    workspace_dir: &Path,
+    files: &[String],
+    close_wait_secs: u64,
+    cycles: usize,
+) -> Result<Vec<PerfBenchReport>, String> {
+    if cycles == 0 {
+        return Err("cycles must be positive".to_owned());
+    }
     if files.is_empty() {
         return Err("at least one markdown file must be provided".to_owned());
     }
@@ -442,6 +436,19 @@ pub fn run_workspace_perf_bench(
     rt.frame(0.0);
     rt.frame(1.0 / 60.0);
     let cold_start_ms = cold_t0.elapsed().as_secs_f64() * 1000.0;
+    let mut reports = Vec::new();
+    for _ in 0..cycles {
+        reports.push(run_cycle(&mut rt, files, close_wait_secs, cold_start_ms)?);
+    }
+    Ok(reports)
+}
+
+fn run_cycle(
+    rt: &mut Runtime<WorkbenchState>,
+    files: &[String],
+    close_wait_secs: u64,
+    cold_start_ms: f64,
+) -> Result<PerfBenchReport, String> {
     let idle_rss_bytes = current_rss_bytes();
 
     // Open all requested files (last file becomes active, or first if only one).
@@ -589,6 +596,12 @@ pub fn run_workspace_perf_bench(
     }
     let after_close_rss_bytes = current_rss_bytes();
     let island_budget_after_close_bytes = rt.state.app.islands.budget.total_bytes();
+    // Sleeping alone doesn't advance a headless runtime's animations or invoke rest.
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    rt.rest();
+    let after_rest_rss_bytes = current_rss_bytes();
 
     Ok(PerfBenchReport {
         files: files.to_vec(),
@@ -616,6 +629,7 @@ pub fn run_workspace_perf_bench(
         after_open_rss_bytes,
         peak_rss_bytes,
         after_close_rss_bytes,
+        after_rest_rss_bytes,
         island_budget_limit_bytes,
         island_budget_peak_bytes,
         island_budget_after_close_bytes,

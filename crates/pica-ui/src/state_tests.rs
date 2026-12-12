@@ -609,3 +609,40 @@ fn ime_preedit_freezes_smart_pair_wrap_and_skip_over_across_modes() {
     assert!(!state.test_main().smart_insert_text("("));
     assert_eq!(state.document_text(id).as_deref(), Some("()"));
 }
+
+#[test]
+fn closing_document_evicts_only_its_window_caches() {
+    for force in [false, true] {
+        let (_tmp, mut state) = TestWorkbench::new()
+            .unwatched()
+            .with_file("first.md", "# One")
+            .with_file("second.md", "# Two")
+            .into_state();
+        let first = state.open_markdown("first.md").unwrap();
+        let second = state.open_markdown("second.md").unwrap();
+        let stamp = HeightEnvStamp {
+            block_count: 1,
+            width_bucket: 600,
+            theme_epoch: 0,
+            policy: ProjectionPolicy::LiveWysiwyg,
+        };
+        let w = state.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
+        for id in [first, second] {
+            w.sub.ephemeral_code_wrap.insert((id, 0));
+            w.sub.ephemeral_folded_code.insert((id, 0));
+            w.virtual_height_table
+                .borrow_mut()
+                .record(id, stamp, 0, 32.0);
+        }
+        if force {
+            state.main().force_close(first);
+        } else {
+            state.main().close(first).unwrap();
+        }
+        let w = &state.windows[MAIN_WINDOW_KEY];
+        assert_eq!(w.virtual_height_table.borrow().measured_count(first), 0);
+        assert_eq!(w.virtual_height_table.borrow().measured_count(second), 1);
+        assert!(!w.sub.ephemeral_code_wrap.contains(&(first, 0)));
+        assert!(w.sub.ephemeral_folded_code.contains(&(second, 0)));
+    }
+}

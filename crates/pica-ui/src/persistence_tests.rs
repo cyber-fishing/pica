@@ -1055,13 +1055,14 @@ fn keyboard_and_command_palette_save_are_non_blocking_under_slow_disk_and_histor
     );
 
     // Flush background FIFO history worker and confirm both saved versions persisted in order.
-    state
+    let history = &mut state
         .windows
         .get_mut(crate::state::MAIN_WINDOW_KEY)
         .expect("main")
         .sub
-        .local_history
-        .flush_for_test();
+        .local_history;
+    history.request_load_async("note.md");
+    history.flush_for_test();
     let snaps = state.windows[crate::state::MAIN_WINDOW_KEY]
         .sub
         .local_history

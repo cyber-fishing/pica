@@ -47,6 +47,7 @@ pica-ui = { path = "crates/pica-ui" }
 # - `x11`: X11 / XWayland windows, clipboard, and global shortcuts on Linux.
 rune = { git = "https://github.com/anomalyco/rune.git", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6", default-features = false, features = ["accessibility", "dbus", "embedded-fonts", "macos-media", "media", "metal-backend", "native-file-dialog", "segmenter-dictionaries", "svg", "x11"] }
 rune-kit = { package = "rune-kit-core", git = "https://github.com/anomalyco/rune.git", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6", default-features = false, features = ["serde", "zoom-pan"] }
+procwatch = { git = "https://github.com/anomalyco/rune.git", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6" }
 rune-mermaid = { git = "https://github.com/anomalyco/rune.git", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6" }
 rune-highlights = { git = "https://github.com/anomalyco/rune.git", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6" }
 rune-psychoscript = { git = "https://github.com/anomalyco/rune.git", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6", features = ["runtime", "compiler", "watch", "serde"] }

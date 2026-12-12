@@ -356,6 +356,10 @@ pub(super) fn poll_panels_exports_and_tasks(
         .files_panel
         .poll_hover_expand(now, ctx.workspace);
 
+    if !ctx.window.sub.history_ui.open {
+        ctx.window.sub.local_history.dismiss_timeline();
+        ctx.window.sub.history_ui.dismiss();
+    }
     let history_updates = ctx.window.sub.local_history.drain_updates();
     if !history_updates.is_empty()
         && ctx.window.sub.history_ui.open
@@ -368,13 +372,13 @@ pub(super) fn poll_panels_exports_and_tasks(
                 if let Some(id) = select_id {
                     ctx.window.sub.history_ui.selected_id = Some(*id);
                 } else if ctx.window.sub.history_ui.selected_id.is_none() {
-                    ctx.window.sub.history_ui.selected_id = ctx
-                        .window
-                        .sub
-                        .local_history
-                        .snapshots(active_rel_str)
-                        .first()
-                        .map(|s| s.id);
+                    ctx.window.sub.history_ui.selected_id =
+                        ctx.workspace.document(active_id).and_then(|doc| {
+                            ctx.window
+                                .sub
+                                .local_history
+                                .initial_selection(active_rel_str, doc.text())
+                        });
                 }
             }
         }

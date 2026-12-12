@@ -457,11 +457,6 @@ pub(in crate::workbench_host) fn close_document_cleanly(
             }
         }
         state.with_window_ctx(window_key, |ctx| {
-            ctx.window
-                .sub
-                .saved_doc_scroll_anchors
-                .retain(|&(_, doc_id), _| doc_id != id);
-            ctx.window.sub.mermaid_zoom.remove_document(id);
             ctx.window.sub.autosave.clear_conflict(id);
             ctx.window.sub.hidden_conflict_docs.remove(&id);
             for pane in ctx.window.sub.dock.panes.values_mut() {

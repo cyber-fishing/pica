@@ -79,6 +79,7 @@ fn incremental_v2_storage_migrates_legacy_json_and_only_writes_new_snapshot() {
         HistoryReason::Saved,
         false,
     ));
+    store.request_load_async(rel);
     store.flush_for_test();
 
     let snaps = store.snapshots(rel);
@@ -158,6 +159,12 @@ fn large_doc_40_snapshot_history_keeps_ui_enqueue_sub_millisecond_and_ordered() 
     );
 
     store.flush_for_test();
+    assert!(
+        store.snapshots(rel).is_empty(),
+        "background saves must not populate the UI"
+    );
+    store.request_load_async(rel);
+    store.flush_for_test();
     let snaps = store.snapshots(rel);
     assert_eq!(snaps.len(), MAX_SNAPSHOTS_PER_DOC);
     assert!(snaps[0].content.starts_with("rev-42\n"));
@@ -208,4 +215,61 @@ fn large_doc_40_snapshot_history_keeps_ui_enqueue_sub_millisecond_and_ordered() 
             .content
             .starts_with("rev-04\n")
     );
+}
+
+#[test]
+fn disk_history_releases_bodies_and_ignores_late_results() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cache = tmp.path().join("cache");
+    let mut store = LocalHistoryStore::new_with_cache_dir(cache.clone(), None);
+    let rel = "book.md";
+    store.ensure_baseline_rope_async(rel, Rope::from("first"));
+    let live = Rope::from("second");
+    store.record_rope_async(rel, live.clone(), HistoryReason::Saved, false);
+    store.flush_for_test();
+    assert_eq!(store.cached_body_bytes(), 0);
+    store.request_load_async(rel);
+    store.dismiss_timeline();
+    store.flush_for_test();
+    assert_eq!(store.cached_body_bytes(), 0);
+    store.request_load_async(rel);
+    store.flush_for_test();
+    let previous = store.initial_selection(rel, &live).unwrap();
+    assert_eq!(store.find(rel, previous).unwrap().content, "first");
+    assert_eq!(store.cached_body_bytes(), 11);
+    store.dismiss_timeline();
+    assert_eq!(store.cached_body_bytes(), 0);
+
+    // A restarted worker checks only the index on open, and dedupes a matching save.
+    let mut store = LocalHistoryStore::new_with_cache_dir(cache, None);
+    store.ensure_baseline_rope_async(rel, live.clone());
+    store.record_rope_async(rel, live, HistoryReason::Saved, false);
+    store.flush_for_test();
+    assert_eq!(store.cached_body_bytes(), 0);
+    store.request_load_async(rel);
+    store.flush_for_test();
+    assert_eq!(store.snapshots(rel).len(), 2);
+    assert_eq!(store.find(rel, previous).unwrap().content, "first");
+}
+
+#[test]
+fn failed_history_write_remains_recoverable_and_retries_on_duplicate_save() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cache = tmp.path().join("cache");
+    let rel = "draft.md";
+    std::fs::write(&cache, "cannot create a subdirectory").unwrap();
+    let mut store = LocalHistoryStore::new_with_cache_dir(cache.clone(), None);
+    store.record_rope_async(rel, Rope::from("draft"), HistoryReason::Saved, false);
+    store.request_load_async(rel);
+    store.flush_for_test();
+    assert_eq!(store.snapshots(rel)[0].content, "draft");
+    store.dismiss_timeline();
+    std::fs::remove_file(&cache).unwrap();
+    store.record_rope_async(rel, Rope::from("draft"), HistoryReason::Saved, false);
+    store.flush_for_test();
+    let mut reopened = LocalHistoryStore::new_with_cache_dir(cache, None);
+    reopened.request_load_async(rel);
+    reopened.flush_for_test();
+    assert_eq!(reopened.snapshots(rel).len(), 1);
+    assert_eq!(reopened.snapshots(rel)[0].content, "draft");
 }

@@ -4200,6 +4200,7 @@ dependencies = [
  "pica-sync",
  "pica-workbench",
  "pica-workspace",
+ "procwatch",
  "ratex-font",
  "ratex-font-loader",
  "ratex-layout",

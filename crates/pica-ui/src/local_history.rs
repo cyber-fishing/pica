@@ -33,9 +33,7 @@ use crate::diff_ui::{
 };
 use crate::i18n::{tr, tr_fmt};
 use crate::theme::WorkbenchTheme;
-use crate::ui_kit::{
-    Tone, action_chip_tx, empty_state, icon_button_tx, modal_shell, sunken_card, write_atomic,
-};
+use crate::ui_kit::{Tone, action_chip_tx, empty_state, icon_button_tx, modal_shell, sunken_card};
 
 /// Maximum snapshots kept per document path.
 const MAX_SNAPSHOTS_PER_DOC: usize = 40;
@@ -130,6 +128,12 @@ impl PartialEq for LocalHistoryUiState {
 impl Eq for LocalHistoryUiState {}
 
 impl LocalHistoryUiState {
+    pub(crate) fn dismiss(&mut self) {
+        self.open = false;
+        self.selected_id = None;
+        self.cached_hunks.get_mut().take();
+    }
+
     fn hunks_for(&self, snap: &HistorySnapshot, live_text: &str) -> Vec<HistoryHunk> {
         let live_hash = fnv1a_u64(live_text.as_bytes());
         let live_len = live_text.len();
@@ -171,6 +175,7 @@ enum HistoryCommand {
         reason: HistoryReason,
         created_at_secs: u64,
         select_on_ui: bool,
+        publish: bool,
     },
     Load {
         rel_path: String,
@@ -195,266 +200,7 @@ pub(crate) struct HistoryWorkerStats {
     pub(crate) write_delay_ms: std::sync::atomic::AtomicU64,
 }
 
-/// Authoritative per-store state owned exclusively by the FIFO background worker.
-struct HistoryWorkerState {
-    cache_dir: Option<PathBuf>,
-    legacy_dir: Option<PathBuf>,
-    next_id: u64,
-    by_path: BTreeMap<String, Vec<HistorySnapshot>>,
-    needs_v2_materialization: std::collections::BTreeSet<String>,
-    waker: std::sync::Arc<std::sync::Mutex<Option<rune::Waker>>>,
-    update_tx: std::sync::mpsc::Sender<HistoryUpdate>,
-    #[cfg(test)]
-    stats: std::sync::Arc<HistoryWorkerStats>,
-}
-
-impl HistoryWorkerState {
-    fn run(mut self, cmd_rx: std::sync::mpsc::Receiver<HistoryCommand>) {
-        while let Ok(cmd) = cmd_rx.recv() {
-            match cmd {
-                HistoryCommand::EnsureBaseline {
-                    rel_path,
-                    rope,
-                    created_at_secs,
-                } => {
-                    self.ensure_loaded(&rel_path);
-                    let empty = self
-                        .by_path
-                        .get(&rel_path)
-                        .is_none_or(std::vec::Vec::is_empty);
-                    if empty && rope.len() <= MAX_SNAPSHOT_BYTES {
-                        let content = rope.to_string();
-                        let _ = self.insert_and_persist(
-                            &rel_path,
-                            content,
-                            HistoryReason::Opened,
-                            created_at_secs,
-                        );
-                    }
-                    self.publish(&rel_path, None);
-                }
-                HistoryCommand::Record {
-                    rel_path,
-                    rope,
-                    reason,
-                    created_at_secs,
-                    select_on_ui,
-                } => {
-                    if rope.len() > MAX_SNAPSHOT_BYTES {
-                        continue;
-                    }
-                    self.ensure_loaded(&rel_path);
-                    let content = rope.to_string();
-                    let recorded_id =
-                        self.insert_and_persist(&rel_path, content, reason, created_at_secs);
-                    let select_id = select_on_ui.then_some(recorded_id).flatten();
-                    self.publish(&rel_path, select_id);
-                }
-                HistoryCommand::Load { rel_path } => {
-                    self.ensure_loaded(&rel_path);
-                    self.publish(&rel_path, None);
-                }
-                #[cfg(test)]
-                HistoryCommand::Flush(done) => {
-                    let _ = done.send(());
-                }
-            }
-        }
-    }
-
-    fn publish(&self, rel_path: &str, select_id: Option<u64>) {
-        let snapshots = self.by_path.get(rel_path).cloned().unwrap_or_default();
-        let _ = self.update_tx.send(HistoryUpdate {
-            rel_path: rel_path.to_owned(),
-            snapshots,
-            select_id,
-        });
-        if let Ok(slot) = self.waker.lock()
-            && let Some(waker) = slot.as_ref()
-        {
-            waker();
-        }
-    }
-
-    fn ensure_loaded(&mut self, rel_path: &str) {
-        if self.by_path.contains_key(rel_path) {
-            return;
-        }
-        // 1. Prefer incremental v2 storage: `<cache_dir>/<doc_hash>/index.json` + `<id>.txt`.
-        if let Some(doc_dir) = self.v2_doc_dir(rel_path)
-            && let Ok(index_bytes) = std::fs::read(doc_dir.join("index.json"))
-            && let Ok(entries) = serde_json::from_slice::<Vec<HistoryEntryMeta>>(&index_bytes)
-        {
-            let mut loaded = Vec::with_capacity(entries.len());
-            for meta in entries {
-                if let Ok(content) =
-                    std::fs::read_to_string(doc_dir.join(format!("{}.txt", meta.id)))
-                {
-                    loaded.push(HistorySnapshot {
-                        id: meta.id,
-                        created_at_secs: meta.created_at_secs,
-                        reason: meta.reason,
-                        char_count: meta.char_count,
-                        content,
-                    });
-                }
-            }
-            if let Some(max_id) = loaded.iter().map(|s| s.id).max() {
-                self.next_id = self.next_id.max(max_id.saturating_add(1));
-            }
-            self.by_path.insert(rel_path.to_owned(), loaded);
-            return;
-        }
-
-        // 2. Fall back to legacy v1 single-JSON storage (`<cache_dir>/<doc_hash>.json`
-        //    or `<legacy_dir>/<doc_hash>.json`) and schedule one-time v2 materialization.
-        let legacy_bytes = self
-            .v1_storage_file(rel_path)
-            .and_then(|p| std::fs::read(p).ok())
-            .or_else(|| {
-                self.legacy_storage_file(rel_path)
-                    .and_then(|p| std::fs::read(p).ok())
-            });
-        if let Some(bytes) = legacy_bytes
-            && let Ok(loaded) = serde_json::from_slice::<Vec<HistorySnapshot>>(&bytes)
-        {
-            if let Some(max_id) = loaded.iter().map(|s| s.id).max() {
-                self.next_id = self.next_id.max(max_id.saturating_add(1));
-            }
-            if !loaded.is_empty() {
-                self.needs_v2_materialization.insert(rel_path.to_owned());
-            }
-            self.by_path.insert(rel_path.to_owned(), loaded);
-        } else {
-            self.by_path.insert(rel_path.to_owned(), Vec::new());
-        }
-    }
-
-    fn insert_and_persist(
-        &mut self,
-        rel_path: &str,
-        content: String,
-        reason: HistoryReason,
-        created_at_secs: u64,
-    ) -> Option<u64> {
-        if content.len() > MAX_SNAPSHOT_BYTES {
-            return None;
-        }
-        let list = self.by_path.entry(rel_path.to_owned()).or_default();
-        if let Some(latest) = list.first()
-            && latest.content.len() == content.len()
-            && latest.content == content
-            && reason != HistoryReason::Manual
-        {
-            return None;
-        }
-        let id = self.next_id;
-        self.next_id = self.next_id.saturating_add(1);
-        let char_count = content.chars().count();
-        let snap = HistorySnapshot {
-            id,
-            created_at_secs,
-            reason,
-            content,
-            char_count,
-        };
-        list.insert(0, snap);
-        let evicted: Vec<u64> = if list.len() > MAX_SNAPSHOTS_PER_DOC {
-            list.drain(MAX_SNAPSHOTS_PER_DOC..).map(|s| s.id).collect()
-        } else {
-            Vec::new()
-        };
-        self.persist_incremental(rel_path, id, &evicted);
-        Some(id)
-    }
-
-    fn persist_incremental(&mut self, rel_path: &str, new_id: u64, evicted_ids: &[u64]) {
-        let Some(doc_dir) = self.v2_doc_dir(rel_path) else {
-            return;
-        };
-        let Some(entries) = self.by_path.get(rel_path) else {
-            return;
-        };
-        #[cfg(test)]
-        {
-            let delay = self
-                .stats
-                .write_delay_ms
-                .load(std::sync::atomic::Ordering::Relaxed);
-            if delay > 0 {
-                std::thread::sleep(std::time::Duration::from_millis(delay));
-            }
-        }
-        let _ = std::fs::create_dir_all(&doc_dir);
-
-        // One-time materialization if migrating from a legacy v1 single-JSON file.
-        if self.needs_v2_materialization.remove(rel_path) {
-            for entry in entries {
-                if entry.id == new_id {
-                    continue;
-                }
-                let snap_path = doc_dir.join(format!("{}.txt", entry.id));
-                if !snap_path.exists() {
-                    write_atomic(&snap_path, entry.content.as_bytes());
-                    #[cfg(test)]
-                    self.stats
-                        .snapshot_files_written
-                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                }
-            }
-        }
-
-        // Write ONLY the single new snapshot body file atomically (zero re-serialization of older entries).
-        if let Some(new_snap) = entries.iter().find(|s| s.id == new_id) {
-            let snap_path = doc_dir.join(format!("{new_id}.txt"));
-            write_atomic(&snap_path, new_snap.content.as_bytes());
-            #[cfg(test)]
-            self.stats
-                .snapshot_files_written
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        }
-
-        // Write the compact metadata index (`index.json`, ~5 KiB for 40 snapshots).
-        let index: Vec<HistoryEntryMeta> = entries
-            .iter()
-            .map(|s| HistoryEntryMeta {
-                id: s.id,
-                created_at_secs: s.created_at_secs,
-                reason: s.reason,
-                char_count: s.char_count,
-                byte_len: s.content.len(),
-                content_hash: fnv1a_u64(s.content.as_bytes()),
-            })
-            .collect();
-        if let Ok(index_json) = serde_json::to_vec(&index) {
-            write_atomic(&doc_dir.join("index.json"), &index_json);
-            #[cfg(test)]
-            self.stats
-                .index_files_written
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        }
-
-        // Remove evicted snapshot files after the new index is safely committed.
-        for evicted_id in evicted_ids {
-            let _ = std::fs::remove_file(doc_dir.join(format!("{evicted_id}.txt")));
-        }
-    }
-
-    fn v2_doc_dir(&self, rel_path: &str) -> Option<PathBuf> {
-        let dir = self.cache_dir.as_ref()?;
-        Some(dir.join(fnv1a_hex(rel_path.as_bytes())))
-    }
-
-    fn v1_storage_file(&self, rel_path: &str) -> Option<PathBuf> {
-        let dir = self.cache_dir.as_ref()?;
-        Some(dir.join(format!("{}.json", fnv1a_hex(rel_path.as_bytes()))))
-    }
-
-    fn legacy_storage_file(&self, rel_path: &str) -> Option<PathBuf> {
-        let dir = self.legacy_dir.as_ref()?;
-        Some(dir.join(format!("{}.json", fnv1a_hex(rel_path.as_bytes()))))
-    }
-}
+mod worker;
 
 /// Workspace-scoped local history timeline store (persisted incrementally under
 /// Pica's OS application data directory `user_data_dir()/history/<workspace-hash>/`
@@ -465,6 +211,7 @@ pub(crate) struct LocalHistoryStore {
     legacy_dir: Option<PathBuf>,
     next_id: u64,
     by_path: BTreeMap<String, Vec<HistorySnapshot>>,
+    viewing: Option<String>,
     waker: std::sync::Arc<std::sync::Mutex<Option<rune::Waker>>>,
     worker_tx: Option<std::sync::mpsc::Sender<HistoryCommand>>,
     update_rx: Option<std::sync::mpsc::Receiver<HistoryUpdate>>,
@@ -479,6 +226,7 @@ impl Default for LocalHistoryStore {
             legacy_dir: None,
             next_id: 1,
             by_path: BTreeMap::new(),
+            viewing: None,
             waker: std::sync::Arc::new(std::sync::Mutex::new(None)),
             worker_tx: None,
             update_rx: None,
@@ -509,6 +257,7 @@ impl LocalHistoryStore {
             legacy_dir,
             next_id: 1,
             by_path: BTreeMap::new(),
+            viewing: None,
             waker: std::sync::Arc::new(std::sync::Mutex::new(None)),
             worker_tx: None,
             update_rx: None,
@@ -552,17 +301,7 @@ impl LocalHistoryStore {
         if self.worker_tx.is_none() {
             let (cmd_tx, cmd_rx) = std::sync::mpsc::channel();
             let (update_tx, update_rx) = std::sync::mpsc::channel();
-            let worker = HistoryWorkerState {
-                cache_dir: self.cache_dir.clone(),
-                legacy_dir: self.legacy_dir.clone(),
-                next_id: self.next_id,
-                by_path: self.by_path.clone(),
-                needs_v2_materialization: std::collections::BTreeSet::new(),
-                waker: std::sync::Arc::clone(&self.waker),
-                update_tx,
-                #[cfg(test)]
-                stats: std::sync::Arc::clone(&self.stats),
-            };
+            let worker = worker::HistoryWorkerState::new(self, update_tx);
             if std::thread::Builder::new()
                 .name("pica-local-history".to_owned())
                 .spawn(move || worker.run(cmd_rx))
@@ -601,8 +340,10 @@ impl LocalHistoryStore {
         if rope.len() > MAX_SNAPSHOT_BYTES {
             return false;
         }
+        let publish = !self.is_disk_backed() || self.viewing.as_deref() == Some(rel_path);
         if let Some(tx) = self.ensure_worker() {
             tx.send(HistoryCommand::Record {
+                publish,
                 rel_path: rel_path.to_owned(),
                 rope,
                 reason,
@@ -617,10 +358,30 @@ impl LocalHistoryStore {
 
     /// Enqueues a non-blocking load of persisted snapshots for `rel_path`.
     pub(crate) fn request_load_async(&mut self, rel_path: &str) {
+        if self.is_disk_backed() {
+            self.dismiss_timeline();
+            self.viewing = Some(rel_path.to_owned());
+        }
         if let Some(tx) = self.ensure_worker() {
             let _ = tx.send(HistoryCommand::Load {
                 rel_path: rel_path.to_owned(),
             });
+        }
+    }
+
+    pub(crate) fn cached_body_bytes(&self) -> usize {
+        self.by_path
+            .values()
+            .flatten()
+            .map(|s| s.content.len())
+            .sum()
+    }
+
+    /// Only the visible disk timeline owns loaded bodies. In-memory stores
+    /// have no second copy to reload from and must retain their snapshots.
+    pub(crate) fn dismiss_timeline(&mut self) {
+        if let Some(path) = self.viewing.take() {
+            self.by_path.remove(&path);
         }
     }
 
@@ -632,6 +393,9 @@ impl LocalHistoryStore {
             return applied;
         };
         while let Ok(update) = rx.try_recv() {
+            if self.is_disk_backed() && self.viewing.as_ref() != Some(&update.rel_path) {
+                continue;
+            }
             if let Some(max_id) = update.snapshots.iter().map(|s| s.id).max() {
                 self.next_id = self.next_id.max(max_id.saturating_add(1));
             }
@@ -703,6 +467,19 @@ impl LocalHistoryStore {
             list.truncate(MAX_SNAPSHOTS_PER_DOC);
         }
         Some(id)
+    }
+
+    /// Prefer the previous version when the most recent save matches the editor.
+    pub(crate) fn initial_selection(&self, path: &str, live: &pica_buffer::Rope) -> Option<u64> {
+        let snaps = self.snapshots(path);
+        let first = snaps.first()?;
+        if let Some(previous) = snaps.get(1)
+            && first.content.len() == live.len()
+            && first.content == live.to_string()
+        {
+            return Some(previous.id);
+        }
+        Some(first.id)
     }
 
     /// Returns cached snapshots for `rel_path`, newest first.

@@ -173,3 +173,18 @@ python3 scripts/bench-perf-memory.py \
 1. **与 `quiet-md` 的剩余延迟差距**：在 100 万字文档上，Pica 当前输入 P50 `7.14 ms`（`quiet-md` `5.06 ms`）、退格 P50 `9.06 ms`（`quiet-md` `4.99 ms`）、滚动 P50 `3.54 ms`（`quiet-md` `2.08 ms`）。主要剩余开销来自每帧声明式重建整套工作台外壳（chrome + 侧栏 + 视口内文本重新整形），而非 `pica-markdown` 增量解析本身；后续可通过 Rune 子树 memoization 与段落级 shaping 缓存继续下探至 `< 4 ms`。
 2. **macOS `libmalloc` RSS 滞留现象**：在 `multi_table_math`（峰值 `112.9 → 106.0 MiB`）与 `multi_tab_4_notes`（`70.9 → 67.0 MiB`）中关闭标签后 RSS 可见回落，但在 `100k_plain` / `1m_long` / `multi_image` 中尽管 `island_budget_after_close_bytes` 已归零，macOS `libmalloc` 仍会将已释放的堆页保留在进程的空闲页池中供后续复用（3 秒等待不足以触发系统内存压力回收），因此 `ps -o rss=` 不会立即回落到空载水位。这一行为与 `docs/memory-baseline.zh-CN.md` 的观测一致。
 3. **无头宿主与真实 GPU 窗口差异**：`perf_memory_bench` 运行在无头 Rune `TestApp` 上，精准测量了文本编辑、增量 CST、虚拟滚动、布局与异步光栅化 CPU/内存开销，但不包含真实 Metal/Vulkan swapchain 纹理、窗口合成器与操作系统 IME 的额外延迟。真实窗口端到端验收应配合真机 GUI 采样补充。
+
+## 本地历史与关标签后的内存
+
+Linux x86_64，Pica release，Xvfb 1200×800，软件渲染。每组重新启动桌面进程，使用独立配置和数据目录。基线为 `12fa9f1`。工作区中依次打开四篇 31 字节的 Markdown 笔记，各输入一个字符、保存、关闭，约 1.4 秒后读取 `/proc/<pid>/status` 中的 VmRSS。压力组预先给每篇笔记准备 40 份约 3 MiB、带不同版本号的历史正文和对应的 v2 索引。全程未打开历史面板。
+
+| 场景 | 关闭第 4 篇后 RSS |
+| --- | ---: |
+| 基线，无旧历史 | 324.8 MiB |
+| 基线，预置 160 份旧历史 | 1253.0 MiB |
+| 按需读取，预置相同旧历史 | 323.1 MiB |
+| 按需读取，无旧历史，另含 3000 篇约 20 KB 的笔记 | 328.1 MiB |
+
+此前首次保存会加载该路径的全部历史正文，再克隆给 UI。现在普通保存只读索引，在长度与哈希均命中时才读取最新正文做去重确认。写入失败时保留待重试的版本。历史面板按需读取正文，退出后释放。隔离的纯内存工作区保留历史供恢复。这组压力测试说明本地历史可以引发跨平台的累积占用，无法直接推断具体 Mac 的内存构成。
+
+桌面运行时可用 `pica status --json` 观察 `memory` 下的进程 RSS、macOS 物理占用与峰值、UI 历史正文和富内容缓存字节数。平台不支持的进程指标返回 null。各项统计口径有重叠，不应相加。对照启动、开库、保存、关闭文档四个阶段时，应比较同一进程的同一指标。使用 `perf_memory_bench <workspace> --cycles 5 --close-wait 0 <file.md>` 可在同一无头窗口重复开关文档，返回每轮测量的 JSON 数组。`after_rest_rss_bytes` 记录退出动画推进 30 帧、Rune 执行空闲清理后的 RSS。无头基准不包含桌面 GPU 和真实磁盘历史。
