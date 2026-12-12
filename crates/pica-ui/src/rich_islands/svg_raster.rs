@@ -535,7 +535,7 @@ fn rasterize_parsed_tree(
     let sy = px_h as f32 / logical_h;
     resvg::render(tree, Transform::from_scale(sx, sy), &mut pixmap.as_mut());
 
-    let rgba = unpremultiply_rgba(pixmap.data());
+    let rgba = unpremultiply_rgba(pixmap.take());
     Ok(RasterizedSvg {
         rgba,
         pixel_size: [px_w, px_h],

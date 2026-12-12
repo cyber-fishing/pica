@@ -313,7 +313,7 @@ pub(super) fn rasterize_math_direct_unguarded(
     }
 
     // Unpremultiply tiny-skia's premultiplied RGBA8 into straight RGBA8 expected by `rune::Pixels`.
-    let src = pixmap.data();
+    let src = pixmap.take();
     let cost = src.len();
     let straight = unpremultiply_rgba(src);
 

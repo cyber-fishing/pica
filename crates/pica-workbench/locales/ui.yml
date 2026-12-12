@@ -2800,6 +2800,18 @@ table:
     zh-CN: "重置表格展示"
 
 mermaid:
+  actual_size:
+    en: "Actual size (100%)"
+    zh-CN: "原始大小（100%）"
+  zoom_in:
+    en: "Zoom in diagram"
+    zh-CN: "放大图表"
+  zoom_out:
+    en: "Zoom out diagram"
+    zh-CN: "缩小图表"
+  fit:
+    en: "Fit whole diagram"
+    zh-CN: "显示完整图表"
   rendering:
     en: "Rendering Mermaid diagram…"
     zh-CN: "正在渲染 Mermaid 图表…"

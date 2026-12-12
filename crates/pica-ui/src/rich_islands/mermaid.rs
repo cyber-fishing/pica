@@ -1,11 +1,15 @@
-//! Asynchronous Mermaid diagrams via `rune-mermaid` + `resvg` + optional `ZoomPan` controls.
+//! Asynchronous Mermaid diagrams via `rune-mermaid` + native Rune painting + optional `ZoomPan` controls.
 //!
 //! Supports all 17 diagram families built into `rune-mermaid` (flowcharts, sequence,
 //! state, class, ER, gantt, pie, mindmap, timeline, journey, gitGraph, quadrant,
 //! xychart, sankey, block, requirement, C4) with off-thread parsing, layout, and
-//! HiDPI rasterization (`rune::task::spawn`), bounded source size ([`MAX_SOURCE_BYTES`]),
+//! scene preparation (`rune::task::spawn`), bounded source size ([`MAX_SOURCE_BYTES`]),
 //! panic isolation (`catch_unwind`), bounded byte+entry LRU caching coordinated with
 //! [`RichIslandMemoryBudget`], scroll-coalesced commits, and clear loading/error cards.
+
+mod native;
+mod zoom;
+use zoom::{measured_lens, zoom_toolbar};
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -39,11 +43,11 @@ pub(crate) const MAX_SOURCE_BYTES: usize = 64 * 1024;
 /// Maximum number of diagram outcomes cached in [`MermaidStore`].
 const MAX_CACHE_ENTRIES: usize = 64;
 
-/// Local decoded RGBA memory cap for cached Mermaid diagrams (32 MiB),
+/// Local scene and bitmap memory cap for cached Mermaid diagrams (32 MiB),
 /// further constrained by the shared [`RichIslandMemoryBudget`].
 pub(crate) const MAX_MERMAID_CACHE_BYTES: usize = 32 * 1024 * 1024;
 
-/// Maximum concurrent background Mermaid parse/layout/raster workers.
+/// Maximum concurrent background Mermaid parse/layout workers.
 const MAX_WORKERS: usize = 2;
 
 /// Maximum queued background diagram requests before oldest unseen entries drop.
@@ -67,8 +71,9 @@ const ZOOM_VIEWPORT_MAX_HEIGHT: f32 = 520.0;
 /// Placeholder card height while a diagram lays out on a background worker.
 const LOADING_PLACEHOLDER_HEIGHT: f32 = 120.0;
 
-/// Width quantization bucket (in points) so tiny resize jitters share cache entries.
-const WIDTH_BUCKET_PT: f32 = 16.0;
+/// Give Rune room to preserve explicit LR/RL directions. Fit the resulting diagram
+/// to each pane separately so split panes and resizes share one layout.
+const LAYOUT_WIDTH: f32 = 4096.0;
 
 /// Maximum per-window interactive Mermaid `ZoomPan` viewports retained.
 const MAX_ZOOM_ENTRIES: usize = 128;
@@ -86,22 +91,14 @@ pub(crate) fn is_mermaid_language(info: &str) -> bool {
 struct MermaidKey {
     source: Arc<str>,
     dark: bool,
-    width_bucket: u32,
     epoch: u64,
 }
 
 impl MermaidKey {
-    fn new(source: &str, theme: WorkbenchTheme, max_width: f32, epoch: u64) -> Self {
-        let clamped = if max_width.is_finite() {
-            max_width.clamp(240.0, 4096.0)
-        } else {
-            640.0
-        };
-        let width_bucket = (clamped / WIDTH_BUCKET_PT).round() as u32;
+    fn new(source: &str, theme: WorkbenchTheme, epoch: u64) -> Self {
         Self {
             source: Arc::from(source),
             dark: theme.dark,
-            width_bucket,
             epoch,
         }
     }
@@ -111,7 +108,7 @@ impl MermaidKey {
 #[cfg(test)]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum MermaidStatus {
-    /// Background worker is parsing, laying out, and rasterizing this diagram.
+    /// Background worker is parsing and laying out this diagram.
     Pending,
     /// Diagram parsed and laid out cleanly at `size` points (`wide` indicates overflow).
     Ready {
@@ -124,24 +121,22 @@ pub(crate) enum MermaidStatus {
     Failed(Arc<str>),
 }
 
-#[derive(Clone)]
-struct MermaidRaster {
-    pixels: Pixels,
+struct MermaidDiagram {
+    artwork: native::Artwork,
     size: [f32; 2],
     surface: Color,
     surface_border: Color,
-    wide: bool,
     cost_bytes: usize,
 }
 
-type MermaidSlot = Slot<Arc<MermaidRaster>>;
+type MermaidSlot = Slot<Arc<MermaidDiagram>>;
 
 #[cfg(test)]
-fn slot_status(slot: &MermaidSlot) -> Option<MermaidStatus> {
+fn slot_status(slot: &MermaidSlot, viewport_w: f32) -> Option<MermaidStatus> {
     match slot {
-        Slot::Ready(raster) => Some(MermaidStatus::Ready {
-            size: raster.size,
-            wide: raster.wide,
+        Slot::Ready(diagram) => Some(MermaidStatus::Ready {
+            size: diagram.size,
+            wide: diagram.size[0] > viewport_w + 16.,
         }),
         Slot::Failed(msg) => Some(MermaidStatus::Failed(Arc::clone(msg))),
         Slot::Pending => None,
@@ -150,7 +145,7 @@ fn slot_status(slot: &MermaidSlot) -> Option<MermaidStatus> {
 
 fn slot_cost_bytes(slot: &MermaidSlot) -> usize {
     match slot {
-        Slot::Ready(raster) => raster.cost_bytes,
+        Slot::Ready(diagram) => diagram.cost_bytes,
         Slot::Failed(_) | Slot::Pending => 0,
     }
 }
@@ -159,7 +154,6 @@ struct RenderJob {
     key: MermaidKey,
     style: DiagramStyle,
     accent: Color,
-    viewport_w: f32,
     generation: u64,
 }
 
@@ -170,7 +164,7 @@ struct CompletedJob {
 }
 
 struct MermaidInner {
-    cache: RenderCache<MermaidKey, Arc<MermaidRaster>>,
+    cache: RenderCache<MermaidKey, Arc<MermaidDiagram>>,
     queued: VecDeque<RenderJob>,
     queued_keys: HashSet<MermaidKey>,
     in_flight: HashSet<(u64, MermaidKey)>,
@@ -269,6 +263,24 @@ impl MermaidZoomMap {
     #[must_use]
     pub(crate) fn diagram_key(doc: DocumentId, pane: PaneId, offset: usize) -> String {
         format!("mermaid-{doc:?}-{pane:?}-{offset}")
+    }
+
+    /// Invalidate only the block containing the changed diagram.
+    pub(crate) fn interaction_epoch(
+        &self,
+        doc: DocumentId,
+        offsets: std::ops::Range<usize>,
+    ) -> u64 {
+        self.states
+            .values()
+            .filter(|entry| {
+                entry
+                    .owner
+                    .is_some_and(|o| o.doc == doc && offsets.contains(&o.offset))
+            })
+            .map(|entry| entry.used)
+            .max()
+            .unwrap_or_default()
     }
 
     fn tick(&mut self) -> u64 {
@@ -465,7 +477,7 @@ struct MermaidShared {
 /// Asynchronous, theme-epoch-aware Mermaid diagram store shared across views.
 ///
 /// Uses background worker threads (`rune::task::spawn`) for all `rune-mermaid`
-/// parsing, layout, and `resvg` rasterization so the main UI thread never blocks
+/// parsing, layout, and scene preparation so the main UI thread never blocks
 /// while scrolling through complex diagrams.
 #[derive(Clone)]
 pub(crate) struct MermaidStore {
@@ -559,7 +571,7 @@ impl MermaidStore {
         lock(&self.shared.inner).cache.len()
     }
 
-    /// Returns total decoded RGBA bytes currently retained by cached diagrams.
+    /// Returns estimated bytes currently retained by cached diagrams.
     #[must_use]
     pub(crate) fn resident_bytes(&self) -> usize {
         lock(&self.shared.inner).cache.total_cost()
@@ -639,9 +651,9 @@ impl MermaidStore {
         max_width: f32,
     ) -> Option<MermaidStatus> {
         let mut inner = lock(&self.shared.inner);
-        let key = MermaidKey::new(source.trim(), theme, max_width, inner.epoch);
+        let key = MermaidKey::new(source.trim(), theme, inner.epoch);
         if let Some(slot) = inner.cache.get(&key)
-            && let Some(status) = slot_status(&slot)
+            && let Some(status) = slot_status(&slot, sanitize_viewport_width(max_width))
         {
             return Some(status);
         }
@@ -660,7 +672,7 @@ impl MermaidStore {
 
     /// Renders a Mermaid diagram card asynchronously: returns a lightweight loading
     /// placeholder on cache miss while a background worker parses, lays out, and
-    /// rasterizes the diagram, or renders the cached raster/error card immediately.
+    /// prepares the diagram, or renders the cached result/error card immediately.
     #[cfg(test)]
     #[must_use]
     pub(crate) fn render_card(
@@ -672,10 +684,9 @@ impl MermaidStore {
     ) -> El {
         let viewport_w = sanitize_viewport_width(max_width);
         let trimmed = source.trim();
-        let style = theme.mermaid_style(viewport_w);
-        match self.lookup_or_schedule(source, trimmed, theme, viewport_w, style) {
-            LookupResult::Ready(raster) => {
-                let (w, h) = fitted_dimensions(raster.size, viewport_w);
+        match self.lookup_or_schedule(source, trimmed, theme) {
+            LookupResult::Ready(diagram) => {
+                let (w, h) = fitted_dimensions(diagram.size, viewport_w);
                 col()
                     .key(diagram_key.to_owned())
                     .role("img")
@@ -683,10 +694,10 @@ impl MermaidStore {
                     .w_full()
                     .padding(12.0)
                     .items_center()
-                    .fill(raster.surface)
-                    .border(1.0, raster.surface_border)
+                    .fill(diagram.surface)
+                    .border(1.0, diagram.surface_border)
                     .radius(8.0)
-                    .child(el().w(w).h(h).pixels(&raster.pixels))
+                    .child(diagram.drawing(w, h))
             }
             LookupResult::Failed(message) => {
                 error_fallback_card(diagram_key, trimmed, &message, theme)
@@ -717,20 +728,18 @@ impl MermaidStore {
     ) -> El {
         let viewport_w = sanitize_viewport_width(max_width);
         let trimmed = source.trim();
-        // Lay out at wide natural width so dense diagrams keep legible labels inside ZoomPan.
-        let natural_style = theme.mermaid_style(viewport_w.max(1200.0)).min_scale(1.0);
-        match self.lookup_or_schedule(source, trimmed, theme, viewport_w, natural_style) {
-            LookupResult::Ready(raster) => {
+        match self.lookup_or_schedule(source, trimmed, theme) {
+            LookupResult::Ready(diagram) => {
                 let capture_key = format!("{diagram_key}-capture");
                 let manual_zoom = zoom.is_some_and(|state| !state.fitted());
-                if !raster.wide && !manual_zoom {
-                    let (w, h) = fitted_dimensions(raster.size, viewport_w);
+                if diagram.size[0] <= viewport_w + 16.0 && !manual_zoom {
+                    let (w, h) = fitted_dimensions(diagram.size, viewport_w);
                     let capture_body = col()
                         .key(capture_key)
                         .w_full()
                         .padding(12.0)
                         .items_center()
-                        .child(el().w(w).h(h).pixels(&raster.pixels));
+                        .child(diagram.drawing(w, h));
                     if on_export_png.is_some() {
                         let kit = theme.kit();
                         let header = append_card_actions(
@@ -760,8 +769,8 @@ impl MermaidStore {
                             .role("img")
                             .label(diagram_a11y_label(trimmed))
                             .w_full()
-                            .fill(raster.surface)
-                            .border(1.0, raster.surface_border)
+                            .fill(diagram.surface)
+                            .border(1.0, diagram.surface_border)
                             .radius(8.0)
                             .child(header)
                             .child(body);
@@ -771,25 +780,32 @@ impl MermaidStore {
                         .role("img")
                         .label(diagram_a11y_label(trimmed))
                         .w_full()
-                        .fill(raster.surface)
-                        .border(1.0, raster.surface_border)
+                        .fill(diagram.surface)
+                        .border(1.0, diagram.surface_border)
                         .radius(8.0)
                         .child(capture_body);
                     return attach_edit_press(card, on_edit);
                 }
 
-                let default_zoom = ZoomPan::new();
-                let active_zoom = zoom.unwrap_or(&default_zoom);
+                let default_zoom;
+                let (active_zoom, initial) = if let Some(zoom) = zoom {
+                    (zoom, None)
+                } else {
+                    default_zoom = std::rc::Rc::new(ZoomPan::new());
+                    (default_zoom.as_ref(), Some(default_zoom.clone()))
+                };
+                let zoom_lens = measured_lens(zoom_lens, initial);
                 let viewport_h =
-                    raster.size[1].clamp(ZOOM_VIEWPORT_MIN_HEIGHT, ZOOM_VIEWPORT_MAX_HEIGHT);
-                let drawing_el = el()
-                    .w(raster.size[0])
-                    .h(raster.size[1])
-                    .pixels(&raster.pixels);
-                let canvas = Canvas::new(zoom_lens.clone(), raster.size, drawing_el)
+                    diagram.size[1].clamp(ZOOM_VIEWPORT_MIN_HEIGHT, ZOOM_VIEWPORT_MAX_HEIGHT);
+                let drawing_el = diagram.drawing(diagram.size[0], diagram.size[1]);
+                let canvas = Canvas::new(zoom_lens.clone(), diagram.size, drawing_el)
                     .key(format!("{diagram_key}-canvas"))
                     .label(diagram_a11y_label(trimmed))
-                    .min_scale(0.35)
+                    .min_scale(
+                        0.35_f32
+                            .min((viewport_w - 24.0) / diagram.size[0])
+                            .min((viewport_h - 24.0) / diagram.size[1]),
+                    )
                     .max_scale(4.0)
                     .padding(12.0)
                     .build(active_zoom, [viewport_w, viewport_h]);
@@ -807,8 +823,8 @@ impl MermaidStore {
                     .role("region")
                     .label(diagram_a11y_label(trimmed))
                     .w_full()
-                    .fill(raster.surface)
-                    .border(1.0, raster.surface_border)
+                    .fill(diagram.surface)
+                    .border(1.0, diagram.surface_border)
                     .radius(8.0)
                     .child(toolbar)
                     .child(el().key(capture_key).w_full().h(viewport_h).child(canvas))
@@ -824,17 +840,10 @@ impl MermaidStore {
         }
     }
 
-    fn lookup_or_schedule(
-        &self,
-        raw: &str,
-        trimmed: &str,
-        theme: WorkbenchTheme,
-        viewport_w: f32,
-        style: DiagramStyle,
-    ) -> LookupResult {
+    fn lookup_or_schedule(&self, raw: &str, trimmed: &str, theme: WorkbenchTheme) -> LookupResult {
         let to_spawn = {
             let mut inner = lock(&self.shared.inner);
-            let key = MermaidKey::new(trimmed, theme, viewport_w, inner.epoch);
+            let key = MermaidKey::new(trimmed, theme, inner.epoch);
 
             if let Some(err_message) = validate_source_bounds(raw, trimmed) {
                 let msg: Arc<str> = Arc::from(err_message);
@@ -846,7 +855,7 @@ impl MermaidStore {
 
             if let Some(slot) = inner.cache.get(&key) {
                 match slot {
-                    Slot::Ready(raster) => return LookupResult::Ready(raster),
+                    Slot::Ready(diagram) => return LookupResult::Ready(diagram),
                     Slot::Failed(msg) => return LookupResult::Failed(msg),
                     Slot::Pending => return LookupResult::Pending,
                 }
@@ -865,9 +874,8 @@ impl MermaidStore {
             let generation = inner.generation;
             inner.enqueue(RenderJob {
                 key,
-                style,
+                style: theme.mermaid_style(LAYOUT_WIDTH).min_scale(1.0),
                 accent: theme.accent,
-                viewport_w,
                 generation,
             })
         };
@@ -951,32 +959,30 @@ impl MermaidStore {
 }
 
 enum LookupResult {
-    Ready(Arc<MermaidRaster>),
+    Ready(Arc<MermaidDiagram>),
     Failed(Arc<str>),
     Pending,
 }
 
 fn render_diagram_off_thread(job: &RenderJob) -> MermaidSlot {
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let model = try_prepare_drawing(&job.key.source, &job.style, Hover::Off, job.accent)?;
+        let source = native::flowchart_breaks(&job.key.source);
+        let model = try_prepare_drawing(&source, &job.style, Hover::Off, job.accent)
+            .map_err(|err| err.to_string())?;
         let svg = model.to_svg_bare();
-        Ok::<String, MermaidError>(svg)
+        if let Some(diagram) = native::prepare(&svg, job.style) {
+            return Ok(diagram);
+        }
+        rasterize_mermaid_svg(&svg, job.style)
     }));
     match outcome {
-        Ok(Ok(svg)) => match rasterize_mermaid_svg(&svg, job.style, job.viewport_w) {
-            Ok(raster) => Slot::Ready(Arc::new(raster)),
-            Err(message) => Slot::Failed(Arc::from(message)),
-        },
-        Ok(Err(err)) => Slot::Failed(Arc::from(err.to_string())),
+        Ok(Ok(diagram)) => Slot::Ready(Arc::new(diagram)),
+        Ok(Err(message)) => Slot::Failed(Arc::from(message)),
         Err(_) => Slot::Failed(Arc::from(MermaidError::InternalError.to_string())),
     }
 }
 
-fn rasterize_mermaid_svg(
-    svg: &str,
-    style: DiagramStyle,
-    viewport_w: f32,
-) -> Result<MermaidRaster, String> {
+fn rasterize_mermaid_svg(svg: &str, style: DiagramStyle) -> Result<MermaidDiagram, String> {
     let opt = svg_parse_options();
     let tree =
         usvg::Tree::from_str(svg, &opt).map_err(|err| format!("parse Mermaid SVG: {err}"))?;
@@ -1001,18 +1007,16 @@ fn rasterize_mermaid_svg(
     resvg::render(&tree, Transform::from_scale(sx, sy), &mut pixmap.as_mut());
 
     // Unpremultiply tiny-skia premultiplied RGBA8 into straight RGBA8 expected by `rune::Pixels`.
-    let src = pixmap.data();
+    let src = pixmap.take();
     let cost_bytes = src.len();
     let straight = unpremultiply_rgba(src);
 
     let pixels = Pixels::from_rgba(px_w, px_h, straight);
-    let wide = logical_w > viewport_w + 16.0;
-    Ok(MermaidRaster {
-        pixels,
+    Ok(MermaidDiagram {
+        artwork: native::Artwork::Raster(pixels),
         size: [logical_w, logical_h],
         surface: style.surface,
         surface_border: style.surface_border,
-        wide,
         cost_bytes,
     })
 }
@@ -1124,73 +1128,6 @@ fn append_card_actions<S: 'static>(
         );
     }
     bar
-}
-
-fn zoom_toolbar<S: 'static>(
-    diagram_key: &str,
-    zoom: &ZoomPan,
-    theme: WorkbenchTheme,
-    zoom_lens: impl for<'a> Fn(&'a mut S) -> &'a mut ZoomPan + Clone + 'static,
-    on_edit: Option<impl Fn(&mut S, &mut Tx) + 'static>,
-    on_export_png: Option<impl Fn(&mut S, &mut Tx) + 'static>,
-) -> El {
-    let kit = theme.kit();
-    let pct = (zoom.scale() * 100.0).round() as u32;
-    let out_lens = zoom_lens.clone();
-    let fit_lens = zoom_lens.clone();
-    let in_lens = zoom_lens;
-
-    let zoom_out = IconButton::new(&glyphs::MINUS)
-        .variant(IconButtonVariant::GhostMuted)
-        .control_size(ControlSize::Small)
-        .label("Zoom out diagram")
-        .on_press(move |s: &mut S, tx: &mut Tx| {
-            out_lens(s).zoom_by(1.0 / ZOOM_STEP, tx);
-        })
-        .build(&kit);
-
-    let zoom_fit = IconButton::new(&glyphs::FIT)
-        .variant(IconButtonVariant::GhostMuted)
-        .control_size(ControlSize::Small)
-        .label("Fit diagram to width")
-        .on_press(move |s: &mut S, tx: &mut Tx| {
-            fit_lens(s).fit(tx);
-        })
-        .build(&kit);
-
-    let zoom_in = IconButton::new(&glyphs::PLUS)
-        .variant(IconButtonVariant::GhostMuted)
-        .control_size(ControlSize::Small)
-        .label("Zoom in diagram")
-        .on_press(move |s: &mut S, tx: &mut Tx| {
-            in_lens(s).zoom_by(ZOOM_STEP, tx);
-        })
-        .build(&kit);
-
-    let bar = row()
-        .key(format!("{diagram_key}-zoom-bar"))
-        .w_full()
-        .px(10.0)
-        .py(4.0)
-        .gap(4.0)
-        .items_center()
-        .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule)
-        .child(
-            Badge::new("Mermaid")
-                .variant(BadgeVariant::Subtle)
-                .mono()
-                .build(&kit),
-        )
-        .child(spacer())
-        .child(
-            text(format!("{pct}%"))
-                .font(theme.detail)
-                .color(theme.muted),
-        )
-        .child(zoom_out)
-        .child(zoom_fit)
-        .child(zoom_in);
-    append_card_actions(bar, diagram_key, &kit, on_export_png, on_edit)
 }
 
 fn error_fallback_card(

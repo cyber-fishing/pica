@@ -56,6 +56,15 @@ fn renders_multiple_mermaid_families_asynchronously_and_caches_ready_status() {
             "expected Ready for sample {idx}: {src}"
         );
     }
+    for src in samples {
+        let LookupResult::Ready(diagram) = store.lookup_or_schedule(src, src, theme) else {
+            panic!("cache miss {src}");
+        };
+        assert!(
+            matches!(diagram.artwork, native::Artwork::Native(_)),
+            "unexpected bitmap for {src}"
+        );
+    }
     assert_eq!(store.cached_len(), samples.len());
     assert!(store.resident_bytes() > 0);
 }
@@ -149,9 +158,19 @@ fn wide_mermaid_diagram_mounts_zoom_pan_controls_in_headless_runtime() {
     assert!(
         elements
             .iter()
-            .any(|el| el.label.as_deref() == Some("Zoom in diagram")),
+            .any(|el| el.label.as_deref() == Some(tr("mermaid.zoom_in").as_ref())),
         "wide diagram mounts interactive ZoomPan toolbar controls once settled"
     );
+    rt.click("wide-flow-zoom-in");
+    rt.frame(2.0 / 60.0);
+    let zoom = rt.state.zooms.get("wide-flow").unwrap();
+    assert!((zoom.scale() - zoom.geom().fit_scale() * ZOOM_STEP).abs() < 0.01);
+    rt.click("wide-flow-actual-size");
+    rt.frame(3.0 / 60.0);
+    assert_eq!(rt.state.zooms.get("wide-flow").unwrap().scale(), 1.);
+    rt.click("wide-flow-fit");
+    rt.frame(4.0 / 60.0);
+    assert!(rt.state.zooms.get("wide-flow").unwrap().fitted());
 }
 
 #[test]
@@ -196,13 +215,12 @@ fn clear_while_in_flight_allows_same_key_rerender_to_settle_and_wake() {
 
     let theme = WorkbenchTheme::new(false);
     let src = "flowchart LR\n  A[Alpha] --> B[Beta] --> C[Gamma]";
-    let viewport_w = sanitize_viewport_width(640.0);
 
     // Deterministically simulate an active generation-G worker currently in flight for `key`.
     let stale_gen = {
         let mut inner = lock(&store.shared.inner);
         let stale_gen = inner.generation;
-        let key = MermaidKey::new(src.trim(), theme, viewport_w, inner.epoch);
+        let key = MermaidKey::new(src.trim(), theme, inner.epoch);
         inner.in_flight.insert((stale_gen, key));
         stale_gen
     };
@@ -242,7 +260,7 @@ fn clear_while_in_flight_allows_same_key_rerender_to_settle_and_wake() {
     // Simulate the old G worker finally draining and removing its (stale_gen, key) entry.
     {
         let mut inner = lock(&store.shared.inner);
-        let key = MermaidKey::new(src.trim(), theme, viewport_w, inner.epoch);
+        let key = MermaidKey::new(src.trim(), theme, inner.epoch);
         assert!(inner.in_flight.remove(&(stale_gen, key)));
     }
     assert!(store.is_settled());
@@ -295,6 +313,13 @@ fn mermaid_zoom_map_lifecycle_prunes_docs_panes_offsets_and_bounds_capacity() {
     let _ = zooms.get_mut_for(doc1, pane_b, 42);
     let _ = zooms.get_mut_for(doc2, pane_c, 100);
     assert_eq!(zooms.len(), 3);
+    let before = zooms.interaction_epoch(doc1, 0..80);
+    assert!(before > 0);
+    let _ = zooms.get_mut_for(doc2, pane_c, 100);
+    assert_eq!(zooms.interaction_epoch(doc1, 0..80), before);
+    let _ = zooms.get_mut_for(doc1, pane_a, 42);
+    assert!(zooms.interaction_epoch(doc1, 0..80) > before);
+    assert_eq!(zooms.interaction_epoch(doc1, 80..160), 0);
     let k_a = MermaidZoomMap::diagram_key(doc1, pane_a, 42);
     let k_b = MermaidZoomMap::diagram_key(doc1, pane_b, 42);
     assert_ne!(k_a, k_b);
@@ -331,4 +356,87 @@ fn mermaid_zoom_map_lifecycle_prunes_docs_panes_offsets_and_bounds_capacity() {
         let _ = zooms.get_mut_for(doc2, pane_c, i + 1000);
     }
     assert!(zooms.len() <= MAX_ZOOM_ENTRIES);
+}
+
+#[test]
+fn pane_resize_reuses_natural_diagram_and_recomputes_fit() {
+    let store = MermaidStore::new();
+    let theme = WorkbenchTheme::new(true);
+    let src = "flowchart LR\n A[开始] --> B[策略网络采样] --> C[执行当前动作] --> D[目标价值] --> E[保存模型]";
+    let _ = store.render_card("first", src, theme, 320.);
+    settle_store(&store);
+    let bytes = store.resident_bytes();
+    let _ = store.render_card("second", src, theme, 2048.);
+    assert!(store.is_settled());
+    assert_eq!(store.cached_len(), 1);
+    assert_eq!(store.resident_bytes(), bytes);
+    let Some(MermaidStatus::Ready { size, wide: true }) = store.cached_status(src, theme, 320.)
+    else {
+        panic!("expected wide layout")
+    };
+    assert!(size[0] > size[1]);
+    assert!(
+        bytes < (size[0] * size[1] * 4.) as usize,
+        "scene {bytes} should cost less than a 1x bitmap"
+    );
+    assert_eq!(
+        store.cached_status(src, theme, 2048.),
+        Some(MermaidStatus::Ready { size, wide: false })
+    );
+}
+
+#[test]
+fn quoted_node_breaks_survive_layout_without_rewriting_other_escapes() {
+    let src = r#"flowchart TD
+    A["第一行\n第二行"] --> B["say \"hello\" \\next"]"#;
+    let prepared = native::flowchart_breaks(src);
+    assert!(prepared.contains(r#"say \"hello\" \\next"#));
+    let style = DiagramStyle::neutral(false).min_scale(1.);
+    let model = try_prepare_drawing(&prepared, &style, Hover::Off, style.text).unwrap();
+    assert!(model.labels().any(|(_, s)| s == "第一行\n第二行"));
+    let svg = model.to_svg_bare();
+    assert!(native::prepare(&svg, style).is_some());
+    let other = r#"sequenceDiagram
+A->>B: "\n""#;
+    assert_eq!(native::flowchart_breaks(other), other);
+}
+
+#[test]
+fn unsupported_scene_uses_bounded_bitmap() {
+    let style = DiagramStyle::neutral(false);
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="90" height="60"><g><rect width="15" height="12"/></g></svg>"#;
+    assert!(native::prepare(svg, style).is_none());
+    let fallback = rasterize_mermaid_svg(svg, style).unwrap();
+    assert!(matches!(fallback.artwork, native::Artwork::Raster(_)));
+    assert_eq!(fallback.cost_bytes, 180 * 120 * 4);
+}
+
+#[test]
+fn eight_distinct_plugin_architecture_diagrams_stay_cached_across_panes() {
+    let markdown = include_str!("../../../../docs/plugin-architecture-design.zh-CN.md");
+    let body = markdown
+        .split_once("```mermaid")
+        .unwrap()
+        .1
+        .split_once("```")
+        .unwrap()
+        .0
+        .trim();
+    let sources: Vec<_> = (0..8)
+        .map(|index| body.replacen("Pica 主线程", &format!("Pica 主线程 {index}"), 1))
+        .collect();
+    let store = MermaidStore::new();
+    let theme = WorkbenchTheme::new(false);
+    for source in &sources {
+        let _ = store.render_card("first", source, theme, 688.);
+    }
+    settle_store(&store);
+    assert_eq!(store.cached_len(), sources.len());
+    let bytes = store.resident_bytes();
+    assert!(bytes < 2 * 1024 * 1024, "estimated scene bytes {bytes}");
+    for source in &sources {
+        let _ = store.render_card("second", source, theme, 420.);
+    }
+    assert!(store.is_settled());
+    assert_eq!(store.resident_bytes(), bytes);
 }

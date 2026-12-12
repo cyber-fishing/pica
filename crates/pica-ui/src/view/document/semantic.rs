@@ -181,7 +181,16 @@ pub(super) fn memoized_block_row(
                 .then_some(&window.syntax_studio.selection),
         ),
         has_math.then_some((shared.math_epoch, shared.math_num_sig)),
-        has_code.then_some((shared.highlight_epoch, shared.mermaid_epoch)),
+        has_code.then(|| {
+            (
+                shared.highlight_epoch,
+                shared.mermaid_epoch,
+                window
+                    .sub
+                    .mermaid_zoom
+                    .interaction_epoch(id, block_range.start.get()..block_range.end.get()),
+            )
+        }),
         (
             shared.glossary_sig,
             shared.custom_syntax_sig,

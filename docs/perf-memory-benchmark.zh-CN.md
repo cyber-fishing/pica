@@ -17,7 +17,7 @@ Issue #419 要求对照 `quiet-md` 建立固定语料、可一键复现的性能
 | UI 引擎 | Rust + GPUI（Zed 框架） | Rust + Rune（声明式节点树 + 虚拟列表 + 增量布局） |
 | 核心数据模型 | 内存块树（`fdl_core`） | 单一 CoW `Rope`（`pica-buffer`）+ 单一无损增量 `pica-markdown` CST |
 | 文本保真度 | 块结构化序列化 | 严格字节级无损保存（CommonMark 652/652 + 增量/全量 CST 同构） |
-| 富媒体能力 | 基础 Markdown 块 | Math (Typst)、Mermaid 异步光栅化、表格、图片、PDF、大纲、诊断 |
+| 富媒体能力 | 基础 Markdown 块 | Math (Typst)、Mermaid 异步布局与原生绘制、表格、图片、PDF、大纲、诊断 |
 
 Pica 的目标是**在不放弃无损增量 CST、CoW Rope 与富媒体编辑能力的前提下**，将 100 万字长文档的打字、退格、滚动延迟与进程内存压低到与原生块编辑器同一量级。
 
@@ -75,12 +75,27 @@ python3 scripts/bench-perf-memory.py \
 - **正确性保障**：CommonMark 652/652 规范测试、全部增量/全量 CST 同构测试保持 100% 通过。
 
 ### 3.3 全进程统一富媒体内存预算协调器（`RichIslandMemoryBudget`）
-- 新增 `crates/pica-ui/src/rich_islands/budget.rs`，以默认 **160 MiB** 总上限统一记账图片/媒体、Math 光栅、Mermaid 光栅与 PDF 页面缓存（`BudgetAccount` 基于 RAII `Drop` 自动归还字节计数）。
+- 新增 `crates/pica-ui/src/rich_islands/budget.rs`，以默认 **160 MiB** 总上限统一记账图片/媒体、Math 光栅、Mermaid 场景或位图与 PDF 页面缓存（`BudgetAccount` 基于 RAII `Drop` 自动归还字节计数）。
 - 为 `pica-workbench::render_queue::RenderCache` 增加 `total_cost()` 与 `trim_to_cost(max_cost)`；当总逻辑缓存接近上限时，按 `Media → Pdf → Mermaid → Math` 顺序自动裁剪 LRU；当全部标签关闭时调用 `release_idle_caches()` 立即清空非活跃缓存并将预算占用归零。
 
 ### 3.4 Mermaid 渲染移出 UI 主线程
 - 重构 `crates/pica-ui/src/rich_islands/mermaid.rs`：原先在 `view()` 路径同步执行 `rune_mermaid::try_render_drawing`，复杂图表会直接阻塞主线程掉帧。
-- 改为 `rune::task::spawn("pica-mermaid-worker", ...)` 后台线程异步解析与 `resvg` 光栅化（配合全局共享 `OnceLock<Arc<usvg::fontdb::Database>>`、LIFO 调度队列、`Waker` 通知与滚动节流提交），前端立即渲染轻量占位卡片（已补齐 `en` / `zh-CN` 的 `mermaid.rendering` 文案），渲染完成自动替换为支持 `ZoomPan` 的高清图像，并纳入 64 条 / 32 MiB 有界缓存与 `RichIslandMemoryBudget` 管控。
+- `rune::task::spawn("pica-mermaid-worker", ...)` 在后台解析和布局。滚动时推迟提交结果。64 条、32 MiB 的本地缓存仍受共享预算约束。
+- 2026-12-13 更新后，常规图缓存 Rune 路径和文字。当前锁定的 `rune-mermaid` 用 `Rc` 持有布局，不能直接跨线程传递。工作线程通过它生成的临时 SVG 提取路径、位置和文字，随后释放 SVG。各分屏复用同一份布局，分别计算适配比例和视口。点击百分比恢复原始大小，点击适配按钮显示全图。
+- 当 SVG 超过 1 MiB、路径超过 2,048 条、文字超过 256 行或包含暂不支持的图元时，保留原有 `resvg` 位图路径。单图最长边上限 2,048 像素，直接在像素缓冲区中转换透明度。图表布线仍由 Rune 决定。
+
+#### 2026-12-13 补测（Linux / Xvfb，debug）
+
+使用 [插件架构文档](plugin-architecture-design.zh-CN.md) 的第一张流程图。多图文档将图复制 8 份，在主线程节点中分别加上 0 至 7 的序号，避免相同内容复用缓存。以 `425a31a` 为基线，每次独立启动桌面进程，以实时预览打开文件，固定 `--size 1470x925 --scale 1 --frames 450`。交替开关 Mermaid，每组预热一次，再取 5 次 `/usr/bin/time -f %M` 的中位数，换算为 MiB。
+
+| 文档 | 版本 | 关闭时峰值 RSS | 开启时峰值 RSS | 两组中位数之差 |
+| --- | --- | ---: | ---: | ---: |
+| 单图 | 基线 | 325.49 | 333.60 | 8.11 |
+| 单图 | 原生绘制 | 324.66 | 324.82 | 0.16 |
+| 8 张图 | 基线 | 326.71 | 377.84 | 51.13 |
+| 8 张图 | 原生绘制 | 326.75 | 330.43 | 3.68 |
+
+差值包含进程启动和渲染波动，尤其单图的 0.16 MiB 处于测量噪声范围内。该补测只用于比较同机、同文档下的峰值，缓存字节估算与 macOS 发布版占用需要分别验证。
 
 ### 3.5 基准实测发现并消除的 4 处 `O(N)` UI 按键瓶颈
 在完成上述底层优化后，首次运行 100 万字工作台基准时，我们定位到主线程单次按键仍耗时 ~46 ms，遂一并根治：
