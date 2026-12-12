@@ -43,13 +43,13 @@ pub fn outline(tree: &SyntaxTree, source: &(impl TextSource + ?Sized)) -> Vec<Ou
     let mut items = Vec::new();
     let mut used: HashSet<String> = HashSet::new();
     let mut counters: HashMap<String, u32> = HashMap::new();
-    for index in 0..tree.top_level_count() {
+    for (index, (kind, _)) in tree.top_level_spans_from(0).enumerate() {
+        if kind != SyntaxKind::Heading {
+            continue;
+        }
         let Some(heading) = tree.top_level_block(index) else {
             continue;
         };
-        if heading.kind() != SyntaxKind::Heading {
-            continue;
-        }
         let marker = child_of_kind(&heading, SyntaxKind::HeadingMarker);
         let content = child_of_kind(&heading, SyntaxKind::InlineContent);
         let title = content

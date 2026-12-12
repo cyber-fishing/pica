@@ -403,3 +403,36 @@ fn benchmark_100k_chars_with_5_custom_rules_is_linear_and_fast() {
         elapsed.as_millis()
     );
 }
+
+#[test]
+fn fragmented_fences_keep_crlf_body_and_directives_after_unclosed_blocks() {
+    use pica_buffer::{BufferOffset, TextSource};
+    struct Chars<'a>(&'a str);
+    impl TextSource for Chars<'_> {
+        fn len(&self) -> usize {
+            self.0.len()
+        }
+        fn chunk_at(&self, offset: BufferOffset) -> &str {
+            let rest = self.0.get(offset.get()..).unwrap_or_default();
+            &rest[..rest.chars().next().map_or(0, char::len_utf8)]
+        }
+    }
+    let doc = concat!(
+        "开头:\r\n\r\n:::fold 示例\r\n前言\r\n\r\n",
+        "文段 A\r\n\r\n文段 B\r\n::::\r\n\r\n",
+        ":::fold 没有结尾\r\n\r\n:::fold 同样没有\r\n\r\n",
+        ":::banner 仍应显示\r\n",
+    );
+    let tree = SyntaxTree::parse(doc, DialectFlags::pica());
+    let rules = CompiledSyntaxRules::compile(&CustomSyntaxRuleSet {
+        inline: Vec::new(),
+        block: vec![
+            CustomBlockRule::preset_fold(),
+            CustomBlockRule::preset_directive(),
+        ],
+    });
+    let blocks = rules.scan_blocks(&tree, &Chars(doc));
+    assert_eq!(blocks.len(), 2);
+    assert_eq!(blocks[0].body, "前言\n\n文段 A\n\n文段 B");
+    assert_eq!(blocks[1].title, "仍应显示");
+}

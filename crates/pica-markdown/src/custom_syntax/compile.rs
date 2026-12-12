@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use pica_buffer::TextSource;
+use pica_buffer::{BufferOffset, TextSource};
 use regex::Regex;
 
 use super::schema::{
@@ -12,7 +12,6 @@ use super::schema::{
     CUSTOM_BLOCK_RADIUS_MAX, CustomBlockKind, CustomBlockMatch, CustomBlockRule, CustomInlineRule,
     CustomSyntaxRuleSet, InlineRuleMatch, is_valid_color_token,
 };
-use crate::red::RedNode;
 use crate::syntax_kind::SyntaxKind;
 use crate::tree::SyntaxTree;
 
@@ -151,30 +150,21 @@ impl CompiledSyntaxRules {
         tree: &SyntaxTree,
         source: &(impl TextSource + ?Sized),
     ) -> Vec<CustomBlockMatch> {
-        if self.block.is_empty() {
+        if self.block.is_empty() || !may_have_fence(source) {
             return Vec::new();
         }
-        let top_nodes: Vec<RedNode> = tree.root().child_nodes().collect();
         let mut matches = Vec::new();
-        let mut i = 0_usize;
-
-        while i < top_nodes.len() {
-            let node = &top_nodes[i];
-            if !matches!(node.kind(), SyntaxKind::Paragraph | SyntaxKind::Heading) {
-                i += 1;
+        let mut blocks = tree.top_level_spans_from(0).enumerate();
+        let mut no_more_closes = false;
+        while let Some((i, (kind, range))) = blocks.next() {
+            if !matches!(kind, SyntaxKind::Paragraph | SyntaxKind::Heading) {
                 continue;
             }
-            let raw = source.slice(node.range());
-            if node.kind() == SyntaxKind::Heading && !raw.trim_start().starts_with(":::") {
-                i += 1;
-                continue;
-            }
+            let raw = source.slice(range.clone());
             let Some((first_line, rest_after_first)) = split_first_line(&raw) else {
-                i += 1;
                 continue;
             };
             let Some(header) = parse_fence_open(first_line) else {
-                i += 1;
                 continue;
             };
             let Some((rule_index, rule)) = self
@@ -183,7 +173,6 @@ impl CompiledSyntaxRules {
                 .enumerate()
                 .find(|(_, r)| r.fence_type.eq_ignore_ascii_case(header.fence_type))
             else {
-                i += 1;
                 continue;
             };
             let effective_rule = header.overrides.apply_to(rule);
@@ -201,58 +190,55 @@ impl CompiledSyntaxRules {
                     effective_rule,
                     i,
                     i,
-                    node.range().start.get()..node.range().end.get(),
+                    range.start.get()..range.end.get(),
                     header.title,
                     body,
                 ));
-                i += 1;
                 continue;
             }
 
-            // Case 3: Multi-block fenced container spanning `i..=close_idx`.
-            let close_idx = ((i + 1)..top_nodes.len()).find(|&j| {
-                top_nodes[j].kind() == SyntaxKind::Paragraph
-                    && is_closing_fence_paragraph(&source.slice(top_nodes[j].range()))
-            });
-            if let Some(end_idx) = close_idx {
-                let mut body_parts: Vec<String> = Vec::new();
-                let first_tail = rest_after_first.trim_matches('\r').trim();
-                if !first_tail.is_empty() {
-                    body_parts.push(first_tail.to_owned());
-                }
-                for mid in &top_nodes[(i + 1)..end_idx] {
-                    if mid.kind() == SyntaxKind::BlankLines {
-                        continue;
-                    }
-                    let mid_text = source.slice(mid.range());
-                    let trimmed = mid_text.trim_end_matches(['\r', '\n']);
-                    if !trimmed.is_empty() {
-                        body_parts.push(trimmed.to_owned());
-                    }
-                }
-                let close_raw = source.slice(top_nodes[end_idx].range());
-                if let Some(prefix_before_close) = strip_closing_fence_line(&close_raw)
-                    && !prefix_before_close.trim().is_empty()
-                {
-                    body_parts.push(prefix_before_close.trim().to_owned());
-                }
-                let byte_range =
-                    top_nodes[i].range().start.get()..top_nodes[end_idx].range().end.get();
-                matches.push(build_block_match(
-                    rule_index,
-                    &rule.id,
-                    effective_rule,
-                    i,
-                    end_idx,
-                    byte_range,
-                    header.title,
-                    body_parts.join("\n\n"),
-                ));
-                i = end_idx + 1;
+            // Preserve the first closing paragraph, even across nested openers.
+            // After one unsuccessful search only directives and single-block
+            // matches can remain. Never rescan the tail for each unmatched opener.
+            if no_more_closes {
                 continue;
             }
-
-            i += 1;
+            let Some((offset, (_, close))) =
+                tree.top_level_spans_from(i + 1)
+                    .enumerate()
+                    .find(|(_, (kind, span))| {
+                        *kind == SyntaxKind::Paragraph
+                            && is_closing_fence_paragraph(&source.slice(span.clone()))
+                    })
+            else {
+                no_more_closes = true;
+                continue;
+            };
+            let end_idx = i + 1 + offset;
+            let mut body = rest_after_first.trim().to_owned();
+            for (j, (kind, span)) in blocks.by_ref().take(offset + 1) {
+                if kind == SyntaxKind::BlankLines {
+                    continue;
+                }
+                let part = source.slice(span);
+                if j == end_idx {
+                    if let Some(tail) = strip_closing_fence_line(&part) {
+                        append_part(&mut body, tail.trim());
+                    }
+                } else {
+                    append_part(&mut body, part.trim_end_matches(['\r', '\n']));
+                }
+            }
+            matches.push(build_block_match(
+                rule_index,
+                &rule.id,
+                effective_rule,
+                i,
+                end_idx,
+                range.start.get()..close.end.get(),
+                header.title,
+                body,
+            ));
         }
         matches
     }
@@ -431,6 +417,46 @@ fn next_char_boundary(text: &str, mut idx: usize) -> usize {
     idx
 }
 
+fn append_part(body: &mut String, part: &str) {
+    if !part.is_empty() {
+        if !body.is_empty() {
+            body.push_str("\n\n");
+        }
+        body.push_str(part);
+    }
+}
+
+// Cheap negative check for ordinary documents. The marker can straddle
+// three different UTF-8 chunks, including after an incremental edit.
+fn may_have_fence(source: &(impl TextSource + ?Sized)) -> bool {
+    let mut at = BufferOffset::ZERO;
+    let mut trailing = 0;
+    while at < source.end() {
+        let chunk = source.chunk_at(at);
+        if chunk.is_empty() {
+            break;
+        }
+        if !chunk.as_bytes().contains(&b':') {
+            trailing = 0;
+        } else {
+            if chunk.contains(":::") {
+                return true;
+            }
+            let prefix = chunk.bytes().take_while(|&b| b == b':').count();
+            if trailing + prefix >= 3 {
+                return true;
+            }
+            if prefix == chunk.len() {
+                trailing += prefix;
+            } else {
+                trailing = chunk.bytes().rev().take_while(|&b| b == b':').count();
+            }
+        }
+        at += chunk.len();
+    }
+    false
+}
+
 struct ParsedFenceHeader<'a> {
     fence_type: &'a str,
     title: String,
@@ -551,36 +577,30 @@ fn is_closing_fence_line(line: &str) -> bool {
 }
 
 fn extract_single_paragraph_fenced_body(rest: &str) -> Option<String> {
-    let lines: Vec<&str> = rest.lines().collect();
-    let close_pos = lines.iter().rposition(|line| is_closing_fence_line(line))?;
-    // Ensure nothing non-blank follows the closing fence in this paragraph.
-    if lines[close_pos + 1..].iter().any(|l| !l.trim().is_empty()) {
-        return None;
-    }
-    let body = lines[..close_pos]
-        .iter()
-        .map(|l| l.trim_end_matches('\r'))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let body = strip_closing_fence_line(rest)?;
     Some(body.trim().to_owned())
 }
 
 fn is_closing_fence_paragraph(raw: &str) -> bool {
-    let non_empty: Vec<&str> = raw.lines().filter(|l| !l.trim().is_empty()).collect();
-    non_empty
-        .last()
-        .is_some_and(|line| is_closing_fence_line(line))
+    raw.lines()
+        .rfind(|line| !line.trim().is_empty())
+        .is_some_and(is_closing_fence_line)
 }
 
 fn strip_closing_fence_line(raw: &str) -> Option<String> {
-    let lines: Vec<&str> = raw.lines().collect();
-    let close_pos = lines.iter().rposition(|line| is_closing_fence_line(line))?;
-    let before = lines[..close_pos]
-        .iter()
-        .map(|l| l.trim_end_matches('\r'))
-        .collect::<Vec<_>>()
-        .join("\n");
-    Some(before)
+    let mut lines = raw.lines();
+    let last = lines.rfind(|line| !line.trim().is_empty())?;
+    if !is_closing_fence_line(last) {
+        return None;
+    }
+    let mut body = String::new();
+    for (index, line) in lines.enumerate() {
+        if index != 0 {
+            body.push('\n');
+        }
+        body.push_str(line.trim_end_matches('\r'));
+    }
+    Some(body)
 }
 
 fn split_columns(body: &str, columns: u8) -> Vec<String> {
