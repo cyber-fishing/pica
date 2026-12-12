@@ -1,6 +1,6 @@
 //! Whole-workspace outlines, frontmatter and the relative-link graph.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::path::Path;
 
@@ -10,7 +10,9 @@ use serde_json::{Map, Value};
 
 use crate::changes::{FileChanges, is_within};
 use crate::path::WorkspacePath;
-use crate::resources::{TargetPathError, collect_targets_cancellable, resolve_target};
+use crate::resources::{
+    DestinationScope, Target, TargetPathError, is_local, resolve_target, visit_destinations,
+};
 use crate::sandbox;
 use crate::scan::{ScanCancel, ScanProgress};
 use crate::snapshot::{SnapshotDocument, WorkspaceSnapshot};
@@ -249,13 +251,20 @@ pub(crate) fn index_document_with_cancel(
     }
     let syntax = document.syntax(snapshot.config);
     let path = document.path.clone();
-    let mut targets = Vec::new();
-    collect_targets_cancellable(&syntax, &document.text, &mut targets, cancel);
-    let links = targets
-        .into_iter()
-        .take_while(|_| !cancel.is_cancelled())
-        .map(|target| index_link(&snapshot.root, &path, target))
-        .collect();
+    let mut links = Vec::new();
+    let mut statuses = HashMap::new();
+    visit_destinations(
+        &syntax,
+        &document.text,
+        cancel,
+        DestinationScope::Written,
+        |node, dest, _| {
+            if is_local(&dest) {
+                let target = Target::written(&document.text, node, dest);
+                links.push(index_link(&snapshot.root, &path, target, &mut statuses));
+            }
+        },
+    );
     if cancel.is_cancelled() {
         return None;
     }
@@ -271,13 +280,21 @@ pub(crate) fn index_document_with_cancel(
 fn index_link(
     root: &Path,
     source: &WorkspacePath,
-    target: crate::resources::Target,
+    target: Target,
+    statuses: &mut HashMap<WorkspacePath, LinkStatus>,
 ) -> WorkspaceLink {
-    let (normalized, status) = match resolve_target(source, &target) {
+    let (normalized, status) = match resolve_target(source, &target.destination) {
         Ok(path) => {
-            let status = path
-                .as_ref()
-                .map_or(LinkStatus::Valid, |path| target_status(root, path));
+            let status = path.as_ref().map_or(LinkStatus::Valid, |path| {
+                if let Some(status) = statuses.get(path) {
+                    return *status;
+                }
+                let status = target_status(root, path);
+                if statuses.len() < 512 && path.as_str().len() <= 512 {
+                    statuses.insert(path.clone(), status);
+                }
+                status
+            });
             (path, status)
         }
         Err(TargetPathError::InvalidEncoding | TargetPathError::OutsideWorkspace) => {
@@ -287,7 +304,7 @@ fn index_link(
     WorkspaceLink {
         source: source.to_owned(),
         suffix: target.suffix().to_owned(),
-        raw_suffix: target.raw_suffix.clone(),
+        raw_suffix: target.raw_suffix,
         destination: target.destination,
         raw: target.raw,
         span: target.span,

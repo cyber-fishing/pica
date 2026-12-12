@@ -120,3 +120,46 @@ fn a_symlink_cannot_escape_the_workspace() {
         "{set:?}"
     );
 }
+
+#[test]
+fn repeated_targets_keep_each_span_separate_and_do_not_confuse_images_with_links() {
+    let root = tempfile::tempdir().unwrap();
+    let doc = concat!(
+        "[note](../index.md) ![not media](../index.md)\n\n",
+        "> [同名](./absent.md)\n\n",
+        "中文 [missing](<./absent.md>)\n\n[again](../index.md)\n",
+    );
+    let (workspace, id) = open(root.path(), doc);
+    let snapshot = workspace.analysis_snapshot(id).unwrap();
+    let report = snapshot.check();
+    let mut findings = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == DiagnosticCode::Vmd203);
+    let bad_image = findings.next().unwrap();
+    assert_eq!(
+        bad_image.span.start.get(),
+        doc.rfind("media](").unwrap() + "media](".len()
+    );
+    assert!(bad_image.args.iter().any(|(_, v)| v == "media_mismatch"));
+    for written in ["./absent.md", "<./absent.md>"] {
+        let finding = findings.next().unwrap();
+        assert_eq!(
+            &doc[finding.span.start.get()..finding.span.end.get()],
+            written
+        );
+        assert!(finding.span.start >= finding.owning_block.start);
+        assert!(finding.span.end <= finding.owning_block.end);
+    }
+    assert!(findings.next().is_none());
+    std::fs::write(root.path().join("docs/absent.md"), "found").unwrap();
+    assert_eq!(
+        snapshot
+            .check()
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == DiagnosticCode::Vmd203)
+            .count(),
+        1
+    );
+}

@@ -4,6 +4,7 @@
 //! Link extraction, sub-language parsing and resource I/O therefore all run
 //! together off the UI thread, against exactly the revision being checked.
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 
@@ -32,9 +33,6 @@ pub(crate) struct Target {
     pub(crate) span: Range<BufferOffset>,
     /// The destination contents, excluding optional `<...>` wrappers.
     pub(crate) edit_span: Range<BufferOffset>,
-    pub(crate) owning: Range<BufferOffset>,
-    /// The target of an `![]()` embed, whose content must be media.
-    pub(crate) embed: bool,
 }
 
 impl Target {
@@ -140,19 +138,44 @@ impl AnalysisSnapshot {
 
     fn check_resources(&self, cancel: &ScanCancel) -> DiagnosticSet {
         let embedded = embedded::analyse(&self.syntax, &self.text, || cancel.is_cancelled());
-        let mut targets = Vec::new();
-        collect_targets_cancellable(&self.syntax, &self.text, &mut targets, cancel);
-        embedded
-            .into_iter()
-            .chain(
-                targets
-                    .iter()
-                    .take_while(|_| !cancel.is_cancelled())
-                    .filter_map(|target| {
-                        check_target(&self.root, &self.config, &self.document, target)
-                    }),
-            )
-            .collect()
+        // Reuse only within this scan. An embed needs a media probe even
+        // when the path was already checked as an ordinary Markdown link.
+        let mut links = HashMap::new();
+        let mut images = HashMap::new();
+        let mut findings = Vec::new();
+        visit_destinations(
+            &self.syntax,
+            &self.text,
+            cancel,
+            DestinationScope::Written,
+            |node, dest, embed| {
+                if !is_local(&dest) {
+                    return;
+                }
+                let cache = if embed { &mut images } else { &mut links };
+                let probe = || check_target(&self.root, &self.config, &self.document, &dest, embed);
+                let issue = if let Some(hit) = cache.get(&dest) {
+                    hit
+                } else if cache.len() < 512 && dest.len() <= 512 {
+                    cache.entry(dest.clone()).or_insert_with(probe)
+                } else {
+                    &probe()
+                };
+                if let Some((issue, message)) = issue {
+                    findings.push(Diagnostic::new(
+                        DiagnosticCode::Vmd203,
+                        node.range(),
+                        owning(node),
+                        vec![
+                            ("target".to_owned(), dest),
+                            ("issue".to_owned(), (*issue).to_owned()),
+                        ],
+                        message.clone(),
+                    ));
+                }
+            },
+        );
+        embedded.into_iter().chain(findings).collect()
     }
 }
 
@@ -183,11 +206,23 @@ impl WorkspaceSession {
     }
 }
 
-pub(crate) fn collect_targets_cancellable(
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DestinationScope {
+    /// Local diagnostics and rename planning visit reference definitions
+    /// once, with the exact spelling of the destination.
+    Written,
+    /// Publishing needs all image *uses*, including reference-style images.
+    Images,
+}
+
+/// Visits destinations without retaining the CST nodes or all the targets.
+/// The node is the written destination, or the image for a reference use.
+pub(crate) fn visit_destinations(
     tree: &SyntaxTree,
     source: &(impl TextSource + ?Sized),
-    out: &mut Vec<Target>,
     cancel: &ScanCancel,
+    scope: DestinationScope,
+    mut visit: impl FnMut(&RedNode, String, bool),
 ) {
     let root = tree.root();
     let mut blocks = root.child_nodes();
@@ -203,17 +238,17 @@ pub(crate) fn collect_targets_cancellable(
                 // References are checked at their definition below.
                 if has_token(&node, TokenKind::OpenBracket) {
                     let resolved = tree.inline(source, &node);
-                    collect_inline_targets(source, tree, &resolved, out, cancel);
+                    visit_inline(source, tree, &resolved, cancel, scope, &mut visit);
                 }
             }
-            SyntaxKind::LinkReferenceDefinition => {
+            SyntaxKind::LinkReferenceDefinition if scope == DestinationScope::Written => {
                 if let Some(destination) = child_of_kind(&node, SyntaxKind::Destination) {
                     let raw = text_without_prefixes(source, &destination);
                     let decoded = raw
                         .strip_prefix('<')
                         .and_then(|inner| inner.strip_suffix('>'))
                         .unwrap_or(&raw);
-                    push_target(out, source, &destination, unescape(decoded), false);
+                    visit(&destination, unescape(decoded), false);
                 }
             }
             _ => stack.extend(node.child_nodes()),
@@ -221,29 +256,29 @@ pub(crate) fn collect_targets_cancellable(
     }
 }
 
-fn collect_inline_targets(
+fn visit_inline(
     source: &(impl TextSource + ?Sized),
-    tree: &pica_markdown::SyntaxTree,
+    tree: &SyntaxTree,
     root: &RedNode,
-    out: &mut Vec<Target>,
     cancel: &ScanCancel,
+    scope: DestinationScope,
+    visit: &mut impl FnMut(&RedNode, String, bool),
 ) {
     let mut stack = vec![root.clone()];
     while let Some(node) = stack.pop().filter(|_| !cancel.is_cancelled()) {
-        if matches!(node.kind(), SyntaxKind::Link | SyntaxKind::Image)
+        let is_image = node.kind() == SyntaxKind::Image;
+        if scope == DestinationScope::Images {
+            if is_image && let Some(target) = link_target(source, tree, &node) {
+                visit(&node, target.destination, true);
+            }
+        } else if (is_image || node.kind() == SyntaxKind::Link)
             && has_token(&node, TokenKind::OpenParen)
             && let (Some(destination), Some(target)) = (
                 child_of_kind(&node, SyntaxKind::Destination),
                 link_target(source, tree, &node),
             )
         {
-            push_target(
-                out,
-                source,
-                &destination,
-                target.destination,
-                node.kind() == SyntaxKind::Image,
-            );
+            visit(&destination, target.destination, is_image);
         }
         // Destinations and titles are atomic; descending into them cannot
         // reveal another link. LinkText and emphasis can.
@@ -255,14 +290,12 @@ fn collect_inline_targets(
     }
 }
 
-fn push_target(
-    out: &mut Vec<Target>,
-    source: &(impl TextSource + ?Sized),
-    destination: &RedNode,
-    decoded: String,
-    embed: bool,
-) {
-    if is_local(&decoded) {
+impl Target {
+    pub(crate) fn written(
+        source: &(impl TextSource + ?Sized),
+        destination: &RedNode,
+        decoded: String,
+    ) -> Self {
         let span = destination.range();
         let written = source.slice(span.clone()).into_owned();
         let wrapped = written.starts_with('<') && written.ends_with('>') && written.len() >= 2;
@@ -275,15 +308,13 @@ fn push_target(
             (written, span.clone())
         };
         let raw_suffix = raw_suffix(&raw).to_owned();
-        out.push(Target {
+        Self {
             destination: decoded,
             raw,
             raw_suffix,
             span,
             edit_span,
-            owning: owning(destination),
-            embed,
-        });
+        }
     }
 }
 
@@ -343,7 +374,7 @@ fn owning(node: &RedNode) -> Range<BufferOffset> {
         .range()
 }
 
-fn is_local(destination: &str) -> bool {
+pub(crate) fn is_local(destination: &str) -> bool {
     let path = destination.split(['#', '?']).next().unwrap_or_default();
     if path.is_empty() || path.starts_with(['/', '\\']) {
         return false;
@@ -359,13 +390,9 @@ fn is_local(destination: &str) -> bool {
 
 pub(crate) fn resolve_target(
     document: &WorkspacePath,
-    target: &Target,
+    destination: &str,
 ) -> Result<Option<WorkspacePath>, TargetPathError> {
-    let path = target
-        .destination
-        .split(['#', '?'])
-        .next()
-        .unwrap_or_default();
+    let path = destination.split(['#', '?']).next().unwrap_or_default();
     let decoded =
         crate::uri::decode_component(path).map_err(|_| TargetPathError::InvalidEncoding)?;
     let mut parts: Vec<String> = document
@@ -398,95 +425,52 @@ fn check_target(
     root: &Path,
     config: &WorkspaceConfig,
     document: &WorkspacePath,
-    target: &Target,
-) -> Option<Diagnostic> {
-    let path = match resolve_target(document, target) {
+    destination: &str,
+    embed: bool,
+) -> Option<(&'static str, String)> {
+    let path = match resolve_target(document, destination) {
         Ok(Some(path)) => path,
         Ok(None) => return None,
         Err(TargetPathError::InvalidEncoding) => {
-            return Some(resource_diagnostic(
-                target,
+            return Some((
                 "percent_encoding",
-                format!(
-                    "Local target has invalid percent-encoding: {}",
-                    target.destination
-                ),
+                format!("Local target has invalid percent-encoding: {destination}"),
             ));
         }
         Err(TargetPathError::OutsideWorkspace) => {
-            return Some(resource_diagnostic(
-                target,
+            return Some((
                 "outside",
-                "Local target is outside the workspace",
+                "Local target is outside the workspace".to_owned(),
             ));
         }
     };
-    match crate::sandbox::check_real(root, &path, Path::new(path.as_str())) {
-        Ok(real) => match std::fs::metadata(&real) {
-            Ok(metadata) if target.embed && metadata.is_file() => {
-                check_embed(root, config, &path, target)
-            }
-            Ok(_) => None,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                Some(resource_diagnostic(
-                    target,
-                    "missing",
-                    format!("Local target does not exist: {}", target.destination),
-                ))
-            }
-            Err(error) => Some(resource_diagnostic(
-                target,
-                "uninspectable",
-                format!("Local target cannot be inspected: {error}"),
-            )),
-        },
-        Err(_) => Some(resource_diagnostic(
-            target,
+    let Ok(real) = crate::sandbox::check_real(root, &path, Path::new(path.as_str())) else {
+        return Some((
             "unresolvable",
-            format!(
-                "Local target is outside the workspace or unresolvable: {}",
-                target.destination
-            ),
+            format!("Local target is outside the workspace or unresolvable: {destination}"),
+        ));
+    };
+    match std::fs::metadata(&real) {
+        Ok(metadata) if embed && metadata.is_file() => {
+            // Hidden and unreadable embeds display their own island state.
+            let prober = MediaProber::new(root.to_path_buf(), *config);
+            matches!(prober.probe(&path), Err(MediaProbeError::Unrecognised)).then(|| {
+                (
+                    "media_mismatch",
+                    format!(
+                        "Embedded file is not a recognised image, audio or video: {destination}"
+                    ),
+                )
+            })
+        }
+        Ok(_) => None,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some((
+            "missing",
+            format!("Local target does not exist: {destination}"),
+        )),
+        Err(error) => Some((
+            "uninspectable",
+            format!("Local target cannot be inspected: {error}"),
         )),
     }
-}
-
-/// An embed whose existing target is not an image, audio or video is the one
-/// `media_mismatch` diagnostic of that target. Files that are
-/// hidden, unreadable or recognised stay quiet: the island shows its own state.
-fn check_embed(
-    root: &Path,
-    config: &WorkspaceConfig,
-    path: &WorkspacePath,
-    target: &Target,
-) -> Option<Diagnostic> {
-    let prober = MediaProber::new(root.to_path_buf(), *config);
-    match prober.probe(path) {
-        Err(MediaProbeError::Unrecognised) => Some(resource_diagnostic(
-            target,
-            "media_mismatch",
-            format!(
-                "Embedded file is not a recognised image, audio or video: {}",
-                target.destination
-            ),
-        )),
-        _ => None,
-    }
-}
-
-fn resource_diagnostic(
-    target: &Target,
-    issue: &'static str,
-    message: impl Into<String>,
-) -> Diagnostic {
-    Diagnostic::new(
-        DiagnosticCode::Vmd203,
-        target.span.clone(),
-        target.owning.clone(),
-        vec![
-            ("target".to_owned(), target.destination.clone()),
-            ("issue".to_owned(), issue.to_owned()),
-        ],
-        message,
-    )
 }

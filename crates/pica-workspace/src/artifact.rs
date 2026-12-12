@@ -13,9 +13,8 @@ use std::path::{Path, PathBuf};
 
 use chrono::{Local, Utc};
 use pica_buffer::Rope;
-use pica_markdown::cst::{child_of_kind, has_token, link_target};
 use pica_markdown::frontmatter::Frontmatter;
-use pica_markdown::{DialectFlags, RedNode, SyntaxKind, SyntaxTree, TokenKind, outline, slugify};
+use pica_markdown::{DialectFlags, SyntaxTree, outline, slugify};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use similar::{ChangeTag, TextDiff};
@@ -23,7 +22,9 @@ use similar::{ChangeTag, TextDiff};
 use crate::atomic::write_atomic;
 use crate::error::WorkspaceError;
 use crate::path::WorkspacePath;
-use crate::resources::{TargetPathError, collect_targets_cancellable, resolve_target};
+use crate::resources::{
+    DestinationScope, TargetPathError, is_local, resolve_target, visit_destinations,
+};
 use crate::sandbox;
 use crate::scan::ScanCancel;
 use crate::session::WorkspaceConfig;
@@ -558,73 +559,26 @@ pub fn validate_artifact_markdown(
         }
     }
 
-    // 3. Local image link verification via CST (NO regex).
+    // Check resolved inline and reference-style images in one CST pass.
     let mut seen_broken = BTreeSet::new();
-    let mut targets = Vec::new();
-    collect_targets_cancellable(&tree, &rope, &mut targets, &ScanCancel::new());
-    for target in targets.iter().filter(|t| t.embed) {
-        let check_err = match resolve_target(target_path, target) {
-            Ok(Some(resolved)) => {
-                match sandbox::check_real(workspace_root, &resolved, Path::new(resolved.as_str())) {
-                    Ok(real) => match fs::metadata(&real) {
-                        Ok(meta) if meta.is_file() => None,
-                        Ok(_) => Some(format!(
-                            "Local image target is not a regular file: `{}`",
-                            target.destination
-                        )),
-                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some(format!(
-                            "Local image does not exist in workspace: `{}` (resolved to `{}`)",
-                            target.destination,
-                            resolved.as_str()
-                        )),
-                        Err(err) => Some(format!(
-                            "Local image cannot be read: `{}` ({err})",
-                            target.destination
-                        )),
-                    },
-                    Err(_) => Some(format!(
-                        "Local image is outside the workspace sandbox or unresolvable: `{}`",
-                        target.destination
-                    )),
-                }
+    visit_destinations(
+        &tree,
+        &rope,
+        &ScanCancel::new(),
+        DestinationScope::Images,
+        |_, dest, _| {
+            if !seen_broken.contains(&dest)
+                && let Some(message) = image_issue(workspace_root, target_path, &dest)
+            {
+                seen_broken.insert(dest.clone());
+                issues.push(ArtifactValidationIssue {
+                    kind: ArtifactValidationIssueKind::BrokenLocalImage,
+                    item: dest,
+                    message,
+                });
             }
-            Ok(None) => Some(format!(
-                "Local image target is empty: `{}`",
-                target.destination
-            )),
-            Err(TargetPathError::InvalidEncoding) => Some(format!(
-                "Local image target has invalid percent-encoding: `{}`",
-                target.destination
-            )),
-            Err(TargetPathError::OutsideWorkspace) => Some(format!(
-                "Local image escapes the workspace directory: `{}`",
-                target.destination
-            )),
-        };
-        if let Some(message) = check_err
-            && seen_broken.insert(target.destination.clone())
-        {
-            issues.push(ArtifactValidationIssue {
-                kind: ArtifactValidationIssueKind::BrokenLocalImage,
-                item: target.destination.clone(),
-                message,
-            });
-        }
-    }
-
-    // Also catch absolute filesystem paths or `file:` URIs inside CST `SyntaxKind::Image` nodes,
-    // which `resources::is_local` skips because they are not workspace-relative.
-    for dest in collect_disallowed_absolute_images(&tree, &rope) {
-        if seen_broken.insert(dest.clone()) {
-            issues.push(ArtifactValidationIssue {
-                kind: ArtifactValidationIssueKind::BrokenLocalImage,
-                item: dest.clone(),
-                message: format!(
-                    "Image target must be a workspace-relative path, not an absolute/file path: `{dest}`"
-                ),
-            });
-        }
-    }
+        },
+    );
 
     ArtifactValidationReport {
         ok: issues.is_empty(),
@@ -845,53 +799,96 @@ fn is_iso_date(raw: &str) -> bool {
         && bytes[8..10].iter().all(u8::is_ascii_digit)
 }
 
-fn collect_disallowed_absolute_images(tree: &SyntaxTree, source: &Rope) -> Vec<String> {
-    let mut found = Vec::new();
-    let mut stack = vec![tree.root()];
-    while let Some(node) = stack.pop() {
-        match node.kind() {
-            SyntaxKind::InlineContent => {
-                if has_token(&node, TokenKind::OpenBracket) {
-                    let resolved = tree.inline(source, &node);
-                    collect_inline_disallowed_images(source, tree, &resolved, &mut found);
-                }
-            }
-            _ => stack.extend(node.child_nodes()),
-        }
+fn image_issue(
+    workspace_root: &Path,
+    target_path: &WorkspacePath,
+    destination: &str,
+) -> Option<String> {
+    let trimmed = destination.trim();
+    if trimmed.starts_with(['/', '\\'])
+        || trimmed
+            .get(..5)
+            .is_some_and(|s| s.eq_ignore_ascii_case("file:"))
+        || (trimmed
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphabetic)
+            && trimmed.as_bytes().get(1) == Some(&b':')
+            && matches!(trimmed.as_bytes().get(2), Some(b'/' | b'\\')))
+    {
+        return Some(format!(
+            "Use a workspace-relative path for this image: `{destination}`"
+        ));
     }
-    found
-}
-
-fn collect_inline_disallowed_images(
-    source: &Rope,
-    tree: &SyntaxTree,
-    root: &RedNode,
-    out: &mut Vec<String>,
-) {
-    let mut stack = vec![root.clone()];
-    while let Some(node) = stack.pop() {
-        if node.kind() == SyntaxKind::Image
-            && has_token(&node, TokenKind::OpenParen)
-            && child_of_kind(&node, SyntaxKind::Destination).is_some()
-            && let Some(target) = link_target(source, tree, &node)
-        {
-            let dest = target.destination.trim();
-            let lower = dest.to_ascii_lowercase();
-            if dest.starts_with('/') || dest.starts_with('\\') || lower.starts_with("file:") {
-                out.push(target.destination);
+    if !is_local(destination) {
+        return None;
+    }
+    match resolve_target(target_path, destination) {
+        Ok(Some(resolved)) => {
+            match sandbox::check_real(workspace_root, &resolved, Path::new(resolved.as_str())) {
+                Ok(real) => match fs::metadata(&real) {
+                    Ok(meta) if meta.is_file() => None,
+                    Ok(_) => Some(format!(
+                        "Local image target is not a regular file: `{}`",
+                        destination
+                    )),
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some(format!(
+                        "Local image does not exist in workspace: `{}` (resolved to `{}`)",
+                        destination,
+                        resolved.as_str()
+                    )),
+                    Err(err) => Some(format!(
+                        "Local image cannot be read: `{}` ({err})",
+                        destination
+                    )),
+                },
+                Err(_) => Some(format!(
+                    "Local image is outside the workspace sandbox or unresolvable: `{}`",
+                    destination
+                )),
             }
         }
-        stack.extend(
-            node.child_nodes().filter(|child| {
-                !matches!(child.kind(), SyntaxKind::Destination | SyntaxKind::Title)
-            }),
-        );
+        Ok(None) => Some(format!("Local image target is empty: `{}`", destination)),
+        Err(TargetPathError::InvalidEncoding) => Some(format!(
+            "Local image target has invalid percent-encoding: `{}`",
+            destination
+        )),
+        Err(TargetPathError::OutsideWorkspace) => Some(format!(
+            "Local image escapes the workspace directory: `{}`",
+            destination
+        )),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reference_images_are_checked_once_at_their_resolved_destination() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = fs::canonicalize(dir.path()).expect("canonical");
+        let target = sandbox::resolve(&root, "note.md").expect("path");
+        let report = validate_artifact_markdown(
+            &root,
+            WorkspaceConfig::default(),
+            &target,
+            concat!(
+                "# Report\n\n![one][a] ![two][a] ![x][b] [web][c]\n\n",
+                "[a]: missing.png\n[b]: file:///tmp/sample.png\n[c]: https://example.com/\n"
+            ),
+            &[],
+            &[],
+        );
+        let mut broken = report
+            .issues
+            .iter()
+            .filter(|i| i.kind == ArtifactValidationIssueKind::BrokenLocalImage)
+            .map(|i| i.item.as_str())
+            .collect::<Vec<_>>();
+        broken.sort();
+        assert_eq!(broken, ["file:///tmp/sample.png", "missing.png"]);
+    }
 
     #[test]
     fn validation_catches_missing_frontmatter_headings_and_broken_images() {
