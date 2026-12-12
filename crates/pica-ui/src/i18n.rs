@@ -8,12 +8,12 @@ use pica_settings::Language;
 
 #[allow(unused_imports)]
 pub(crate) use pica_workbench::i18n::{
-    ENGLISH, LOCALES, SIMPLIFIED_CHINESE, current_locale, diagnostic_message, fill, fix_title,
-    language_from_value, language_label, language_value, resolve,
+    ENGLISH, LOCALES, SIMPLIFIED_CHINESE, diagnostic_message, fill, fix_title, language_from_value,
+    language_label, language_value, resolve,
 };
 #[cfg(not(test))]
 #[allow(unused_imports)]
-pub(crate) use pica_workbench::i18n::{text, tr};
+pub(crate) use pica_workbench::i18n::{current_locale, text, tr};
 
 #[cfg(test)]
 std::thread_local! {
@@ -38,6 +38,15 @@ impl Drop for ScopedTestLocale {
 pub(crate) fn with_test_locale(locale: &'static str) -> ScopedTestLocale {
     let prev = TEST_LOCALE_OVERRIDE.with(|cell| cell.replace(Some(locale)));
     ScopedTestLocale(prev)
+}
+
+#[cfg(test)]
+#[must_use]
+pub(crate) fn current_locale() -> &'static str {
+    if let Some(locale) = TEST_LOCALE_OVERRIDE.with(std::cell::Cell::get) {
+        return locale;
+    }
+    pica_workbench::i18n::current_locale()
 }
 
 #[cfg(test)]

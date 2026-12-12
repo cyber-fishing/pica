@@ -581,6 +581,17 @@ pub(crate) fn document_view(
     if is_focused_pane && !host.app.inline_review.is_empty() {
         doc_col = doc_col.child(build_inline_review_bar(host, window_key, id, theme));
     }
+    if is_focused_pane && let Some(doc_path) = host.workspace.document_path(id) {
+        let recent_touches = host.workspace.mcp().recent_agent_touches();
+        let inline_clients = host.app.inline_review.clients_for_doc(id);
+        if let Some(collision) = crate::agent_inline_review::collision_alert_for_doc(
+            doc_path.as_str(),
+            &recent_touches,
+            &inline_clients,
+        ) {
+            doc_col = doc_col.child(build_collision_alert_banner(&collision, theme));
+        }
+    }
     doc_col.child(
         scroll_viewport
             .scroll_bar_styled(rune_kit::ScrollBarStyle::scroll_view(&kit))
@@ -600,12 +611,21 @@ pub(super) fn build_inline_review_bar(
         .app
         .inline_review
         .summary(&host.workspace, Some(active_doc));
-    let client_label = if summary.clients.is_empty() {
-        "Agent".to_owned()
-    } else if summary.clients.len() == 1 {
-        summary.clients[0].clone()
+    let normalized_clients: Vec<String> = summary
+        .clients
+        .iter()
+        .map(|raw| pica_workbench::review_engine::AgentAttribution::from_client(raw).display_name)
+        .collect();
+    let client_label = if normalized_clients.is_empty() {
+        pica_workbench::review_engine::AgentAttribution::unknown().display_name
+    } else if normalized_clients.len() == 1 {
+        normalized_clients[0].clone()
     } else {
-        format!("{} +{}", summary.clients[0], summary.clients.len() - 1)
+        format!(
+            "{} +{}",
+            normalized_clients[0],
+            normalized_clients.len() - 1
+        )
     };
     let summary_text = if summary.total_files <= 1 {
         crate::i18n::tr_fmt!("review.inline_summary_one_file", client => client_label, count => summary.total_hunks)
@@ -614,10 +634,45 @@ pub(super) fn build_inline_review_bar(
     };
 
     let mut left = row()
+        .min_w(0.0)
+        .shrink()
+        .flex_wrap()
         .items_center()
         .gap(8.0)
-        .child(el().size(6.0, 6.0).radius(3.0).fill(theme.accent))
-        .child(text(summary_text).font(theme.label_sm).color(theme.ink));
+        .child(
+            el().size(6.0, 6.0)
+                .shrink_by(0.0)
+                .radius(3.0)
+                .fill(theme.accent),
+        )
+        .child(
+            text(summary_text)
+                .font(theme.label_sm)
+                .color(theme.ink)
+                .min_w(0.0)
+                .shrink()
+                .wrap_anywhere(),
+        );
+    if let Some(doc_path) = host.workspace.document_path(active_doc) {
+        let risk = pica_workbench::review_engine::classify_path(doc_path.as_str());
+        match risk.level {
+            pica_workbench::review_engine::RiskLevel::High => {
+                left = left.child(crate::ui_kit::status_badge(
+                    crate::i18n::tr("review.risk_high"),
+                    crate::ui_kit::Tone::Danger,
+                    theme,
+                ));
+            }
+            pica_workbench::review_engine::RiskLevel::Medium => {
+                left = left.child(crate::ui_kit::status_badge(
+                    crate::i18n::tr("review.risk_medium"),
+                    crate::ui_kit::Tone::Warning,
+                    theme,
+                ));
+            }
+            pica_workbench::review_engine::RiskLevel::Normal => {}
+        }
+    }
     if summary.total_files > 1 && summary.active_doc_hunks > 0 {
         let this_file =
             crate::i18n::tr_fmt!("review.inline_this_file", count => summary.active_doc_hunks);
@@ -792,6 +847,47 @@ pub(super) fn build_inline_review_bar(
         .border_sides([0.0, 0.0, 1.0, 0.0], theme.accent.alpha(0.24))
         .child(left)
         .child(actions)
+}
+
+fn build_collision_alert_banner(
+    collision: &pica_workbench::review_engine::CollisionAlertSummary,
+    theme: WorkbenchTheme,
+) -> El {
+    let banner = if crate::i18n::current_locale() == crate::i18n::SIMPLIFIED_CHINESE {
+        collision.banner_zh.clone()
+    } else {
+        collision.banner_en.clone()
+    };
+    let tone = if collision.has_peer_write {
+        theme.error
+    } else {
+        theme.warning
+    };
+    row()
+        .key("agent-collision-banner")
+        .role("status")
+        .w_full()
+        .min_w(0.0)
+        .px(16.0)
+        .py(6.0)
+        .gap(8.0)
+        .items_center()
+        .fill(tone.alpha(if theme.dark { 0.16 } else { 0.10 }))
+        .border_sides([0.0, 0.0, 1.0, 0.0], tone.alpha(0.32))
+        .child(
+            rune::icon(&rune_kit::glyphs::WARNING, 13.0)
+                .shrink_by(0.0)
+                .color(tone)
+                .a11y_hidden(),
+        )
+        .child(
+            text(banner)
+                .grow(1.0)
+                .min_w(0.0)
+                .font(theme.detail)
+                .color(tone)
+                .wrap_anywhere(),
+        )
 }
 
 pub(crate) fn projection_control(

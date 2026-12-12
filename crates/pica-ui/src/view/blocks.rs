@@ -1783,10 +1783,12 @@ pub(super) fn wrap_block_with_inline_review(
     let first_id = hunks[0].id;
     let ids_keep: Vec<u64> = hunks.iter().map(|h| h.id).collect();
     let ids_revert = ids_keep.clone();
+    let client_name =
+        pica_workbench::review_engine::AgentAttribution::from_client(&hunks[0].client).display_name;
     let badge_text = if hunks.len() == 1 {
-        hunks[0].client.clone()
+        client_name
     } else {
-        crate::i18n::tr_fmt!("review.inline_edits_badge", client => hunks[0].client.clone(), count => hunks.len())
+        crate::i18n::tr_fmt!("review.inline_edits_badge", client => client_name, count => hunks.len())
     };
     let undo_label = crate::i18n::tr("review.inline_undo");
     let keep_label = crate::i18n::tr("review.inline_keep");

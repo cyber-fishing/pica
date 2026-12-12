@@ -265,6 +265,7 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
                             (crate::dock::PaneTab::Folders, ActiveSurface::FolderBrowser)
                             | (crate::dock::PaneTab::Problems, ActiveSurface::Problems)
                             | (crate::dock::PaneTab::Review, ActiveSurface::Review)
+                            | (crate::dock::PaneTab::Artifacts, ActiveSurface::Artifacts)
                             | (crate::dock::PaneTab::Settings, ActiveSurface::Settings) => true,
                             _ => false,
                         };

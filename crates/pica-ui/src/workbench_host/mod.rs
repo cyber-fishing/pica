@@ -247,6 +247,8 @@ pub(crate) enum ActiveSurface {
     Problems,
     /// Agent Review Center page (`review`).
     Review,
+    /// `#425` Artifact revision history, diff & restore viewer (`artifact_panel`).
+    Artifacts,
     /// 10-section Settings page (`settings`).
     Settings,
     /// Independent Syntax Studio surface (`syntax_studio`).
@@ -476,6 +478,8 @@ pub(crate) struct AppSubsystems {
     pub(crate) last_font_families: Option<(String, String)>,
     /// Plan A: live in-memory Agent changeset store for inline Keep/Undo review.
     pub(crate) inline_review: crate::agent_inline_review::InlineReviewStore,
+    /// Last non-read-only MCP write mode remembered when engaging the Agent Read-Only Safety Lock.
+    pub(crate) last_writable_mcp_mode: pica_settings::McpWriteMode,
     /// Local-only persistent usage duration, daily open frequency, and lifetime line/word tracker.
     pub(crate) usage_tracker: crate::usage_stats::AppUsageTracker,
     /// Last `pending_review_attention` rendered to the macOS Dock / taskbar icon.
@@ -539,6 +543,10 @@ impl AppSubsystems {
             quit_confirmation: QuitConfirmation::default(),
             last_font_families: None,
             inline_review: crate::agent_inline_review::InlineReviewStore::default(),
+            last_writable_mcp_mode: match settings.mcp.write_mode {
+                pica_settings::McpWriteMode::ReadOnly => pica_settings::McpWriteMode::InlineReview,
+                other => other,
+            },
             usage_tracker: crate::usage_stats::AppUsageTracker::load(isolated),
             last_app_icon_state: None,
             last_color_scheme: None,
@@ -633,6 +641,8 @@ pub(crate) struct WindowSubsystems {
     pub(crate) problems: ProblemsState,
     /// Agent Review Center page.
     pub(crate) review: ReviewState,
+    /// `#425` Artifact revision history, diff & restore panel.
+    pub(crate) artifacts: crate::artifact_panel::ArtifactPanelState,
     /// Content-addressed Backup & Sync sidebar panel (`pica-sync`).
     pub(crate) sync_panel: SyncPanelState,
     /// Static Site Publish sidebar panel.
@@ -938,6 +948,10 @@ impl WindowSubsystems {
         }
 
         let sidecar = crate::sidecar_host::SidecarHost::new(&root, &session_mode, isolated);
+        let artifacts = crate::artifact_panel::ArtifactPanelState::new(
+            root.clone(),
+            isolated || cfg!(test) || rune::is_headless(),
+        );
         Box::new(Self {
             sidebar_tab: SidebarTab::Files,
             sidebar_collapsed: if is_workspace {
@@ -958,6 +972,7 @@ impl WindowSubsystems {
             resource_tabs: BTreeMap::new(),
             problems,
             review,
+            artifacts,
             sync_panel,
             publish_sidebar,
             publish_wizard: PublishWizardState::new(),
@@ -1155,6 +1170,7 @@ impl WindowSubsystems {
             self.folder_browser => install_waker,
             self.problems => install_waker,
             self.review => install_waker,
+            self.artifacts => install_waker,
             self.sync_panel => install_waker,
             self.publish_sidebar => set_waker,
             self.publish_wizard => set_waker,
@@ -1304,6 +1320,16 @@ impl WindowSubsystems {
         self.problems.set_visible(problems_visible, workspace);
         let review_visible = self.active_surface == ActiveSurface::Review;
         self.review.set_visible(review_visible, workspace.mcp_mut());
+        let artifacts_visible = self.active_surface == ActiveSurface::Artifacts;
+        let artifact_live = artifacts_visible
+            .then(|| {
+                let target = self.artifacts.selected_target_path()?;
+                let rel = workspace.resolve(target).ok()?;
+                let doc_id = workspace.find_open(&rel)?;
+                Some(workspace.document(doc_id)?.text().to_string())
+            })
+            .flatten();
+        self.artifacts.set_visible(artifacts_visible, artifact_live);
         let pub_visible = !self.sidebar_collapsed && self.sidebar_tab == SidebarTab::Publish;
         self.publish_sidebar.set_visible(pub_visible);
         let settings_open = matches!(

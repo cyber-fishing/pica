@@ -101,6 +101,10 @@ pub(crate) enum MenuCommand {
     ToggleTheme,
     /// Open the independent Syntax Studio.
     OpenSyntaxStudio,
+    /// Open the `#425` Artifact history, diff & restore viewer.
+    OpenArtifacts,
+    /// Toggle the persistent Agent/MCP Read-Only Safety Lock.
+    ToggleAgentReadOnly,
     /// Editor zoom in (`Mod+=`).
     ZoomIn,
     /// Editor zoom out (`Mod+-`).
@@ -164,6 +168,8 @@ pub(crate) struct MenuSnapshot {
     pub sidebar_visible: bool,
     /// Whether the right-dock Comments sidebar is currently shown.
     pub comments_visible: bool,
+    /// Whether the Agent/MCP Read-Only Safety Lock is currently active.
+    pub agent_read_only: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -473,6 +479,8 @@ fn build_menu_specs(snapshot: &MenuSnapshot) -> Vec<MenuSpec> {
                 item "native-view-projection", tr("menu.toggle_projection"), S::Action(actions::TOGGLE_PROJECTION_ID), snapshot.target.is_markdown() => C::Action(actions::TOGGLE_PROJECTION_ID);
                 item "native-view-theme", tr("menu.toggle_theme"), S::None, true => C::ToggleTheme;
                 item "native-view-syntax-studio", tr("syntax_studio.title"), S::None, true => C::OpenSyntaxStudio;
+                item "native-view-artifacts", tr("menu.artifacts"), S::None, true => C::OpenArtifacts;
+                check "native-view-agent-ro", tr("menu.agent_read_only"), S::None, true, snapshot.agent_read_only => C::ToggleAgentReadOnly;
                 sep;
                 item "native-view-zoom-in", tr("menu.zoom_in"), S::Platform { disp_mac: "⌘+", disp_other: "Ctrl++", native_mac: "Cmd+=", native_other: "Ctrl+=" }, true => C::ZoomIn;
                 item "native-view-zoom-out", tr("menu.zoom_out"), S::Mod("-"), true => C::ZoomOut;
@@ -887,6 +895,7 @@ mod tests {
             can_close_pane: false,
             sidebar_visible: true,
             comments_visible: false,
+            agent_read_only: false,
         };
         let specs = build_menu_specs(&snapshot);
         let tops: Vec<&str> = specs.iter().map(|s| s.native_top).collect();
@@ -923,6 +932,7 @@ mod tests {
             can_close_pane: false,
             sidebar_visible: true,
             comments_visible: false,
+            agent_read_only: false,
         };
         let specs = build_menu_specs(&editable);
         let edit_spec = specs.iter().find(|s| s.native_top == "Edit").unwrap();

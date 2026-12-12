@@ -33,12 +33,12 @@ use crate::ui_kit::{button_base, icon_button, icon_button_tx, labeled_input};
 #[cfg(not(target_os = "macos"))]
 use crate::workbench_host::dispatch_menu_command;
 use crate::workbench_host::{
-    ActiveSurface, DocFlashKind, SidebarTab, dismiss_doc_flash, dispatch_comparison_resolution,
-    dispatch_feishu_action, dispatch_files_action, dispatch_folder_action, dispatch_inbox_action,
-    dispatch_location_action, dispatch_pdf_action, dispatch_problems_command,
-    dispatch_quick_open_action, dispatch_resource_action, dispatch_result_action,
-    dispatch_review_command, dispatch_status_action, format_active_document_with_feedback,
-    select_sidebar_tab,
+    ActiveSurface, DocFlashKind, SidebarTab, dismiss_doc_flash, dispatch_artifact_command,
+    dispatch_comparison_resolution, dispatch_feishu_action, dispatch_files_action,
+    dispatch_folder_action, dispatch_inbox_action, dispatch_location_action, dispatch_pdf_action,
+    dispatch_problems_command, dispatch_quick_open_action, dispatch_resource_action,
+    dispatch_result_action, dispatch_review_command, dispatch_status_action,
+    format_active_document_with_feedback, select_sidebar_tab,
 };
 
 mod dock_view;
@@ -50,6 +50,7 @@ pub(crate) use self::{dock_view::*, modals::*, overlays::*};
 pub(crate) const ACTIVITY_FILES_KEY: &str = "activity-files";
 pub(crate) const ACTIVITY_SEARCH_KEY: &str = "activity-search";
 pub(crate) const ACTIVITY_PUBLISH_KEY: &str = "activity-publish";
+pub(crate) const ACTIVITY_ARTIFACTS_KEY: &str = "activity-artifacts";
 pub(crate) const ACTIVITY_STYLE_STUDIO_KEY: &str = "activity-style-studio";
 pub(crate) const ACTIVITY_SETTINGS_KEY: &str = "activity-settings";
 
@@ -73,6 +74,11 @@ static ICON_PUBLISH: Icon = Icon {
     name: "pica-act-publish",
     view: 16.0,
     body: r#"<circle cx="8" cy="8" r="5.5" stroke="currentColor"/><path d="M2.5 8H13.5M8 2.5C9.7 4.2 9.7 11.8 8 13.5M8 2.5C6.3 4.2 6.3 11.8 8 13.5" stroke="currentColor"/>"#,
+};
+static ICON_ARTIFACTS: Icon = Icon {
+    name: "pica-act-artifacts",
+    view: 16.0,
+    body: r#"<path d="M8 2.5L13.5 5.5L8 8.5L2.5 5.5L8 2.5Z" stroke="currentColor" stroke-linejoin="round"/><path d="M2.5 8.5L8 11.5L13.5 8.5M2.5 11L8 14L13.5 11" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 pub(crate) static ICON_SETTINGS: Icon = Icon {
     name: "pica-act-settings",
@@ -133,6 +139,7 @@ pub(crate) fn menubar_section(
             },
             comments_visible: window.outline_inspector_open
                 && window.right_inspector_tab == crate::state::RightInspectorTab::Comments,
+            agent_read_only: applied.mcp.write_mode == pica_settings::McpWriteMode::ReadOnly,
         };
         let keybindings = window.settings_panel.keybindings();
         let kit = theme.kit();
@@ -209,6 +216,7 @@ pub(crate) fn activity_bar_view(
     let collapsed = window.sub.sidebar_collapsed && !window.search_open;
     let active_tab = window.sub.sidebar_tab;
     let settings_open = window.settings_panel.is_open();
+    let artifacts_open = effective_surface(window) == ActiveSurface::Artifacts;
     let has_publish = plugins.enabled(plugin_ids::SITE_PUBLISHING);
 
     let wk = WinKey::new(window_key);
@@ -219,6 +227,7 @@ pub(crate) fn activity_bar_view(
         active_tab,
         window.search_open,
         has_publish,
+        artifacts_open,
         window_key,
     );
     let top = rune::region_with(format!("activity-bar-top-{window_key}"), top_sig, || {
@@ -255,6 +264,22 @@ pub(crate) fn activity_bar_view(
                 |s, key, tx| toggle_or_select_sidebar(s, key, SidebarTab::Publish, tx),
             ));
         }
+        top = top.child(activity_btn(
+            ACTIVITY_ARTIFACTS_KEY,
+            &ICON_ARTIFACTS,
+            tr("artifacts.title"),
+            artifacts_open,
+            theme,
+            &wk,
+            |s, key, tx| {
+                crate::workbench_host::dispatch_command_effect(
+                    s,
+                    key,
+                    crate::commands::CommandEffect::OpenArtifacts,
+                    tx,
+                );
+            },
+        ));
         top
     });
 
@@ -895,7 +920,9 @@ pub(crate) fn status_bar_section(
     overlays: &mut Vec<El>,
 ) -> El {
     let window = window_view.window;
-    let plugins = window.settings_panel.applied_settings().plugins;
+    let applied = window.settings_panel.applied_settings();
+    let plugins = applied.plugins;
+    let agent_read_only = applied.mcp.write_mode == pica_settings::McpWriteMode::ReadOnly;
     let surface = effective_surface(window);
     let dirty = active.is_some_and(|id| window_view.document_is_dirty(id).unwrap_or(false));
     let target = match &surface {
@@ -963,6 +990,7 @@ pub(crate) fn status_bar_section(
         plugins,
         problem_count: window.sub.problems.badge_count(),
         review_pending_count: window.sub.review.pending_count(),
+        agent_read_only,
         feishu_status,
         target,
     };
@@ -994,6 +1022,7 @@ pub(crate) fn status_bar_section(
                 .hash(&mut h);
             props.problem_count.hash(&mut h);
             props.review_pending_count.hash(&mut h);
+            props.agent_read_only.hash(&mut h);
             std::mem::discriminant(&props.feishu_status).hash(&mut h);
             if let Some(fs) = props.feishu_status {
                 std::mem::discriminant(&fs).hash(&mut h);

@@ -19,10 +19,10 @@ use super::task_center::{TaskCenterHost, task_activity_summary};
 use super::task_center_view::task_center_popover_view;
 use super::{
     BADGE_COUNT_CAP, ICON_BOT, ICON_INBOX, ICON_PENCIL, ICON_REFRESH, ResultAction,
-    STATUS_BAR_HEIGHT, STATUS_BAR_KEY, STATUS_COMPACT_WIDTH, STATUS_FEISHU_KEY, STATUS_MEDIA_KEY,
-    STATUS_NOTICE_KEY, STATUS_PDF_KEY, STATUS_PDF_ZOOM_KEY, STATUS_POSITION_KEY,
-    STATUS_PROBLEMS_KEY, STATUS_REVIEW_KEY, STATUS_TASKS_ATTENTION_KEY, STATUS_TASKS_KEY,
-    STATUS_WORD_COUNT_KEY, small_ghost_button, small_icon_button,
+    STATUS_AGENT_LOCK_KEY, STATUS_BAR_HEIGHT, STATUS_BAR_KEY, STATUS_COMPACT_WIDTH,
+    STATUS_FEISHU_KEY, STATUS_MEDIA_KEY, STATUS_NOTICE_KEY, STATUS_PDF_KEY, STATUS_PDF_ZOOM_KEY,
+    STATUS_POSITION_KEY, STATUS_PROBLEMS_KEY, STATUS_REVIEW_KEY, STATUS_TASKS_ATTENTION_KEY,
+    STATUS_TASKS_KEY, STATUS_WORD_COUNT_KEY, small_ghost_button, small_icon_button,
 };
 use crate::i18n::{tr, tr_fmt};
 use crate::theme::WorkbenchTheme;
@@ -127,6 +127,8 @@ pub(crate) struct StatusBarProps {
     pub problem_count: usize,
     /// Pending Agent Review proposal count (`agent_review`).
     pub review_pending_count: usize,
+    /// Whether the Agent/MCP Read-Only Safety Lock is currently engaged.
+    pub agent_read_only: bool,
     /// Feishu sync status for the active linked note (`feishu`).
     pub feishu_status: Option<FeishuSyncBadge>,
     /// Active target readout (editor cursor/projection, PDF page/zoom, or Media kind).
@@ -140,6 +142,7 @@ impl Default for StatusBarProps {
             plugins: PluginSettings::new(),
             problem_count: 0,
             review_pending_count: 0,
+            agent_read_only: false,
             feishu_status: None,
             target: None,
         }
@@ -155,6 +158,8 @@ pub(crate) enum StatusAction {
     ShowProblems,
     /// Open or focus the Agent Review Center page.
     ShowReview,
+    /// Toggle the persistent Agent/MCP Read-Only Safety Lock.
+    ToggleAgentReadOnly,
     /// Open Settings directly to the Usage & Workspace Statistics section.
     OpenStatistics,
     /// Trigger Feishu sync for the active linked note.
@@ -287,6 +292,13 @@ pub(crate) fn status_bar_view<S: 'static>(
             move |s: &mut S, tx| cb(s, StatusAction::ShowReview, tx),
         ));
     }
+
+    bar = bar.child(agent_read_only_button(
+        props.agent_read_only,
+        compact,
+        &kit,
+        on_action.clone(),
+    ));
 
     bar = bar.child(task_center_trigger(tasks, theme, &kit, on_action.clone()));
 
@@ -556,6 +568,65 @@ fn status_badge_button<S: 'static>(
         })
     };
     btn.build(kit).key(key)
+}
+
+fn agent_read_only_button<S: 'static>(
+    locked: bool,
+    compact: bool,
+    kit: &Kit,
+    on_action: impl Fn(&mut S, StatusAction, &mut Tx) + 'static,
+) -> El {
+    let label = if locked {
+        tr("status.agent_ro_locked_short")
+    } else {
+        tr("status.agent_ro_unlocked_short")
+    };
+    let tip = if locked {
+        tr("status.agent_ro_locked_tip")
+    } else {
+        tr("status.agent_ro_unlocked_tip")
+    };
+    if compact {
+        if locked {
+            let badge = Badge::new(label.clone())
+                .variant(BadgeVariant::Warning)
+                .icon(&glyphs::LOCK)
+                .build(kit);
+            small_ghost_button(label)
+                .label_with(move |_, _| badge)
+                .help(tip)
+                .on_press_tx(move |s: &mut S, tx| {
+                    on_action(s, StatusAction::ToggleAgentReadOnly, tx)
+                })
+                .build(kit)
+                .key(STATUS_AGENT_LOCK_KEY)
+        } else {
+            small_icon_button(&glyphs::LOCK, tip)
+                .on_press_tx(move |s: &mut S, tx| {
+                    on_action(s, StatusAction::ToggleAgentReadOnly, tx)
+                })
+                .build(kit)
+                .key(STATUS_AGENT_LOCK_KEY)
+        }
+    } else if locked {
+        let badge = Badge::new(label.clone())
+            .variant(BadgeVariant::Warning)
+            .icon(&glyphs::LOCK)
+            .build(kit);
+        small_ghost_button(label)
+            .label_with(move |_, _| badge)
+            .help(tip)
+            .on_press_tx(move |s: &mut S, tx| on_action(s, StatusAction::ToggleAgentReadOnly, tx))
+            .build(kit)
+            .key(STATUS_AGENT_LOCK_KEY)
+    } else {
+        small_ghost_button(label)
+            .icon(&glyphs::LOCK)
+            .help(tip)
+            .on_press_tx(move |s: &mut S, tx| on_action(s, StatusAction::ToggleAgentReadOnly, tx))
+            .build(kit)
+            .key(STATUS_AGENT_LOCK_KEY)
+    }
 }
 
 fn task_center_trigger<S: 'static>(

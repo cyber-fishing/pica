@@ -228,6 +228,7 @@ pub(crate) fn sync_active_surface_from_dock(window: &mut crate::state::WindowSta
         PaneTab::Folders => ActiveSurface::FolderBrowser,
         PaneTab::Problems => ActiveSurface::Problems,
         PaneTab::Review => ActiveSurface::Review,
+        PaneTab::Artifacts => ActiveSurface::Artifacts,
         PaneTab::Settings => ActiveSurface::Settings,
         PaneTab::SyntaxStudio => ActiveSurface::SyntaxStudio,
     };
@@ -421,6 +422,7 @@ pub(crate) fn close_pane_tab(
         | PaneTab::SyntaxStudio
         | PaneTab::Problems
         | PaneTab::Review
+        | PaneTab::Artifacts
         | PaneTab::Folders => {
             if matches!(tab, PaneTab::SyntaxStudio) {
                 super::dispatch_studio_action(
@@ -741,6 +743,7 @@ pub(crate) fn capture_session_state(state: &WorkbenchState, window_key: &str) ->
                 PaneTab::Folders
                 | PaneTab::Problems
                 | PaneTab::Review
+                | PaneTab::Artifacts
                 | PaneTab::Settings
                 | PaneTab::SyntaxStudio => None,
             };

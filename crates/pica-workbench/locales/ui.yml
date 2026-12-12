@@ -76,6 +76,12 @@ menu:
   add_comment:
     en: "Add Comment"
     zh-CN: "添加批注"
+  artifacts:
+    en: "Artifacts & History"
+    zh-CN: "制品历史与对比"
+  agent_read_only:
+    en: "Agent Read-Only Safety Lock"
+    zh-CN: "Agent 只读安全锁"
   view_notifications:
     en: "Notification Center"
     zh-CN: "通知中心"
@@ -902,11 +908,11 @@ review:
     en: "Reject all"
     zh-CN: "全部拒绝"
   inline_summary_one_file:
-    en: "%{client} · %{count} changes"
-    zh-CN: "%{client} · %{count} 处改动"
+    en: "%{client} edited this document · %{count} changes"
+    zh-CN: "%{client} 编辑了此文档 · %{count} 处改动"
   inline_summary_multi_file:
-    en: "%{client} · %{files} files · %{count} changes"
-    zh-CN: "%{client} · %{files} 篇文档 · %{count} 处改动"
+    en: "%{client} edited %{files} files · %{count} changes"
+    zh-CN: "%{client} 编辑了 %{files} 篇文档 · %{count} 处改动"
   inline_this_file:
     en: "This file: %{count}"
     zh-CN: "本篇 %{count} 处"
@@ -1009,6 +1015,45 @@ review:
   continues:
     en: "continues on a following page"
     zh-CN: "在后续页面继续"
+  risk_high:
+    en: "High risk"
+    zh-CN: "高风险"
+  risk_medium:
+    en: "Medium risk"
+    zh-CN: "中风险"
+  verdict_approved:
+    en: "Reviewed"
+    zh-CN: "已审阅"
+  verdict_dismissed:
+    en: "Dismissed"
+    zh-CN: "已忽略"
+  verdict_invalidated:
+    en: "Changed since review"
+    zh-CN: "内容已变更，需重审"
+  mark_reviewed:
+    en: "Mark reviewed"
+    zh-CN: "标记已审"
+  mark_dismissed:
+    en: "Dismiss"
+    zh-CN: "忽略"
+  viewport_read_progress:
+    en: "Read %{read}/%{total} diff blocks (%{percent}%)"
+    zh-CN: "已读 %{read}/%{total} 处变更块 (%{percent}%)"
+  viewport_read_complete:
+    en: "All %{total} diff blocks viewed (100%)"
+    zh-CN: "全部 %{total} 处变更块已完整阅读 (100%)"
+  rereview_queue_title:
+    en: "Queued re-reviews"
+    zh-CN: "待重审文档"
+  rereview_open_doc:
+    en: "Open document"
+    zh-CN: "打开文档"
+  rereview_remove:
+    en: "Remove"
+    zh-CN: "移除"
+  rereview_queued_notice:
+    en: "Queued %{path} for re-review"
+    zh-CN: "已将 %{path} 加入重审队列"
 
 status:
   position:
@@ -1038,6 +1083,24 @@ status:
   review_short:
     en: "Review"
     zh-CN: "审阅"
+  agent_ro_locked_short:
+    en: "Agent RO"
+    zh-CN: "Agent 只读"
+  agent_ro_unlocked_short:
+    en: "Agent RW"
+    zh-CN: "Agent 可写"
+  agent_ro_locked_tip:
+    en: "Agent Read-Only Safety Lock is ON — mutating MCP/Agent writes are blocked (click to unlock)"
+    zh-CN: "Agent 只读安全锁已开启 — 所有 Agent/MCP 写入命令已被拦截（点击解锁）"
+  agent_ro_unlocked_tip:
+    en: "Agent writes are allowed — click to enable Agent Read-Only Safety Lock"
+    zh-CN: "允许 Agent 写入 — 点击开启 Agent 只读安全锁"
+  agent_ro_enabled_toast:
+    en: "Agent Read-Only Safety Lock enabled"
+    zh-CN: "已开启 Agent 只读安全锁"
+  agent_ro_disabled_toast:
+    en: "Agent Read-Only Safety Lock disabled"
+    zh-CN: "已关闭 Agent 只读安全锁"
   source:
     en: "Source"
     zh-CN: "源码"
@@ -5046,4 +5109,58 @@ comments:
   deleted_toast:
     en: "Comment deleted"
     zh-CN: "已删除批注"
+
+artifacts:
+  title:
+    en: "Artifacts"
+    zh-CN: "制品历史"
+  subtitle:
+    en: "Inspect published artifact revisions, compare changes against earlier versions or live files, restore safely, or queue re-review."
+    zh-CN: "查看已发布制品的修订历史，与上一版本或当前文件对比差异，一键安全回滚或指派重审。"
+  refresh:
+    en: "Refresh"
+    zh-CN: "刷新"
+  empty:
+    en: "No published artifacts found in this workspace yet."
+    zh-CN: "当前工作区尚未发布任何制品。"
+  loading:
+    en: "Loading artifacts…"
+    zh-CN: "正在加载制品…"
+  drift_modified:
+    en: "Modified locally"
+    zh-CN: "本地已修改"
+  drift_synced:
+    en: "Up to date"
+    zh-CN: "与最新一致"
+  drift_missing:
+    en: "File missing"
+    zh-CN: "文件缺失"
+  revisions:
+    en: "Revisions"
+    zh-CN: "修订版本"
+  compare_previous:
+    en: "vs Previous"
+    zh-CN: "对比上一版"
+  compare_live:
+    en: "vs Live file"
+    zh-CN: "对比当前文件"
+  restore:
+    en: "Restore v%{version}"
+    zh-CN: "恢复至 v%{version}"
+  assign_rereview:
+    en: "Assign re-review"
+    zh-CN: "指派重审"
+  open_file:
+    en: "Open file"
+    zh-CN: "打开文件"
+  restored_notice:
+    en: "Restored %{path} from v%{from} as v%{to}"
+    zh-CN: "已将 %{path} 从 v%{from} 恢复为 v%{to}"
+  no_diff:
+    en: "No differences between the selected snapshots."
+    zh-CN: "所选快照之间没有差异。"
+  version_meta:
+    en: "v%{version} · %{author}"
+    zh-CN: "v%{version} · %{author}"
+
 

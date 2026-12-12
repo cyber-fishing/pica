@@ -43,13 +43,15 @@ pub(crate) fn build_menu_snapshot(
             can_close_pane: false,
             sidebar_visible: true,
             comments_visible: false,
+            agent_read_only: false,
         };
     };
     let (is_read_only, can_undo, can_redo) = active_doc_edit_flags(state, window);
+    let applied = window.settings_panel.applied_settings();
     crate::menus::MenuSnapshot {
         open_menu: window.sub.open_menu.clone(),
         open_submenu: window.sub.open_submenu.clone(),
-        plugins: window.settings_panel.applied_settings().plugins,
+        plugins: applied.plugins,
         target,
         is_read_only,
         recents: window.sub.session_persistence.app_state.recents().to_vec(),
@@ -64,6 +66,7 @@ pub(crate) fn build_menu_snapshot(
             || (window.sub.session_mode.is_quick_note() && !window.sub.inbox_sidebar_collapsed),
         comments_visible: window.outline_inspector_open
             && window.right_inspector_tab == crate::state::RightInspectorTab::Comments,
+        agent_read_only: applied.mcp.write_mode == pica_settings::McpWriteMode::ReadOnly,
     }
 }
 
@@ -97,7 +100,7 @@ fn hash_menu_signature_fields(
     plugins: &pica_settings::PluginSettings,
     target: &pica_workbench::actions::ActionTarget,
     recents: &[pica_settings::RecentEntry],
-    flags: [bool; 10],
+    flags: [bool; 11],
 ) -> u64 {
     use std::hash::{Hash as _, Hasher as _};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -138,28 +141,30 @@ fn live_menu_signature(state: &WorkbenchState, window_key: &str) -> u64 {
             &target,
             &[],
             [
-                false, false, false, false, false, false, true, false, true, false,
+                false, false, false, false, false, false, true, false, true, false, false,
             ],
         );
     };
     let is_ws = window.sub.session_mode.is_workspace();
     let is_qn = window.sub.session_mode.is_quick_note();
     let (is_read_only, can_undo, can_redo) = active_doc_edit_flags(state, window);
-    let flags = [
-        is_read_only,
-        can_undo,
-        can_redo,
-        window.sub.dock.history.has_previous(),
-        window.sub.dock.history.has_next(),
-        !window.sub.dock.closed.is_empty(),
-        window.sub.dock.can_split(),
-        window.sub.dock.pane_count() > 1,
-        (is_ws && !window.sub.sidebar_collapsed) || (is_qn && !window.sub.inbox_sidebar_collapsed),
-        window.outline_inspector_open
-            && window.right_inspector_tab == crate::state::RightInspectorTab::Comments,
-    ];
     let recents = window.sub.session_persistence.app_state.recents();
     window.settings_panel.with_applied(|s| {
+        let flags = [
+            is_read_only,
+            can_undo,
+            can_redo,
+            window.sub.dock.history.has_previous(),
+            window.sub.dock.history.has_next(),
+            !window.sub.dock.closed.is_empty(),
+            window.sub.dock.can_split(),
+            window.sub.dock.pane_count() > 1,
+            (is_ws && !window.sub.sidebar_collapsed)
+                || (is_qn && !window.sub.inbox_sidebar_collapsed),
+            window.outline_inspector_open
+                && window.right_inspector_tab == crate::state::RightInspectorTab::Comments,
+            s.mcp.write_mode == pica_settings::McpWriteMode::ReadOnly,
+        ];
         hash_menu_signature_fields(
             state, window_key, is_ws, &s.plugins, &target, recents, flags,
         )
@@ -186,6 +191,7 @@ pub(crate) fn menu_snapshot_signature(
         snapshot.can_close_pane,
         snapshot.sidebar_visible,
         snapshot.comments_visible,
+        snapshot.agent_read_only,
     ];
     hash_menu_signature_fields(
         state,
@@ -474,7 +480,7 @@ pub(super) fn open_workspace_path_inner(
     Ok(())
 }
 
-fn open_singleton_surface(
+pub(super) fn open_singleton_surface(
     state: &mut WorkbenchState,
     window_key: &str,
     surface: ActiveSurface,
@@ -766,6 +772,18 @@ pub(crate) fn dispatch_command_effect(
                 false,
             );
         }
+        CommandEffect::OpenArtifacts if state.is_workspace_session(window_key) => {
+            open_singleton_surface(
+                state,
+                window_key,
+                ActiveSurface::Artifacts,
+                PaneTab::Artifacts,
+                false,
+            );
+        }
+        CommandEffect::ToggleAgentReadOnly => {
+            toggle_agent_read_only(state, window_key, tx);
+        }
         CommandEffect::OpenSync if state.is_workspace_session(window_key) => {
             open_backup_section(state, window_key, tx);
         }
@@ -812,6 +830,7 @@ pub(crate) fn dispatch_command_effect(
         | CommandEffect::OpenProblems
         | CommandEffect::OpenGlossaryBrowser
         | CommandEffect::OpenReview
+        | CommandEffect::OpenArtifacts
         | CommandEffect::OpenSync
         | CommandEffect::OpenPublish
         | CommandEffect::CollectMedia
@@ -1107,6 +1126,12 @@ pub(crate) fn dispatch_menu_command(
                 crate::syntax_studio::StudioLaunchTarget::Default,
                 Some(tx),
             );
+        }
+        MenuCommand::OpenArtifacts => {
+            dispatch_command_effect(state, window_key, CommandEffect::OpenArtifacts, tx);
+        }
+        MenuCommand::ToggleAgentReadOnly => {
+            toggle_agent_read_only(state, window_key, tx);
         }
         MenuCommand::ZoomIn | MenuCommand::ZoomOut | MenuCommand::ZoomReset => {
             let handled_pdf = state
@@ -1691,4 +1716,34 @@ pub(crate) fn open_code_lang_popover_at_caret(
             tx.focus("code-lang-filter-input", false);
         });
     }
+}
+
+/// Toggles the persistent Agent/MCP Read-Only Safety Lock (`settings.mcp.write_mode`),
+/// remembering the prior writable mode for instant unlock and syncing `McpServer` live.
+pub(crate) fn toggle_agent_read_only(state: &mut WorkbenchState, window_key: &str, tx: &mut Tx) {
+    let current = state.applied_settings(window_key).mcp.write_mode;
+    let next = if current == pica_settings::McpWriteMode::ReadOnly {
+        match state.app.last_writable_mcp_mode {
+            pica_settings::McpWriteMode::ReadOnly => pica_settings::McpWriteMode::InlineReview,
+            other => other,
+        }
+    } else {
+        state.app.last_writable_mcp_mode = current;
+        pica_settings::McpWriteMode::ReadOnly
+    };
+    state.with_window_mut(window_key, |window| {
+        window.settings_panel.set_mcp_write_mode(next);
+        let _ = window.settings_panel.save();
+    });
+    for window in state.windows.values_mut() {
+        window.settings_panel.sync_from_session();
+    }
+    state.workspace.mcp_mut().set_mode(map_write_mode(next));
+    let locked = next == pica_settings::McpWriteMode::ReadOnly;
+    let toast = if locked {
+        crate::i18n::tr("status.agent_ro_enabled_toast")
+    } else {
+        crate::i18n::tr("status.agent_ro_disabled_toast")
+    };
+    state.toast_info(window_key, toast, tx);
 }

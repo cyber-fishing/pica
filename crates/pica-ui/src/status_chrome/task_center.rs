@@ -463,8 +463,9 @@ pub(crate) fn task_actor_label(actor: &TaskActor) -> String {
         TaskActor::Media => tr("tasks.actor_media"),
         TaskActor::Feishu => tr("tasks.actor_feishu"),
         TaskActor::Agent(Some(name)) if !name.trim().is_empty() => {
-            let clean = name.trim();
-            let short: String = clean.chars().take(14).collect();
+            let normalized =
+                pica_workbench::review_engine::AgentAttribution::from_client(name).display_name;
+            let short: String = normalized.chars().take(20).collect();
             format!("{} · {short}", tr("tasks.actor_agent"))
         }
         TaskActor::Agent(_) => tr("tasks.actor_agent"),

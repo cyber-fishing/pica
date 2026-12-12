@@ -272,6 +272,7 @@ pub(super) fn render_dock_pane(
                 crate::dock::PaneTab::Folders => (ActiveSurface::FolderBrowser, None),
                 crate::dock::PaneTab::Problems => (ActiveSurface::Problems, None),
                 crate::dock::PaneTab::Review => (ActiveSurface::Review, None),
+                crate::dock::PaneTab::Artifacts => (ActiveSurface::Artifacts, None),
                 crate::dock::PaneTab::Settings | crate::dock::PaneTab::SyntaxStudio => {
                     unreachable!("handled above")
                 }
@@ -353,6 +354,7 @@ pub(crate) fn pane_tab_title(window_view: &WindowView<'_>, tab: &crate::dock::Pa
         crate::dock::PaneTab::Folders => tr("folders.title"),
         crate::dock::PaneTab::Problems => tr("panels.problems"),
         crate::dock::PaneTab::Review => tr("review.title"),
+        crate::dock::PaneTab::Artifacts => tr("artifacts.title"),
         crate::dock::PaneTab::Settings => tr("settings.title"),
         crate::dock::PaneTab::SyntaxStudio => tr("syntax_studio.title"),
     }
@@ -530,6 +532,12 @@ pub(super) fn render_surface(
             wk.read(|w| &w.sub.review),
             wk.lens(|w| &mut w.sub.review),
             wk.on_action_tx(dispatch_review_command),
+        ),
+        ActiveSurface::Artifacts => crate::artifact_panel::view::<WorkbenchState>(
+            state,
+            theme,
+            wk.read(|w| &w.sub.artifacts),
+            wk.on_action_tx(dispatch_artifact_command),
         ),
         ActiveSurface::SyntaxStudio => {
             let avail_width = estimated_pane_width(window, pane_slot);

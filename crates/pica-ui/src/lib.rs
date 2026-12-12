@@ -7,6 +7,7 @@
 
 mod agent_inline_review;
 mod app_icon;
+mod artifact_panel;
 mod async_slot;
 #[doc(hidden)]
 pub mod bench_support;
@@ -59,6 +60,8 @@ mod publish_panel;
 mod quick_open;
 mod resource_viewer;
 mod review;
+#[cfg(test)]
+mod review_artifact_tests;
 mod rich_islands;
 mod search_host;
 mod setting_item;

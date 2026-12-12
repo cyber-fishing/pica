@@ -170,8 +170,122 @@ pub(crate) fn dispatch_review_command(
                     tx.scroll_into_view(crate::view::EDITOR_CARET);
                 }
             }
+            ReviewAction::OpenDocument(path) => {
+                let _ = open_workspace_path(state, window_key, &path, false, tx);
+            }
             ReviewAction::Notice(msg) => state.toast_info(window_key, msg, tx),
             ReviewAction::Resolved { .. } => {}
+        }
+    }
+}
+
+/// Dispatches an [`crate::artifact_panel::ArtifactCommand`] against the window's `#425`
+/// Artifact history panel and synchronizes restored buffers or queued re-reviews.
+pub(crate) fn dispatch_artifact_command(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    command: crate::artifact_panel::ArtifactCommand,
+    tx: &mut Tx,
+) {
+    let Some(actions) = state.with_window_ctx(window_key, |ctx| {
+        let live_override = ctx
+            .window
+            .sub
+            .artifacts
+            .selected_target_path()
+            .and_then(|target| {
+                let rel = ctx.workspace.resolve(target).ok()?;
+                let doc_id = ctx.workspace.find_open(&rel)?;
+                Some(ctx.workspace.document(doc_id)?.text().to_string())
+            });
+        ctx.window
+            .sub
+            .artifacts
+            .handle_command(command, live_override)
+    }) else {
+        return;
+    };
+    for action in actions {
+        match action {
+            crate::artifact_panel::ArtifactAction::OpenDocument(path) => {
+                let _ = open_workspace_path(state, window_key, &path, false, tx);
+            }
+            crate::artifact_panel::ArtifactAction::Restored { path, content, .. } => {
+                let open_doc = state
+                    .workspace
+                    .resolve(&path)
+                    .ok()
+                    .and_then(|rel| state.workspace.find_open(&rel));
+                if let Some(doc_id) = open_doc {
+                    let _ = state.workspace.reload_document_from_disk(doc_id);
+                    let rev = state
+                        .workspace
+                        .document(doc_id)
+                        .map(|doc| doc.revision().get());
+                    for window in state.windows.values_mut() {
+                        window.snapshot_cache.borrow_mut().clear();
+                        window.sub.autosave.clear_conflict(doc_id);
+                        window.sub.files_panel.sync_open_documents(&state.workspace);
+                        window.sub.problems.recompute_active_rows(&state.workspace);
+                        window
+                            .sub
+                            .problems
+                            .notify_document_changed(Some(doc_id), &state.workspace);
+                        window
+                            .sub
+                            .review
+                            .refresh_document_content(&path, &content, rev);
+                    }
+                } else {
+                    for window in state.windows.values_mut() {
+                        window.sub.files_panel.refresh(&state.workspace);
+                        window
+                            .sub
+                            .review
+                            .refresh_document_content(&path, &content, None);
+                    }
+                }
+            }
+            crate::artifact_panel::ArtifactAction::AssignRereview {
+                id,
+                path,
+                title,
+                version,
+                content,
+            } => {
+                let live_rev = state
+                    .workspace
+                    .resolve(&path)
+                    .ok()
+                    .and_then(|rel| state.workspace.find_open(&rel))
+                    .and_then(|doc_id| state.workspace.document(doc_id))
+                    .map(|doc| doc.revision().get());
+                state.with_window_mut(window_key, |window| {
+                    window.sub.review.queue_rereview_item(
+                        &path,
+                        title,
+                        Some(id),
+                        Some(version),
+                        &content,
+                        live_rev,
+                    );
+                });
+                open_singleton_surface(
+                    state,
+                    window_key,
+                    ActiveSurface::Review,
+                    PaneTab::Review,
+                    false,
+                );
+                state.toast_info(
+                    window_key,
+                    crate::i18n::tr_fmt!("review.rereview_queued_notice", path => path),
+                    tx,
+                );
+            }
+            crate::artifact_panel::ArtifactAction::Notice(msg) => {
+                state.toast_info(window_key, msg, tx);
+            }
         }
     }
 }
@@ -409,6 +523,9 @@ pub(crate) fn dispatch_status_action(
         }
         StatusAction::ShowReview => {
             dispatch_command_effect(state, window_key, CommandEffect::OpenReview, tx);
+        }
+        StatusAction::ToggleAgentReadOnly => {
+            dispatch_command_effect(state, window_key, CommandEffect::ToggleAgentReadOnly, tx);
         }
         StatusAction::OpenStatistics => open_statistics_section(state, window_key, tx),
         StatusAction::SyncFeishu => {

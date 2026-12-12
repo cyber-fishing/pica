@@ -87,6 +87,10 @@ pub enum CommandEffect {
     OpenGlossaryBrowser,
     /// Open the Agent Review Center page.
     OpenReview,
+    /// Open the `#425` Artifact history, diff & restore viewer.
+    OpenArtifacts,
+    /// Toggle the persistent Agent/MCP Read-Only Safety Lock.
+    ToggleAgentReadOnly,
     /// Focus the Backup & Sync sidebar (`pica-sync`).
     OpenSync,
     /// Focus the Static Site Publish sidebar.
@@ -250,6 +254,8 @@ registry![
     OpenProblems: "workbench.problems", "Problems", "问题 诊断 lints problems", ("", ""), Some("problems.title"), WS_ONLY | NO_DOC, Some(plugin_ids::MARKDOWN_CHECKS), Some(CommandEffect::OpenProblems);
     OpenGlossaryBrowser: "workbench.glossary", "Glossary vault", "词库 术语 名词解释 glossary terms vocabulary", ("", ""), Some("glossary_browser.title"), WS_ONLY | NO_DOC, None, Some(CommandEffect::OpenGlossaryBrowser);
     OpenReview: "workbench.review", "Agent review", "代理审查 review proposals", ("", ""), Some("review.title"), WS_ONLY | NO_DOC, Some(plugin_ids::AGENT_REVIEW), Some(CommandEffect::OpenReview);
+    OpenArtifacts: "workbench.artifacts", "Artifacts & history", "制品 历史 版本 对比 恢复 artifacts history diff restore", ("", ""), Some("menu.artifacts"), WS_ONLY | NO_DOC, None, Some(CommandEffect::OpenArtifacts);
+    ToggleAgentReadOnly: "workbench.toggle_agent_read_only", "Toggle Agent read-only lock", "只读 安全锁 锁定 agent read only lock safety mcp", ("", ""), Some("menu.agent_read_only"), NO_WS | NO_DOC, None, Some(CommandEffect::ToggleAgentReadOnly);
     OpenSync: "workbench.sync", "Backup & Sync", "备份 同步 快照 backup sync snapshot", ("", ""), Some("activity.sync"), WS_ONLY | NO_DOC, None, Some(CommandEffect::OpenSync);
     OpenPublish: "workbench.publish", "Publish panel", "发布面板 publish targets", ("", ""), Some("activity.publish"), WS_ONLY | NO_DOC, Some(plugin_ids::SITE_PUBLISHING), Some(CommandEffect::OpenPublish);
     FormatDocument: wb_actions::FORMAT_DOCUMENT_ID, "Format document", "格式化 排版 format", ("⌥⇧F", "Alt+Shift+F"), None, MD_ONLY, Some(plugin_ids::FORMATTER), None;

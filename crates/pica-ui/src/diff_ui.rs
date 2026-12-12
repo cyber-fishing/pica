@@ -274,6 +274,10 @@ pub(crate) fn diff_stat_badges(adds: usize, dels: usize, theme: WorkbenchTheme) 
     out
 }
 
+/// Callback invoked by `El::virtual_rows` when visible diff rows change.
+/// Return `true` to request a re-render (e.g. when viewport-read coverage advances).
+pub(crate) type VisibleRowsHandler<S> = Rc<dyn Fn(&mut S, Range<usize>) -> bool>;
+
 /// Virtualized `El::virtual_rows` scroll container with styled Rune scrollbar.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn virtual_diff_list<S: 'static>(
@@ -287,6 +291,36 @@ pub(crate) fn virtual_diff_list<S: 'static>(
     key_for: impl Fn(&S, usize) -> Cow<'_, str> + 'static,
     render_row: impl Fn(&S, usize) -> El + 'static,
 ) -> El {
+    virtual_diff_list_tracked(
+        scroll_key, rows_key, row_count, est_row_h, version, pad, kit, key_for, render_row, None,
+    )
+}
+
+/// Virtualized `El::virtual_rows` scroll container with optional viewport visibility tracking.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn virtual_diff_list_tracked<S: 'static>(
+    scroll_key: &'static str,
+    rows_key: &'static str,
+    row_count: usize,
+    est_row_h: f32,
+    version: u64,
+    pad: f32,
+    kit: &Kit,
+    key_for: impl Fn(&S, usize) -> Cow<'_, str> + 'static,
+    render_row: impl Fn(&S, usize) -> El + 'static,
+    on_visible_rows: Option<VisibleRowsHandler<S>>,
+) -> El {
+    let mut inner = col()
+        .key(rows_key)
+        .w_full()
+        .min_w(0.0)
+        .padding(pad)
+        .growth(GrowthSpec::default())
+        .virtual_rows_version(version)
+        .virtual_rows(row_count, est_row_h, key_for, render_row);
+    if let Some(handler) = on_visible_rows {
+        inner = inner.on_visible_rows(move |s: &mut S, range: Range<usize>| handler(s, range));
+    }
     col()
         .key(scroll_key)
         .w_full()
@@ -294,16 +328,7 @@ pub(crate) fn virtual_diff_list<S: 'static>(
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .scroll_edge_fade(12.0)
-        .child(
-            col()
-                .key(rows_key)
-                .w_full()
-                .min_w(0.0)
-                .padding(pad)
-                .growth(GrowthSpec::default())
-                .virtual_rows_version(version)
-                .virtual_rows(row_count, est_row_h, key_for, render_row),
-        )
+        .child(inner)
         .scroll_bar_styled(rune_kit::ScrollBarStyle::scroll_view(kit))
         .grow(1.0)
         .min_h(0.0)
@@ -379,6 +404,12 @@ pub(crate) struct ComputedLineDiff {
     pub deletions: usize,
     pub rows: Vec<VirtualDiffRow>,
     pub split_rows: Vec<SplitDiffRow>,
+    /// Number of distinct contiguous change blocks inside this file diff.
+    pub change_block_count: usize,
+    /// Per-unified-row mapping to its 0-based change block index (`None` for headers/context).
+    pub row_change_blocks: Vec<Option<usize>>,
+    /// Per-split-row mapping to its 0-based change block index (`None` for headers/context).
+    pub split_row_change_blocks: Vec<Option<usize>>,
 }
 
 fn inline_change_ranges(before: &str, after: &str) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
@@ -410,15 +441,21 @@ fn inline_change_ranges(before: &str, after: &str) -> (Vec<Range<usize>>, Vec<Ra
     (del_ranges, ins_ranges)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn flush_change_block(
     dels: &mut Vec<(Option<usize>, String)>,
     inss: &mut Vec<(Option<usize>, String)>,
     rows: &mut Vec<VirtualDiffRow>,
     split_rows: &mut Vec<SplitDiffRow>,
+    row_change_blocks: &mut Vec<Option<usize>>,
+    split_row_change_blocks: &mut Vec<Option<usize>>,
+    change_block_count: &mut usize,
 ) {
     if dels.is_empty() && inss.is_empty() {
         return;
     }
+    let block_idx = *change_block_count;
+    *change_block_count += 1;
     let paired = dels.len().min(inss.len());
     let mut del_changes: Vec<Vec<Range<usize>>> = vec![Vec::new(); dels.len()];
     let mut ins_changes: Vec<Vec<Range<usize>>> = vec![Vec::new(); inss.len()];
@@ -435,6 +472,7 @@ fn flush_change_block(
             text: line.clone(),
             changes: del_changes[i].clone(),
         });
+        row_change_blocks.push(Some(block_idx));
     }
     for (i, (new_no, line)) in inss.iter().enumerate() {
         rows.push(VirtualDiffRow::Line {
@@ -444,6 +482,7 @@ fn flush_change_block(
             text: line.clone(),
             changes: ins_changes[i].clone(),
         });
+        row_change_blocks.push(Some(block_idx));
     }
     let max_len = dels.len().max(inss.len());
     for i in 0..max_len {
@@ -460,6 +499,7 @@ fn flush_change_block(
             changes: ins_changes[i].clone(),
         });
         split_rows.push(SplitDiffRow::Pair { left, right });
+        split_row_change_blocks.push(Some(block_idx));
     }
     dels.clear();
     inss.clear();
@@ -479,6 +519,9 @@ pub(crate) fn compute_line_diff(
     let diff = TextDiff::from_lines(before, after);
     let mut rows = Vec::new();
     let mut split_rows = Vec::new();
+    let mut row_change_blocks = Vec::new();
+    let mut split_row_change_blocks = Vec::new();
+    let mut change_block_count = 0_usize;
     let mut additions = 0_usize;
     let mut deletions = 0_usize;
 
@@ -496,12 +539,14 @@ pub(crate) fn compute_line_diff(
             new_start,
             new_len,
         });
+        row_change_blocks.push(None);
         split_rows.push(SplitDiffRow::HunkHeader {
             old_start,
             old_len,
             new_start,
             new_len,
         });
+        split_row_change_blocks.push(None);
 
         let mut pending_dels: Vec<(Option<usize>, String)> = Vec::new();
         let mut pending_inss: Vec<(Option<usize>, String)> = Vec::new();
@@ -515,6 +560,9 @@ pub(crate) fn compute_line_diff(
                             &mut pending_inss,
                             &mut rows,
                             &mut split_rows,
+                            &mut row_change_blocks,
+                            &mut split_row_change_blocks,
+                            &mut change_block_count,
                         );
                         let old_no = change.old_index().map(|i| i + 1);
                         let new_no = change.new_index().map(|i| i + 1);
@@ -525,6 +573,7 @@ pub(crate) fn compute_line_diff(
                             text: line.clone(),
                             changes: Vec::new(),
                         });
+                        row_change_blocks.push(None);
                         split_rows.push(SplitDiffRow::Pair {
                             left: Some(SplitDiffCell {
                                 kind: LineDiffKind::Context,
@@ -539,6 +588,7 @@ pub(crate) fn compute_line_diff(
                                 changes: Vec::new(),
                             }),
                         });
+                        split_row_change_blocks.push(None);
                     }
                     ChangeTag::Delete => {
                         deletions += 1;
@@ -556,6 +606,9 @@ pub(crate) fn compute_line_diff(
             &mut pending_inss,
             &mut rows,
             &mut split_rows,
+            &mut row_change_blocks,
+            &mut split_row_change_blocks,
+            &mut change_block_count,
         );
     }
     ComputedLineDiff {
@@ -563,6 +616,9 @@ pub(crate) fn compute_line_diff(
         deletions,
         rows,
         split_rows,
+        change_block_count,
+        row_change_blocks,
+        split_row_change_blocks,
     }
 }
 
@@ -791,6 +847,53 @@ impl VirtualDiffState {
     #[must_use]
     pub(crate) fn row_count(&self) -> usize {
         self.flat.len()
+    }
+
+    /// Total contiguous change blocks across every file in this diff state.
+    #[must_use]
+    pub(crate) fn total_change_blocks(&self) -> usize {
+        self.files
+            .iter()
+            .map(|file| file.diff.change_block_count)
+            .sum()
+    }
+
+    /// Returns deduplicated global 0-based change-block indices intersecting `flat_range`.
+    #[must_use]
+    pub(crate) fn change_blocks_in_flat_range(&self, flat_range: Range<usize>) -> Vec<usize> {
+        if self.flat.is_empty() || flat_range.start >= flat_range.end {
+            return Vec::new();
+        }
+        let mut offsets = Vec::with_capacity(self.files.len());
+        let mut acc = 0_usize;
+        for file in &self.files {
+            offsets.push(acc);
+            acc = acc.saturating_add(file.diff.change_block_count);
+        }
+        let end = flat_range.end.min(self.flat.len());
+        let mut out = Vec::new();
+        for idx in flat_range.start..end {
+            let block = match self.flat[idx] {
+                FlatDiffItem::FileHeader(_) => None,
+                FlatDiffItem::UnifiedRow(fi, ri) => self
+                    .files
+                    .get(fi)
+                    .and_then(|f| f.diff.row_change_blocks.get(ri).copied().flatten())
+                    .map(|local| offsets[fi].saturating_add(local)),
+                FlatDiffItem::SplitRow(fi, ri) => self
+                    .files
+                    .get(fi)
+                    .and_then(|f| f.diff.split_row_change_blocks.get(ri).copied().flatten())
+                    .map(|local| offsets[fi].saturating_add(local)),
+            };
+            if let Some(b) = block
+                && !out.contains(&b)
+            {
+                out.push(b);
+            }
+        }
+        out.sort_unstable();
+        out
     }
 
     /// Monotonic cache version for `El::virtual_rows_version`.
@@ -1048,8 +1151,32 @@ pub(crate) fn virtual_diff_view<S: 'static>(
     get: impl Fn(&S) -> &VirtualDiffState + Clone + 'static,
     file_header: Option<FileHeaderRenderer<S>>,
 ) -> El {
+    virtual_diff_view_tracked(
+        scroll_key,
+        rows_key,
+        diff,
+        theme,
+        kit,
+        get,
+        file_header,
+        None,
+    )
+}
+
+/// Renders a [`VirtualDiffState`] using `El::virtual_rows` with optional viewport visibility tracking.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn virtual_diff_view_tracked<S: 'static>(
+    scroll_key: &'static str,
+    rows_key: &'static str,
+    diff: &VirtualDiffState,
+    theme: WorkbenchTheme,
+    kit: &Kit,
+    get: impl Fn(&S) -> &VirtualDiffState + Clone + 'static,
+    file_header: Option<FileHeaderRenderer<S>>,
+    on_visible_rows: Option<VisibleRowsHandler<S>>,
+) -> El {
     let get_key = get.clone();
-    virtual_diff_list(
+    virtual_diff_list_tracked(
         scroll_key,
         rows_key,
         diff.row_count(),
@@ -1092,6 +1219,7 @@ pub(crate) fn virtual_diff_view<S: 'static>(
                     ),
             }
         },
+        on_visible_rows,
     )
 }
 

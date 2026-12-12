@@ -49,6 +49,8 @@ pub(crate) enum PaneTab {
     SyntaxStudio,
     /// Window-level singleton Agent Review Center (`agent_review` plugin).
     Review,
+    /// Window-level singleton `#425` Artifact history & diff viewer.
+    Artifacts,
     /// Window-level singleton Workspace Problems page (`markdown_checks` plugin).
     Problems,
     /// Window-level singleton Folder Browser page.
@@ -61,7 +63,12 @@ impl PaneTab {
     pub(crate) fn is_singleton(&self) -> bool {
         matches!(
             self,
-            Self::Settings | Self::SyntaxStudio | Self::Review | Self::Problems | Self::Folders
+            Self::Settings
+                | Self::SyntaxStudio
+                | Self::Review
+                | Self::Artifacts
+                | Self::Problems
+                | Self::Folders
         )
     }
 
@@ -75,6 +82,7 @@ impl PaneTab {
             Self::Settings => "page:settings".to_owned(),
             Self::SyntaxStudio => "page:syntax-studio".to_owned(),
             Self::Review => "page:review".to_owned(),
+            Self::Artifacts => "page:artifacts".to_owned(),
             Self::Problems => "page:problems".to_owned(),
             Self::Folders => "page:folders".to_owned(),
         }

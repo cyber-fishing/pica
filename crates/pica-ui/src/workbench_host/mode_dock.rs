@@ -837,6 +837,7 @@ pub(crate) fn sync_window_title(state: &mut WorkbenchState, window_key: &str, tx
                     ActiveSurface::FolderBrowser => Some(crate::i18n::tr("folders.title")),
                     ActiveSurface::Problems => Some(crate::i18n::tr("panels.problems")),
                     ActiveSurface::Review => Some(crate::i18n::tr("status.agent_review")),
+                    ActiveSurface::Artifacts => Some(crate::i18n::tr("artifacts.title")),
                     ActiveSurface::Settings => Some(crate::i18n::tr("settings.title")),
                     ActiveSurface::SyntaxStudio => Some(crate::i18n::tr("syntax_studio.title")),
                 };
@@ -1126,6 +1127,7 @@ pub(super) fn close_tab_in_slot_unchecked(
         | PaneTab::SyntaxStudio
         | PaneTab::Problems
         | PaneTab::Review
+        | PaneTab::Artifacts
         | PaneTab::Folders => {
             close_pane_tab(state, window_key, slot, tab);
             state.with_window_ctx(window_key, |ctx| {

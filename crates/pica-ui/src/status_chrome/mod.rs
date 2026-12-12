@@ -45,6 +45,8 @@ pub(crate) const STATUS_BAR_KEY: &str = "status-bar";
 pub(crate) const STATUS_PROBLEMS_KEY: &str = "status-problems";
 /// Element key of the Agent Review status badge button.
 pub(crate) const STATUS_REVIEW_KEY: &str = "status-review";
+/// Element key of the Agent/MCP Read-Only Safety Lock toggle button.
+pub(crate) const STATUS_AGENT_LOCK_KEY: &str = "status-agent-readonly";
 /// Element key of the Feishu sync badge button.
 pub(crate) const STATUS_FEISHU_KEY: &str = "status-feishu";
 /// Element key of the editor cursor position readout.

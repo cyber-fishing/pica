@@ -493,6 +493,7 @@ fn status_bar_renders_compact_wide_popovers_and_clipboard_details_in_headless_ru
                 plugins,
                 problem_count: 150,
                 review_pending_count: 120,
+                agent_read_only: false,
                 feishu_status: Some(FeishuSyncBadge::LocalChanges),
                 target: Some(target),
             },

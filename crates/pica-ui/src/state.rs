@@ -951,6 +951,27 @@ impl WorkbenchState {
         self.route(window_key, |w| {
             w.note_document_mutated(id);
         });
+        if let Some(path) = self
+            .workspace
+            .document_path(id)
+            .map(|p| p.as_str().to_owned())
+            && self
+                .windows
+                .values()
+                .any(|w| w.sub.review.tracks_document(&path))
+            && let Some(doc) = self.workspace.document(id)
+        {
+            let content = doc.text().to_string();
+            let rev = Some(doc.revision().get());
+            for window in self.windows.values_mut() {
+                if window.sub.review.tracks_document(&path) {
+                    window
+                        .sub
+                        .review
+                        .refresh_document_content(&path, &content, rev);
+                }
+            }
+        }
         let live_mermaid_offsets = self
             .windows
             .iter()

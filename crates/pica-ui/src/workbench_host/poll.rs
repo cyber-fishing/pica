@@ -1420,6 +1420,7 @@ fn poll_panels_exports_and_tasks(
     changed |= ctx.window.sub.quick_open.poll();
     changed |= ctx.window.sub.folder_browser.poll();
     changed |= ctx.window.sub.problems.poll(ctx.workspace);
+    changed |= ctx.window.sub.artifacts.poll();
     let review_actions = ctx.window.sub.review.poll(ctx.workspace.mcp_mut());
     if !review_actions.is_empty() {
         changed = true;

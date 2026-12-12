@@ -21,7 +21,10 @@ use pica_buffer::{
     TransactionOrigin, UndoPolicy,
 };
 use pica_editor::{DocumentSession, TrackId};
-use pica_mcp::AgentChange;
+use pica_mcp::{AgentChange, AgentTouch, DEFAULT_COLLISION_WINDOW_MS};
+use pica_workbench::review_engine::{
+    AgentAttribution, CollisionAlertSummary, detect_workspace_collisions, normalize_workspace_path,
+};
 use pica_workspace::{DocumentId, WorkspacePath, WorkspaceSession};
 
 /// One live, tracked Agent edit hunk inside an open [`DocumentSession`].
@@ -280,7 +283,11 @@ impl InlineReviewStore {
         let Some(doc) = workspace.document_mut(change.document) else {
             return;
         };
-        let client = change.client().unwrap_or("pica-cli");
+        let client_attr = match change.client() {
+            Some(raw) => AgentAttribution::from_client(raw),
+            None => AgentAttribution::unknown(),
+        };
+        let client = client_attr.display_name;
         let mut recorded_any = false;
 
         for edit in &change.edits {
@@ -344,7 +351,7 @@ impl InlineReviewStore {
                     id,
                     document: change.document,
                     path: change.path.clone(),
-                    client: client.to_owned(),
+                    client: client.clone(),
                     track,
                     before_text: edit.before_text.clone(),
                     after_text: edit.after_text.clone(),
@@ -521,6 +528,22 @@ impl InlineReviewStore {
             clients,
             files,
         }
+    }
+
+    /// Returns deduplicated normalized agent display names with pending hunks on `doc_id`.
+    #[must_use]
+    pub(crate) fn clients_for_doc(&self, doc_id: DocumentId) -> Vec<String> {
+        let mut out = Vec::new();
+        for hunk in &self.hunks {
+            if hunk.document != doc_id {
+                continue;
+            }
+            let name = AgentAttribution::from_client(&hunk.client).display_name;
+            if !out.contains(&name) {
+                out.push(name);
+            }
+        }
+        out
     }
 
     /// Confirms and keeps one hunk (`id`). When that resolves the last pending hunk
@@ -848,6 +871,55 @@ impl InlineReviewStore {
         }
         Ok(())
     }
+}
+
+/// Evaluates whether two or more distinct normalized agents recently touched `doc_path`
+/// across `recent_touches` (from `McpServer::recent_agent_touches()`) and active
+/// inline-review hunks on the same document.
+#[must_use]
+pub(crate) fn collision_alert_for_doc(
+    doc_path: &str,
+    recent_touches: &[AgentTouch],
+    inline_clients: &[String],
+) -> Option<CollisionAlertSummary> {
+    let target_doc = normalize_workspace_path(doc_path);
+    let mut matching: Vec<AgentTouch> = recent_touches
+        .iter()
+        .filter(|touch| normalize_workspace_path(&touch.doc_path) == target_doc)
+        .cloned()
+        .collect();
+
+    let base_ts = matching
+        .iter()
+        .map(|touch| touch.timestamp_ms)
+        .max()
+        .unwrap_or(1_000);
+    for (idx, raw_client) in inline_clients.iter().enumerate() {
+        let normalized = AgentAttribution::from_client(raw_client).display_name;
+        let already_present = matching.iter().any(|touch| {
+            AgentAttribution::from_client(&touch.agent_name).display_name == normalized
+        });
+        if !already_present {
+            matching.push(AgentTouch {
+                doc_path: target_doc.clone(),
+                target: None,
+                agent_name: normalized,
+                timestamp_ms: base_ts.saturating_add(idx as u64 + 1),
+                command: "doc_apply_edits".to_owned(),
+                is_write: true,
+            });
+        }
+    }
+
+    let latest = matching.iter().max_by_key(|touch| touch.timestamp_ms)?;
+    detect_workspace_collisions(
+        &latest.agent_name,
+        &target_doc,
+        latest.target.as_deref(),
+        &matching,
+        latest.timestamp_ms,
+        DEFAULT_COLLISION_WINDOW_MS,
+    )
 }
 
 #[cfg(test)]

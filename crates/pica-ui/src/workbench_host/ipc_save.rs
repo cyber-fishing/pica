@@ -51,6 +51,7 @@ fn active_surface_slug(surface: &ActiveSurface) -> String {
         ActiveSurface::Resource(p) => format!("resource:{p}"),
         ActiveSurface::Problems => "problems".to_owned(),
         ActiveSurface::Review => "review".to_owned(),
+        ActiveSurface::Artifacts => "artifacts".to_owned(),
         ActiveSurface::Settings => "settings".to_owned(),
         ActiveSurface::SyntaxStudio => "syntax_studio".to_owned(),
     }
@@ -185,9 +186,9 @@ pub(crate) fn drain_live_workspace_effects(
                 });
             } else if let pica_buffer::TransactionOrigin::Agent { client } = &change.origin {
                 state.with_window_mut(window_key, |window| {
-                    let actor = pica_workbench::tasks::TaskActor::Agent(
-                        (!client.trim().is_empty()).then(|| client.trim().to_owned()),
-                    );
+                    let attribution =
+                        pica_workbench::review_engine::AgentAttribution::from_client(client);
+                    let actor = attribution.to_task_actor();
                     let file_name = change.path.file_name().to_owned();
                     let title =
                         crate::i18n::tr_fmt!("tasks.agent_edit_title", file => file_name.clone());
@@ -447,6 +448,7 @@ fn cli_ui_status(state: &WorkbenchState, window_key: &str) -> CliResult {
         "inline_changes": state.app.inline_review.total_count(),
         "pending_proposals": state.workspace.mcp().proposals().count(),
         "write_mode": write_mode,
+        "agent_read_only": write_mode == "read-only",
         "commands": commands,
     }))
 }
@@ -847,6 +849,7 @@ fn cli_ui_audit(state: &WorkbenchState, window_key: &str) -> CliResult {
             "problems_count": problems_count,
             "inline_changes": state.app.inline_review.total_count(),
             "pending_proposals": state.workspace.mcp().proposals().count(),
+            "agent_read_only": applied.mcp.write_mode == pica_settings::McpWriteMode::ReadOnly,
         },
     }))
 }
@@ -1002,6 +1005,24 @@ fn cli_ui_proposal_reject(
     Ok(serde_json::json!({ "rejected": id }))
 }
 
+fn is_mutating_mcp_command(command: &str) -> bool {
+    matches!(
+        command,
+        "doc_apply_edits"
+            | "doc_edit"
+            | "doc_write"
+            | "doc_edit_section"
+            | "doc_create"
+            | "doc_rename"
+            | "doc_export"
+            | "doc_update_frontmatter"
+            | "doc_apply_quickfix"
+            | "doc_apply_lint_fixes"
+            | "doc_edit_table"
+            | "workspace_apply_safe_fixes"
+    )
+}
+
 fn cli_mcp_command(
     state: &mut WorkbenchState,
     window_key: &str,
@@ -1023,11 +1044,27 @@ fn cli_mcp_command(
         })?),
         None => None,
     };
+    let agent_read_only =
+        state.applied_settings(window_key).mcp.write_mode == pica_settings::McpWriteMode::ReadOnly;
+    if agent_read_only && is_mutating_mcp_command(command) && !opt_bool(&args, "dry_run") {
+        return Err(cli_err(
+            "write_forbidden",
+            format!(
+                "Agent Read-Only Safety Lock is enabled: mutating command `{command}` is blocked"
+            ),
+        ));
+    }
+    let effective_override = if agent_read_only {
+        Some(pica_mcp::WriteMode::ReadOnly)
+    } else {
+        mode_override
+    };
     let caller = client.unwrap_or("pica-cli");
-    let outcome = state
-        .workspace
-        .mcp_mut()
-        .execute_command(caller, command, args, mode_override);
+    let outcome =
+        state
+            .workspace
+            .mcp_mut()
+            .execute_command(caller, command, args, effective_override);
     drain_live_workspace_effects(state, window_key, tx);
     outcome.map_err(|failure| (failure.code.as_str().to_owned(), failure.message))
 }
