@@ -178,6 +178,7 @@ pub(super) fn move_to_workspace_modal_view(
                     if let Some(m) = w.sub.move_to_workspace_modal.as_mut() {
                         m.target_workspace = Some(chosen.clone());
                         m.error = None;
+                        m.blocking_issues.clear();
                     }
                 }))
                 .child(icon(&glyphs::FOLDER, 14.0).color(if selected {
@@ -217,6 +218,7 @@ pub(super) fn move_to_workspace_modal_view(
                         if let Some(m) = w.sub.move_to_workspace_modal.as_mut() {
                             m.target_workspace = Some(folder);
                             m.error = None;
+                            m.blocking_issues.clear();
                         }
                     });
                 }
@@ -239,7 +241,14 @@ pub(super) fn move_to_workspace_modal_view(
                 .unwrap_or_else(|| unreachable!("modal exists"))
                 .subfolder
         }),
-        |_, _| {},
+        wk.on_tx(|s, k, _tx| {
+            s.with_window_mut(k, |w| {
+                if let Some(m) = w.sub.move_to_workspace_modal.as_mut() {
+                    m.error = None;
+                    m.blocking_issues.clear();
+                }
+            });
+        }),
         |_, _| {},
     );
 
@@ -257,7 +266,14 @@ pub(super) fn move_to_workspace_modal_view(
                 .unwrap_or_else(|| unreachable!("modal exists"))
                 .filename
         }),
-        |_, _| {},
+        wk.on_tx(|s, k, _tx| {
+            s.with_window_mut(k, |w| {
+                if let Some(m) = w.sub.move_to_workspace_modal.as_mut() {
+                    m.error = None;
+                    m.blocking_issues.clear();
+                }
+            });
+        }),
         wk.on_tx(crate::workbench_host::confirm_move_to_workspace),
     );
 
@@ -351,6 +367,18 @@ pub(super) fn move_to_workspace_modal_view(
                 .child(open_switch),
         );
 
+    let media_in_flight = window
+        .active_document_id()
+        .is_some_and(|doc_id| window.sub.media_import.has_pending_for(doc_id));
+    if media_in_flight {
+        card = card.child(crate::ui_kit::notice_banner(
+            "move-ws-media-in-flight",
+            tr("shell.move_modal_media_in_flight"),
+            crate::ui_kit::Tone::Warning,
+            theme,
+        ));
+    }
+
     if let Some(err) = &modal.error {
         card = card.child(
             text(err)
@@ -359,6 +387,31 @@ pub(super) fn move_to_workspace_modal_view(
                 .color(theme.error)
                 .wrap_anywhere(),
         );
+    }
+
+    if !modal.blocking_issues.is_empty() {
+        let mut issues_col = col()
+            .key("move-ws-blocking-list")
+            .w_full()
+            .min_w(0.0)
+            .max_h(120.0)
+            .px(10.0)
+            .py(8.0)
+            .gap(4.0)
+            .radius(6.0)
+            .fill(theme.error.alpha(if theme.dark { 0.14 } else { 0.08 }))
+            .border(1.0, theme.error.alpha(0.32))
+            .scroll(rune::ScrollSpec::default());
+        for (idx, issue) in modal.blocking_issues.iter().enumerate() {
+            issues_col = issues_col.child(
+                text(format!("• {issue}"))
+                    .key(format!("move-ws-blocking-item-{idx}"))
+                    .font(theme.caption)
+                    .color(theme.error)
+                    .wrap_anywhere(),
+            );
+        }
+        card = card.child(issues_col);
     }
 
     card = card.child(

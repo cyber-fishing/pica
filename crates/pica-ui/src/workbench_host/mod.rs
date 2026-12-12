@@ -265,14 +265,16 @@ pub(crate) enum WindowSessionMode {
         /// Workspace-relative file name inside its parent folder.
         file_rel: String,
     },
-    /// Lightweight Quick Note mode backed by the configured Inbox folder
-    /// (`~/Documents/Pica/Inbox`). Untouched empty quick notes are automatically
-    /// cleaned up when leaving so zero empty scratch files accumulate.
+    /// Lightweight Quick Note notebook mode backed by the configured Inbox folder
+    /// (`~/Documents/Pica/Inbox`).
+    ///
+    /// Active document identity comes strictly from `DocumentRegistry` / active tab;
+    /// `session_placeholders` records ONLY empty scratch files created in THIS session
+    /// that have not yet been edited or saved, so existing historical empty Inbox files
+    /// are NEVER auto-deleted on leave.
     QuickNote {
-        /// Workspace-relative filename inside the Inbox folder.
-        note_rel: String,
-        /// Flips to `true` once the user types content, pastes media, or saves.
-        touched: bool,
+        /// Inbox-relative paths created empty in THIS session and still untouched.
+        session_placeholders: BTreeSet<String>,
     },
 }
 
@@ -288,7 +290,6 @@ impl WindowSessionMode {
         matches!(self, Self::SingleFile { .. })
     }
 
-    #[cfg(test)]
     #[must_use]
     pub(crate) const fn is_quick_note(&self) -> bool {
         matches!(self, Self::QuickNote { .. })
@@ -314,6 +315,8 @@ pub(crate) struct MoveToWorkspaceModal {
     pub(crate) open_target: bool,
     /// Inline validation or I/O error message, if any.
     pub(crate) error: Option<String>,
+    /// Preflight blocking issues returned by `plan_note_handoff` before any mutation.
+    pub(crate) blocking_issues: Vec<String>,
 }
 
 /// One cached sibling entry shown in the Document Location breadcrumb popover.
@@ -392,6 +395,11 @@ pub(crate) enum PendingDirtyAction {
     },
     /// Start a blank Quick Note in the Inbox folder.
     StartQuickNote,
+    /// Open or switch to an existing Inbox note while in Quick Note mode.
+    OpenInboxNote {
+        /// Normalized relative path inside the active Inbox folder.
+        rel_path: String,
+    },
     /// Return the window to the Workspace Launcher screen.
     ShowLauncher,
     /// Quit the entire application.
@@ -608,6 +616,12 @@ pub(crate) struct WindowSubsystems {
     pub(crate) quick_open: QuickOpen,
     /// Full hierarchical Files tree with lazy expand, DnD, context menu, CRUD, and site marks.
     pub(crate) files_panel: FilesPanel,
+    /// Lightweight virtualized Quick Note Inbox sidebar list.
+    pub(crate) inbox_panel: crate::inbox_panel::InboxPanel,
+    /// Whether the Quick Note Inbox sidebar is collapsed.
+    pub(crate) inbox_sidebar_collapsed: bool,
+    /// Current logical width of the Quick Note Inbox sidebar.
+    pub(crate) inbox_sidebar_width: f32,
     /// Gallery / List Folder Browser.
     pub(crate) folder_browser: FolderBrowserState,
     /// Open read-only virtualized PDF tabs keyed by `(pane_slot, workspace_path)` so split
@@ -776,8 +790,10 @@ pub(crate) struct WindowSubsystems {
     pub(crate) hidden_conflict_docs: BTreeSet<DocumentId>,
     /// Last watcher degradation reason surfaced to Notification Center / Toast.
     pub(crate) watch_degraded_reported: Option<String>,
-    /// Debounced OS window-frame save deadline & rectangle.
+    /// Debounced OS window-frame save deadline & rectangle (full Workbench only).
     pub(crate) pending_frame_save: Option<(Instant, WindowFrame)>,
+    /// Debounced Notebook window-size save deadline & `(width, height)` (Quick Note / Single-File).
+    pub(crate) pending_notebook_size_save: Option<(Instant, (f32, f32))>,
     /// Active tab right-click context menu, if any.
     pub(crate) tab_context_menu: Option<TabContextMenuState>,
     /// Which split pane currently has the Open Tabs overflow popover open, if any.
@@ -842,6 +858,7 @@ impl WindowSubsystems {
         let config = *workspace.config();
         let site_enabled = settings.plugins.enabled(plugin_ids::SITE_PUBLISHING);
         let is_workspace = session_mode.is_workspace();
+        let is_quick_note = session_mode.is_quick_note();
 
         let (recovery, session_persistence, pending_startup_session) = if isolated {
             (
@@ -905,6 +922,11 @@ impl WindowSubsystems {
             (Vec::new(), Vec::new())
         };
 
+        let mut inbox_panel = crate::inbox_panel::InboxPanel::new();
+        if is_quick_note && (isolated || cfg!(test) || rune::is_headless()) {
+            inbox_panel.refresh_sync(&root);
+        }
+
         Self {
             sidebar_tab: SidebarTab::Files,
             sidebar_collapsed: if is_workspace {
@@ -917,6 +939,9 @@ impl WindowSubsystems {
             dock: WindowDock::new(),
             quick_open: QuickOpen::new(),
             files_panel,
+            inbox_panel,
+            inbox_sidebar_collapsed: !is_quick_note,
+            inbox_sidebar_width: crate::inbox_panel::INBOX_SIDEBAR_DEFAULT_W,
             folder_browser,
             pdf_tabs: BTreeMap::new(),
             resource_tabs: BTreeMap::new(),
@@ -972,7 +997,11 @@ impl WindowSubsystems {
             mermaid_zoom: MermaidZoomMap::new(),
             open_menu: None,
             open_submenu: None,
-            viewport_width: 1200.0,
+            viewport_width: if is_workspace {
+                1200.0
+            } else {
+                crate::window::NOTEBOOK_DEFAULT_SIZE.0
+            },
             theme_epoch: 1,
             last_theme_key: None,
             return_origin: None,
@@ -1002,6 +1031,7 @@ impl WindowSubsystems {
             hidden_conflict_docs: BTreeSet::new(),
             watch_degraded_reported: None,
             pending_frame_save: None,
+            pending_notebook_size_save: None,
             tab_context_menu: None,
             tab_overflow_open: None,
             dragging_tab: None,
@@ -1094,6 +1124,10 @@ impl WindowSubsystems {
         }
         self.waker = Some(waker.clone());
         self.files_panel.install_waker(waker.clone());
+        self.inbox_panel.install_waker(waker.clone());
+        if self.session_mode.is_quick_note() && !(cfg!(test) || rune::is_headless()) {
+            self.inbox_panel.refresh_async(self.glossary_root.clone());
+        }
         if self.session_mode.is_workspace() && !(cfg!(test) || rune::is_headless()) {
             self.schedule_glossary_reload(
                 self.glossary_root.clone(),

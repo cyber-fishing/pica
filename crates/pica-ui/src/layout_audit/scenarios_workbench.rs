@@ -1627,3 +1627,93 @@ fn audit_settings_unified_items_bilingual_narrow_and_long_text() {
     crate::layout_audit::audit_elements(&stress_rt.elements(), (420.0, 960.0))
         .assert_clean("setting-item-narrow-420px-stress");
 }
+
+#[test]
+fn audit_quick_note_inbox_bilingual_cjk_themes_narrow_and_blocked_handoff() {
+    let inbox = TempDir::new().unwrap();
+    let target_ws = TempDir::new().unwrap();
+    fs::write(target_ws.path().join("README.md"), "# Vault\n").unwrap();
+    fs::write(
+        inbox.path().join("2026-06-01-090000.md"),
+        "# 超长中文标题：分布式存储系统架构演进与一致性协议深度复盘记录\n\n第一行预览：这是一段包含中文、English identifiers 与长文件名截断测试的随手记正文。\n",
+    )
+    .unwrap();
+    fs::write(
+        inbox.path().join("2026-06-01-091500.md"),
+        "# Very Long English Quick Note Title Covering Multi-Workspace Asset Handoff & Collision Safety\n\nPreview body for bilingual layout audit.\n",
+    )
+    .unwrap();
+    fs::write(
+        inbox
+            .path()
+            .join("nested-plain-filename-without-heading-0123456789abcdef.md"),
+        "Plain paragraph without an H1 heading so filename fallback renders cleanly.\n",
+    )
+    .unwrap();
+    fs::write(inbox.path().join("historical-empty.md"), "").unwrap();
+
+    for (locale, locale_tag, dark, size, label) in [
+        (
+            crate::i18n::ENGLISH,
+            "en",
+            false,
+            crate::window::NOTEBOOK_DEFAULT_SIZE,
+            "quick-note-inbox-en-light-900x640",
+        ),
+        (
+            crate::i18n::SIMPLIFIED_CHINESE,
+            "zh",
+            true,
+            crate::window::NOTEBOOK_DEFAULT_SIZE,
+            "quick-note-inbox-zh-dark-900x640",
+        ),
+        (
+            crate::i18n::SIMPLIFIED_CHINESE,
+            "zh",
+            false,
+            (640.0, 480.0),
+            "quick-note-inbox-zh-light-narrow-640x480",
+        ),
+        (
+            crate::i18n::ENGLISH,
+            "en",
+            true,
+            (640.0, 480.0),
+            "quick-note-inbox-en-dark-narrow-640x480",
+        ),
+    ] {
+        let _guard = crate::i18n::with_test_locale(locale);
+        let mut rt = TestRuntime::from_state_strict(
+            WorkbenchState::open_quick_note_for_tests(inbox.path()).unwrap(),
+            size,
+            dark,
+        );
+        rt.state
+            .insert_text("# 随手记正文测试\n\n![missing](missing-asset.png)\n");
+        rt.settle();
+        audit_runtime(&rt).assert_clean(label);
+
+        if size == crate::window::NOTEBOOK_DEFAULT_SIZE {
+            // Also audit Move-to-Workspace modal with concrete preflight blocking issues visible.
+            rt.with_tx(|s, tx| {
+                s.windows
+                    .get_mut(MAIN_WINDOW_KEY)
+                    .unwrap()
+                    .sub
+                    .session_persistence
+                    .record_recent(
+                        target_ws.path().to_path_buf(),
+                        pica_settings::RecentKind::Folder,
+                    );
+                crate::workbench_host::open_move_to_workspace_modal(s, MAIN_WINDOW_KEY, tx);
+            });
+            rt.settle();
+            rt.click_settle("move-ws-confirm");
+            assert!(rt.has_key("move-ws-blocking-list"));
+            audit_runtime(&rt).assert_clean(&format!(
+                "quick-note-move-modal-blocked-{locale_tag}-{}",
+                if dark { "dark" } else { "light" }
+            ));
+        }
+    }
+}

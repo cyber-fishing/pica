@@ -59,7 +59,8 @@ pub(crate) fn build_menu_snapshot(
         has_closed_tab: !window.sub.dock.closed.is_empty(),
         can_split: window.sub.dock.can_split(),
         can_close_pane: window.sub.dock.pane_count() > 1,
-        sidebar_visible: window.sub.session_mode.is_workspace() && !window.sub.sidebar_collapsed,
+        sidebar_visible: (window.sub.session_mode.is_workspace() && !window.sub.sidebar_collapsed)
+            || (window.sub.session_mode.is_quick_note() && !window.sub.inbox_sidebar_collapsed),
     }
 }
 
@@ -137,6 +138,7 @@ fn live_menu_signature(state: &WorkbenchState, window_key: &str) -> u64 {
         );
     };
     let is_ws = window.sub.session_mode.is_workspace();
+    let is_qn = window.sub.session_mode.is_quick_note();
     let (is_read_only, can_undo, can_redo) = active_doc_edit_flags(state, window);
     let flags = [
         is_read_only,
@@ -147,7 +149,7 @@ fn live_menu_signature(state: &WorkbenchState, window_key: &str) -> u64 {
         !window.sub.dock.closed.is_empty(),
         window.sub.dock.can_split(),
         window.sub.dock.pane_count() > 1,
-        is_ws && !window.sub.sidebar_collapsed,
+        (is_ws && !window.sub.sidebar_collapsed) || (is_qn && !window.sub.inbox_sidebar_collapsed),
     ];
     let recents = window.sub.session_persistence.app_state.recents();
     window.settings_panel.with_applied(|s| {
@@ -680,17 +682,22 @@ pub(crate) fn dispatch_command_effect(
             }
         }
         CommandEffect::ToggleSidebar => {
-            if !state.is_workspace_session(window_key) {
-                return;
+            if state.is_workspace_session(window_key) {
+                state.with_window_ctx(window_key, |ctx| {
+                    ctx.window.sub.sidebar_collapsed = !ctx.window.sub.sidebar_collapsed;
+                    ctx.window.settings_panel.persist_layout(
+                        ctx.window.sub.sidebar_width,
+                        ctx.window.sub.sidebar_collapsed,
+                    );
+                    ctx.window.sub.sync_visibility(ctx.workspace);
+                });
+            } else {
+                state.with_window_mut(window_key, |w| {
+                    if w.sub.session_mode.is_quick_note() {
+                        w.sub.inbox_sidebar_collapsed = !w.sub.inbox_sidebar_collapsed;
+                    }
+                });
             }
-            state.with_window_ctx(window_key, |ctx| {
-                ctx.window.sub.sidebar_collapsed = !ctx.window.sub.sidebar_collapsed;
-                ctx.window.settings_panel.persist_layout(
-                    ctx.window.sub.sidebar_width,
-                    ctx.window.sub.sidebar_collapsed,
-                );
-                ctx.window.sub.sync_visibility(ctx.workspace);
-            });
         }
         CommandEffect::ToggleNotifications => {
             state.with_window_mut(window_key, |w| w.sub.notifications.toggle());

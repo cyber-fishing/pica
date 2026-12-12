@@ -829,32 +829,59 @@ pub(crate) fn flush_session_async(state: &mut WorkbenchState, window_key: &str) 
     });
 }
 
-/// Schedules a debounced `AppState` window-frame write (width/height) after layout resize.
+/// Schedules a debounced window-size save after layout resize, keeping Notebook
+/// (Quick Note / Single-File) window sizes strictly isolated from full Workbench's
+/// saved `AppState.window` frame and ignoring maximized/Launcher layouts.
 pub(crate) fn schedule_window_frame_save(
     window: &mut crate::state::WindowState,
     width: f32,
     height: f32,
+    maximized: bool,
 ) {
-    if !width.is_finite() || !height.is_finite() || width < 320.0 || height < 240.0 {
+    if maximized || !width.is_finite() || !height.is_finite() || width < 320.0 || height < 240.0 {
         return;
     }
     let rounded = [width.round(), height.round()];
     if window.last_window_size == Some(rounded) {
         return;
     }
-    window.last_window_size = Some(rounded);
-    let existing = window.sub.session_persistence.app_state.window;
-    let rect = pica_settings::Rect {
-        x: existing.map_or(0.0, |f| f.rect.x),
-        y: existing.map_or(0.0, |f| f.rect.y),
-        width: rounded[0],
-        height: rounded[1],
-    };
-    let frame = WindowFrame {
-        rect,
-        mode: existing.map_or(pica_settings::WindowMode::Windowed, |f| f.mode),
-    };
-    window.sub.pending_frame_save = Some((Instant::now() + Duration::from_millis(400), frame));
+    match window.window_size_profile {
+        crate::window::WindowSizeProfile::Launcher => {}
+        crate::window::WindowSizeProfile::Notebook => {
+            if rounded[0] < crate::window::NOTEBOOK_MIN_SIZE.0
+                || rounded[1] < crate::window::NOTEBOOK_MIN_SIZE.1
+            {
+                return;
+            }
+            window.last_window_size = Some(rounded);
+            window.sub.pending_notebook_size_save = Some((
+                Instant::now() + Duration::from_millis(400),
+                (rounded[0], rounded[1]),
+            ));
+        }
+        crate::window::WindowSizeProfile::Workbench => {
+            if !window.sub.session_mode.is_workspace()
+                || window.settings_panel.is_open()
+                || window.syntax_studio.is_open()
+            {
+                return;
+            }
+            window.last_window_size = Some(rounded);
+            let existing = window.sub.session_persistence.app_state.window;
+            let rect = pica_settings::Rect {
+                x: existing.map_or(0.0, |f| f.rect.x),
+                y: existing.map_or(0.0, |f| f.rect.y),
+                width: rounded[0],
+                height: rounded[1],
+            };
+            let frame = WindowFrame {
+                rect,
+                mode: existing.map_or(pica_settings::WindowMode::Windowed, |f| f.mode),
+            };
+            window.sub.pending_frame_save =
+                Some((Instant::now() + Duration::from_millis(400), frame));
+        }
+    }
 }
 
 /// Snaps a persisted source byte offset onto a valid UTF-8, CRLF (`\r\n`), and
@@ -1618,6 +1645,7 @@ pub(crate) fn request_dirty_guarded_action(
         PendingDirtyAction::SwitchWorkspace { .. }
         | PendingDirtyAction::OpenSingleFile { .. }
         | PendingDirtyAction::StartQuickNote
+        | PendingDirtyAction::OpenInboxNote { .. }
         | PendingDirtyAction::ShowLauncher
         | PendingDirtyAction::QuitApp => {
             state.workspace.open_documents().map(|(id, _)| id).collect()
@@ -1722,15 +1750,6 @@ pub(crate) fn resolve_unsaved_prompt(
     }
 }
 
-fn cleanup_standalone_before_tab_close(state: &WorkbenchState, window_key: &str) {
-    let is_standalone = state
-        .with_window(window_key, |w| !w.sub.session_mode.is_workspace())
-        .unwrap_or(false);
-    if is_standalone {
-        cleanup_untouched_quick_note(state, window_key);
-    }
-}
-
 pub(super) fn execute_pending_dirty_action(
     state: &mut WorkbenchState,
     window_key: &str,
@@ -1740,23 +1759,32 @@ pub(super) fn execute_pending_dirty_action(
 ) {
     match action {
         PendingDirtyAction::CloseDocument(id) => {
-            cleanup_standalone_before_tab_close(state, window_key);
+            cleanup_untouched_quick_note_for_doc(state, window_key, id);
             let slot = state
                 .with_window(window_key, |w| w.sub.dock.active_pane)
                 .unwrap_or(crate::dock::PaneSlotId(1));
             close_document_in_slot(state, window_key, slot, id, force);
+            refresh_inbox_panel(state, window_key);
             return_to_launcher_if_standalone_empty(state, window_key, tx);
         }
         PendingDirtyAction::ClosePaneTab { slot, tab } => {
-            cleanup_standalone_before_tab_close(state, window_key);
+            if let PaneTab::Document(id) = tab {
+                cleanup_untouched_quick_note_for_doc(state, window_key, id);
+            }
             close_tab_in_slot_unchecked(state, window_key, slot, &tab, force);
+            refresh_inbox_panel(state, window_key);
             return_to_launcher_if_standalone_empty(state, window_key, tx);
         }
         PendingDirtyAction::CloseManyTabs { slot, tabs } => {
-            cleanup_standalone_before_tab_close(state, window_key);
+            for tab in &tabs {
+                if let PaneTab::Document(id) = tab {
+                    cleanup_untouched_quick_note_for_doc(state, window_key, *id);
+                }
+            }
             for tab in tabs {
                 close_tab_in_slot_unchecked(state, window_key, slot, &tab, force);
             }
+            refresh_inbox_panel(state, window_key);
             return_to_launcher_if_standalone_empty(state, window_key, tx);
         }
         PendingDirtyAction::ClosePane(slot) => {
@@ -1842,38 +1870,97 @@ pub(super) fn execute_pending_dirty_action(
             }
         }
         PendingDirtyAction::StartQuickNote => {
-            cleanup_untouched_quick_note(state, window_key);
-            flush_session_async(state, window_key);
-            let inbox_dir = resolve_active_inbox_dir(state, window_key);
-            if let Err(err) = std::fs::create_dir_all(&inbox_dir) {
-                state.toast_error(window_key, err.to_string(), tx);
-                return;
-            }
-            let note_rel = pica_workspace::next_quick_note_filename(&inbox_dir);
-            let note_abs = inbox_dir.join(&note_rel);
-            if let Err(err) = std::fs::write(&note_abs, "") {
-                state.toast_error(window_key, err.to_string(), tx);
-                return;
-            }
-            let mode = WindowSessionMode::QuickNote {
-                note_rel: note_rel.clone(),
-                touched: false,
+            let already_quick_note = state.has_workspace
+                && state
+                    .with_window(window_key, |w| w.sub.session_mode.is_quick_note())
+                    .unwrap_or(false);
+            let inbox_dir = if already_quick_note {
+                state.workspace.root().to_path_buf()
+            } else {
+                resolve_active_inbox_dir(state, window_key)
             };
-            match state.force_switch_workspace_with_mode(&inbox_dir, mode, false, None) {
-                Ok(()) => {
-                    if open_workspace_path(state, window_key, &note_rel, false, tx).is_ok() {
-                        state.route(window_key, |w| {
-                            w.set_projection(pica_editor::ProjectionPolicy::LiveWysiwyg);
-                        });
-                        tx.focus(crate::view::EDITOR_KEY, false);
-                    }
-                    sync_window_title(state, window_key, tx);
-                    crate::window::sync_launcher_window_size(state, window_key, tx);
-                }
+            let created = match pica_workspace::create_quick_note_file(&inbox_dir) {
+                Ok(created) => created,
                 Err(err) => {
-                    let _ = std::fs::remove_file(&note_abs);
                     state.toast_error(window_key, err.to_string(), tx);
+                    return;
                 }
+            };
+            let note_rel = created.rel_path;
+            let note_abs = created.abs_path;
+
+            if already_quick_note {
+                let open_ids: Vec<DocumentId> =
+                    state.workspace.open_documents().map(|(id, _)| id).collect();
+                for old_id in open_ids {
+                    close_document_cleanly(state, window_key, old_id, force);
+                }
+                state.with_window_mut(window_key, |w| {
+                    if let WindowSessionMode::QuickNote {
+                        session_placeholders,
+                    } = &mut w.sub.session_mode
+                    {
+                        session_placeholders.insert(note_rel.clone());
+                    }
+                    w.sub.inbox_panel.set_active_rel(Some(note_rel.clone()));
+                });
+                if open_workspace_path(state, window_key, &note_rel, false, tx).is_ok() {
+                    state.route(window_key, |w| {
+                        w.set_projection(pica_editor::ProjectionPolicy::LiveWysiwyg);
+                    });
+                    tx.focus(crate::view::EDITOR_KEY, false);
+                }
+                refresh_inbox_panel(state, window_key);
+                sync_window_title(state, window_key, tx);
+                crate::window::restore_normal_notebook_window(state, window_key, tx);
+            } else {
+                cleanup_untouched_quick_note(state, window_key);
+                flush_session_async(state, window_key);
+                let mut placeholders = BTreeSet::new();
+                placeholders.insert(note_rel.clone());
+                let mode = WindowSessionMode::QuickNote {
+                    session_placeholders: placeholders,
+                };
+                match state.force_switch_workspace_with_mode(&inbox_dir, mode, false, None) {
+                    Ok(()) => {
+                        state.with_window_mut(window_key, |w| {
+                            w.sub.inbox_panel.set_active_rel(Some(note_rel.clone()));
+                        });
+                        if open_workspace_path(state, window_key, &note_rel, false, tx).is_ok() {
+                            state.route(window_key, |w| {
+                                w.set_projection(pica_editor::ProjectionPolicy::LiveWysiwyg);
+                            });
+                            tx.focus(crate::view::EDITOR_KEY, false);
+                        }
+                        refresh_inbox_panel(state, window_key);
+                        sync_window_title(state, window_key, tx);
+                        crate::window::restore_normal_notebook_window(state, window_key, tx);
+                    }
+                    Err(err) => {
+                        let _ = std::fs::remove_file(&note_abs);
+                        state.toast_error(window_key, err.to_string(), tx);
+                    }
+                }
+            }
+        }
+        PendingDirtyAction::OpenInboxNote { rel_path } => {
+            let open_ids: Vec<DocumentId> = state
+                .workspace
+                .open_documents()
+                .filter_map(|(id, path)| (path.as_str() != rel_path).then_some(id))
+                .collect();
+            for old_id in open_ids {
+                close_document_cleanly(state, window_key, old_id, force);
+            }
+            match open_workspace_path(state, window_key, &rel_path, false, tx) {
+                Ok(()) => {
+                    state.with_window_mut(window_key, |w| {
+                        w.sub.inbox_panel.set_active_rel(Some(rel_path));
+                    });
+                    tx.focus(crate::view::EDITOR_KEY, false);
+                    sync_window_title(state, window_key, tx);
+                }
+                Err(err) => state.toast_error(window_key, err.to_string(), tx),
             }
         }
         PendingDirtyAction::ShowLauncher => {

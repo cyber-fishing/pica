@@ -31,6 +31,7 @@ mod full_parity_tests;
 mod github_panel;
 mod glossary_panel;
 mod i18n;
+mod inbox_panel;
 mod input;
 #[cfg(test)]
 mod input_runtime;

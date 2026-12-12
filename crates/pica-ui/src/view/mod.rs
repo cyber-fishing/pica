@@ -53,9 +53,9 @@ use crate::state::{
 use crate::theme::{CalloutFamily, WorkbenchTheme, focus_color};
 use crate::ui_kit::{button_base, icon_button};
 use crate::workbench_chrome::{
-    activity_bar_view, effective_surface, main_surface_view, menubar_section, mount_overlays,
-    outline_inspector_view, outline_inspector_visible, pane_tab_title, right_inspector_width,
-    sidebar_view, status_bar_section,
+    activity_bar_view, effective_surface, inbox_sidebar_view, main_surface_view, menubar_section,
+    mount_overlays, outline_inspector_view, outline_inspector_visible, pane_tab_title,
+    right_inspector_width, sidebar_view, status_bar_section,
 };
 use crate::workbench_host::{ActiveSurface, SidebarTab, handle_editor_file_drop};
 use crate::workspace_search::{self, OpenRequest};
@@ -333,22 +333,30 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
     );
 
     let hide_ws_chrome = window_view.window.sub.session_mode.hide_workspace_chrome();
+    let is_quick_note = window_view.window.sub.session_mode.is_quick_note();
     let menubar = menubar_section(state, &window_key, theme, &mut overlays);
     let activity = if hide_ws_chrome {
         el().key("activity-bar-hidden")
     } else {
         activity_bar_view(state, &window_key, theme, &mut overlays)
     };
-    let sidebar = if hide_ws_chrome {
+    let sidebar = if is_quick_note {
+        inbox_sidebar_view(&window_view, &window_key, theme)
+    } else if hide_ws_chrome {
         el().key("sidebar-hidden")
     } else {
         sidebar_view(state, &window_view, cx, &window_key, theme, &mut overlays)
     };
     let inspector = outline_inspector_view(state, &window_view, cx, &window_key, theme);
     let inspector_open = outline_inspector_visible(window_view.window);
-    let sidebar_open = !hide_ws_chrome
-        && !window_view.window.syntax_studio.is_open()
-        && (!window_view.window.sub.sidebar_collapsed || window_view.window.search_open);
+    let sidebar_open = if is_quick_note {
+        !window_view.window.syntax_studio.is_open()
+            && !window_view.window.sub.inbox_sidebar_collapsed
+    } else {
+        !hide_ws_chrome
+            && !window_view.window.syntax_studio.is_open()
+            && (!window_view.window.sub.sidebar_collapsed || window_view.window.search_open)
+    };
     let recovery_banner =
         crate::workbench_chrome::recovery_banner_view(state, &window_view, &window_key, theme);
     let scattered_media_banner = crate::workbench_chrome::scattered_media_banner_view(
@@ -394,26 +402,26 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
         .leading({
             let launcher_label = crate::i18n::tr("shell.open_launcher");
             if hide_ws_chrome {
-                row()
-                    .shrink_by(0.0)
-                    .items_center()
-                    .gap(8.0)
-                    .child(
-                        button_base("titlebar-open-launcher", launcher_label.clone(), theme)
-                            .px(8.0)
-                            .py(4.0)
-                            .radius(5.0)
-                            .on_press_tx(
-                                window_key.on_tx(crate::workbench_host::show_workspace_launcher),
-                            )
-                            .child(
-                                text(format!("← {launcher_label}"))
-                                    .font(theme.detail)
-                                    .color(theme.muted)
-                                    .a11y_hidden(),
-                            ),
-                    )
-                    .child(el().w(1.0).h(15.0).fill(theme.rule.alpha(0.75)))
+                let mut lead = row().shrink_by(0.0).items_center().gap(6.0);
+                if is_quick_note {
+                    lead = lead.child(crate::window::sidebar_toggle_button(sidebar_open, theme));
+                }
+                lead.child(
+                    button_base("titlebar-open-launcher", launcher_label.clone(), theme)
+                        .px(8.0)
+                        .py(4.0)
+                        .radius(5.0)
+                        .on_press_tx(
+                            window_key.on_tx(crate::workbench_host::show_workspace_launcher),
+                        )
+                        .child(
+                            text(format!("← {launcher_label}"))
+                                .font(theme.detail)
+                                .color(theme.muted)
+                                .a11y_hidden(),
+                        ),
+                )
+                .child(el().w(1.0).h(15.0).fill(theme.rule.alpha(0.75)))
             } else {
                 row()
                     .shrink_by(0.0)
@@ -480,15 +488,24 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
         }))
         .on_layout_tx(window_key.on_action_tx(|s, k, rect: [f32; 4], tx| {
             if let Some(w) = s.windows.get_mut(k) {
-                crate::workbench_host::schedule_window_frame_save(w, rect[2], rect[3]);
+                crate::workbench_host::schedule_window_frame_save(
+                    w,
+                    rect[2],
+                    rect[3],
+                    tx.window_maximized(),
+                );
                 if (w.sub.viewport_width - rect[2]).abs() <= 0.5 {
                     tx.live_only();
                 } else {
                     let was_compact = w.sub.viewport_width < 720.0;
                     let now_compact = rect[2] < 720.0;
                     w.sub.viewport_width = rect[2];
-                    if now_compact && !was_compact && !w.search_open {
-                        w.sub.sidebar_collapsed = true;
+                    if now_compact && !was_compact {
+                        if w.sub.session_mode.is_quick_note() {
+                            w.sub.inbox_sidebar_collapsed = true;
+                        } else if !w.search_open {
+                            w.sub.sidebar_collapsed = true;
+                        }
                     }
                 }
             }

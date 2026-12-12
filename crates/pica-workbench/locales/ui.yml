@@ -1115,11 +1115,26 @@ shell:
     en: "Workspace Launcher"
     zh-CN: "打开启动台"
   moved_to_workspace_toast:
-    en: "Moved to %{workspace} (%{media} media migrated)"
-    zh-CN: "已移入 %{workspace}（同步迁移 %{media} 个媒体资源）"
+    en: "Moved to %{workspace}/%{path} (%{media} assets migrated)"
+    zh-CN: "已移入 %{workspace}/%{path}（同步迁移 %{media} 个资源）"
   moved_to_workspace_no_media_toast:
-    en: "Moved to %{workspace}"
-    zh-CN: "已移入 %{workspace}"
+    en: "Moved to %{workspace}/%{path}"
+    zh-CN: "已移入 %{workspace}/%{path}"
+  move_cleanup_warning_title:
+    en: "Moved with source cleanup warning"
+    zh-CN: "已移入目标工作区，但源文件清理失败"
+  moved_to_workspace_cleanup_warning:
+    en: "Created %{workspace}/%{path}, but cleaning up the original note failed: %{warning}"
+    zh-CN: "已创建 %{workspace}/%{path}，但清理原笔记失败：%{warning}"
+  move_modal_media_in_flight:
+    en: "Wait for pending media import to finish inserting before moving this note."
+    zh-CN: "当前有媒体导入尚未写入正文，请等待完成后再移入 Workspace。"
+  move_modal_save_in_flight:
+    en: "Wait for the current save to finish before moving this note."
+    zh-CN: "当前文档正在保存中，请等待保存完成后再移入 Workspace。"
+  move_modal_blocked_summary:
+    en: "Cannot move note yet — %{count} preflight issue(s) must be resolved first:"
+    zh-CN: "暂无法移入笔记，请先处理以下 %{count} 项预检问题："
   move_modal_title:
     en: "Move Note to Workspace"
     zh-CN: "将笔记移入 Workspace"
@@ -4874,4 +4889,24 @@ syntax_studio:
   export_block_html_details:
     en: "HTML Details (<details>)"
     zh-CN: "HTML 折叠 (<details>)"
+
+inbox:
+  title:
+    en: "Inbox"
+    zh-CN: "收件箱"
+  new_note:
+    en: "+ New"
+    zh-CN: "+ 新建"
+  loading:
+    en: "Loading inbox…"
+    zh-CN: "正在加载收件箱…"
+  empty:
+    en: "No inbox notes yet"
+    zh-CN: "收件箱还没有笔记"
+  empty_hint:
+    en: "Click + New or press Mod+N to start writing."
+    zh-CN: "点击「+ 新建」或按快捷键新建开始随手记录。"
+  empty_note_preview:
+    en: "Empty note"
+    zh-CN: "空白笔记"
 

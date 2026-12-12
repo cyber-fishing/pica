@@ -24,7 +24,7 @@ use crate::i18n::tr;
 use crate::menus::{MenuSnapshot, menubar_view};
 use crate::site_export::SiteExportActions;
 use crate::site_visibility::SiteVisibilityActions;
-use crate::state::{WinKey, WindowView, WorkbenchRead, WorkbenchState};
+use crate::state::{WinKey, WindowHost as _, WindowView, WorkbenchRead, WorkbenchState};
 use crate::status_chrome::{
     ActiveTargetStatus, PdfStatusInfo, PdfZoomDisplay, StatusBarProps, status_bar_view,
 };
@@ -34,7 +34,7 @@ use crate::ui_kit::{button_base, icon_button, icon_button_tx, labeled_input};
 use crate::workbench_host::dispatch_menu_command;
 use crate::workbench_host::{
     ActiveSurface, DocFlashKind, SidebarTab, dismiss_doc_flash, dispatch_comparison_resolution,
-    dispatch_feishu_action, dispatch_files_action, dispatch_folder_action,
+    dispatch_feishu_action, dispatch_files_action, dispatch_folder_action, dispatch_inbox_action,
     dispatch_location_action, dispatch_pdf_action, dispatch_problems_command,
     dispatch_quick_open_action, dispatch_resource_action, dispatch_result_action,
     dispatch_review_command, dispatch_status_action, format_active_document_with_feedback,
@@ -124,7 +124,13 @@ pub(crate) fn menubar_section(
             has_closed_tab: !window.sub.dock.closed.is_empty(),
             can_split: window.sub.dock.can_split(),
             can_close_pane: window.sub.dock.pane_count() > 1,
-            sidebar_visible: !window.sub.sidebar_collapsed,
+            sidebar_visible: if window.sub.session_mode.is_quick_note() {
+                !window.sub.inbox_sidebar_collapsed
+            } else if window.sub.session_mode.is_workspace() {
+                !window.sub.sidebar_collapsed
+            } else {
+                false
+            },
         };
         let keybindings = window.settings_panel.keybindings();
         let kit = theme.kit();
@@ -514,6 +520,94 @@ pub(crate) fn sidebar_view(
         .key("navigation-column")
         .w(width)
         .live_width(&window.sidebar_width_live)
+        .shrink_by(0.0)
+        .min_w(0.0)
+        .h_full()
+        .min_h(0.0)
+        .clip_rounded(0.0)
+        .motion(rune::Spring::NONE)
+        .fill(theme.canvas)
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .h_full()
+                .min_h(0.0)
+                .clip_rounded(0.0)
+                .child(body),
+        )
+        .child(resize_handle)
+}
+
+/// Renders the lightweight resizable Quick Note Inbox sidebar column without
+/// mounting full Workspace chrome or mutating Workbench layout preferences.
+pub(crate) fn inbox_sidebar_view(
+    window_view: &WindowView<'_>,
+    window_key: &str,
+    theme: WorkbenchTheme,
+) -> El {
+    let window = window_view.window;
+    if window.syntax_studio.is_open() || window.sub.inbox_sidebar_collapsed {
+        return el().key("inbox-sidebar-collapsed");
+    }
+    let width = window.sub.inbox_sidebar_width.clamp(
+        crate::inbox_panel::INBOX_SIDEBAR_MIN_W,
+        crate::inbox_panel::INBOX_SIDEBAR_MAX_W,
+    );
+    let active_dirty = window
+        .active_document_id()
+        .and_then(|id| window_view.document_is_dirty(id))
+        .unwrap_or(false);
+    let wk = WinKey::new(window_key);
+    let k_panel = wk.clone();
+    let k_dirty = wk.clone();
+    let body = crate::inbox_panel::view::<WorkbenchState>(
+        &window.sub.inbox_panel,
+        active_dirty,
+        theme,
+        move |s| s.windows.get(k_panel.as_str()).map(|w| &w.sub.inbox_panel),
+        move |s| {
+            s.view(Some(k_dirty.as_str()))
+                .and_then(|v| {
+                    let id = v.window.active_document_id()?;
+                    v.document_is_dirty(id)
+                })
+                .unwrap_or(false)
+        },
+        wk.on_action_tx(dispatch_inbox_action),
+    );
+
+    let k_read = wk.clone();
+    let k_live = wk.clone();
+    let k_commit = wk.clone();
+    let resize_handle = crate::ui_kit::resize_handle::<WorkbenchState>(
+        "inbox-resize-handle",
+        "Resize inbox sidebar",
+        crate::inbox_panel::INBOX_SIDEBAR_MIN_W,
+        crate::inbox_panel::INBOX_SIDEBAR_MAX_W,
+        crate::inbox_panel::INBOX_SIDEBAR_DEFAULT_W,
+        1.0,
+        theme,
+        move |s| s.with_window(&k_read, |w| w.sub.inbox_sidebar_width),
+        move |s, next| {
+            s.with_window_mut(&k_live, |w| {
+                if (w.inbox_width_live.get() - next).abs() > 0.01 {
+                    w.inbox_width_live.set(next);
+                }
+            });
+        },
+        move |s, final_w| {
+            s.with_window_mut(&k_commit, |w| {
+                w.sub.inbox_sidebar_width = final_w;
+                w.inbox_width_live.set(final_w);
+            });
+        },
+    );
+
+    row()
+        .key("inbox-navigation-column")
+        .w(width)
+        .live_width(&window.inbox_width_live)
         .shrink_by(0.0)
         .min_w(0.0)
         .h_full()

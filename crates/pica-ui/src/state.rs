@@ -351,15 +351,19 @@ pub(crate) struct WindowState {
     pub(crate) outline_inspector_width: f32,
     /// Live Taffy width driving left sidebar resize at 120fps without `view()` rebuilds.
     pub(crate) sidebar_width_live: rune::Live<f32>,
+    /// Live Taffy width driving Quick Note Inbox sidebar resize at 120fps without `view()` rebuilds.
+    pub(crate) inbox_width_live: rune::Live<f32>,
     /// Live Taffy width driving right Outline inspector resize at 120fps without `view()` rebuilds.
     pub(crate) outline_width_live: rune::Live<f32>,
     /// Last OS window title sent via `tx.set_title(...)` to avoid redundant platform calls.
     pub(crate) last_window_title: String,
     /// Last recorded window dimensions `[width, height]` for debounced `AppState` window frame saves.
     pub(crate) last_window_size: Option<[f32; 2]>,
-    /// Whether the native OS window is currently in compact Launcher dimensions
-    /// (`LAUNCHER_WINDOW_SIZE`) rather than full workbench dimensions.
-    pub(crate) compact_launcher_window: bool,
+    /// Current native OS window sizing profile (`Launcher` / `Notebook` / `Workbench`).
+    pub(crate) window_size_profile: crate::window::WindowSizeProfile,
+    /// Last window-policy transition recorded for headless regression tests.
+    #[cfg(test)]
+    pub(crate) last_window_policy_transition: Option<crate::window::WindowPolicyTransition>,
     /// Tracks the last code block copied via its one-click header button
     /// `(document_id, block_index, copied_until_clock)` for brief feedback.
     pub(crate) copied_code_block: Option<(DocumentId, usize, f64)>,
@@ -465,10 +469,17 @@ impl WindowState {
                 pica_settings::SIDEBAR_WIDTH_MIN,
                 pica_settings::SIDEBAR_WIDTH_MAX,
             )),
+            inbox_width_live: rune::Live::new(crate::inbox_panel::INBOX_SIDEBAR_DEFAULT_W),
             outline_width_live: rune::Live::new(224.0),
             last_window_title: String::new(),
             last_window_size: None,
-            compact_launcher_window: false,
+            window_size_profile: if is_workspace {
+                crate::window::WindowSizeProfile::Workbench
+            } else {
+                crate::window::WindowSizeProfile::Notebook
+            },
+            #[cfg(test)]
+            last_window_policy_transition: None,
             copied_code_block: None,
             image_resize_preview: None,
             syntax_studio,
@@ -580,7 +591,7 @@ pub struct WorkbenchState {
     search_waker: Option<rune::Waker>,
     /// The one settings session shared by every window's panel. Only its
     /// `save` persists; previews apply in memory across all windows.
-    settings: crate::settings::SharedSettings,
+    pub(crate) settings: crate::settings::SharedSettings,
     /// Whether this instance is isolated from user config/IPC (for tests).
     pub(crate) isolated: bool,
     /// Shared application-wide subsystems (islands, GitHub, MCP, IPC, locale, quit).
@@ -1354,32 +1365,26 @@ impl WorkbenchState {
         isolated: bool,
         single_instance: Option<crate::ipc_mcp_host::SingleInstanceHost>,
     ) -> Result<Self, WorkbenchError> {
-        std::fs::create_dir_all(inbox_dir).map_err(|source| {
-            WorkbenchError::Workspace(pica_workspace::WorkspaceError::Io {
-                path: inbox_dir.to_path_buf(),
-                source,
-            })
-        })?;
-        let note_rel = pica_workspace::next_quick_note_filename(inbox_dir);
-        let note_abs = inbox_dir.join(&note_rel);
-        std::fs::write(&note_abs, "").map_err(|source| {
-            WorkbenchError::Workspace(pica_workspace::WorkspaceError::Io {
-                path: note_abs.clone(),
-                source,
-            })
-        })?;
+        let created = pica_workspace::create_quick_note_file(inbox_dir)?;
+        let note_rel = created.rel_path;
+        let mut placeholders = std::collections::BTreeSet::new();
+        placeholders.insert(note_rel.clone());
         let mut opts = OpenOptions::workspace(inbox_dir, settings, isolated, single_instance);
         opts.mode = crate::workbench_host::WindowSessionMode::QuickNote {
-            note_rel: note_rel.clone(),
-            touched: false,
+            session_placeholders: placeholders,
         };
         opts.record_folder_recent = false;
         let mut state = Self::open_inner(opts)?;
         let id = state.open_markdown(&note_rel)?;
+        let root = state.workspace.root().to_path_buf();
         let _ = state.route(MAIN_WINDOW_KEY, |w| {
             w.set_projection(pica_editor::ProjectionPolicy::LiveWysiwyg);
             if let Some(pane) = w.window.sub.dock.active_mut() {
                 pane.open_tab(crate::dock::PaneTab::Document(id), false, None);
+            }
+            w.window.sub.inbox_panel.set_active_rel(Some(note_rel));
+            if isolated || cfg!(test) || rune::is_headless() {
+                w.window.sub.inbox_panel.refresh_sync(&root);
             }
         });
         Ok(state)
@@ -1408,7 +1413,7 @@ impl WorkbenchState {
                     crate::persistence::SessionPersistence::load_user_welcome();
                 window.sub.pending_startup_session = None;
             }
-            window.compact_launcher_window = true;
+            window.window_size_profile = crate::window::WindowSizeProfile::Launcher;
         } else if !opts.isolated {
             if opts.record_folder_recent {
                 window.sub.session_persistence.record_recent(
@@ -1535,10 +1540,17 @@ impl WorkbenchState {
         self.app.islands.clear_all();
         let keys: Vec<String> = self.windows.keys().cloned().collect();
         for key in keys {
-            let prev_compact = self
+            let (prev_profile, prev_wb_frame, prev_nb_size) = self
                 .windows
                 .get(&key)
-                .is_some_and(|w| w.compact_launcher_window);
+                .map(|w| {
+                    (
+                        w.window_size_profile,
+                        w.sub.session_persistence.app_state.window,
+                        w.sub.session_persistence.notebook_window_size,
+                    )
+                })
+                .unwrap_or((crate::window::WindowSizeProfile::Workbench, None, None));
             let auxiliary = key != MAIN_WINDOW_KEY;
             let mut next_win = WindowState::new_with_mode(
                 &self.workspace,
@@ -1549,8 +1561,19 @@ impl WorkbenchState {
                 auxiliary,
                 mode.clone(),
             )?;
-            next_win.compact_launcher_window = prev_compact;
+            next_win.window_size_profile = prev_profile;
             configure(&mut next_win, auxiliary);
+            if next_win.sub.session_persistence.app_state.window.is_none() {
+                next_win.sub.session_persistence.app_state.window = prev_wb_frame;
+            }
+            if next_win
+                .sub
+                .session_persistence
+                .notebook_window_size
+                .is_none()
+            {
+                next_win.sub.session_persistence.notebook_window_size = prev_nb_size;
+            }
             if let Some(waker) = self.search_waker.as_ref() {
                 install_waker_on_window(&mut next_win, waker);
             }
@@ -2202,6 +2225,14 @@ impl WindowViewMut<'_> {
                 &content,
                 crate::local_history::HistoryReason::Saved,
             );
+            if let crate::workbench_host::WindowSessionMode::QuickNote {
+                session_placeholders,
+            } = &mut self.window.sub.session_mode
+            {
+                session_placeholders.remove(&rel_path);
+                let root = self.workspace.root().to_path_buf();
+                self.window.sub.inbox_panel.refresh_sync(&root);
+            }
         }
         self.window
             .sub
@@ -3153,6 +3184,13 @@ impl WindowViewMut<'_> {
         let files = self.window.settings_panel.applied_settings().files;
         self.window.sub.autosave.note_edit(id, &files, now);
         self.window.sub.recovery.schedule(id, now);
+        if let crate::workbench_host::WindowSessionMode::QuickNote {
+            session_placeholders,
+        } = &mut self.window.sub.session_mode
+            && let Some(rel) = self.workspace.document_path(id)
+        {
+            session_placeholders.remove(rel.as_str());
+        }
         self.window
             .sub
             .problems

@@ -293,6 +293,8 @@ fn poll_github_and_fs(
                     .global_dir_path()
             })
             .flatten();
+        let prefer_sync_inbox = state.isolated || cfg!(test) || rune::is_headless();
+        let ws_root_for_inbox = state.workspace.root().to_path_buf();
         for window in state.windows.values_mut() {
             window
                 .sub
@@ -302,6 +304,12 @@ fn poll_github_and_fs(
                 .sub
                 .folder_browser
                 .on_file_changes(&state.workspace, &fs_update.changes);
+            if window.sub.session_mode.is_quick_note() {
+                window
+                    .sub
+                    .inbox_panel
+                    .refresh(ws_root_for_inbox.clone(), prefer_sync_inbox);
+            }
             if let Some(ref root) = glossary_root {
                 window
                     .sub
@@ -624,6 +632,13 @@ fn poll_active_doc_and_channels(
         changed = true;
     }
     changed |= ctx.window.sub.files_panel.poll_note_titles();
+    changed |= ctx.window.sub.inbox_panel.poll();
+    if ctx.window.sub.session_mode.is_quick_note() {
+        ctx.window
+            .sub
+            .inbox_panel
+            .set_active_rel(active_path.map(|p| p.as_str().to_owned()));
+    }
     let (site_vis_changed, site_vis_err) = ctx.window.sub.site_visibility.poll();
     changed |= site_vis_changed;
     if let Some(err) = site_vis_err {
@@ -647,14 +662,17 @@ fn poll_active_doc_and_channels(
             }
         }
     }
-    // Track whether an active Quick Note has been touched so empty ones clean up silently.
-    if let WindowSessionMode::QuickNote { touched, .. } = &mut ctx.window.sub.session_mode
-        && !*touched
+    // Defensive sync: any session-created Quick Note placeholder that became non-empty or
+    // dirty is immediately promoted out of `session_placeholders` so it is never auto-deleted.
+    if let WindowSessionMode::QuickNote {
+        session_placeholders,
+    } = &mut ctx.window.sub.session_mode
         && let Some(id) = active_id
+        && let Some(path) = active_path
         && let Some(doc) = ctx.workspace.document(id)
         && (pica_buffer::TextSource::end(doc.text()).get() > 0 || doc.is_dirty())
     {
-        *touched = true;
+        session_placeholders.remove(path.as_str());
     }
     changed
 }
@@ -1550,6 +1568,17 @@ fn handle_save_outcome(
                 .sync_open_documents(ctx.workspace);
             if let Some(rel) = ctx.workspace.document_path(doc_id).cloned() {
                 ctx.window.sub.recovery.discard(ctx.workspace.root(), &rel);
+                if let WindowSessionMode::QuickNote {
+                    session_placeholders,
+                } = &mut ctx.window.sub.session_mode
+                {
+                    session_placeholders.remove(rel.as_str());
+                    let prefer_sync = ctx.isolated || cfg!(test) || rune::is_headless();
+                    ctx.window
+                        .sub
+                        .inbox_panel
+                        .refresh(ctx.workspace.root().to_path_buf(), prefer_sync);
+                }
                 if let Some(doc) = ctx.workspace.document(doc_id) {
                     ctx.window.sub.local_history.record_rope_async(
                         rel.as_str(),
@@ -1760,6 +1789,7 @@ fn poll_tray_actions(state: &mut WorkbenchState, window_key: &str, tx: &mut Tx) 
         match action {
             crate::tray_host::TrayAction::NewQuickNote => {
                 start_quick_note(state, window_key, tx);
+                crate::window::restore_normal_notebook_window(state, window_key, tx);
                 tx.focus_window(window_key);
             }
             crate::tray_host::TrayAction::OpenWorkspace(path) => {
@@ -1966,11 +1996,22 @@ fn poll_session_restore_and_flush(
     }
     if state.has_workspace {
         state.with_window_mut(window_key, |window| {
-            if let Some((due, frame)) = window.sub.pending_frame_save
+            if window.sub.session_mode.is_workspace()
+                && let Some((due, frame)) = window.sub.pending_frame_save
                 && due <= now_flush
             {
                 window.sub.pending_frame_save = None;
                 window.sub.session_persistence.set_window_frame(frame);
+            }
+            if !window.sub.session_mode.is_workspace()
+                && let Some((due, size)) = window.sub.pending_notebook_size_save
+                && due <= now_flush
+            {
+                window.sub.pending_notebook_size_save = None;
+                window
+                    .sub
+                    .session_persistence
+                    .set_notebook_window_size(size);
             }
         });
     }

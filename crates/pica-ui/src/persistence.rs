@@ -664,6 +664,39 @@ impl RecoveryController {
 enum SessionWriteJob {
     Session(PathBuf, SessionState),
     AppState(PathBuf, AppState),
+    NotebookWindow(PathBuf, (f32, f32)),
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SavedNotebookWindowSize {
+    width: f32,
+    height: f32,
+}
+
+/// Platform path storing the independent Quick Note / Single-File notebook window size,
+/// kept completely separate from `AppState.window` (full Workbench frame).
+#[must_use]
+pub(crate) fn user_notebook_window_path() -> PathBuf {
+    user_data_dir().join("notebook_window.json")
+}
+
+fn load_notebook_window_size(path: &Path) -> Option<(f32, f32)> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    let parsed: SavedNotebookWindowSize = serde_json::from_str(&raw).ok()?;
+    (parsed.width.is_finite()
+        && parsed.height.is_finite()
+        && parsed.width > 0.0
+        && parsed.height > 0.0)
+        .then_some((parsed.width, parsed.height))
+}
+
+fn save_notebook_window_size(path: &Path, (width, height): (f32, f32)) {
+    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+        return;
+    }
+    if let Ok(bytes) = serde_json::to_vec_pretty(&SavedNotebookWindowSize { width, height }) {
+        crate::ui_kit::write_atomic(path, &bytes);
+    }
 }
 
 /// Workspace session restore & `AppState` recents persistence controller.
@@ -671,10 +704,14 @@ enum SessionWriteJob {
 pub(crate) struct SessionPersistence {
     session_file: Option<PathBuf>,
     state_file: Option<PathBuf>,
+    notebook_window_file: Option<PathBuf>,
     /// Auxiliary windows on the same workspace root suspend session writes.
     pub suspended: bool,
     pending_save_at: Option<Instant>,
     pub app_state: AppState,
+    /// Independent remembered logical size `(width, height)` for Notebook mode
+    /// (Quick Note / Single-File), never overwriting `app_state.window`.
+    pub notebook_window_size: Option<(f32, f32)>,
     pub show_gitignored: bool,
     async_io: bool,
     writer: Option<mpsc::Sender<SessionWriteJob>>,
@@ -693,9 +730,11 @@ impl SessionPersistence {
         Self {
             session_file: None,
             state_file: None,
+            notebook_window_file: None,
             suspended: false,
             pending_save_at: None,
             app_state: AppState::default(),
+            notebook_window_size: None,
             show_gitignored: false,
             async_io: false,
             writer: None,
@@ -711,8 +750,14 @@ impl SessionPersistence {
     ) -> (Self, SessionState) {
         let sessions_dir = user_data_dir().join("sessions");
         let state_file = user_state_path();
-        let (mut ctrl, session) =
-            Self::load_for_workspace_paths(&sessions_dir, state_file, workspace_root, suspended);
+        let notebook_file = user_notebook_window_path();
+        let (mut ctrl, session) = Self::load_for_workspace_paths(
+            &sessions_dir,
+            state_file,
+            notebook_file,
+            workspace_root,
+            suspended,
+        );
         ctrl.async_io = true;
         (ctrl, session)
     }
@@ -722,12 +767,16 @@ impl SessionPersistence {
     pub(crate) fn load_user_welcome() -> Self {
         let state_file = user_state_path();
         let app_state = AppState::load(&state_file);
+        let notebook_file = user_notebook_window_path();
+        let notebook_window_size = load_notebook_window_size(&notebook_file);
         Self {
             session_file: None,
             state_file: Some(state_file),
+            notebook_window_file: Some(notebook_file),
             suspended: true,
             pending_save_at: None,
             app_state,
+            notebook_window_size,
             show_gitignored: false,
             async_io: true,
             writer: None,
@@ -745,6 +794,7 @@ impl SessionPersistence {
         Self::load_for_workspace_paths(
             &base_dir.join("sessions"),
             base_dir.join("state.toml"),
+            base_dir.join("notebook_window.json"),
             workspace_root,
             suspended,
         )
@@ -753,19 +803,23 @@ impl SessionPersistence {
     fn load_for_workspace_paths(
         sessions_dir: &Path,
         state_file: PathBuf,
+        notebook_window_file: PathBuf,
         workspace_root: &Path,
         suspended: bool,
     ) -> (Self, SessionState) {
         let session_file = session_path(sessions_dir, workspace_root);
         let session = SessionState::load(&session_file);
         let app_state = AppState::load(&state_file);
+        let notebook_window_size = load_notebook_window_size(&notebook_window_file);
         let show_gitignored = session.show_gitignored;
         let controller = Self {
             session_file: Some(session_file),
             state_file: Some(state_file),
+            notebook_window_file: Some(notebook_window_file),
             suspended,
             pending_save_at: None,
             app_state,
+            notebook_window_size,
             show_gitignored,
             async_io: false,
             writer: None,
@@ -784,6 +838,9 @@ impl SessionPersistence {
                         }
                         SessionWriteJob::AppState(path, state) => {
                             let _ = state.save(&path);
+                        }
+                        SessionWriteJob::NotebookWindow(path, size) => {
+                            save_notebook_window_size(&path, size);
                         }
                     }
                 }
@@ -931,10 +988,24 @@ impl SessionPersistence {
         }
     }
 
-    /// Updates remembered window frame bounds in `AppState`.
+    /// Updates remembered full Workbench window frame bounds in `AppState`.
     pub(crate) fn set_window_frame(&mut self, frame: WindowFrame) {
         self.app_state.window = Some(frame);
         self.save_app_state_async();
+    }
+
+    /// Updates remembered Notebook window size (Quick Note / Single-File) without
+    /// touching Workbench's saved `AppState.window` frame.
+    pub(crate) fn set_notebook_window_size(&mut self, size: (f32, f32)) {
+        self.notebook_window_size = Some(size);
+        let Some(path) = self.notebook_window_file.clone() else {
+            return;
+        };
+        if self.async_io {
+            self.enqueue_write(SessionWriteJob::NotebookWindow(path, size));
+        } else {
+            save_notebook_window_size(&path, size);
+        }
     }
 }
 

@@ -5,6 +5,7 @@
 //! the UI thread via `pica_workspace::AssetStore`, with `DocumentSession::track`
 //! anchoring the insertion range across concurrent user edits and undo/redo.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
@@ -113,6 +114,9 @@ pub(crate) struct MediaImportHost {
     rx: mpsc::Receiver<ImportEvent>,
     waker: Option<Waker>,
     active_cancel: Option<(u64, ImportCancel)>,
+    /// All background media import jobs (both clipboard PNGs and dropped/picked files)
+    /// currently running off the UI thread, mapped to their target [`DocumentId`].
+    in_flight_jobs: BTreeMap<u64, DocumentId>,
     pending_insertions: Vec<ImportBatchResult>,
 }
 
@@ -133,6 +137,7 @@ impl MediaImportHost {
             rx,
             waker: None,
             active_cancel: None,
+            in_flight_jobs: BTreeMap::new(),
             pending_insertions: Vec::new(),
         }
     }
@@ -142,10 +147,35 @@ impl MediaImportHost {
         self.waker = Some(waker);
     }
 
-    /// Whether a background media import batch is currently in flight.
+    /// Whether any background media import or deferred insertion is currently pending.
     #[must_use]
     pub(crate) fn is_busy(&self) -> bool {
-        self.active_cancel.is_some()
+        !self.in_flight_jobs.is_empty() || !self.pending_insertions.is_empty()
+    }
+
+    /// Whether `document` has an in-flight media import or deferred reference insertion
+    /// that has not yet been committed into its buffer.
+    #[must_use]
+    pub(crate) fn has_pending_for(&self, document: DocumentId) -> bool {
+        self.in_flight_jobs.values().any(|&doc| doc == document)
+            || self
+                .pending_insertions
+                .iter()
+                .any(|batch| batch.document == document)
+    }
+
+    /// Registers a synthetic in-flight media import job for `document` in tests.
+    #[cfg(test)]
+    pub(crate) fn register_in_flight_for_tests(&mut self, document: DocumentId) -> u64 {
+        let job_id = self.allocate_job();
+        self.in_flight_jobs.insert(job_id, document);
+        job_id
+    }
+
+    /// Clears a synthetic test in-flight job.
+    #[cfg(test)]
+    pub(crate) fn clear_in_flight_for_tests(&mut self, job_id: u64) {
+        self.in_flight_jobs.remove(&job_id);
     }
 
     /// Cancels the currently active import batch, if any.
@@ -176,6 +206,7 @@ impl MediaImportHost {
         }
         let store = AssetStore::new(workspace.root(), asset_dir)?;
         let job_id = self.allocate_job();
+        self.in_flight_jobs.insert(job_id, document);
         let tx = self.tx.clone();
         let waker = self.waker.clone();
         let _ = rune::task::spawn("pica-import-png", move || {
@@ -229,6 +260,7 @@ impl MediaImportHost {
         let job_id = self.allocate_job();
         let cancel = ImportCancel::new();
         self.active_cancel = Some((job_id, cancel.clone()));
+        self.in_flight_jobs.insert(job_id, document);
         let tx = self.tx.clone();
         let waker = self.waker.clone();
         let worker_cancel = cancel.clone();
@@ -292,13 +324,15 @@ impl MediaImportHost {
     pub(crate) fn drain(&mut self) -> Vec<ImportEvent> {
         let mut out = Vec::new();
         while let Ok(event) = self.rx.try_recv() {
-            if let ImportEvent::Finished(ref res) = event
-                && self
+            if let ImportEvent::Finished(ref res) = event {
+                self.in_flight_jobs.remove(&res.job_id);
+                if self
                     .active_cancel
                     .as_ref()
                     .is_some_and(|(id, _)| *id == res.job_id)
-            {
-                self.active_cancel = None;
+                {
+                    self.active_cancel = None;
+                }
             }
             out.push(event);
         }

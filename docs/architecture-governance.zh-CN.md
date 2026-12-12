@@ -35,7 +35,7 @@
 | 新增官方插件开关或菜单/快捷键动作 | `crates/pica-workbench/src/{plugins,actions}.rs` | 不绕过 `ActionRegistry` 零散写死菜单与热键 |
 | 任务执行方来源、三层通知分流 | `crates/pica-workbench/src/tasks.rs` + `crates/pica-ui/src/status_chrome.rs` | 瞬时完成提示不得堆入右下角 |
 | 排版防重叠、字号间距、样式工坊 | `crates/pica-ui/src/{layout_engine,style_customizer}.rs` | 不在单个组件里硬编码与 `DocumentStyleSheet` 脱节的尺寸 |
-| 启动器、窗口尺寸同步、单文件/随手记切换 | `crates/pica-ui/src/{window.rs,view/launcher.rs,workbench_host/mode_dock.rs}` | 启动器紧凑尺寸不得覆盖持久化的完整工作台窗口尺寸 |
+| 启动器、窗口尺寸策略、收件箱列表、单文件/随手记切换与移入 | `crates/pica-ui/src/{window.rs,persistence.rs,inbox_panel.rs,view/launcher.rs,workbench_host/mode_dock.rs}` + `crates/pica-workspace/src/inbox/` | 启动器紧凑尺寸与随手记/单文件独立笔记窗口尺寸均不得覆盖持久化的完整工作台 `AppState.window` 几何；不得在 UI 线程同步扫描大收件箱目录 |
 | CLI 子命令与 Agent Skill 同步 | `crates/pica-cli/src/` + `skills/pica/SKILL.md` | 改完 CLI 必须同步更新 `skills/pica/SKILL.md` |
 
 ---

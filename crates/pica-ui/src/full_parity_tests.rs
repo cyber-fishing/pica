@@ -1470,10 +1470,12 @@ fn workspace_launcher_single_file_quick_note_move_and_drill_down_navigation_work
     // 3. Quick Note untouched cleanup deletes blank scratch file cleanly.
     let inbox_dir = TempDir::new().unwrap();
     let qn_empty = WorkbenchState::open_quick_note_for_tests(inbox_dir.path()).unwrap();
-    let empty_note_rel = match &qn_empty.windows[MAIN_WINDOW_KEY].sub.session_mode {
-        crate::workbench_host::WindowSessionMode::QuickNote { note_rel, .. } => note_rel.clone(),
-        other => panic!("expected QuickNote mode, got {other:?}"),
-    };
+    let empty_note_rel = qn_empty
+        .active_document()
+        .and_then(|id| qn_empty.workspace.document_path(id))
+        .expect("active Quick Note path")
+        .as_str()
+        .to_owned();
     assert!(inbox_dir.path().join(&empty_note_rel).is_file());
     let mut rt_qn = TestRuntime::from_state(qn_empty, (1200.0, 800.0), false);
     assert!(
@@ -1591,7 +1593,11 @@ fn compact_launcher_keyboard_navigation_and_window_size_lifecycle() {
     fs::write(&solo, "# Scratch\n").unwrap();
 
     let mut state = WorkbenchState::open_welcome_for_tests().unwrap();
-    assert!(!state.has_workspace && state.windows[MAIN_WINDOW_KEY].compact_launcher_window);
+    assert!(
+        !state.has_workspace
+            && state.windows[MAIN_WINDOW_KEY].window_size_profile
+                == crate::window::WindowSizeProfile::Launcher
+    );
     {
         let sp = &mut state
             .windows
@@ -1628,10 +1634,16 @@ fn compact_launcher_keyboard_navigation_and_window_size_lifecycle() {
 
     rt.press_key(Key::Enter);
     assert!(rt.state.has_workspace && rt.main_win().sub.session_mode.is_quick_note());
-    assert!(!rt.main_win().compact_launcher_window);
+    assert_eq!(
+        rt.main_win().window_size_profile,
+        crate::window::WindowSizeProfile::Notebook
+    );
 
     rt.with_tx(|s, tx| crate::workbench_host::show_workspace_launcher(s, MAIN_WINDOW_KEY, tx));
-    assert!(!rt.state.has_workspace && rt.main_win().compact_launcher_window);
+    assert!(
+        !rt.state.has_workspace
+            && rt.main_win().window_size_profile == crate::window::WindowSizeProfile::Launcher
+    );
 
     {
         let sp = &mut rt.main_win_mut().sub.session_persistence;
@@ -1653,7 +1665,10 @@ fn compact_launcher_keyboard_navigation_and_window_size_lifecycle() {
 
     rt.press_key(Key::Enter);
     assert!(rt.state.has_workspace && rt.state.workspace.root() == qhwiki.canonicalize().unwrap());
-    assert!(!rt.main_win().compact_launcher_window);
+    assert_eq!(
+        rt.main_win().window_size_profile,
+        crate::window::WindowSizeProfile::Workbench
+    );
 
     rt.with_tx(|s, tx| crate::workbench_host::show_workspace_launcher(s, MAIN_WINDOW_KEY, tx));
     {

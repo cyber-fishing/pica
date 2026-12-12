@@ -742,12 +742,26 @@ pub(super) fn estimated_pane_width(
     } else {
         0.0
     };
-    let sidebar_w = if window.sub.sidebar_collapsed && !window.search_open {
+    let activity_w = if window.sub.session_mode.is_workspace() {
+        42.0
+    } else {
+        0.0
+    };
+    let sidebar_w = if window.sub.session_mode.is_quick_note() {
+        if window.sub.inbox_sidebar_collapsed || window.syntax_studio.is_open() {
+            0.0
+        } else {
+            window.sub.inbox_sidebar_width
+        }
+    } else if !window.sub.session_mode.is_workspace()
+        || (window.sub.sidebar_collapsed && !window.search_open)
+    {
         0.0
     } else {
         window.sub.sidebar_width
     };
-    let total_main_w = (window.sub.viewport_width - 42.0 - inspector_w - sidebar_w).max(240.0);
+    let total_main_w =
+        (window.sub.viewport_width - activity_w - inspector_w - sidebar_w).max(240.0);
     window.sub.dock.slot_width(pane_slot, total_main_w)
 }
 

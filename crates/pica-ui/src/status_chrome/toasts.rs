@@ -111,6 +111,13 @@ impl ToastHost {
         self.stack.entries().is_empty()
     }
 
+    /// Most recently pushed toast item, for headless verification.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn latest(&self) -> Option<&ToastItem> {
+        self.stack.entries().last().map(|e| &e.options)
+    }
+
     /// Next logical clock timestamp when a running toast auto-dismisses.
     #[cfg(test)]
     #[must_use]
