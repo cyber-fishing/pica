@@ -7,9 +7,9 @@
 //! action IDs against `pica-workbench`.
 
 pub use pica_settings::official_plugins::{
-    ContributionPoint, LAYER1_REFERENCE_PLUGINS, OFFICIAL_PLUGINS, PluginCategory,
-    PluginDescriptor, ReferenceSandboxPluginInfo, WorkbenchPanel, action_available,
-    all_plugins_enabled, default_enabled_for_plugin, ids, panel_available, plugin_by_id,
+    ContributionPoint, OFFICIAL_PLUGINS, PluginCategory, PluginDescriptor, WorkbenchPanel,
+    action_available, all_plugins_enabled, default_enabled_for_plugin, ids, panel_available,
+    plugin_by_id,
 };
 
 #[cfg(test)]

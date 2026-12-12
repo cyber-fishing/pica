@@ -1,0 +1,15 @@
+id = "pica.example.heading-normalizer"
+name = "Heading Normalizer"
+version = "1.0.0"
+description = "Normalizes ATX heading spacing and trailing whitespace in one atomic undoable transaction."
+layer = 1
+backend = "psychoscript"
+entry = "init.js"
+permissions = ["doc.read", "doc.write_tx", "ui.command"]
+slots = ["command.palette"]
+events = ["document.opened", "document.saved"]
+
+[[commands]]
+id = "normalize_headings"
+title = "Normalize Headings"
+description = "Collapse extra spaces after ATX # markers and trim trailing heading whitespace."

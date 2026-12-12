@@ -1,0 +1,11 @@
+id = "pica.example.doc-insights-panel"
+name = "Document Insights Panel"
+version = "1.0.0"
+description = "Native @rune/ui sidebar panel showing live CST outline, diagnostics, and interactive filter state preserved across hot reload."
+layer = 1
+backend = "psychoscript"
+entry = "init.js"
+permissions = ["doc.read", "ui.panel", "storage.kv"]
+slots = ["sidebar.panel"]
+events = ["document.opened", "document.changed"]
+panel_title = "Doc Insights"

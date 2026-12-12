@@ -1,6 +1,5 @@
-//! Single-source catalog of Pica's 16 official bundled plugins and reference
-//! Layer 1 sandbox plugin metadata, shared by `pica-workbench`, `pica-ui`,
-//! and `pica-cli`.
+//! Single-source catalog of Pica's 16 official bundled plugins shared by
+//! `pica-workbench`, `pica-ui`, and `pica-cli`.
 //!
 //! Every plugin ID matches the persisted key in [`crate::PluginSettings`], and
 //! every `title_key` / `description_key` / `use_hint_key` is validated against
@@ -165,43 +164,6 @@ impl PluginDescriptor {
             .unwrap_or(self.default_enabled)
     }
 }
-
-/// Metadata entry for a built-in Layer 1 reference sandbox plugin.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ReferenceSandboxPluginInfo {
-    /// Stable plugin identifier.
-    pub id: &'static str,
-    /// Layer label reported in CLI output (`layer1-sandbox`).
-    pub layer: &'static str,
-    /// Category slug reported in CLI output (`sandbox`).
-    pub category: &'static str,
-    /// Human-readable description.
-    pub description: &'static str,
-    /// Built-in semantic version.
-    pub version: &'static str,
-    /// Default activation state when not explicitly toggled.
-    pub default_enabled: bool,
-}
-
-/// Canonical catalog of built-in Layer 1 reference sandbox plugins.
-pub const LAYER1_REFERENCE_PLUGINS: &[ReferenceSandboxPluginInfo] = &[
-    ReferenceSandboxPluginInfo {
-        id: "pica.sample.callout-card",
-        layer: "layer1-sandbox",
-        category: "sandbox",
-        description: "Custom callout-card / stat-card fenced-block renderer (native Rune UI)",
-        version: "1.0.0",
-        default_enabled: true,
-    },
-    ReferenceSandboxPluginInfo {
-        id: "pica.sample.doc-stats",
-        layer: "layer1-sandbox",
-        category: "sandbox",
-        description: "Background document word/CJK/reading-time panel with Plugin edit proposals",
-        version: "1.0.0",
-        default_enabled: true,
-    },
-];
 
 /// Complete canonical catalog of all 16 bundled official plugins.
 pub const OFFICIAL_PLUGINS: &[PluginDescriptor] = &[
@@ -448,16 +410,13 @@ pub fn plugin_by_id(id: &str) -> Option<&'static PluginDescriptor> {
 /// exists in `settings.toml`.
 ///
 /// Official plugins use [`PluginDescriptor::default_enabled`] (`backup_sync` is
-/// `true`; the other 15 default to `false`). Built-in Layer 1 reference samples
-/// default to `true`. External packs/actions and unknown third-party plugins
-/// always default to `false` until explicitly enabled by the user.
+/// `true`; the other 15 default to `false`). External packs, actions, and
+/// third-party plugins always default to `false` until explicitly enabled by
+/// the user.
 #[must_use]
 pub fn default_enabled_for_plugin(id: &str) -> bool {
     if let Some(plugin) = plugin_by_id(id) {
         return plugin.default_enabled;
-    }
-    if let Some(sample) = LAYER1_REFERENCE_PLUGINS.iter().find(|p| p.id == id) {
-        return sample.default_enabled;
     }
     false
 }
@@ -512,10 +471,10 @@ mod tests {
                 assert!(!default_enabled_for_plugin(plugin.id));
             }
         }
-        // Unknown / external imported packs default to disabled.
+        // Unknown / external imported packs and plugins default to disabled.
         assert!(!default_enabled_for_plugin("pack.external-imported"));
-        // Reference samples remain default-on until PR2 replaces them.
-        assert!(default_enabled_for_plugin("pica.sample.callout-card"));
-        assert!(default_enabled_for_plugin("pica.sample.doc-stats"));
+        assert!(!default_enabled_for_plugin(
+            "pica.example.heading-normalizer"
+        ));
     }
 }

@@ -266,12 +266,13 @@ impl VirtualHeightTable {
     }
 }
 
-/// Active tab inside the right-side collapsible inspector rail (`Outline | Comments`).
+/// Active tab inside the right-side collapsible inspector rail (`Outline | Comments | Plugins`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) enum RightInspectorTab {
     #[default]
     Outline,
     Comments,
+    PluginPanel,
 }
 
 /// UI-local state for one native window over the shared workspace.
@@ -955,20 +956,37 @@ impl WorkbenchState {
             .workspace
             .document_path(id)
             .map(|p| p.as_str().to_owned())
-            && self
+        {
+            let rev = self
+                .workspace
+                .document(id)
+                .map_or(0, |doc| doc.revision().get());
+            let event_payload = serde_json::json!({
+                "path": path,
+                "revision": rev,
+            })
+            .to_string();
+            for window in self.windows.values() {
+                let _ = window
+                    .sub
+                    .external_plugins
+                    .push_event("document.changed", &event_payload);
+            }
+            if self
                 .windows
                 .values()
                 .any(|w| w.sub.review.tracks_document(&path))
-            && let Some(doc) = self.workspace.document(id)
-        {
-            let content = doc.text().to_string();
-            let rev = Some(doc.revision().get());
-            for window in self.windows.values_mut() {
-                if window.sub.review.tracks_document(&path) {
-                    window
-                        .sub
-                        .review
-                        .refresh_document_content(&path, &content, rev);
+                && let Some(doc) = self.workspace.document(id)
+            {
+                let content = doc.text().to_string();
+                let rev_opt = Some(doc.revision().get());
+                for window in self.windows.values_mut() {
+                    if window.sub.review.tracks_document(&path) {
+                        window
+                            .sub
+                            .review
+                            .refresh_document_content(&path, &content, rev_opt);
+                    }
                 }
             }
         }

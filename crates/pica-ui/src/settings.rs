@@ -888,7 +888,7 @@ impl SettingsPanel {
         if !cfg!(test) {
             let _ = pack_registry.reload(None, None, &committed.plugins);
         }
-        let plugin_host = PluginHost::with_builtin_samples(&committed.plugins);
+        let plugin_host = PluginHost::new();
         let waker = WakerSlot::new();
         Self {
             owner: owner.into(),

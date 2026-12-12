@@ -459,12 +459,49 @@ pub(crate) fn mount_overlays(
         mount_code_lang_popover(popover, &wk, theme, overlays);
     }
 
-    // 10c. Discard Recovery Draft & Unsaved Changes Modals
+    // 10c. Discard Recovery Draft, Unsaved Changes & Plugin Permission Approval (`DecisionCard`)
     if let Some(draft) = window.sub.discard_recovery_confirm.clone() {
         mount_discard_recovery_dialog(&draft, &wk, theme, overlays);
     }
     if let Some(prompt) = window.sub.unsaved_prompt.clone() {
         mount_unsaved_prompt_dialog(state, &prompt, &wk, theme, overlays);
+    }
+    if let Some(modal) = window.sub.plugin_approval_modal.as_ref() {
+        let k_ok = wk.clone();
+        let k_deny = wk.clone();
+        overlays.push(crate::plugin_approval_ui::decision_card_modal::<
+            WorkbenchState,
+        >(
+            modal,
+            theme,
+            move |s, tx| {
+                let outcome = s.with_window_mut(&k_ok, |w| {
+                    let active = w.sub.plugin_approval_modal.as_ref()?;
+                    match active.try_approve(w.sub.external_plugins.approvals_mut()) {
+                        Ok(true) => {
+                            let plugin_id = active.plugin_id.clone();
+                            let pending = active.pending_command.clone();
+                            w.sub.plugin_approval_modal = None;
+                            Some(Ok((plugin_id, pending)))
+                        }
+                        Ok(false) => None, // SettleGuard still active
+                        Err(err) => Some(Err(err.to_string())),
+                    }
+                });
+                match outcome.flatten() {
+                    Some(Ok((plugin_id, Some(cmd_id)))) => {
+                        s.invoke_external_plugin_command(&k_ok, &plugin_id, &cmd_id, tx);
+                    }
+                    Some(Ok((_, None))) | None => {}
+                    Some(Err(msg)) => s.toast_error(&k_ok, msg, tx),
+                }
+            },
+            move |s, _tx| {
+                s.with_window_mut(&k_deny, |w| {
+                    w.sub.plugin_approval_modal = None;
+                });
+            },
+        ));
     }
 
     // 10d. Tab Right-Click Context Menu (`tabs.*`)

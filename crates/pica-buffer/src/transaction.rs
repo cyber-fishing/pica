@@ -40,7 +40,7 @@ pub enum TransactionOrigin {
     },
     /// A sandboxed Layer 1 plugin proposing structured edits against a snapshot revision.
     Plugin {
-        /// Stable plugin identifier (e.g. `pica.sample.doc-stats`).
+        /// Stable plugin identifier (e.g. `pica.example.heading-normalizer`).
         plugin_id: String,
     },
 }

@@ -686,6 +686,7 @@ pub(crate) fn outline_inspector_visible(window: &crate::state::WindowState) -> b
     let min_vp = match window.right_inspector_tab {
         crate::state::RightInspectorTab::Outline => OUTLINE_INSPECTOR_MIN_VIEWPORT,
         crate::state::RightInspectorTab::Comments => COMMENTS_INSPECTOR_MIN_VIEWPORT,
+        crate::state::RightInspectorTab::PluginPanel => OUTLINE_INSPECTOR_MIN_VIEWPORT,
     };
     window.outline_inspector_open
         && window.sub.viewport_width >= min_vp
@@ -776,6 +777,12 @@ pub(crate) fn outline_inspector_view(
                 s.with_window_mut(&k_tab, |w| {
                     w.right_inspector_tab = tab;
                     w.outline_inspector_open = true;
+                    if tab == crate::state::RightInspectorTab::PluginPanel
+                        && let Some(id) =
+                            w.sub.external_plugins.active_panel_id().map(str::to_owned)
+                    {
+                        let _ = w.sub.external_plugins.ensure_booted(&id);
+                    }
                 });
             })
             .child(
@@ -791,7 +798,9 @@ pub(crate) fn outline_inspector_view(
                     .a11y_hidden(),
             )
     };
-    let tab_bar = row()
+    let show_plugins_tab = window.sub.external_plugins.has_panel_plugins()
+        || active_tab == crate::state::RightInspectorTab::PluginPanel;
+    let mut tab_bar = row()
         .key("inspector-tab-bar")
         .role("tablist")
         .w_full()
@@ -812,6 +821,13 @@ pub(crate) fn outline_inspector_view(
             comments_tab_label,
             crate::state::RightInspectorTab::Comments,
         ));
+    if show_plugins_tab {
+        tab_bar = tab_bar.child(make_tab(
+            "inspector-tab-plugins",
+            tr("plugins_runtime.panel_tab"),
+            crate::state::RightInspectorTab::PluginPanel,
+        ));
+    }
 
     let body = match active_tab {
         crate::state::RightInspectorTab::Outline => {
@@ -855,6 +871,46 @@ pub(crate) fn outline_inspector_view(
                 theme,
                 hooks,
             )
+        }
+        crate::state::RightInspectorTab::PluginPanel => {
+            let k_reload = wk.clone();
+            let k_disable = wk.clone();
+            let panel_content = window
+                .sub
+                .external_plugins
+                .render_active_panel_readonly::<WorkbenchState>(
+                    theme.dark,
+                    theme,
+                    move |s, tx| {
+                        let err_msg = s
+                            .with_window_mut(&k_reload, |w| {
+                                let id = w.sub.external_plugins.active_panel_id()?.to_owned();
+                                w.sub.external_plugins.reload_plugin(&id).err()
+                            })
+                            .flatten();
+                        if let Some(msg) = err_msg {
+                            s.toast_error(&k_reload, msg, tx);
+                        }
+                    },
+                    move |s, _tx| {
+                        s.with_window_mut(&k_disable, |w| {
+                            if let Some(id) =
+                                w.sub.external_plugins.active_panel_id().map(str::to_owned)
+                            {
+                                w.sub.external_plugins.set_enabled(&id, false);
+                            }
+                        });
+                    },
+                );
+            rune_kit::scroll_bar(
+                &theme.kit(),
+                "external-plugin-panel-scroll",
+                "external-plugin-panel-scrollbar",
+                col().w_full().min_w(0.0).child(panel_content),
+            )
+            .grow(1.0)
+            .w_full()
+            .min_w(0.0)
         }
     };
 

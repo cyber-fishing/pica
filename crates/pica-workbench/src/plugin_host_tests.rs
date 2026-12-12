@@ -168,18 +168,153 @@ fn plugins_execute_strictly_on_background_worker_threads() {
     assert!(matches!(res.ui, Some(PluginUiNode::Text { .. })));
 }
 
+const TEST_CARD_PLUGIN_ID: &str = "test.fixture.card";
+const TEST_PANEL_PLUGIN_ID: &str = "test.fixture.panel";
+
+struct FixtureCardPlugin;
+
+impl SandboxPlugin for FixtureCardPlugin {
+    fn manifest(&self) -> SandboxPluginManifest {
+        SandboxPluginManifest {
+            id: TEST_CARD_PLUGIN_ID.to_owned(),
+            name: "Fixture Card".to_owned(),
+            version: "1.0.0".to_owned(),
+            description: "Minimal test fixture fenced-block plugin.".to_owned(),
+            layer: 1,
+            fenced_languages: vec!["fixture-card".to_owned()],
+            panel_title: None,
+            permissions: vec!["ui.fenced_block".to_owned()],
+            limits: ExecutionLimits::default(),
+        }
+    }
+
+    fn handle(
+        &self,
+        request: &PluginRequest,
+        ctx: &SandboxContext,
+    ) -> Result<PluginResponse, SandboxAbort> {
+        let PluginRequest::RenderFencedBlock { body, .. } = request else {
+            return Err(SandboxAbort::RuntimeError(
+                "fixture-card only handles RenderFencedBlock".to_owned(),
+            ));
+        };
+        ctx.consume_fuel(12)?;
+        ctx.track_allocation(body.len().saturating_add(256))?;
+        let ui = PluginUiNode::Card {
+            title: "Fixture Card".to_owned(),
+            subtitle: Some("Layer 1".to_owned()),
+            badge: Some("OK".to_owned()),
+            tone: UiTone::Accent,
+            children: vec![PluginUiNode::Text {
+                content: body.clone(),
+                tone: UiTone::Default,
+                bold: false,
+            }],
+        };
+        let memory_bytes = ui.estimated_bytes().saturating_add(4096);
+        Ok(PluginResponse {
+            ui: Some(ui),
+            proposals: Vec::new(),
+            memory_bytes,
+        })
+    }
+}
+
+struct FixturePanelPlugin;
+
+impl SandboxPlugin for FixturePanelPlugin {
+    fn manifest(&self) -> SandboxPluginManifest {
+        SandboxPluginManifest {
+            id: TEST_PANEL_PLUGIN_ID.to_owned(),
+            name: "Fixture Panel".to_owned(),
+            version: "1.0.0".to_owned(),
+            description: "Minimal test fixture panel and proposal plugin.".to_owned(),
+            layer: 1,
+            fenced_languages: Vec::new(),
+            panel_title: Some("Fixture Panel".to_owned()),
+            permissions: vec![
+                "doc.read".to_owned(),
+                "ui.panel".to_owned(),
+                "doc.propose_edit".to_owned(),
+            ],
+            limits: ExecutionLimits::default(),
+        }
+    }
+
+    fn handle(
+        &self,
+        request: &PluginRequest,
+        ctx: &SandboxContext,
+    ) -> Result<PluginResponse, SandboxAbort> {
+        ctx.consume_fuel(16)?;
+        match request {
+            PluginRequest::RenderPanel { snapshot } => {
+                ctx.track_allocation(snapshot.text.len().min(65_536).saturating_add(512))?;
+                let ui = PluginUiNode::Card {
+                    title: snapshot
+                        .title
+                        .clone()
+                        .unwrap_or_else(|| snapshot.path.clone()),
+                    subtitle: Some(format!("Rev {}", snapshot.revision.get())),
+                    badge: Some(format!("{} B", snapshot.text.len())),
+                    tone: UiTone::Accent,
+                    children: vec![PluginUiNode::KeyValue {
+                        key: "Bytes".to_owned(),
+                        value: snapshot.text.len().to_string(),
+                        tone: UiTone::Default,
+                    }],
+                };
+                let memory_bytes = ui.estimated_bytes().saturating_add(4096);
+                Ok(PluginResponse {
+                    ui: Some(ui),
+                    proposals: Vec::new(),
+                    memory_bytes,
+                })
+            }
+            PluginRequest::Action { action, snapshot } => {
+                if action != "prepend_banner" {
+                    return Err(SandboxAbort::RuntimeError(format!(
+                        "unsupported action '{action}'"
+                    )));
+                }
+                let proposal = PluginEditProposal {
+                    plugin_id: TEST_PANEL_PLUGIN_ID.to_owned(),
+                    base_revision: snapshot.revision,
+                    summary: "Prepend fixture banner".to_owned(),
+                    edits: vec![TextEdit::insert(
+                        BufferOffset::new(0),
+                        "> Fixture banner\n\n".to_owned(),
+                    )],
+                };
+                Ok(PluginResponse {
+                    ui: None,
+                    proposals: vec![proposal],
+                    memory_bytes: 4096,
+                })
+            }
+            PluginRequest::RenderFencedBlock { .. } => Err(SandboxAbort::RuntimeError(
+                "fixture-panel does not render fenced blocks".to_owned(),
+            )),
+        }
+    }
+}
+
+fn fixture_host() -> PluginHost {
+    let mut host = PluginHost::new();
+    host.register(FixtureCardPlugin, true).unwrap();
+    host.register(FixturePanelPlugin, true).unwrap();
+    host
+}
+
 #[test]
-fn builtin_callout_card_and_doc_stats_plugins_produce_native_ui_and_proposals() {
-    let mut host = PluginHost::with_builtin_samples(&PluginSettings::new());
+fn sandbox_plugins_produce_native_ui_and_version_checked_proposals() {
+    let mut host = fixture_host();
 
     // 1. Custom fenced-block renderer plugin
     let card = host
-        .render_fenced_block(
-            "callout-card",
-            "title: Architecture Rule\nsubtitle: Issue #422\nbadge: Layer 1\ntone: accent\nmetric: Watchdog = <= 500 ms\nMain thread stays 60 FPS.",
-        )
+        .render_fenced_block("fixture-card", "Main thread stays 60 FPS.")
         .unwrap()
-        .expect("callout-card response");
+        .expect("fixture-card response");
     match card.ui.expect("card ui") {
         PluginUiNode::Card {
             title,
@@ -188,31 +323,31 @@ fn builtin_callout_card_and_doc_stats_plugins_produce_native_ui_and_proposals() 
             children,
             ..
         } => {
-            assert_eq!(title, "Architecture Rule");
-            assert_eq!(subtitle.as_deref(), Some("Issue #422"));
-            assert_eq!(badge.as_deref(), Some("Layer 1"));
-            assert_eq!(children.len(), 2);
+            assert_eq!(title, "Fixture Card");
+            assert_eq!(subtitle.as_deref(), Some("Layer 1"));
+            assert_eq!(badge.as_deref(), Some("OK"));
+            assert_eq!(children.len(), 1);
         }
         other => panic!("expected Card, got {other:?}"),
     }
 
-    // 2. Document reading-stats sidebar panel plugin
+    // 2. Sidebar panel plugin
     let snapshot = DocumentSnapshot::new(
         "notes/design.md",
         Revision::new(7),
-        "# 插件架构设计\n\nPica uses a background worker pool with [WIT](https://example.com).\n\n```rust\nfn main() {}\n```\n",
+        "# 插件架构设计\n\nPica uses a background worker pool.\n",
     );
-    let stats = host
-        .render_panel(SAMPLE_DOC_STATS_ID, snapshot.clone())
+    let panel = host
+        .render_panel(TEST_PANEL_PLUGIN_ID, snapshot.clone())
         .unwrap();
-    assert!(matches!(stats.ui, Some(PluginUiNode::Card { .. })));
+    assert!(matches!(panel.ui, Some(PluginUiNode::Card { .. })));
 
     // Action emits a version-checked TransactionOrigin::Plugin proposal.
     let action_res = host
         .invoke(
-            SAMPLE_DOC_STATS_ID,
+            TEST_PANEL_PLUGIN_ID,
             PluginRequest::Action {
-                action: "insert_reading_time".to_owned(),
+                action: "prepend_banner".to_owned(),
                 snapshot: snapshot.clone(),
             },
         )
@@ -228,25 +363,25 @@ fn builtin_callout_card_and_doc_stats_plugins_produce_native_ui_and_proposals() 
     assert_eq!(
         tx.origin,
         TransactionOrigin::Plugin {
-            plugin_id: SAMPLE_DOC_STATS_ID.to_owned(),
+            plugin_id: TEST_PANEL_PLUGIN_ID.to_owned(),
         }
     );
     let rope = Rope::from(snapshot.text.as_ref());
     let (updated, _) = tx
         .apply(&rope, &SelectionSet::caret(BufferOffset::new(0)))
         .unwrap();
-    assert!(updated.to_string().starts_with("> Reading time:"));
+    assert!(updated.to_string().starts_with("> Fixture banner"));
 
     // Disabling immediately frees resident memory.
-    assert!(host.set_enabled(SAMPLE_DOC_STATS_ID, false).unwrap());
-    let m = host.metrics(SAMPLE_DOC_STATS_ID).unwrap().clone();
+    assert!(host.set_enabled(TEST_PANEL_PLUGIN_ID, false).unwrap());
+    let m = host.metrics(TEST_PANEL_PLUGIN_ID).unwrap().clone();
     assert_eq!(m.memory_bytes, 0);
     assert_eq!(m.status, PluginRuntimeStatus::Disabled);
 }
 
 #[test]
 fn infinite_loop_watchdog_aborts_within_500ms_and_auto_pauses_after_3_strikes() {
-    let mut host = PluginHost::with_builtin_samples(&PluginSettings::new());
+    let mut host = fixture_host();
     host.register(CooperativeInfiniteLoopPlugin, true).unwrap();
     host.register(UncooperativeInfiniteLoopPlugin, true)
         .unwrap();
@@ -311,7 +446,7 @@ fn infinite_loop_watchdog_aborts_within_500ms_and_auto_pauses_after_3_strikes() 
 
     // Healthy sibling plugin remains completely unblocked and responsive!
     let healthy = host
-        .render_fenced_block("callout-card", "title: Still Fast\n60 FPS intact.")
+        .render_fenced_block("fixture-card", "60 FPS intact.")
         .unwrap();
     assert!(healthy.is_some());
 }
@@ -367,7 +502,7 @@ standalone = true
     assert!(pack_mem_bytes < 1024 * 1024);
 
     // 2. Layer 1 sandbox host cold load + steady-state call latency + throughput.
-    let mut host = PluginHost::with_builtin_samples(&PluginSettings::new());
+    let mut host = fixture_host();
     let snapshot = DocumentSnapshot::new(
         "bench.md",
         Revision::new(1),
@@ -379,29 +514,26 @@ standalone = true
     let bench_start = Instant::now();
     for _ in 0..iterations {
         let res = host
-            .render_panel(SAMPLE_DOC_STATS_ID, snapshot.clone())
+            .render_panel(TEST_PANEL_PLUGIN_ID, snapshot.clone())
             .unwrap();
         assert!(res.ui.is_some());
     }
     let total = bench_start.elapsed();
     let throughput = (iterations as f64) / total.as_secs_f64();
-    let m = host.metrics(SAMPLE_DOC_STATS_ID).unwrap().clone();
+    let m = host.metrics(TEST_PANEL_PLUGIN_ID).unwrap().clone();
     assert!(m.load_ms < TARGET_LOAD_MS);
     assert!(m.p95_call_ms < CALL_WARNING_MS);
     assert!(m.memory_bytes < 1024 * 1024);
 
-    // 3. Callout card fenced-block throughput.
+    // 3. Fenced-block throughput.
     let card_start = Instant::now();
     for _ in 0..iterations {
         let res = host
-            .render_fenced_block(
-                "callout-card",
-                "title: Bench\nbadge: L1\nmetric: FPS = 60\nFast native Rune UI.",
-            )
+            .render_fenced_block("fixture-card", "Fast native Rune UI.")
             .unwrap();
         assert!(res.is_some());
     }
-    let card_m = host.metrics(SAMPLE_CALLOUT_CARD_ID).unwrap().clone();
+    let card_m = host.metrics(TEST_CARD_PLUGIN_ID).unwrap().clone();
     let card_throughput = (iterations as f64) / card_start.elapsed().as_secs_f64();
 
     // 4. Watchdog abort latency for cooperative (fuel) and uncooperative infinite loops.

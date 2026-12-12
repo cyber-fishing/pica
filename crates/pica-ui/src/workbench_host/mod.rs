@@ -155,6 +155,52 @@ impl WorkbenchState {
             .and_then(|w| w.pane.tabs().active())
     }
 
+    /// Invokes a statically discovered external plugin command inside `window_key`.
+    ///
+    /// Opens `DecisionCard` + `SettleGuard` if high-risk permissions require
+    /// approval (or if the script SHA-256 hash changed), otherwise commits edits
+    /// as one atomic `TransactionOrigin::Plugin` + `UndoPolicy::Boundary` step.
+    pub(crate) fn invoke_external_plugin_command(
+        &mut self,
+        window_key: &str,
+        plugin_id: &str,
+        command_id: &str,
+        tx: &mut Tx,
+    ) {
+        let active_doc = self.active_doc_id(window_key);
+        let outcome = self.with_window_ctx(window_key, |ctx| {
+            ctx.window.sub.external_plugins.invoke_command(
+                plugin_id,
+                command_id,
+                ctx.workspace,
+                active_doc,
+                false,
+            )
+        });
+        match outcome {
+            Some(Ok(res)) => {
+                if !res.committed_docs.is_empty()
+                    && let Some(doc_id) = active_doc
+                {
+                    self.notify_document_mutated(window_key, doc_id);
+                }
+            }
+            Some(Err(crate::plugin_runtime::ExternalPluginRuntimeError::ApprovalRequired(
+                mut modal,
+            ))) => {
+                modal.pending_command = Some(command_id.to_owned());
+                modal.settle = crate::plugin_approval_ui::SettleGuard::new(Some(tx.clock()));
+                self.with_window_mut(window_key, |w| {
+                    w.sub.plugin_approval_modal = Some(*modal);
+                });
+            }
+            Some(Err(err)) => {
+                self.toast_error(window_key, err.to_string(), tx);
+            }
+            None => {}
+        }
+    }
+
     /// Returns the applied [`Settings`] snapshot for `window_key`.
     #[must_use]
     pub(crate) fn applied_settings(&self, window_key: &str) -> Settings {
@@ -1010,6 +1056,12 @@ pub(crate) struct WindowSubsystems {
     pub(crate) ephemeral_code_wrap: BTreeSet<(DocumentId, usize)>,
     /// Ephemeral per-session code-block fold overrides when outside Workspace mode.
     pub(crate) ephemeral_folded_code: BTreeSet<(DocumentId, usize)>,
+    /// Dormant-first external `rune-psychoscript` plugin runtime (`0` VMs at startup).
+    pub(crate) external_plugins: crate::plugin_runtime::ExternalPluginRuntime,
+    /// Active `DecisionCard` + `SettleGuard` high-risk plugin approval modal, if open.
+    pub(crate) plugin_approval_modal: Option<crate::plugin_approval_ui::PluginApprovalModalState>,
+    /// Last `(doc_id, revision)` synced into external panel plugins (zero disk I/O in `view()`).
+    pub(crate) last_plugin_panel_doc_sig: Option<(DocumentId, u64)>,
 }
 
 impl WindowSubsystems {
@@ -1099,6 +1151,24 @@ impl WindowSubsystems {
             root.clone(),
             isolated || cfg!(test) || rune::is_headless(),
         );
+        let mut external_plugins = if isolated || cfg!(test) {
+            crate::plugin_runtime::ExternalPluginRuntime::new_in_memory()
+        } else {
+            let mut rt = crate::plugin_runtime::ExternalPluginRuntime::new_persistent();
+            rt.discover(
+                None,
+                is_workspace.then_some(root.as_path()),
+                &settings.plugins,
+            );
+            rt
+        };
+        if is_workspace {
+            let snap = crate::plugin_runtime::bridge::PanelSnapshotContext {
+                workspace_root: Some(root.clone()),
+                ..crate::plugin_runtime::bridge::PanelSnapshotContext::default()
+            };
+            external_plugins.sync_panel_snapshot(snap);
+        }
         Box::new(Self {
             sidebar_tab: SidebarTab::Files,
             sidebar_collapsed: if is_workspace {
@@ -1236,6 +1306,9 @@ impl WindowSubsystems {
             table_resize_preview: None,
             ephemeral_code_wrap: BTreeSet::new(),
             ephemeral_folded_code: BTreeSet::new(),
+            external_plugins,
+            plugin_approval_modal: None,
+            last_plugin_panel_doc_sig: None,
         })
     }
 

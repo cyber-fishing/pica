@@ -16,6 +16,7 @@ syntax-highlighting = ["dep:rune-highlights"]
 ab_glyph.workspace = true
 bitflags.workspace = true
 chrono.workspace = true
+keyring.workspace = true
 pica-buffer.workspace = true
 pica-editor.workspace = true
 pica-export.workspace = true
@@ -42,6 +43,7 @@ rune.workspace = true
 rune-highlights = { workspace = true, optional = true }
 rune-kit.workspace = true
 rune-mermaid.workspace = true
+rune-psychoscript.workspace = true
 rust-i18n.workspace = true
 secrecy.workspace = true
 serde.workspace = true
@@ -50,6 +52,7 @@ similar.workspace = true
 sys-locale.workspace = true
 thiserror.workspace = true
 unicode-segmentation.workspace = true
+ureq.workspace = true
 url.workspace = true
 
 [dev-dependencies]

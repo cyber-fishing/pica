@@ -48,6 +48,7 @@ rune = { git = "https://github.com/anomalyco/rune.git", rev = "21b8b993dd96148fc
 rune-kit = { package = "rune-kit-core", git = "https://github.com/anomalyco/rune.git", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6", default-features = false, features = ["serde", "zoom-pan"] }
 rune-mermaid = { git = "https://github.com/anomalyco/rune.git", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6" }
 rune-highlights = { git = "https://github.com/anomalyco/rune.git", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6" }
+rune-psychoscript = { git = "https://github.com/anomalyco/rune.git", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6", features = ["runtime", "compiler", "watch", "serde"] }
 aho-corasick = "1.1"
 bitflags = "2"
 clap = { version = "4", features = ["derive"] }

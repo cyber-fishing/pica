@@ -5234,4 +5234,91 @@ spell:
     en: "Add to dictionary"
     zh-CN: "添加到词典"
 
+plugins_runtime:
+  approval_title:
+    en: "Approve Plugin Permissions"
+    zh-CN: "审批插件权限"
+  approval_subtitle:
+    en: "Review host-verified facts before granting high-risk capabilities."
+    zh-CN: "授予高危权限前，请仔细核对以下由 Pica 宿主验证的事实信息。"
+  approval_hash_changed:
+    en: "Script content changed since prior approval! Prior high-risk grants were invalidated and must be re-verified."
+    zh-CN: "检测到插件脚本内容在历史授权后发生变化！此前的高危权限已自动失效，必须重新确认。"
+  verified_facts_heading:
+    en: "Host-Verified Facts"
+    zh-CN: "宿主核验事实"
+  verified_badge:
+    en: "Verified by Pica"
+    zh-CN: "Pica 已核验"
+  plugin_id_label:
+    en: "Plugin ID"
+    zh-CN: "插件 ID"
+  plugin_root_label:
+    en: "Bundle Path"
+    zh-CN: "插件路径"
+  content_hash_label:
+    en: "Current SHA-256"
+    zh-CN: "当前 SHA-256"
+  previous_hash_label:
+    en: "Previous SHA-256"
+    zh-CN: "历史 SHA-256"
+  requested_permissions_label:
+    en: "Permissions"
+    zh-CN: "申请权限"
+  requested_domains_label:
+    en: "HTTPS Domains"
+    zh-CN: "HTTPS 域名"
+  requested_dirs_label:
+    en: "Local Directories"
+    zh-CN: "本地目录"
+  requested_commands_label:
+    en: "External Commands"
+    zh-CN: "外部命令"
+  requested_secrets_label:
+    en: "Secret Slots"
+    zh-CN: "托管密钥槽位"
+  self_desc_heading:
+    en: "Plugin Self-Description"
+    zh-CN: "插件自述说明"
+  untrusted_badge:
+    en: "Untrusted Manifest"
+    zh-CN: "来自清单 · 未经核验"
+  self_desc_empty:
+    en: "No description provided by plugin."
+    zh-CN: "插件未提供自述说明。"
+  deny_btn:
+    en: "Deny"
+    zh-CN: "拒绝"
+  approve_btn:
+    en: "Approve"
+    zh-CN: "批准"
+  approve_settling:
+    en: "Approve (%{ms} ms)"
+    zh-CN: "批准 (%{ms} ms)"
+  panel_tab:
+    en: "Plugins"
+    zh-CN: "插件"
+  panel_reload:
+    en: "Reload"
+    zh-CN: "重载"
+  panel_disable:
+    en: "Disable"
+    zh-CN: "停用"
+  panel_error_title:
+    en: "Plugin render error"
+    zh-CN: "插件渲染出错"
+  panel_last_good_hint:
+    en: "Showing last working view while the latest reload failed."
+    zh-CN: "最新重载失败，当前保留上一版正常视图。"
+  panel_empty:
+    en: "No external panel plugin active."
+    zh-CN: "当前没有已启用的外部面板插件。"
+  status_dormant:
+    en: "Dormant · 0 B"
+    zh-CN: "休眠 · 0 B"
+  status_awake:
+    en: "Active"
+    zh-CN: "运行中"
+
+
 

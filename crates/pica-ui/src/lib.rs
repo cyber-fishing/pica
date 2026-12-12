@@ -53,6 +53,10 @@ mod perf_monitor;
 #[cfg(test)]
 mod perf_tests;
 mod persistence;
+mod plugin_approval_ui;
+mod plugin_runtime;
+#[cfg(test)]
+mod plugin_runtime_tests;
 mod plugins;
 mod pointer;
 mod problems;

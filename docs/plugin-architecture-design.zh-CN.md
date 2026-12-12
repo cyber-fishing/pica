@@ -1,8 +1,8 @@
 # Pica 第三方插件体系选型与协议设计规范
 
-> 关联议题：[#422 第三方插件体系选型与协议设计：衡量指标、性能防卡死与低内存方案](https://github.com/shihuaidexianyu/pica/issues/422)  
+> 关联议题：[#422 第三方插件体系选型与协议设计](https://github.com/shihuaidexianyu/pica/issues/422)、[#502 纯 Rust `rune-psychoscript` 休眠态外部插件运行时与安全契约](https://github.com/shihuaidexianyu/pica/issues/502)  
 > 适用范围：`pica-buffer`、`pica-settings`、`pica-workbench`、`pica-ui`、`pica-cli`  
-> 核心红线：**可量化、低内存、主线程零插件代码、绝不引入 WebView**
+> 核心红线：**可量化、休眠态 0 VM 零开销、纯 Rust 零 `unsafe`、绝不引入 WebView、单一 CST 零第二套 Markdown 解析器**
 
 ---
 
@@ -47,10 +47,16 @@ Pica 已全面迁移至原生 GPU UI 框架 **Rune**（见 `docs/architecture.zh
 | **多语言 SDK 生态** | **Rust / TypeScript(jco/ComponentizeJS) / Go(TinyGo) / Python(componentize-py)** 均可编译为标准 `.wasm` 组件 | 仅限 Luau 单一语言 | **决定性优势**：第三方生态需要主流语言支持 |
 | **接口契约稳定性** | 标准 **WIT（WebAssembly Interface Types）** 强类型契约，向前兼容且自动生成多语言绑定 | 需手工维护类型声明与运行时校验 | WIT 与 Pica 严格边界治理理念高度一致 |
 
-### 2.1 选型拍板结论
+### 2.1 选型拍板与落地实现（Issue #502）
 
-- **第 0 层（覆盖 ~60% 常见扩展需求）**：纯声明式 TOML 扩展包（`pica-pack.toml`），零代码、零额外运行时依赖、亚毫秒加载、内存 `< 1 MB`；
-- **第 1 层（逻辑与视图扩展）**：**主推 Wasmtime Component / WASI + WIT 契约**。当前仓库在不引入额外外部依赖的前提下，已在 `crates/pica-workbench/src/plugin_host.rs` 落地完整隔离宿主抽象（`SandboxPlugin` + 后台隔离工作池 + `SandboxContext` Fuel/内存/看门狗守卫 + 3 次熔断 + `PluginUiNode` 原生渲染协议），后续接入 `wasmtime` 时只需为 `.wasm` 组件实现同一 `SandboxPlugin` trait，上层 UI、可观测指标、熔断状态机与权限边界 **零改动复用**；
+- **单一协议真相源（`plugin-contract.json` + Codegen）**：`crates/pica-workbench/plugin-contract.json` 唯一定义 manifest schema、权限分级、允许操作、订阅事件、UI 槽位、`@rune/ui` 白名单组件与资源预算（`slice_ms = 50`、`thread_cpu_timeout_ms = 100`、`max_heap_bytes = 4 MiB`、`max_output_bytes = 128 KiB`、`max_print_bytes = 2 MiB`、`payload_max_depth = 16`、`payload_max_nodes = 4096`、`payload_max_bytes = 256 KiB`、`dormant_queue_max_bytes = 64 KiB`），由 `scripts/check-plugin-contract.py` 自动生成 `plugin_contract_gen.rs` 并在 CI 防漂移校验；
+- **第 0 层（覆盖 ~60% 常见扩展需求）**：纯声明式 TOML 扩展包（`pica-pack.toml` 与命令型 `action.toml`），零代码、零额外运行时依赖、亚毫秒加载、内存 `< 1 MB`；
+- **第 1 层（纯 Rust 外部脚本与 `@rune/ui` 面板运行时）**：
+  - **主运行时（已落地）**：**`rune-psychoscript`**（纯 Rust，全仓 `#![forbid(unsafe_code)]`，零 MPL-2.0 依赖，且严格仅链接于 `pica-ui` 边界内）。启动与浏览命令面板/插件列表时仅静态解析 `<config_dir>/plugins/<id>/plugin.toml` 与 `<workspace>/.pica-plugins/<id>/plugin.toml`，**0 VM 实例、0 内存/CPU 开销**；休眠事件写入非响应式 `RefCell<DormantEventBuffer>`（上限 `64 KiB`），绝不触发空闲重绘；首次触发时按需冷启动，空闲超时自动回收 VM 释放堆内存；
+  - **3 原语事务桥（`__pica(op, json)` / `__print(msg)` / `__guide()`）**：`__pica` 严格校验操作白名单、载荷预算（depth/nodes/bytes）与权限；文档读取/大纲/诊断直连单一 `pica-markdown` CST 与 `pica-mcp` 语义内核；文档改写支持 `dry_run: true` 预览，提交时合并为 **1 个原子 `TransactionOrigin::Plugin` + `UndoPolicy::Boundary` 步（`Mod+Z` 一步撤销）**，JS 抛出异常/超时/超内存时整批自动回滚；
+  - **原生 `@rune/ui` 零 VDOM 渲染与热重载**：白名单原生组件（`card` / `badge` / `keyValue` / `button` / `divider` / `progress` / `list` / `toggle` / `input` / `markdownFragment` / `svg`）直出 `rune::El`；`Script::reload` / `Script::watch` 自动经 `saveHotState` / `loadHotState` 保留状态，脚本报错时保留上一版可用视图或展示非侵入式错误卡片（含重载/停用按钮），绝不崩溃；
+  - **高危权限内容哈希信任闸门、`DecisionCard` + `SettleGuard` 与 `{{secret:name}}` 代理**：凡涉及本地目录、HTTPS 域名、外部命令或密钥槽位，必须通过由 `PluginApprovalStore` 绑定的插件目录 SHA-256 哈希校验；弹出 `DecisionCard`（零 `.backdrop_blur`，视觉隔离「宿主核验事实」与「插件自述说明」，脚本被改动时自动失效旧授权并显示红色哈希变更横幅），配合 `450 ms` `SettleGuard` 防止打字连按 `Enter` 误授高危权限；出站 HTTPS 请求经 `SecretProxy` 在宿主内存注入 `{{secret:name}}` 并脱敏响应体/响应头/日志，JS 内存永不接触明文密钥；
+  - **预留多语言扩展位**：`pica-workbench::plugin_host::PluginBackend` 已同时抽象 `Psychoscript` 与预留纯 Rust `Wasmi`（零 `unsafe`、无 Wasmtime JIT）后端挂载点；
 - **第 2 层（外部重工具）**：受控子进程适配器（无 shell、参数数组、显式超时、用完即退）。
 
 ---
@@ -204,10 +210,10 @@ world pica-plugin {
 }
 ```
 
-#### 两个内置参考沙箱插件
-均运行在完全一致的后台 `PluginHost` 隔离协议之上：
-1. **`pica.sample.callout-card`**（自定义围栏代码块渲染插件）：接管 `callout-card` / `stat-card` 围栏块，在后台线程解析标题、徽章、语义色调、指标键值与正文，返回原生 `PluginUiNode::Card`；
-2. **`pica.sample.doc-stats`**（只读文档统计侧边栏插件）：基于只读 `DocumentSnapshot` 在后台计算中文字数、拉丁词数、标题数、代码块数、链接数、段落数与预计阅读时长，返回 `PluginUiNode::Card`，并支持通过声明式按钮生成带 `TransactionOrigin::Plugin` 溯源的阅读时长插入提案。
+#### 两个可运行的真实外部 PsychoScript 示例插件（`examples/plugins/`）
+Issue #502 已移除早期硬编码在 `plugin_host.rs` 中的模拟样本插件（`CalloutCardPlugin` 与 `DocStatsPlugin`，含重复 Markdown 计数逻辑），替换为直接从磁盘加载、无需重新编译 Pica 的真实外部 `rune-psychoscript` 示例：
+1. **`examples/plugins/heading-normalizer/`（`pica.example.heading-normalizer`）**：命令型批处理文档转换插件，仅使用 `__pica` / `__print` / `__guide` 三个原语规范化 ATX 标题间距与尾部空白，支持 `dry_run: true` 预览、休眠队列事件唤醒与单步原子 `Mod+Z` 撤销；
+2. **`examples/plugins/doc-insights-panel/`（`pica.example.doc-insights-panel`）**：原生 `@rune/ui` 右侧边栏面板插件，通过 `__pica("editor.get_context")`、`doc.outline`、`doc.diagnostics` 读取单一 CST 实时结构与诊断，并实现 `saveHotState` / `loadHotState` 实时热重载状态保持。
 
 ---
 
@@ -261,7 +267,7 @@ world pica-plugin {
 ### 5.2 `pica-cli` 与桌面端 `[plugins]` 开关一致性
 
 `crates/pica-cli/src/commands/plugins.rs` 新增统一插件管理命令与策略校验：
-- `pica plugins list [--json] [--config-dir <DIR>] [--workspace <DIR>]`：统一列出 16 个官方内置插件、已发现的 Layer 0 声明式配置包与 Layer 1 参考沙箱插件及其启用状态、来源与内存估算；
+- `pica plugins list [--json] [--config-dir <DIR>] [--workspace <DIR>]`：统一列出 16 个官方内置插件、已发现的 Layer 0 声明式配置包与静态发现的 Layer 1 外部插件（休眠态 `memory_bytes: 0`、零 VM 实例化）；
 - `pica plugins enable <ID>` / `pica plugins disable <ID>`：原子写入 `settings.toml` 的 `[plugins]` 并通过本地 IPC 通知运行中的桌面端热重载；
 - 命令级开关对齐：`pica format`（`formatter`）、`pica check`（`markdown_checks`）、`pica export`（`document_export`）、`pica export-site` / `pica publish-site`（`site_publishing`）、`pica search`（`workspace_tools`）、`pica backup`（`backup_sync`）在执行前检查 `settings.toml`；若用户显式禁用了对应插件，CLI 将清晰拒绝并给出 `pica plugins enable <id>` 恢复指引。
 

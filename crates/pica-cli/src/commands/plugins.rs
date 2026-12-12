@@ -1,13 +1,13 @@
 //! `pica plugins`: inspect and toggle official built-in plugins, Layer 0
-//! declarative TOML packs/actions, and Layer 1 reference sandbox plugins from
-//! the CLI, consuming the single canonical catalog and pack discovery engine in
+//! declarative TOML packs/actions, and external Layer 1/2 plugins (`plugin.toml`)
+//! from the CLI, consuming the single canonical catalog and discovery engines in
 //! `pica-settings`.
 
 use std::io::Write;
 use std::path::Path;
 
 use pica_settings::{
-    LAYER1_REFERENCE_PLUGINS, OFFICIAL_PLUGINS, SettingsStore, default_enabled_for_plugin,
+    OFFICIAL_PLUGINS, SettingsStore, default_enabled_for_plugin, discover_external_plugins,
     discover_pack_manifests,
 };
 use serde::Serialize;
@@ -107,19 +107,26 @@ pub fn run(args: &PluginsArgs, output: &mut dyn Write) -> Result<Outcome, CliErr
                 });
             }
 
-            for item in LAYER1_REFERENCE_PLUGINS {
-                let explicit = plugins_cfg.explicit_enabled(item.id);
-                let enabled = explicit.unwrap_or(item.default_enabled);
+            let external = discover_external_plugins(
+                args.settings.config_dir.as_deref(),
+                workspace.as_deref(),
+            );
+            for item in external.plugins {
+                let manifest = item.manifest;
+                let explicit = plugins_cfg.explicit_enabled(&manifest.id);
+                // Security invariant: externally discovered plugins default to
+                // disabled and dormant (0 B VM memory) until opted in and invoked.
+                let enabled = explicit.unwrap_or(false);
                 entries.push(PluginEntryOut {
-                    id: item.id.to_owned(),
-                    layer: item.layer.to_owned(),
-                    category: item.category.to_owned(),
+                    id: manifest.id,
+                    layer: format!("layer{}-external", manifest.layer),
+                    category: manifest.backend,
                     enabled,
                     explicit,
-                    description: item.description.to_owned(),
-                    version: Some(item.version.to_owned()),
-                    source: Some("builtin".to_owned()),
-                    memory_bytes: None,
+                    description: manifest.description,
+                    version: Some(manifest.version),
+                    source: Some(item.source.slug().to_owned()),
+                    memory_bytes: Some(0),
                 });
             }
 

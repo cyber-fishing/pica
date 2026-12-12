@@ -851,15 +851,68 @@ body = "Hello Pica"
         std::path::PathBuf::from("test/pica-pack.toml"),
         true,
     );
+
+    struct TestFixturePlugin;
+    impl pica_workbench::plugin_host::SandboxPlugin for TestFixturePlugin {
+        fn manifest(&self) -> pica_workbench::plugin_host::SandboxPluginManifest {
+            pica_workbench::plugin_host::SandboxPluginManifest {
+                id: "pica.test.fixture-card".to_owned(),
+                name: "Fixture Card".to_owned(),
+                version: "1.0.0".to_owned(),
+                description: "Test-only fixture sandbox plugin".to_owned(),
+                layer: 1,
+                fenced_languages: vec!["fixture-card".to_owned()],
+                panel_title: Some("Fixture Panel".to_owned()),
+                permissions: vec!["doc.read".to_owned(), "ui.fenced_block".to_owned()],
+                limits: pica_workbench::plugin_host::ExecutionLimits::default(),
+            }
+        }
+        fn handle(
+            &self,
+            request: &pica_workbench::plugin_host::PluginRequest,
+            ctx: &pica_workbench::plugin_host::SandboxContext,
+        ) -> Result<
+            pica_workbench::plugin_host::PluginResponse,
+            pica_workbench::plugin_host::SandboxAbort,
+        > {
+            ctx.consume_fuel(5)?;
+            let title = match request {
+                pica_workbench::plugin_host::PluginRequest::RenderFencedBlock { body, .. } => {
+                    body.lines().next().unwrap_or("Card").to_owned()
+                }
+                pica_workbench::plugin_host::PluginRequest::RenderPanel { snapshot } => {
+                    snapshot.path.clone()
+                }
+                pica_workbench::plugin_host::PluginRequest::Action { action, .. } => action.clone(),
+            };
+            Ok(pica_workbench::plugin_host::PluginResponse {
+                ui: Some(pica_workbench::plugin_host::PluginUiNode::Card {
+                    title,
+                    subtitle: None,
+                    badge: Some("OK".to_owned()),
+                    tone: pica_workbench::plugin_host::UiTone::Accent,
+                    children: vec![pica_workbench::plugin_host::PluginUiNode::Text {
+                        content: "Native Rune card.".to_owned(),
+                        tone: pica_workbench::plugin_host::UiTone::Default,
+                        bold: false,
+                    }],
+                }),
+                proposals: Vec::new(),
+                memory_bytes: 512,
+            })
+        }
+    }
+
+    let _ = p.plugin_host_mut().register(TestFixturePlugin, true);
     let card_res = p
         .plugin_host_mut()
-        .render_fenced_block("callout-card", "title: Metrics OK\nNative Rune card.")
+        .render_fenced_block("fixture-card", "title: Metrics OK\nNative Rune card.")
         .unwrap()
-        .expect("callout-card output");
+        .expect("fixture-card output");
     let stats_res = p
         .plugin_host_mut()
         .render_panel(
-            pica_workbench::plugin_host::SAMPLE_DOC_STATS_ID,
+            "pica.test.fixture-card",
             pica_workbench::plugin_host::DocumentSnapshot::new(
                 "note.md",
                 pica_buffer::Revision::new(1),
@@ -883,7 +936,7 @@ body = "Hello Pica"
         "expected pack metrics text, got {:?}",
         pack_metrics.text
     );
-    let sandbox_metrics = element(&rt, "settings-sandbox-metrics-pica.sample.callout-card");
+    let sandbox_metrics = element(&rt, "settings-sandbox-metrics-pica.test.fixture-card");
     assert!(
         sandbox_metrics
             .text
@@ -903,14 +956,14 @@ body = "Hello Pica"
     assert!(
         rt.state
             .panel
-            .set_sandbox_plugin_enabled(pica_workbench::plugin_host::SAMPLE_CALLOUT_CARD_ID, false)
+            .set_sandbox_plugin_enabled("pica.test.fixture-card", false)
     );
     let disabled_summary = rt
         .state
         .panel
         .sandbox_plugin_summaries()
         .into_iter()
-        .find(|s| s.manifest.id == pica_workbench::plugin_host::SAMPLE_CALLOUT_CARD_ID)
+        .find(|s| s.manifest.id == "pica.test.fixture-card")
         .unwrap();
     assert_eq!(disabled_summary.metrics.memory_bytes, 0);
     assert_eq!(

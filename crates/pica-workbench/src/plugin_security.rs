@@ -378,6 +378,18 @@ pub struct ManifestPermissionRequest {
 }
 
 impl ManifestPermissionRequest {
+    /// Builds a permission request directly from a discovered external plugin manifest.
+    #[must_use]
+    pub fn from_external_manifest(manifest: &pica_settings::ExternalPluginManifest) -> Self {
+        Self {
+            permissions: manifest.permissions.clone(),
+            allowed_dirs: manifest.allowed_dirs.clone(),
+            allowed_domains: manifest.allowed_domains.clone(),
+            allowed_commands: manifest.allowed_commands.clone(),
+            requested_secrets: manifest.secrets.clone(),
+        }
+    }
+
     /// Whether this manifest requests any high-risk capability requiring
     /// content-hash-bound trust verification.
     #[must_use]

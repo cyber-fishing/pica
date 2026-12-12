@@ -4,12 +4,14 @@
 //! and change events; this crate owns values, parsing and durable storage.
 
 mod custom_syntax;
+/// Static discovery and schema validation for external Layer 1/2 plugins (`plugin.toml`).
+pub mod external_plugins;
 mod frame;
 mod glossary;
 mod guard;
 mod keybindings;
 mod model;
-/// Single-source catalog of official bundled plugins and reference sandbox plugins.
+/// Single-source catalog of the 16 official bundled plugins.
 pub mod official_plugins;
 /// Layer 0 declarative TOML extension pack schema, actions, and discovery.
 pub mod packs;
@@ -31,6 +33,14 @@ pub use custom_syntax::{
     CustomBlockRuleSetting, CustomInlineRuleSetting, CustomSyntaxSettings,
     InlineExportStrategySetting,
 };
+pub use external_plugins::{
+    DiscoveredExternalPlugin, EXTERNAL_PLUGIN_DEFAULT_ENTRY, EXTERNAL_PLUGIN_MANIFEST_FILE,
+    EXTERNAL_PLUGIN_MAX_MANIFEST_BYTES, EXTERNAL_PLUGINS_MAX_PER_DIR, ExternalPluginCommand,
+    ExternalPluginDiscoveryResult, ExternalPluginError, ExternalPluginLoadIssue,
+    ExternalPluginManifest, ExternalPluginSource, discover_external_plugins,
+    discover_external_plugins_in_dir, load_external_plugin_dir, user_plugins_dir,
+    workspace_plugins_dir,
+};
 pub use frame::{Rect, WindowFrame, WindowMode};
 pub use glossary::{GLOSSARY_GLOBAL_DIR_MAX_BYTES, GlossarySettings};
 pub use guard::{
@@ -51,10 +61,9 @@ pub use model::{
     ThemeSetting, TypographySettings,
 };
 pub use official_plugins::{
-    ContributionPoint, LAYER1_REFERENCE_PLUGINS, OFFICIAL_PLUGINS, PluginCategory,
-    PluginDescriptor, ReferenceSandboxPluginInfo, WorkbenchPanel, action_available,
-    all_plugins_enabled, default_enabled_for_plugin, ids as official_plugin_ids, panel_available,
-    plugin_by_id,
+    ContributionPoint, OFFICIAL_PLUGINS, PluginCategory, PluginDescriptor, WorkbenchPanel,
+    action_available, all_plugins_enabled, default_enabled_for_plugin, ids as official_plugin_ids,
+    panel_available, plugin_by_id,
 };
 pub use packs::{
     ACTION_MANIFEST_FILE, ActionContext, ActionManifest, DiscoveredPack,

@@ -1,6 +1,6 @@
 //! Layer 1 isolated background plugin sandbox host, declarative native UI
 //! protocol (`PluginUiNode`), observable metrics, watchdog/fuel circuit
-//! breaker, and built-in reference plugins.
+//! breaker, and pluggable [`PluginBackend`] lifecycle (`Psychoscript` / `Wasmi`).
 //!
 //! # Architectural Invariants (Issue #422)
 //! 1. **Zero plugin code on the main UI thread**: every [`SandboxPlugin`]
@@ -27,7 +27,6 @@ use pica_buffer::{
     BufferOffset, Revision, Rope, SelectionSet, TextEdit, Transaction, TransactionOrigin,
     UndoPolicy,
 };
-use pica_settings::PluginSettings;
 
 use crate::plugin_contract::DORMANT_QUEUE_MAX_BYTES;
 pub use crate::plugin_json::{
@@ -53,11 +52,6 @@ pub const DEFAULT_MAX_FUEL: u64 = 500_000;
 pub const DEFAULT_MAX_CONSECUTIVE_FAILURES: u32 = 3;
 /// Sliding window length for P95 latency calculation.
 const LATENCY_WINDOW_CAP: usize = 256;
-
-/// Stable ID of the built-in Layer 1 reference fenced-block renderer plugin.
-pub const SAMPLE_CALLOUT_CARD_ID: &str = "pica.sample.callout-card";
-/// Stable ID of the built-in Layer 1 reference document statistics panel plugin.
-pub const SAMPLE_DOC_STATS_ID: &str = "pica.sample.doc-stats";
 
 /// Resource limits and circuit-breaker thresholds enforced for a Layer 1 plugin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -514,9 +508,9 @@ impl SandboxContext {
 /// Execution backend category powering a Layer 1/2 sandbox plugin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PluginBackendKind {
-    /// Compiled-in native Rust reference plugin (transitional until PR2 external examples ship).
+    /// Native Rust backend adapter (primarily for host integrations and tests).
     Builtin,
-    /// Pure-Rust `rune-psychoscript` JS/TS runtime (zero `unsafe`, lands in #502-PR2).
+    /// Pure-Rust `rune-psychoscript` JS/TS runtime (zero `unsafe`).
     Psychoscript,
     /// Reserved pure-Rust `wasmi` interpreter ABI slot (zero `unsafe`, zero Wasmtime JIT).
     Wasmi,
@@ -1260,23 +1254,6 @@ impl PluginHost {
         }
     }
 
-    /// Creates a host pre-populated with Pica's 2 built-in reference Layer 1
-    /// sandbox plugins (`pica.sample.callout-card` and `pica.sample.doc-stats`),
-    /// honoring `[plugins]` toggles from `settings`.
-    #[must_use]
-    pub fn with_builtin_samples(settings: &PluginSettings) -> Self {
-        let mut host = Self::new();
-        let callout_enabled = settings
-            .explicit_enabled(SAMPLE_CALLOUT_CARD_ID)
-            .unwrap_or(true);
-        let stats_enabled = settings
-            .explicit_enabled(SAMPLE_DOC_STATS_ID)
-            .unwrap_or(true);
-        let _ = host.register(CalloutCardPlugin::new(), callout_enabled);
-        let _ = host.register(DocStatsPlugin::new(), stats_enabled);
-        host
-    }
-
     /// Registers a Layer 1 sandbox plugin and spawns its background worker if
     /// `enabled` is `true`, recording cold load latency in `load_ms`.
     ///
@@ -1754,346 +1731,6 @@ impl PluginHost {
             .values()
             .map(|entry| entry.metrics.memory_bytes)
             .sum()
-    }
-}
-
-/// Built-in Layer 1 Reference Plugin #1: custom `callout-card` / `stat-card`
-/// fenced code block renderer returning declarative native [`PluginUiNode`]s.
-pub struct CalloutCardPlugin;
-
-impl Default for CalloutCardPlugin {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl CalloutCardPlugin {
-    /// Creates the built-in callout/stat fenced-block plugin.
-    #[must_use]
-    pub const fn new() -> Self {
-        Self
-    }
-}
-
-impl SandboxPlugin for CalloutCardPlugin {
-    fn manifest(&self) -> SandboxPluginManifest {
-        SandboxPluginManifest {
-            id: SAMPLE_CALLOUT_CARD_ID.to_owned(),
-            name: "Callout & Stat Cards".to_owned(),
-            version: "1.0.0".to_owned(),
-            description:
-                "Renders ```callout-card and ```stat-card fenced blocks into native Rune cards."
-                    .to_owned(),
-            layer: 1,
-            fenced_languages: vec!["callout-card".to_owned(), "stat-card".to_owned()],
-            panel_title: None,
-            permissions: vec!["ui.fenced_block".to_owned()],
-            limits: ExecutionLimits::default(),
-        }
-    }
-
-    fn handle(
-        &self,
-        request: &PluginRequest,
-        ctx: &SandboxContext,
-    ) -> Result<PluginResponse, SandboxAbort> {
-        let PluginRequest::RenderFencedBlock { language, body } = request else {
-            return Err(SandboxAbort::RuntimeError(
-                "callout-card only handles RenderFencedBlock requests".to_owned(),
-            ));
-        };
-        ctx.consume_fuel(16)?;
-        ctx.track_allocation(body.len().saturating_add(512))?;
-
-        let mut title = if language == "stat-card" {
-            "Summary".to_owned()
-        } else {
-            "Callout".to_owned()
-        };
-        let mut subtitle: Option<String> = None;
-        let mut badge: Option<String> = None;
-        let mut tone = UiTone::Accent;
-        let mut metrics: Vec<(String, String)> = Vec::new();
-        let mut markdown_lines: Vec<String> = Vec::new();
-
-        for line in body.lines() {
-            ctx.consume_fuel(8)?;
-            let trimmed = line.trim();
-            if let Some(val) = trimmed.strip_prefix("title:") {
-                let v = val.trim();
-                if !v.is_empty() {
-                    title = v.to_owned();
-                }
-            } else if let Some(val) = trimmed.strip_prefix("subtitle:") {
-                let v = val.trim();
-                if !v.is_empty() {
-                    subtitle = Some(v.to_owned());
-                }
-            } else if let Some(val) = trimmed.strip_prefix("badge:") {
-                let v = val.trim();
-                if !v.is_empty() {
-                    badge = Some(v.to_owned());
-                }
-            } else if let Some(val) = trimmed.strip_prefix("tone:") {
-                tone = match val.trim().to_ascii_lowercase().as_str() {
-                    "muted" => UiTone::Muted,
-                    "success" | "ok" => UiTone::Success,
-                    "warning" | "warn" => UiTone::Warning,
-                    "danger" | "error" => UiTone::Danger,
-                    "default" => UiTone::Default,
-                    _ => UiTone::Accent,
-                };
-            } else if let Some(val) = trimmed.strip_prefix("metric:")
-                && let Some((k, v)) = val.split_once('=')
-            {
-                metrics.push((k.trim().to_owned(), v.trim().to_owned()));
-            } else if !trimmed.is_empty() || !markdown_lines.is_empty() {
-                markdown_lines.push(line.to_owned());
-            }
-        }
-
-        let mut children = Vec::new();
-        for (k, v) in metrics {
-            children.push(PluginUiNode::KeyValue {
-                key: k,
-                value: v,
-                tone,
-            });
-        }
-        let body_md = markdown_lines.join("\n").trim().to_owned();
-        if !body_md.is_empty() {
-            children.push(PluginUiNode::MarkdownFragment { markdown: body_md });
-        }
-
-        let ui = PluginUiNode::Card {
-            title,
-            subtitle,
-            badge,
-            tone,
-            children,
-        };
-        let memory_bytes = ui.estimated_bytes().saturating_add(4096);
-        Ok(PluginResponse {
-            ui: Some(ui),
-            proposals: Vec::new(),
-            memory_bytes,
-        })
-    }
-}
-
-/// Built-in Layer 1 Reference Plugin #2: read-only document word, CJK, heading,
-/// code-block, and reading-time sidebar panel plugin.
-pub struct DocStatsPlugin;
-
-impl Default for DocStatsPlugin {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl DocStatsPlugin {
-    /// Creates the built-in document statistics sidebar panel plugin.
-    #[must_use]
-    pub const fn new() -> Self {
-        Self
-    }
-}
-
-#[derive(Debug, Default)]
-struct DocumentMetrics {
-    cjk_chars: usize,
-    latin_words: usize,
-    headings: usize,
-    code_blocks: usize,
-    links: usize,
-    paragraphs: usize,
-    reading_minutes: usize,
-}
-
-fn analyze_markdown(text: &str, ctx: &SandboxContext) -> Result<DocumentMetrics, SandboxAbort> {
-    let mut stats = DocumentMetrics::default();
-    let mut in_fence = false;
-    let mut in_paragraph = false;
-    let mut in_latin_word = false;
-
-    for line in text.lines() {
-        ctx.consume_fuel(12)?;
-        let trimmed = line.trim();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            if !in_fence {
-                stats.code_blocks += 1;
-            }
-            in_fence = !in_fence;
-            in_paragraph = false;
-            continue;
-        }
-        if !in_fence && trimmed.starts_with('#') {
-            let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
-            if hashes <= 6 && trimmed.as_bytes().get(hashes) == Some(&b' ') {
-                stats.headings += 1;
-                in_paragraph = false;
-            }
-        }
-        if trimmed.is_empty() {
-            in_paragraph = false;
-        } else if !in_fence && !in_paragraph {
-            stats.paragraphs += 1;
-            in_paragraph = true;
-        }
-        if !in_fence {
-            stats.links += line.matches("](").count();
-        }
-        for ch in line.chars() {
-            if is_cjk(ch) {
-                stats.cjk_chars += 1;
-                in_latin_word = false;
-            } else if ch.is_alphanumeric() {
-                if !in_latin_word {
-                    stats.latin_words += 1;
-                    in_latin_word = true;
-                }
-            } else {
-                in_latin_word = false;
-            }
-        }
-        in_latin_word = false;
-    }
-
-    // Standard reading pace: ~300 CJK characters/min + ~220 Latin words/min.
-    let minutes_f = (stats.cjk_chars as f64) / 300.0 + (stats.latin_words as f64) / 220.0;
-    stats.reading_minutes = if stats.cjk_chars == 0 && stats.latin_words == 0 {
-        0
-    } else {
-        (minutes_f.ceil() as usize).max(1)
-    };
-    Ok(stats)
-}
-
-fn is_cjk(ch: char) -> bool {
-    matches!(
-        ch as u32,
-        0x4E00..=0x9FFF | 0x3400..=0x4DBF | 0xF900..=0xFAFF | 0x3040..=0x30FF | 0xAC00..=0xD7AF
-    )
-}
-
-impl SandboxPlugin for DocStatsPlugin {
-    fn manifest(&self) -> SandboxPluginManifest {
-        SandboxPluginManifest {
-            id: SAMPLE_DOC_STATS_ID.to_owned(),
-            name: "Document Reading Stats".to_owned(),
-            version: "1.0.0".to_owned(),
-            description:
-                "Computes live CJK/word counts, headings, code blocks, and reading time in a background worker."
-                    .to_owned(),
-            layer: 1,
-            fenced_languages: Vec::new(),
-            panel_title: Some("Document Stats".to_owned()),
-            permissions: vec![
-                "doc.read".to_owned(),
-                "ui.panel".to_owned(),
-                "doc.propose_edit".to_owned(),
-            ],
-            limits: ExecutionLimits::default(),
-        }
-    }
-
-    fn handle(
-        &self,
-        request: &PluginRequest,
-        ctx: &SandboxContext,
-    ) -> Result<PluginResponse, SandboxAbort> {
-        match request {
-            PluginRequest::RenderPanel { snapshot } => {
-                ctx.consume_fuel(16)?;
-                ctx.track_allocation(snapshot.text.len().min(65_536).saturating_add(1024))?;
-                let stats = analyze_markdown(&snapshot.text, ctx)?;
-                let total_units = stats.cjk_chars + stats.latin_words;
-                let ui = PluginUiNode::Card {
-                    title: snapshot
-                        .title
-                        .clone()
-                        .unwrap_or_else(|| snapshot.path.clone()),
-                    subtitle: Some(format!("Revision {}", snapshot.revision.get())),
-                    badge: Some(format!("{} min read", stats.reading_minutes)),
-                    tone: UiTone::Accent,
-                    children: vec![
-                        PluginUiNode::Row {
-                            children: vec![
-                                PluginUiNode::Badge {
-                                    label: format!("{total_units} words/CJK"),
-                                    tone: UiTone::Accent,
-                                },
-                                PluginUiNode::Badge {
-                                    label: format!("{} headings", stats.headings),
-                                    tone: UiTone::Muted,
-                                },
-                                PluginUiNode::Badge {
-                                    label: format!("{} code blocks", stats.code_blocks),
-                                    tone: UiTone::Muted,
-                                },
-                            ],
-                        },
-                        PluginUiNode::KeyValue {
-                            key: "CJK Characters".to_owned(),
-                            value: stats.cjk_chars.to_string(),
-                            tone: UiTone::Default,
-                        },
-                        PluginUiNode::KeyValue {
-                            key: "Latin Words".to_owned(),
-                            value: stats.latin_words.to_string(),
-                            tone: UiTone::Default,
-                        },
-                        PluginUiNode::KeyValue {
-                            key: "Paragraphs".to_owned(),
-                            value: stats.paragraphs.to_string(),
-                            tone: UiTone::Default,
-                        },
-                        PluginUiNode::KeyValue {
-                            key: "Links".to_owned(),
-                            value: stats.links.to_string(),
-                            tone: UiTone::Default,
-                        },
-                        PluginUiNode::Button {
-                            id: "doc-stats-insert-reading-time".to_owned(),
-                            label: "Propose reading-time note".to_owned(),
-                            action: "insert_reading_time".to_owned(),
-                        },
-                    ],
-                };
-                let memory_bytes = ui.estimated_bytes().saturating_add(4096);
-                Ok(PluginResponse {
-                    ui: Some(ui),
-                    proposals: Vec::new(),
-                    memory_bytes,
-                })
-            }
-            PluginRequest::Action { action, snapshot } => {
-                if action != "insert_reading_time" {
-                    return Err(SandboxAbort::RuntimeError(format!(
-                        "unsupported action '{action}'"
-                    )));
-                }
-                let stats = analyze_markdown(&snapshot.text, ctx)?;
-                let banner = format!(
-                    "> Reading time: ~{} min ({} words / {} CJK chars)\n\n",
-                    stats.reading_minutes, stats.latin_words, stats.cjk_chars
-                );
-                let proposal = PluginEditProposal {
-                    plugin_id: SAMPLE_DOC_STATS_ID.to_owned(),
-                    base_revision: snapshot.revision,
-                    summary: "Insert estimated reading time banner".to_owned(),
-                    edits: vec![TextEdit::insert(BufferOffset::new(0), banner)],
-                };
-                Ok(PluginResponse {
-                    ui: None,
-                    proposals: vec![proposal],
-                    memory_bytes: 4096,
-                })
-            }
-            PluginRequest::RenderFencedBlock { .. } => Err(SandboxAbort::RuntimeError(
-                "doc-stats does not render fenced blocks".to_owned(),
-            )),
-        }
     }
 }
 

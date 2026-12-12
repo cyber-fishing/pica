@@ -76,7 +76,7 @@
 | 16 个官方内置插件与运行时热启停 | 已实装 | 在「设置 → 官方插件」按场景分组管理，启停立即生效并回收对应缓存/播放器；`backup_sync` 默认开启，其余 15 项默认关闭 |
 | `pica` CLI 控制面、多模态阅读与行内审阅 | 已实装 | 16 组顶层命令（`status / open / ui / style / doc / proposal / call / check / format / search / export / export-site / publish-site / backup / media / clean`）；桌面在线直连本地 Unix IPC，默认 `inline-review` 行内逐处保留/撤销；`pica doc read --multimodal` 严格按原文顺序输出图文；配套单一 [`skills/pica/SKILL.md`](../skills/pica/SKILL.md) |
 | 独立 `pica daemon` 与 Windows IPC | 规划中 | 详见 [#420](https://github.com/shihuaidexianyu/pica/issues/420) |
-| 第三方沙箱插件生态与插件性能监控 | 规划中 | 详见 [#422](https://github.com/shihuaidexianyu/pica/issues/422) |
+| 第三方沙箱插件生态与插件性能监控 | 已实装 | 单一真相源 `plugin-contract.json` + Codegen 防漂移；支持 Layer 0 声明式 `pica-pack.toml`/`action.toml`、纯 Rust `rune-psychoscript` 休眠态外部插件运行时（冷启动 0 VM / 非响应式 `64 KiB` 休眠队列 / 空闲自动回收）、3 原语事务桥（`__pica`/`__print`/`__guide`，单步 `Mod+Z` 原子撤销 + 异常全量回滚）、`@rune/ui` 零 VDOM 原生面板与 `saveHotState`/`loadHotState` 热重载、`DecisionCard` + `450 ms` `SettleGuard` 高危权限 SHA-256 哈希审批、`{{secret:name}}` 零明文泄露密钥代理、硬资源限流与 3-Strike 熔断，以及预留纯 Rust `wasmi` `PluginBackend` 挂载点与 2 个真实外部示例插件（`examples/plugins/`），详见 [#422](https://github.com/shihuaidexianyu/pica/issues/422)、[#502](https://github.com/shihuaidexianyu/pica/issues/502) |
 | Markdown Artifact 发布与自定义 AI 提示词注入 | 规划中 | 详见 [#425](https://github.com/shihuaidexianyu/pica/issues/425) |
 
 ---

@@ -570,6 +570,50 @@ fn command_key_capture(state: &mut WorkbenchState, event: &KeyEvent, tx: &mut Tx
         return false;
     }
 
+    // 0a. High-risk plugin permission `DecisionCard` + `SettleGuard` keyboard gate.
+    if let Some(action) = state
+        .windows
+        .get(&key)
+        .and_then(|w| w.sub.plugin_approval_modal.as_ref())
+        .map(|m| m.handle_key_preview(event))
+    {
+        use crate::plugin_approval_ui::ApprovalKeyAction;
+        match action {
+            ApprovalKeyAction::Deny => {
+                state.with_window_mut(&key, |w| w.sub.plugin_approval_modal = None);
+                return true;
+            }
+            ApprovalKeyAction::BlockedBySettleGuard => {
+                // Consume Enter during the 450 ms settle window so accidental approval is impossible.
+                return true;
+            }
+            ApprovalKeyAction::Approve => {
+                let outcome = state.with_window_mut(&key, |w| {
+                    let active = w.sub.plugin_approval_modal.as_ref()?;
+                    match active.try_approve(w.sub.external_plugins.approvals_mut()) {
+                        Ok(true) => {
+                            let plugin_id = active.plugin_id.clone();
+                            let pending = active.pending_command.clone();
+                            w.sub.plugin_approval_modal = None;
+                            Some(Ok((plugin_id, pending)))
+                        }
+                        Ok(false) => None,
+                        Err(err) => Some(Err(err.to_string())),
+                    }
+                });
+                match outcome.flatten() {
+                    Some(Ok((plugin_id, Some(cmd_id)))) => {
+                        state.invoke_external_plugin_command(&key, &plugin_id, &cmd_id, tx);
+                    }
+                    Some(Ok((_, None))) | None => {}
+                    Some(Err(msg)) => state.toast_error(&key, msg, tx),
+                }
+                return true;
+            }
+            ApprovalKeyAction::Ignored => {}
+        }
+    }
+
     // 0. Keyboard navigation & Escape dismissal for lightweight popovers / modals.
     if !event.mods.cmd && !event.mods.ctrl && !event.mods.alt && !event.mods.logo {
         if matches!(event.key, Key::Escape)

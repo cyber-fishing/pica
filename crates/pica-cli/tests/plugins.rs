@@ -12,11 +12,12 @@ use pica_cli::Outcome;
 use serde_json::Value;
 
 #[test]
-fn plugins_list_reports_official_layer0_packs_and_layer1_samples() {
+fn plugins_list_reports_official_layer0_packs_and_external_plugins() {
     let cfg = tempfile::tempdir().unwrap();
-    let ws = workspace(&[(
-        ".pica-packs/warm/pica-pack.toml",
-        br#"
+    let ws = workspace(&[
+        (
+            ".pica-packs/warm/pica-pack.toml",
+            br#"
 id = "pack.cli-warm"
 name = "CLI Warm"
 version = "1.0.0"
@@ -29,7 +30,26 @@ trigger = "note"
 title = "Note"
 body = "> Note\n"
 "#,
-    )]);
+        ),
+        (
+            ".pica-plugins/normalizer/plugin.toml",
+            br#"
+id = "pica.example.heading-normalizer"
+name = "Heading Normalizer"
+version = "1.0.0"
+description = "External PsychoScript heading normalizer plugin."
+layer = 1
+backend = "psychoscript"
+entry = "init.js"
+permissions = ["doc.read", "doc.write_tx"]
+slots = ["command.palette"]
+"#,
+        ),
+        (
+            ".pica-plugins/normalizer/init.js",
+            b"module.exports = { runCommand() { return {}; } };\n",
+        ),
+    ]);
 
     let list = run(&[
         "plugins",
@@ -96,12 +116,22 @@ body = "> Note\n"
     assert_eq!(enabled_pack["enabled"], true);
     assert!(enabled_pack["memory_bytes"].as_u64().unwrap() > 0);
 
+    // External Layer 1 plugins are discovered statically (dormant 0 B, default disabled).
+    let ext = plugins
+        .iter()
+        .find(|p| p["id"] == "pica.example.heading-normalizer")
+        .expect("discovered external plugin");
+    assert_eq!(ext["layer"], "layer1-external");
+    assert_eq!(ext["category"], "psychoscript");
+    assert_eq!(ext["enabled"], false);
+    assert_eq!(ext["source"], "workspace");
+    assert_eq!(ext["memory_bytes"].as_u64().unwrap(), 0);
+    // Removed mock sample plugins must never appear.
     assert!(
-        plugins
+        !plugins
             .iter()
-            .any(|p| p["id"] == "pica.sample.callout-card")
+            .any(|p| p["id"] == "pica.sample.callout-card" || p["id"] == "pica.sample.doc-stats")
     );
-    assert!(plugins.iter().any(|p| p["id"] == "pica.sample.doc-stats"));
 }
 
 #[test]
