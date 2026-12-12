@@ -473,6 +473,7 @@ fn open_singleton_surface(
 ) {
     state.with_window_ctx(window_key, |ctx| {
         ctx.window.settings_panel.set_open(settings_open);
+        ctx.window.syntax_studio.open = matches!(surface, ActiveSurface::SyntaxStudio);
         ctx.window.sub.active_surface = surface;
         ctx.window.sub.dock.open_singleton(tab);
         ctx.window.sub.sync_visibility(ctx.workspace);
@@ -573,6 +574,14 @@ pub(crate) fn dispatch_command_effect(
                 true,
             );
             crate::window::sync_launcher_window_size(state, window_key, tx);
+        }
+        CommandEffect::OpenSyntaxStudio => {
+            super::open_syntax_studio(
+                state,
+                window_key,
+                crate::syntax_studio::StudioLaunchTarget::Default,
+                Some(tx),
+            );
         }
         CommandEffect::QuickOpen => {
             if !state.is_workspace_session(window_key) {
@@ -1067,6 +1076,14 @@ pub(crate) fn dispatch_menu_command(
                 window.settings_panel.set_theme(next);
                 let _ = window.settings_panel.save();
             });
+        }
+        MenuCommand::OpenSyntaxStudio => {
+            super::open_syntax_studio(
+                state,
+                window_key,
+                crate::syntax_studio::StudioLaunchTarget::Default,
+                Some(tx),
+            );
         }
         MenuCommand::ZoomIn | MenuCommand::ZoomOut | MenuCommand::ZoomReset => {
             let handled_pdf = state

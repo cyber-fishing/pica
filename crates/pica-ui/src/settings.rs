@@ -27,14 +27,12 @@ use pica_github::release::UpdateCheck;
 use pica_lark::{CancelToken as LarkCancelToken, FeishuMarkdownCli, LarkEnv, LarkTransport as _};
 use pica_settings::{
     AUTO_SAVE_DELAY_MAX, AUTO_SAVE_DELAY_MIN, AccentPalette, AiPromptsSettings, AutoSaveMode,
-    BlockExportStrategySetting, CustomBlockKindSetting, CustomBlockRuleSetting,
-    CustomInlineRuleSetting, FONT_SIZE_DEFAULT, FONT_SIZE_MAX, FONT_SIZE_MIN, FileOpenGesture,
-    FileOpenLocation, InlineExportStrategySetting, LEAF_SPACING_MAX, LEAF_SPACING_MIN,
-    LETTER_SPACING_MAX, LETTER_SPACING_MIN, LINE_HEIGHT_MAX, LINE_HEIGHT_MIN, Language,
-    LaunchBehavior, MAX_LINE_WIDTH_MAX, MAX_LINE_WIDTH_MIN, MarkdownViewMode, PAGE_MARGIN_MAX,
-    PAGE_MARGIN_MIN, PARAGRAPH_SPACING_MAX, PARAGRAPH_SPACING_MIN, PromptTemplate, Settings,
-    SettingsChange, SettingsError, SettingsNotice, SettingsStore, StylePresetId, StyleSnippet,
-    SyntaxStylesSettings, ThemeSetting, TypographySettings, is_valid_color_spec,
+    FONT_SIZE_DEFAULT, FONT_SIZE_MAX, FONT_SIZE_MIN, FileOpenGesture, FileOpenLocation,
+    LEAF_SPACING_MAX, LEAF_SPACING_MIN, LETTER_SPACING_MAX, LETTER_SPACING_MIN, LINE_HEIGHT_MAX,
+    LINE_HEIGHT_MIN, Language, LaunchBehavior, MAX_LINE_WIDTH_MAX, MAX_LINE_WIDTH_MIN,
+    MarkdownViewMode, PAGE_MARGIN_MAX, PAGE_MARGIN_MIN, PARAGRAPH_SPACING_MAX,
+    PARAGRAPH_SPACING_MIN, PromptTemplate, Settings, SettingsChange, SettingsError, SettingsNotice,
+    SettingsStore, ThemeSetting, TypographySettings,
 };
 use pica_workbench::actions::rebindable_actions;
 use pica_workbench::keybindings::KeyChord;
@@ -596,48 +594,6 @@ impl TypographyForm {
     }
 }
 
-/// Typed form state for Style Studio color/TOML inputs and the Body Font Size vertical slice.
-pub(crate) struct StyleEditorForm {
-    pub selected_target: crate::style_customizer::SyntaxStyleTarget,
-    pub hex_fg: TextEdit,
-    pub hex_bg: TextEdit,
-    pub hex_accent: TextEdit,
-    pub hex_error: Option<String>,
-    pub toml_open: bool,
-    pub toml_input: TextEdit,
-    pub toml_error: Option<String>,
-    pub body_font_size: NumberFieldState,
-}
-
-impl StyleEditorForm {
-    fn from_settings(settings: &Settings) -> Self {
-        let target = crate::style_customizer::SyntaxStyleTarget::default();
-        let (fg, bg, accent) = target_hex_strings(target, &settings.styles);
-        Self {
-            selected_target: target,
-            hex_fg: TextEdit::new(fg),
-            hex_bg: TextEdit::new(bg),
-            hex_accent: TextEdit::new(accent),
-            hex_error: None,
-            toml_open: false,
-            toml_input: TextEdit::default(),
-            toml_error: None,
-            body_font_size: number_state_for(
-                TypographyField::FontSize.spec(),
-                f64::from(settings.typography.font_size),
-            ),
-        }
-    }
-
-    fn sync_hex(&mut self, styles: &SyntaxStylesSettings) {
-        let (fg, bg, accent) = target_hex_strings(self.selected_target, styles);
-        self.hex_fg = TextEdit::new(fg);
-        self.hex_bg = TextEdit::new(bg);
-        self.hex_accent = TextEdit::new(accent);
-        self.hex_error = None;
-    }
-}
-
 /// Typed form fields for General, Files, and Feishu plugin configuration.
 pub(crate) struct CoreSettingsForm {
     pub inbox_directory: TextEdit,
@@ -747,151 +703,6 @@ impl PromptEditorForm {
     }
 }
 
-/// Typed form state for Settings → Custom Syntax Rules (kept intact until `#448`).
-pub(crate) struct CustomSyntaxForm {
-    pub selected_rule: Option<(bool, usize)>,
-    pub id: TextEdit,
-    pub name: TextEdit,
-    pub start: TextEdit,
-    pub end: TextEdit,
-    pub pattern: TextEdit,
-    pub color: TextEdit,
-    pub bg: TextEdit,
-    pub icon: TextEdit,
-    pub fence_type: TextEdit,
-    pub border_color: TextEdit,
-    pub margin_y: TextEdit,
-    pub padding_x: TextEdit,
-    pub padding_y: TextEdit,
-    pub max_width: TextEdit,
-    pub columns: TextEdit,
-    pub test_preview: TextEdit,
-}
-
-impl CustomSyntaxForm {
-    fn from_settings(custom: &pica_settings::CustomSyntaxSettings) -> Self {
-        let selected_rule = if !custom.inline.is_empty() {
-            Some((true, 0))
-        } else if !custom.block.is_empty() {
-            Some((false, 0))
-        } else {
-            None
-        };
-        let mut form = Self {
-            selected_rule,
-            id: TextEdit::default(),
-            name: TextEdit::default(),
-            start: TextEdit::default(),
-            end: TextEdit::default(),
-            pattern: TextEdit::default(),
-            color: TextEdit::default(),
-            bg: TextEdit::default(),
-            icon: TextEdit::default(),
-            fence_type: TextEdit::default(),
-            border_color: TextEdit::default(),
-            margin_y: TextEdit::default(),
-            padding_x: TextEdit::default(),
-            padding_y: TextEdit::default(),
-            max_width: TextEdit::default(),
-            columns: TextEdit::default(),
-            test_preview: TextEdit::new(
-                "示例正文包含 @@重点标记@@、**粗体**、$a^2 + b^2$ 与 `@@代码内跳过@@`。\n\n:::fold 展开详情\n折叠块中的正文，含 @@子重点@@。\n:::\n\n:::card 信息卡片\n自定义排版块内容。\n:::"
-                    .to_owned(),
-            ),
-        };
-        form.sync(custom);
-        form
-    }
-
-    fn sync(&mut self, custom: &pica_settings::CustomSyntaxSettings) {
-        let Some((is_inline, idx)) = self.selected_rule else {
-            self.clear_rule_inputs();
-            return;
-        };
-        if is_inline {
-            if let Some(r) = custom.inline.get(idx) {
-                self.id = TextEdit::new(r.id.clone());
-                self.name = TextEdit::new(r.name.clone());
-                self.start = TextEdit::new(r.start.clone().unwrap_or_default());
-                self.end = TextEdit::new(r.end.clone().unwrap_or_default());
-                self.pattern = TextEdit::new(r.pattern.clone().unwrap_or_default());
-                self.color = TextEdit::new(r.color.clone().unwrap_or_default());
-                self.bg = TextEdit::new(r.background.clone().unwrap_or_default());
-                self.icon = TextEdit::new(r.icon_prefix.clone().unwrap_or_default());
-            }
-        } else if let Some(r) = custom.block.get(idx) {
-            self.id = TextEdit::new(r.id.clone());
-            self.name = TextEdit::new(r.name.clone());
-            self.fence_type = TextEdit::new(r.fence_type.clone());
-            self.bg = TextEdit::new(r.background.clone().unwrap_or_default());
-            self.border_color = TextEdit::new(r.border_color.clone().unwrap_or_default());
-            self.margin_y = TextEdit::new(r.margin_y.map_or_else(String::new, |v| format!("{v}")));
-            self.padding_x =
-                TextEdit::new(r.padding_x.map_or_else(String::new, |v| format!("{v}")));
-            self.padding_y =
-                TextEdit::new(r.padding_y.map_or_else(String::new, |v| format!("{v}")));
-            self.max_width =
-                TextEdit::new(r.max_width.map_or_else(String::new, |v| format!("{v}")));
-            self.columns = TextEdit::new(r.columns.map_or_else(String::new, |v| v.to_string()));
-        }
-    }
-
-    fn clear_rule_inputs(&mut self) {
-        self.id = TextEdit::default();
-        self.name = TextEdit::default();
-        self.start = TextEdit::default();
-        self.end = TextEdit::default();
-        self.pattern = TextEdit::default();
-        self.color = TextEdit::default();
-        self.bg = TextEdit::default();
-        self.icon = TextEdit::default();
-        self.fence_type = TextEdit::default();
-        self.border_color = TextEdit::default();
-        self.margin_y = TextEdit::default();
-        self.padding_x = TextEdit::default();
-        self.padding_y = TextEdit::default();
-        self.max_width = TextEdit::default();
-        self.columns = TextEdit::default();
-    }
-
-    fn apply_to(&self, custom: &mut pica_settings::CustomSyntaxSettings) {
-        let Some((is_inline, idx)) = self.selected_rule else {
-            return;
-        };
-        let opt_str = |s: &str| {
-            let t = s.trim();
-            (!t.is_empty()).then(|| t.to_owned())
-        };
-        if is_inline {
-            let Some(r) = custom.inline.get_mut(idx) else {
-                return;
-            };
-            r.id = self.id.text.trim().to_owned();
-            r.name = self.name.text.trim().to_owned();
-            r.start = opt_str(&self.start.text);
-            r.end = opt_str(&self.end.text);
-            r.pattern = opt_str(&self.pattern.text);
-            r.color = opt_str(&self.color.text);
-            r.background = opt_str(&self.bg.text);
-            r.icon_prefix = (!self.icon.text.is_empty()).then(|| self.icon.text.clone());
-        } else {
-            let Some(r) = custom.block.get_mut(idx) else {
-                return;
-            };
-            r.id = self.id.text.trim().to_owned();
-            r.name = self.name.text.trim().to_owned();
-            r.fence_type = self.fence_type.text.trim().to_owned();
-            r.background = opt_str(&self.bg.text);
-            r.border_color = opt_str(&self.border_color.text);
-            r.margin_y = self.margin_y.text.trim().parse::<f32>().ok();
-            r.padding_x = self.padding_x.text.trim().parse::<f32>().ok();
-            r.padding_y = self.padding_y.text.trim().parse::<f32>().ok();
-            r.max_width = self.max_width.text.trim().parse::<f32>().ok();
-            r.columns = self.columns.text.trim().parse::<u8>().ok();
-        }
-    }
-}
-
 /// Pending host actions requested by interactive Settings cards and drained by `workbench_host::poll`.
 #[derive(Default)]
 pub(crate) struct SettingsHostRequests {
@@ -899,7 +710,7 @@ pub(crate) struct SettingsHostRequests {
     pub media_vault_gc: bool,
     pub clean_empty_dirs: bool,
     pub media_collect: Option<pica_workspace::CollectDisposition>,
-    pub open_style_sidebar: bool,
+    pub open_syntax_studio: Option<crate::syntax_studio::StudioLaunchTarget>,
 }
 
 fn number_state_for(spec: NumericSpec, value: f64) -> NumberFieldState {
@@ -1013,11 +824,9 @@ pub(crate) struct SettingsPanel {
     /// Whether this window currently shows the settings page.
     open: bool,
     draft: Settings,
-    style_form: Box<StyleEditorForm>,
     typography_form: Box<TypographyForm>,
     core_form: Box<CoreSettingsForm>,
     prompt_form: Box<PromptEditorForm>,
-    custom_syntax_form: Box<CustomSyntaxForm>,
     search: TextEdit,
     active_section: SettingsSection,
     keybindings: SharedKeybindings,
@@ -1063,12 +872,9 @@ impl SettingsPanel {
         keybindings: SharedKeybindings,
     ) -> Self {
         let committed = { session.borrow().settings().clone() };
-        let style_form = Box::new(StyleEditorForm::from_settings(&committed));
         let typography_form = Box::new(TypographyForm::from_settings(&committed.typography));
         let core_form = Box::new(CoreSettingsForm::from_settings(&committed));
         let prompt_form = Box::new(PromptEditorForm::from_prompts(&committed.ai_prompts));
-        let custom_syntax_form =
-            Box::new(CustomSyntaxForm::from_settings(&committed.custom_syntax));
         let (recorders, recorders_generation) = {
             let kb = keybindings.borrow();
             (build_recorders(&kb), kb.generation())
@@ -1084,11 +890,9 @@ impl SettingsPanel {
             session,
             open: false,
             draft: committed,
-            style_form,
             typography_form,
             core_form,
             prompt_form,
-            custom_syntax_form,
             search: TextEdit::default(),
             active_section: SettingsSection::Appearance,
             keybindings,
@@ -1198,11 +1002,14 @@ impl SettingsPanel {
         self.last_plugin_transition.take()
     }
 
-    /// Requests closing the Settings surface and docking the interactive Style Studio
-    /// sidebar alongside the live document canvas.
-    pub(crate) fn request_open_style_sidebar(&mut self) {
+    /// Requests closing Settings and opening the independent Syntax Studio
+    /// focused on `target`.
+    pub(crate) fn request_open_syntax_studio(
+        &mut self,
+        target: crate::syntax_studio::StudioLaunchTarget,
+    ) {
         self.set_open(false);
-        self.requests.open_style_sidebar = true;
+        self.requests.open_syntax_studio = Some(target);
     }
 
     /// Whether this window shows the settings page instead of its document.
@@ -1608,16 +1415,6 @@ impl SettingsPanel {
         &mut self.typography_form.numbers[field.index()]
     }
 
-    /// Read-only `NumberFieldState` for the Style Studio Body Font Size vertical slice.
-    pub(crate) fn style_body_font_size_state(&self) -> &NumberFieldState {
-        &self.style_form.body_font_size
-    }
-
-    /// Mutable `NumberFieldState` for the Style Studio Body Font Size vertical slice.
-    pub(crate) fn style_body_font_size_state_mut(&mut self) -> &mut NumberFieldState {
-        &mut self.style_form.body_font_size
-    }
-
     /// The settings currently applied, including this or another window's
     /// preview.
     pub(crate) fn applied_settings(&self) -> Settings {
@@ -1689,177 +1486,6 @@ impl SettingsPanel {
     pub(crate) fn set_accent(&mut self, accent: AccentPalette) -> bool {
         self.draft.appearance.accent = accent;
         self.preview_draft()
-    }
-
-    /// Returns which syntax element is currently selected in the style customizer.
-    pub(crate) fn selected_syntax_target(&self) -> crate::style_customizer::SyntaxStyleTarget {
-        self.style_form.selected_target
-    }
-
-    /// Switches the active syntax block/inline target in Settings → Typography.
-    pub(crate) fn select_syntax_target(
-        &mut self,
-        target: crate::style_customizer::SyntaxStyleTarget,
-    ) {
-        self.style_form.selected_target = target;
-        self.style_form.sync_hex(&self.draft.styles);
-    }
-
-    /// Mutates the draft's `[styles]` table and previews immediately.
-    pub(crate) fn update_styles(&mut self, mutate: impl FnOnce(&mut SyntaxStylesSettings)) -> bool {
-        mutate(&mut self.draft.styles);
-        let ok = self.preview_draft();
-        self.style_form.sync_hex(&self.draft.styles);
-        ok
-    }
-
-    /// Applies one built-in non-green [`StylePresetId`] to the draft and previews live.
-    pub(crate) fn apply_style_preset(&mut self, preset: StylePresetId) -> bool {
-        preset.apply_to(&mut self.draft);
-        for field in [
-            TypographyField::LineHeight,
-            TypographyField::ParagraphSpacing,
-        ] {
-            sync_number_state(
-                &mut self.typography_form.numbers[field.index()],
-                field.spec(),
-                f64::from(field.value(&self.draft.typography)),
-            );
-        }
-        let ok = self.preview_draft();
-        self.style_form.sync_hex(&self.draft.styles);
-        self.style_form.toml_error = None;
-        ok
-    }
-
-    /// Custom HEX / semantic color text model for one slot of the selected syntax target.
-    pub(crate) fn style_hex_text(
-        &self,
-        slot: crate::style_customizer::StyleColorSlot,
-    ) -> &TextEdit {
-        match slot {
-            crate::style_customizer::StyleColorSlot::Foreground => &self.style_form.hex_fg,
-            crate::style_customizer::StyleColorSlot::Background => &self.style_form.hex_bg,
-            crate::style_customizer::StyleColorSlot::Accent => &self.style_form.hex_accent,
-        }
-    }
-
-    /// Mutable custom HEX / semantic color text model for one slot of the selected syntax target.
-    pub(crate) fn style_hex_edit(
-        &mut self,
-        slot: crate::style_customizer::StyleColorSlot,
-    ) -> &mut TextEdit {
-        self.style_form.hex_error = None;
-        match slot {
-            crate::style_customizer::StyleColorSlot::Foreground => &mut self.style_form.hex_fg,
-            crate::style_customizer::StyleColorSlot::Background => &mut self.style_form.hex_bg,
-            crate::style_customizer::StyleColorSlot::Accent => &mut self.style_form.hex_accent,
-        }
-    }
-
-    /// Last inline HEX validation error, if any.
-    pub(crate) fn style_hex_error(&self) -> Option<&str> {
-        self.style_form.hex_error.as_deref()
-    }
-
-    /// Validates and applies the custom HEX/token text entered for `slot` on the
-    /// currently selected syntax element. Empty text resets that color slot to Default.
-    pub(crate) fn apply_custom_style_color(
-        &mut self,
-        slot: crate::style_customizer::StyleColorSlot,
-    ) -> bool {
-        let raw = self.style_hex_text(slot).text.trim().to_owned();
-        let next_val = if raw.is_empty() {
-            None
-        } else if is_valid_color_spec(&raw) {
-            Some(raw)
-        } else {
-            self.style_form.hex_error = Some(crate::i18n::tr("settings.style_hex_invalid"));
-            return false;
-        };
-        self.style_form.hex_error = None;
-        let target = self.style_form.selected_target;
-        self.update_styles(|s| {
-            if let Some(i) = target.inline_mut(s) {
-                match slot {
-                    crate::style_customizer::StyleColorSlot::Foreground => i.color = next_val,
-                    crate::style_customizer::StyleColorSlot::Background => i.background = next_val,
-                    crate::style_customizer::StyleColorSlot::Accent => {}
-                }
-            } else if let Some(b) = target.block_mut(s) {
-                match slot {
-                    crate::style_customizer::StyleColorSlot::Foreground => b.color = next_val,
-                    crate::style_customizer::StyleColorSlot::Background => b.background = next_val,
-                    crate::style_customizer::StyleColorSlot::Accent => b.accent_color = next_val,
-                }
-            }
-        })
-    }
-
-    /// Serializes the draft's accent + `[styles]` as a portable TOML snippet.
-    pub(crate) fn export_style_toml(&self) -> String {
-        StyleSnippet::from_settings(&self.draft)
-            .to_toml()
-            .unwrap_or_default()
-    }
-
-    /// Records a localized Style Studio status message in the Settings footer.
-    pub(crate) fn set_status_message(&mut self, message: String) {
-        self.error = None;
-        self.status = Some(message);
-    }
-
-    /// Whether the inline Style TOML import drawer is expanded.
-    pub(crate) fn is_style_toml_open(&self) -> bool {
-        self.style_form.toml_open
-    }
-
-    /// Toggles the inline Style TOML import drawer.
-    pub(crate) fn toggle_style_toml_drawer(&mut self) {
-        self.style_form.toml_open = !self.style_form.toml_open;
-        if self.style_form.toml_open && self.style_form.toml_input.text.trim().is_empty() {
-            self.style_form.toml_input = TextEdit::new(self.export_style_toml());
-        }
-        self.style_form.toml_error = None;
-    }
-
-    /// Style TOML import box text model.
-    pub(crate) fn style_toml_text(&self) -> &TextEdit {
-        &self.style_form.toml_input
-    }
-
-    /// Mutable Style TOML import box text model.
-    pub(crate) fn style_toml_edit(&mut self) -> &mut TextEdit {
-        self.style_form.toml_error = None;
-        &mut self.style_form.toml_input
-    }
-
-    /// Last TOML snippet parse/validation error, if any.
-    pub(crate) fn style_toml_error(&self) -> Option<&str> {
-        self.style_form.toml_error.as_deref()
-    }
-
-    /// Parses and previews the TOML snippet currently in `style_toml_input`.
-    pub(crate) fn import_style_toml(&mut self) -> bool {
-        match StyleSnippet::from_toml(&self.style_form.toml_input.text) {
-            Ok(snippet) => {
-                if let Some(accent) = snippet.accent {
-                    self.draft.appearance.accent = accent;
-                }
-                self.draft.styles = snippet.styles;
-                let ok = self.preview_draft();
-                self.style_form.sync_hex(&self.draft.styles);
-                self.style_form.toml_error = None;
-                if ok {
-                    self.status = Some(crate::i18n::tr("settings.style_imported_toml"));
-                }
-                ok
-            }
-            Err(err) => {
-                self.style_form.toml_error = Some(err.to_string());
-                false
-            }
-        }
     }
 
     /// Body proportional font family chrome input.
@@ -1936,23 +1562,6 @@ impl SettingsPanel {
         if commit {
             self.session.borrow_mut().persist_page_geometry(pm, mw);
         }
-    }
-
-    /// Resets only the currently selected syntax element back to theme defaults.
-    pub(crate) fn reset_selected_syntax_style(&mut self) -> bool {
-        let target = self.style_form.selected_target;
-        self.update_styles(|s| {
-            if let Some(i) = target.inline_mut(s) {
-                *i = Default::default();
-            } else if let Some(b) = target.block_mut(s) {
-                *b = Default::default();
-            }
-        })
-    }
-
-    /// Resets all syntax element overrides back to theme defaults.
-    pub(crate) fn reset_all_syntax_styles(&mut self) -> bool {
-        self.update_styles(|s| *s = SyntaxStylesSettings::default())
     }
 
     /// Selects the default Markdown projection mode and previews the draft.
@@ -2107,188 +1716,6 @@ impl SettingsPanel {
                 false
             }
         }
-    }
-
-    // --- Custom Syntax Rule editor & Conflict Checker (owned by #448) ------
-
-    /// Read-only access to the grouped Custom Syntax form fields.
-    pub(crate) fn custom_syntax_form(&self) -> &CustomSyntaxForm {
-        &self.custom_syntax_form
-    }
-
-    /// Mutable access to the grouped Custom Syntax form fields.
-    pub(crate) fn custom_syntax_form_mut(&mut self) -> &mut CustomSyntaxForm {
-        &mut self.custom_syntax_form
-    }
-
-    /// Runs the built-in Syntax Conflict & Safety Checker over the current draft rules.
-    #[must_use]
-    pub(crate) fn custom_syntax_check_report(&self) -> pica_markdown::SyntaxCheckReport {
-        pica_markdown::check_syntax_rules(&self.draft.custom_syntax)
-    }
-
-    /// Selects a custom rule and populates the rule editor fields.
-    pub(crate) fn select_custom_rule(&mut self, is_inline: bool, idx: usize) {
-        let valid = if is_inline {
-            idx < self.draft.custom_syntax.inline.len()
-        } else {
-            idx < self.draft.custom_syntax.block.len()
-        };
-        if valid {
-            self.custom_syntax_form.selected_rule = Some((is_inline, idx));
-            self.custom_syntax_form.sync(&self.draft.custom_syntax);
-        }
-    }
-
-    /// Adds a preset inline rule (`@@...@@`) with a unique ID and selects it.
-    pub(crate) fn add_custom_inline_preset(&mut self) {
-        let id = self.draft.custom_syntax.next_unique_id("focus-tag");
-        let idx = self.draft.custom_syntax.inline.len();
-        self.draft
-            .custom_syntax
-            .inline
-            .push(CustomInlineRuleSetting {
-                id,
-                ..CustomInlineRuleSetting::default()
-            });
-        self.custom_syntax_form.selected_rule = Some((true, idx));
-        self.custom_syntax_form.sync(&self.draft.custom_syntax);
-        let _ = self.preview_draft();
-    }
-
-    /// Adds a preset block rule (`fold`, `card`, or `columns`) with a unique ID.
-    pub(crate) fn add_custom_block_preset(&mut self, preset: &str) {
-        let (base_id, mut rule) = match preset {
-            "fold" => (
-                "fold-block",
-                CustomBlockRuleSetting {
-                    name: "折叠详情".to_owned(),
-                    kind: CustomBlockKindSetting::Fenced,
-                    fence_type: "fold".to_owned(),
-                    background: Some("amber".to_owned()),
-                    border_color: Some("amber".to_owned()),
-                    accent_bar_color: Some("amber".to_owned()),
-                    collapsible: Some(true),
-                    default_collapsed: Some(true),
-                    export: BlockExportStrategySetting::HtmlDetails,
-                    ..CustomBlockRuleSetting::default()
-                },
-            ),
-            "columns" => (
-                "columns-block",
-                CustomBlockRuleSetting {
-                    name: "多栏排版".to_owned(),
-                    kind: CustomBlockKindSetting::Fenced,
-                    fence_type: "columns".to_owned(),
-                    background: Some("cyan".to_owned()),
-                    border_color: Some("cyan".to_owned()),
-                    accent_bar_color: None,
-                    top_bar: Some(true),
-                    columns: Some(2),
-                    export: BlockExportStrategySetting::PlainBody,
-                    ..CustomBlockRuleSetting::default()
-                },
-            ),
-            _ => ("card-block", CustomBlockRuleSetting::default()),
-        };
-        rule.id = self.draft.custom_syntax.next_unique_id(base_id);
-        let idx = self.draft.custom_syntax.block.len();
-        self.draft.custom_syntax.block.push(rule);
-        self.custom_syntax_form.selected_rule = Some((false, idx));
-        self.custom_syntax_form.sync(&self.draft.custom_syntax);
-        let _ = self.preview_draft();
-    }
-
-    /// Enables or disables one custom syntax rule and previews when conflict-free.
-    pub(crate) fn toggle_custom_rule(&mut self, is_inline: bool, idx: usize) {
-        if is_inline {
-            if let Some(r) = self.draft.custom_syntax.inline.get_mut(idx) {
-                r.enabled = !r.enabled;
-            }
-        } else if let Some(r) = self.draft.custom_syntax.block.get_mut(idx) {
-            r.enabled = !r.enabled;
-        }
-        let _ = self.preview_draft();
-    }
-
-    /// Removes one custom syntax rule from the draft.
-    pub(crate) fn delete_custom_rule(&mut self, is_inline: bool, idx: usize) {
-        if is_inline {
-            if idx < self.draft.custom_syntax.inline.len() {
-                self.draft.custom_syntax.inline.remove(idx);
-            }
-        } else if idx < self.draft.custom_syntax.block.len() {
-            self.draft.custom_syntax.block.remove(idx);
-        }
-        self.custom_syntax_form.selected_rule = if !self.draft.custom_syntax.inline.is_empty() {
-            Some((true, 0))
-        } else if !self.draft.custom_syntax.block.is_empty() {
-            Some((false, 0))
-        } else {
-            None
-        };
-        self.custom_syntax_form.sync(&self.draft.custom_syntax);
-        let _ = self.preview_draft();
-    }
-
-    /// Toggles a boolean styling/layout flag on the selected custom rule.
-    pub(crate) fn toggle_selected_custom_flag(&mut self, flag: &str) {
-        let Some((is_inline, idx)) = self.custom_syntax_form.selected_rule else {
-            return;
-        };
-        if is_inline {
-            if let Some(r) = self.draft.custom_syntax.inline.get_mut(idx) {
-                match flag {
-                    "bold" => r.bold = Some(!r.bold.unwrap_or(false)),
-                    "italic" => r.italic = Some(!r.italic.unwrap_or(false)),
-                    _ => {}
-                }
-            }
-        } else if let Some(r) = self.draft.custom_syntax.block.get_mut(idx) {
-            match flag {
-                "collapsible" => r.collapsible = Some(!r.collapsible.unwrap_or(false)),
-                "default_collapsed" => {
-                    r.default_collapsed = Some(!r.default_collapsed.unwrap_or(false));
-                }
-                "top_bar" => r.top_bar = Some(!r.top_bar.unwrap_or(false)),
-                _ => {}
-            }
-        }
-        let _ = self.preview_draft();
-    }
-
-    /// Cycles the export degradation strategy on the selected custom rule.
-    pub(crate) fn cycle_selected_custom_export(&mut self) {
-        let Some((is_inline, idx)) = self.custom_syntax_form.selected_rule else {
-            return;
-        };
-        if is_inline {
-            if let Some(r) = self.draft.custom_syntax.inline.get_mut(idx) {
-                r.export = match r.export {
-                    InlineExportStrategySetting::PlainText => InlineExportStrategySetting::Bold,
-                    InlineExportStrategySetting::Bold => InlineExportStrategySetting::Italic,
-                    InlineExportStrategySetting::Italic => InlineExportStrategySetting::Code,
-                    InlineExportStrategySetting::Code => InlineExportStrategySetting::Brackets,
-                    InlineExportStrategySetting::Brackets => InlineExportStrategySetting::PlainText,
-                };
-            }
-        } else if let Some(r) = self.draft.custom_syntax.block.get_mut(idx) {
-            r.export = match r.export {
-                BlockExportStrategySetting::Blockquote => BlockExportStrategySetting::TitledSection,
-                BlockExportStrategySetting::TitledSection => BlockExportStrategySetting::PlainBody,
-                BlockExportStrategySetting::PlainBody => BlockExportStrategySetting::HtmlDetails,
-                BlockExportStrategySetting::HtmlDetails => BlockExportStrategySetting::Blockquote,
-            };
-        }
-        let _ = self.preview_draft();
-    }
-
-    /// Applies edited text fields to the currently selected custom rule in `draft`,
-    /// running the live conflict checker and previewing when safe.
-    pub(crate) fn apply_selected_custom_rule_edits(&mut self) {
-        self.custom_syntax_form
-            .apply_to(&mut self.draft.custom_syntax);
-        let _ = self.preview_draft();
     }
 
     /// Toggles an official plugin in the draft and previews it.
@@ -2495,16 +1922,8 @@ impl SettingsPanel {
 
     fn refresh_fields(&mut self) {
         self.typography_form.sync(&self.draft.typography);
-        self.style_form.sync_hex(&self.draft.styles);
-        self.style_form.toml_error = None;
-        sync_number_state(
-            &mut self.style_form.body_font_size,
-            TypographyField::FontSize.spec(),
-            f64::from(self.draft.typography.font_size),
-        );
         self.core_form.sync(&self.draft);
         self.prompt_form.sync(&self.draft.ai_prompts);
-        self.custom_syntax_form.sync(&self.draft.custom_syntax);
     }
 
     fn reject(&mut self, message: String) {
@@ -2529,27 +1948,6 @@ impl Drop for SettingsPanel {
         if let Ok(mut session) = self.session.try_borrow_mut() {
             session.cancel_preview(&self.owner);
         }
-    }
-}
-
-fn target_hex_strings(
-    target: crate::style_customizer::SyntaxStyleTarget,
-    styles: &SyntaxStylesSettings,
-) -> (String, String, String) {
-    if let Some(i) = target.inline_ref(styles) {
-        (
-            i.color.clone().unwrap_or_default(),
-            i.background.clone().unwrap_or_default(),
-            String::new(),
-        )
-    } else if let Some(b) = target.block_ref(styles) {
-        (
-            b.color.clone().unwrap_or_default(),
-            b.background.clone().unwrap_or_default(),
-            b.accent_color.clone().unwrap_or_default(),
-        )
-    } else {
-        (String::new(), String::new(), String::new())
     }
 }
 
@@ -2742,8 +2140,7 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
                                 .child(sample),
                         ),
                 )
-                .child(crate::style_customizer::syntax_styles_section(
-                    panel,
+                .child(crate::style_customizer::syntax_studio_typography_link_card(
                     theme,
                     Rc::clone(&lens),
                 ));

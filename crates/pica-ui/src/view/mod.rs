@@ -55,7 +55,7 @@ use crate::ui_kit::{button_base, icon_button};
 use crate::workbench_chrome::{
     activity_bar_view, effective_surface, main_surface_view, menubar_section, mount_overlays,
     outline_inspector_view, outline_inspector_visible, pane_tab_title, right_inspector_width,
-    sidebar_view, status_bar_section, style_studio_sidebar_visible,
+    sidebar_view, status_bar_section,
 };
 use crate::workbench_host::{ActiveSurface, SidebarTab, handle_editor_file_drop};
 use crate::workspace_search::{self, OpenRequest};
@@ -345,9 +345,9 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
         sidebar_view(state, &window_view, cx, &window_key, theme, &mut overlays)
     };
     let inspector = outline_inspector_view(state, &window_view, cx, &window_key, theme);
-    let inspector_open = outline_inspector_visible(window_view.window)
-        || style_studio_sidebar_visible(window_view.window);
+    let inspector_open = outline_inspector_visible(window_view.window);
     let sidebar_open = !hide_ws_chrome
+        && !window_view.window.syntax_studio.is_open()
         && (!window_view.window.sub.sidebar_collapsed || window_view.window.search_open);
     let recovery_banner =
         crate::workbench_chrome::recovery_banner_view(state, &window_view, &window_key, theme);
@@ -681,10 +681,13 @@ impl SharedDocMeta {
         let inline_hunks = host.app.inline_review.snapshots_for_doc(id, document);
         let inline_review_gen = host.app.inline_review.generation();
         let ws_glossary = &state.window.sub.workspace_glossary;
-        let effective_custom_rules = crate::custom_syntax::effective_custom_syntax(
-            &applied.custom_syntax,
-            &state.window.sub.workspace_custom_syntax,
-        );
+        let ws_custom_rules = if state.window.syntax_studio.is_open() {
+            &state.window.syntax_studio.draft_workspace
+        } else {
+            &state.window.sub.workspace_custom_syntax
+        };
+        let effective_custom_rules =
+            crate::custom_syntax::effective_custom_syntax(&applied.custom_syntax, ws_custom_rules);
         let custom_rules_sig = effective_custom_rules.signature();
         let ws_glossary_epoch = state.window.sub.glossary_epoch as usize;
         let pane_id_opt = state.window.pane_id_for_slot(pane_slot, id);

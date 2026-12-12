@@ -367,11 +367,8 @@ pub(crate) struct WindowState {
     /// `(document_id, node_range, live_width_pt)`.
     pub(crate) image_resize_preview:
         Option<(DocumentId, std::ops::Range<pica_buffer::BufferOffset>, f32)>,
-    /// Whether the right-side interactive Style Studio inspector sidebar is open.
-    pub(crate) style_studio_sidebar_open: bool,
-    /// When `style_studio_sidebar_open` is active, whether the main stage displays
-    /// the built-in 15-module showcase document (`true`) or the user's open note (`false`).
-    pub(crate) style_studio_show_sample_doc: bool,
+    /// Independent Syntax Studio canonical draft and UI state.
+    pub(crate) syntax_studio: crate::syntax_studio::SyntaxStudioState,
     /// Cached derived document snapshots & `ViewportProjection`s keyed by `PaneId` so
     /// split panes showing the same document each maintain independent cache hits.
     pub(crate) snapshot_cache: RefCell<BTreeMap<PaneId, CachedSnapshot>>,
@@ -416,6 +413,12 @@ impl WindowState {
         mode: crate::workbench_host::WindowSessionMode,
     ) -> Result<Self, WorkbenchError> {
         let applied = settings.borrow().applied().clone();
+        let is_workspace = mode.is_workspace();
+        let sub = crate::workbench_host::WindowSubsystems::new_with_mode(
+            workspace, &applied, isolated, auxiliary, mode,
+        );
+        let syntax_studio =
+            crate::syntax_studio::SyntaxStudioState::new(&applied, &sub.workspace_custom_syntax);
         Ok(Self {
             pane: WorkspacePane::new(),
             find: FindPanel::new(),
@@ -456,7 +459,7 @@ impl WindowState {
             media_player_focus_index: None,
             display_scale: 1.0,
             last_system_dark: std::cell::Cell::new(false),
-            outline_inspector_open: mode.is_workspace(),
+            outline_inspector_open: is_workspace,
             outline_inspector_width: 224.0,
             sidebar_width_live: rune::Live::new(applied.layout.sidebar_width.clamp(
                 pica_settings::SIDEBAR_WIDTH_MIN,
@@ -468,17 +471,14 @@ impl WindowState {
             compact_launcher_window: false,
             copied_code_block: None,
             image_resize_preview: None,
-            style_studio_sidebar_open: false,
-            style_studio_show_sample_doc: true,
+            syntax_studio,
             snapshot_cache: RefCell::new(BTreeMap::new()),
             snapshot_rebuild_count: std::cell::Cell::new(0),
             snapshot_blocks_rebuilt: std::cell::Cell::new(0),
             virtual_height_table: std::rc::Rc::new(std::cell::RefCell::new(
                 VirtualHeightTable::default(),
             )),
-            sub: crate::workbench_host::WindowSubsystems::new_with_mode(
-                workspace, &applied, isolated, auxiliary, mode,
-            ),
+            sub,
         })
     }
 

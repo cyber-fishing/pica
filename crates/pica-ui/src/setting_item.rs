@@ -197,6 +197,13 @@ impl NumericSpec {
         self
     }
 
+    /// Configures whether an empty input clears an optional numeric value.
+    #[must_use]
+    pub(crate) const fn allow_empty(mut self, allow: bool) -> Self {
+        self.allow_empty = allow;
+        self
+    }
+
     /// Returns `true` when this field strictly accepts whole numbers only.
     #[must_use]
     pub(crate) const fn is_integer(self) -> bool {

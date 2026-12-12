@@ -320,10 +320,8 @@ fn view_rejects_invalid_short_text_through_rune_events() {
 
 #[test]
 fn all_settings_aggregate_page_is_removed_in_en_and_zh_and_search_stays_single_section() {
-    let _guard = crate::i18n::lock_global_locale_for_test();
-
     for locale in [crate::i18n::ENGLISH, crate::i18n::SIMPLIFIED_CHINESE] {
-        pica_workbench::i18n::set_locale(locale);
+        let _locale_guard = crate::i18n::with_test_locale(locale);
         let session = session();
         let mut rt = runtime(panel("main", &session));
 
@@ -383,7 +381,6 @@ fn all_settings_aggregate_page_is_removed_in_en_and_zh_and_search_stays_single_s
             vec!["settings-card-empty".to_owned()]
         );
     }
-    pica_workbench::i18n::set_locale(crate::i18n::ENGLISH);
 }
 
 #[test]
@@ -414,8 +411,7 @@ fn disabled_backup_section_falls_back_deterministically_to_general() {
 
 #[test]
 fn unified_setting_items_handle_boolean_segmented_number_field_disabled_reason_and_cancel() {
-    let _guard = crate::i18n::lock_global_locale_for_test();
-    pica_workbench::i18n::set_locale(crate::i18n::ENGLISH);
+    let _locale_guard = crate::i18n::with_test_locale(crate::i18n::ENGLISH);
 
     let directory = tempdir().unwrap();
     let path = directory.path().join("settings.toml");
@@ -494,44 +490,19 @@ fn unified_setting_items_handle_boolean_segmented_number_field_disabled_reason_a
     settle(&mut rt);
     assert!((rt.state.panel.draft().typography.line_height - 1.65).abs() < 1e-4);
 
-    // Cross-Studio vertical slice (`settings-style-body-size` in style_customizer.rs).
-    rt.state
-        .panel
-        .select_syntax_target(crate::style_customizer::SyntaxStyleTarget::Paragraph);
-    rt.invalidate();
-    settle(&mut rt);
+    // Ordinary Typography stays in Settings and links cleanly to Syntax Studio
+    // without duplicating an inline Style Customizer body-size field.
     assert!(has_live_key(
+        &rt,
+        "settings-open-syntax-studio-from-typography"
+    ));
+    assert!(!has_live_key(
         &rt,
         "settings-style-body-size/stepper/increment"
     ));
     let body_rect = element(&rt, SETTINGS_BODY_KEY).rect;
     let body_cx = body_rect[0] + body_rect[2] * 0.5;
     let body_cy = body_rect[1] + body_rect[3] * 0.5;
-    for _ in 0..24 {
-        let target = element(&rt, "settings-style-body-size/stepper/increment").rect;
-        if target[1] >= body_rect[1] + 8.0
-            && target[1] + target[3] <= body_rect[1] + body_rect[3] - 8.0
-        {
-            break;
-        }
-        let delta = if target[1] + target[3] > body_rect[1] + body_rect[3] - 8.0 {
-            -120.0
-        } else {
-            120.0
-        };
-        rt.wheel(body_cx, body_cy, delta);
-        settle(&mut rt);
-    }
-    rt.click("settings-style-body-size/stepper/increment");
-    settle(&mut rt);
-    assert_eq!(rt.state.panel.draft().typography.font_size, 20.0);
-    assert_eq!(
-        rt.state
-            .panel
-            .number_state_mut(TypographyField::FontSize)
-            .value(),
-        Some(20.0)
-    );
 
     // Scroll back up to `settings-font-size/value/input` before direct-typing test.
     for _ in 0..24 {
@@ -689,33 +660,47 @@ fn radio_list_setting_item_selects_enabled_options_and_skips_disabled_option() {
 }
 
 #[test]
-fn accent_palette_and_syntax_block_customizer_preview_save_and_reset() {
+fn accent_palette_and_syntax_studio_styles_preview_save_and_reset() {
     let directory = tempdir().unwrap();
     let path = directory.path().join("settings.toml");
     let session = session_at(&path);
     let mut p = panel("main", &session);
 
-    // Pick non-green Coral accent and customize Bold + H2 block styles.
+    // Pick non-green Coral accent inside Settings → Appearance and save.
     assert!(p.set_accent(AccentPalette::Coral));
     assert_eq!(
         session.borrow().applied().appearance.accent,
         AccentPalette::Coral
     );
-
-    p.select_syntax_target(crate::style_customizer::SyntaxStyleTarget::Strong);
-    assert!(p.update_styles(|s| {
-        s.strong.color = Some("coral".to_owned());
-        s.strong.font_scale = Some(1.05);
-    }));
-    p.select_syntax_target(crate::style_customizer::SyntaxStyleTarget::H2);
-    assert!(p.update_styles(|s| {
-        s.h2.border_left = Some(4.0);
-        s.h2.margin_top = Some(26.0);
-    }));
-
     assert!(p.dirty());
     assert!(p.save());
     assert!(!p.dirty());
+
+    // Edit built-in Strong + H2 styles in SyntaxStudioState and persist via SettingsSession.
+    let mut studio = crate::syntax_studio::SyntaxStudioState::new(
+        session.borrow().settings(),
+        &pica_markdown::CustomSyntaxRuleSet::default(),
+    );
+    studio.select(crate::syntax_studio::StudioSelection::Builtin(
+        crate::style_customizer::SyntaxStyleTarget::Strong,
+    ));
+    assert!(studio.update_styles(|s| {
+        s.strong.color = Some("coral".to_owned());
+        s.strong.font_scale = Some(1.05);
+    }));
+    studio.select(crate::syntax_studio::StudioSelection::Builtin(
+        crate::style_customizer::SyntaxStyleTarget::H2,
+    ));
+    assert!(studio.update_styles(|s| {
+        s.h2.border_left = Some(4.0);
+        s.h2.margin_top = Some(26.0);
+    }));
+    assert!(studio.is_dirty());
+
+    let next = studio.draft_global.apply_onto(session.borrow().settings());
+    session.borrow_mut().save(next).expect("save global styles");
+    studio.mark_active_scope_saved(Some(session.borrow().settings()));
+    assert!(!studio.is_dirty());
 
     let reloaded = SettingsStore::load(&path);
     assert_eq!(reloaded.settings().appearance.accent, AccentPalette::Coral);
@@ -726,11 +711,11 @@ fn accent_palette_and_syntax_block_customizer_preview_save_and_reset() {
     assert_eq!(reloaded.settings().styles.h2.border_left, Some(4.0));
 
     // Reset only H2 leaves Strong intact; Reset all restores empty overrides.
-    assert!(p.reset_selected_syntax_style());
-    assert!(p.draft().styles.h2.is_empty());
-    assert!(!p.draft().styles.strong.is_empty());
-    assert!(p.reset_all_syntax_styles());
-    assert!(p.draft().styles.is_empty());
+    assert!(studio.reset_selected_builtin_style());
+    assert!(studio.draft_global.styles.h2.is_empty());
+    assert!(!studio.draft_global.styles.strong.is_empty());
+    assert!(studio.reset_all_builtin_styles());
+    assert!(studio.draft_global.styles.is_empty());
 }
 
 #[test]

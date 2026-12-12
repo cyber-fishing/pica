@@ -190,6 +190,7 @@ fn launcher_keyboard_active(state: &WorkbenchState, window_key: &str) -> bool {
     !state.has_workspace
         && state.windows.get(window_key).is_some_and(|w| {
             !w.settings_panel.is_open()
+                && !w.syntax_studio.is_open()
                 && !w.palette.is_open()
                 && !w.sub.quick_open.is_open()
                 && w.sub.unsaved_prompt.is_none()
@@ -1148,6 +1149,44 @@ fn launcher_settings_view(
     rune_kit::root(root_el, overlays.clone())
 }
 
+fn launcher_syntax_studio_view(
+    state: &WorkbenchState,
+    window_view: &WindowView<'_>,
+    wk: &WinKey,
+    titlebar: El,
+    theme: WorkbenchTheme,
+    overlays: &mut Vec<El>,
+) -> El {
+    let menubar = menubar_section(state, wk, theme, overlays);
+    let avail_width = window_view.window.sub.viewport_width.max(320.0);
+    let studio_body = crate::workbench_chrome::render_syntax_studio_surface(
+        state,
+        window_view,
+        wk,
+        avail_width,
+        theme,
+        overlays,
+    );
+    let root_el = col()
+        .key("workbench")
+        .label("Pica Syntax Studio")
+        .w_full()
+        .h_full()
+        .fill(theme.canvas)
+        .on_key(input::key::<WorkbenchState>)
+        .on_layout_tx(wk.on_action_tx(record_launcher_layout))
+        .child(
+            col()
+                .key("workspace-chrome")
+                .w_full()
+                .child(titlebar)
+                .child(el().w_full().h(1.0).fill(theme.rule.alpha(0.45))),
+        )
+        .child(menubar)
+        .child(col().w_full().grow(1.0).min_h(0.0).child(studio_body));
+    rune_kit::root(root_el, overlays.clone())
+}
+
 fn launcher_footer(filter_active: bool, mod_key: &str, theme: WorkbenchTheme) -> El {
     let footer_hint_left = if filter_active {
         format!(
@@ -1214,7 +1253,11 @@ pub(super) fn welcome_window_view(
         kit: &kit,
     };
     let settings_open = window_view.window.settings_panel.is_open();
-    let titlebar = lctx.titlebar(cx, settings_open);
+    let studio_open = window_view.window.syntax_studio.is_open();
+    let titlebar = lctx.titlebar(cx, settings_open || studio_open);
+    if studio_open {
+        return launcher_syntax_studio_view(state, window_view, &wk, titlebar, theme, overlays);
+    }
     if settings_open {
         return launcher_settings_view(state, window_view, cx, &wk, titlebar, theme, overlays);
     }

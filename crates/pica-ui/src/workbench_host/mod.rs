@@ -77,10 +77,11 @@ mod ipc_save;
 mod mode_dock;
 mod poll;
 mod session_recovery;
+mod studio;
 mod subsystems_dispatch;
 
 pub(crate) use self::{
-    commands_nav::*, ipc_save::*, mode_dock::*, poll::*, session_recovery::*,
+    commands_nav::*, ipc_save::*, mode_dock::*, poll::*, session_recovery::*, studio::*,
     subsystems_dispatch::*,
 };
 
@@ -248,6 +249,8 @@ pub(crate) enum ActiveSurface {
     Review,
     /// 10-section Settings page (`settings`).
     Settings,
+    /// Independent Syntax Studio surface (`syntax_studio`).
+    SyntaxStudio,
 }
 
 /// Operating mode of a workbench window.
@@ -1252,7 +1255,10 @@ impl WindowSubsystems {
         self.review.set_visible(review_visible, workspace.mcp_mut());
         let pub_visible = !self.sidebar_collapsed && self.sidebar_tab == SidebarTab::Publish;
         self.publish_sidebar.set_visible(pub_visible);
-        let settings_open = self.active_surface == ActiveSurface::Settings;
+        let settings_open = matches!(
+            self.active_surface,
+            ActiveSurface::Settings | ActiveSurface::SyntaxStudio
+        );
         for ((slot, path), pdf) in &mut self.pdf_tabs {
             let mounted = !settings_open
                 && self

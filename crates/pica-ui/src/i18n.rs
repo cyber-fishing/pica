@@ -9,8 +9,59 @@ use pica_settings::Language;
 #[allow(unused_imports)]
 pub(crate) use pica_workbench::i18n::{
     ENGLISH, LOCALES, SIMPLIFIED_CHINESE, current_locale, diagnostic_message, fill, fix_title,
-    language_from_value, language_label, language_value, resolve, text, tr,
+    language_from_value, language_label, language_value, resolve,
 };
+#[cfg(not(test))]
+#[allow(unused_imports)]
+pub(crate) use pica_workbench::i18n::{text, tr};
+
+#[cfg(test)]
+std::thread_local! {
+    static TEST_LOCALE_OVERRIDE: std::cell::Cell<Option<&'static str>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Thread-local locale override for unit tests so bilingual UI tests can render
+/// real English and Simplified Chinese copy without racing concurrent tests on
+/// `rust-i18n`'s process-global locale.
+#[cfg(test)]
+pub(crate) struct ScopedTestLocale(Option<&'static str>);
+
+#[cfg(test)]
+impl Drop for ScopedTestLocale {
+    fn drop(&mut self) {
+        TEST_LOCALE_OVERRIDE.with(|cell| cell.set(self.0));
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn with_test_locale(locale: &'static str) -> ScopedTestLocale {
+    let prev = TEST_LOCALE_OVERRIDE.with(|cell| cell.replace(Some(locale)));
+    ScopedTestLocale(prev)
+}
+
+#[cfg(test)]
+#[must_use]
+pub(crate) fn tr(key: &str) -> String {
+    if let Some(locale) = TEST_LOCALE_OVERRIDE.with(std::cell::Cell::get) {
+        return pica_workbench::i18n::try_translate(locale, key)
+            .unwrap_or_else(|| key.to_owned())
+            .replace("%{mod}", pica_workbench::i18n::PRIMARY_MODIFIER_LABEL);
+    }
+    pica_workbench::i18n::tr(key)
+}
+
+#[cfg(test)]
+#[must_use]
+pub(crate) fn text(key: &str, args: &[(String, String)], fallback: &str) -> String {
+    if let Some(locale) = TEST_LOCALE_OVERRIDE.with(std::cell::Cell::get) {
+        return match pica_workbench::i18n::try_translate(locale, key) {
+            Some(template) => fill(&template, args),
+            None => fallback.to_owned(),
+        };
+    }
+    pica_workbench::i18n::text(key, args, fallback)
+}
 
 /// Compact localized string interpolation backed by [`text`].
 ///

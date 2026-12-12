@@ -145,6 +145,16 @@ pub(crate) fn poll_all(
         state.notify_document_mutated(window_key, *doc_id);
     }
 
+    if let Some(target) = state
+        .with_window_mut(window_key, |w| {
+            w.settings_panel.requests_mut().open_syntax_studio.take()
+        })
+        .flatten()
+    {
+        super::open_syntax_studio(state, window_key, target, Some(tx));
+        changed = true;
+    }
+
     // 3. Drain tray actions, async staged opens, session restore/flush, plugin transitions & actions.
     changed |= poll_tray_actions(state, window_key, tx);
     changed |= poll_staged_opens(state, window_key, now, tx);
@@ -262,6 +272,18 @@ fn poll_github_and_fs(
                 .iter()
                 .any(|p| pica_workspace::is_glossary_vault_rel(p.as_str())),
         };
+        let workspace_syntax_changed = match &fs_update.changes {
+            pica_workspace::FileChanges::None => false,
+            pica_workspace::FileChanges::Rescan => true,
+            pica_workspace::FileChanges::Paths(paths) => paths
+                .iter()
+                .any(|p| p.as_str() == pica_markdown::WORKSPACE_SYNTAX_FILE),
+        };
+        let reloaded_ws_syntax = workspace_syntax_changed
+            .then(|| crate::custom_syntax::load_workspace_custom_syntax(state.workspace.root()));
+        let committed_settings = reloaded_ws_syntax
+            .as_ref()
+            .map(|_| state.settings_session().borrow().settings().clone());
         let glossary_root = glossary_changed.then(|| state.workspace.root().to_path_buf());
         let glossary_global = state
             .with_window(window_key, |w| {
@@ -284,6 +306,18 @@ fn poll_github_and_fs(
                 window
                     .sub
                     .schedule_glossary_reload(root.clone(), glossary_global.clone());
+            }
+            if let Some(ref rules) = reloaded_ws_syntax
+                && window.sub.workspace_custom_syntax != *rules
+            {
+                window.sub.workspace_custom_syntax = rules.clone();
+                window.snapshot_cache.borrow_mut().clear();
+                window.sub.theme_epoch = window.sub.theme_epoch.saturating_add(1);
+                if let Some(ref committed) = committed_settings
+                    && !window.syntax_studio.is_dirty()
+                {
+                    window.syntax_studio.sync_baselines(committed, rules);
+                }
             }
         }
         reconcile_open_documents(state, window_key, tx);
@@ -580,8 +614,13 @@ fn poll_active_doc_and_channels(
     if let Some(rx) = &ctx.window.sub.custom_syntax_rx
         && let Ok(rules) = rx.try_recv()
     {
-        ctx.window.sub.workspace_custom_syntax = rules;
+        ctx.window.sub.workspace_custom_syntax = rules.clone();
         ctx.window.sub.custom_syntax_rx = None;
+        ctx.window.snapshot_cache.borrow_mut().clear();
+        if !ctx.window.syntax_studio.is_dirty() {
+            let committed = ctx.window.settings_panel.applied_settings();
+            ctx.window.syntax_studio.sync_baselines(&committed, &rules);
+        }
         changed = true;
     }
     changed |= ctx.window.sub.files_panel.poll_note_titles();
@@ -1150,12 +1189,6 @@ fn poll_caret_blink_and_surface_sync(
         } else {
             tx.wake_at(until);
         }
-    }
-    if std::mem::take(&mut ctx.window.settings_panel.requests_mut().open_style_sidebar) {
-        ctx.window.sub.active_surface = ActiveSurface::Document;
-        ctx.window.style_studio_sidebar_open = true;
-        ctx.window.style_studio_show_sample_doc = true;
-        changed = true;
     }
     changed
 }

@@ -211,6 +211,7 @@ pub(crate) fn sync_active_surface_from_dock(window: &mut crate::state::WindowSta
     window
         .settings_panel
         .set_open(matches!(tab, PaneTab::Settings));
+    window.syntax_studio.open = matches!(tab, PaneTab::SyntaxStudio);
     window.sub.active_surface = match tab {
         PaneTab::Document(id) => {
             let _ = window.pane.activate(id);
@@ -228,6 +229,7 @@ pub(crate) fn sync_active_surface_from_dock(window: &mut crate::state::WindowSta
         PaneTab::Problems => ActiveSurface::Problems,
         PaneTab::Review => ActiveSurface::Review,
         PaneTab::Settings => ActiveSurface::Settings,
+        PaneTab::SyntaxStudio => ActiveSurface::SyntaxStudio,
     };
 }
 
@@ -415,18 +417,31 @@ pub(crate) fn close_pane_tab(
                 sync_active_surface_from_dock(w);
             });
         }
-        PaneTab::Settings | PaneTab::Problems | PaneTab::Review | PaneTab::Folders => {
-            state.with_window_mut(window_key, |w| {
-                if matches!(tab, PaneTab::Settings) {
-                    w.settings_panel.set_open(false);
-                }
-                w.sub.dock.close_singleton(tab);
-                if w.sub.dock.active_tab().is_none() {
-                    w.sub.active_surface = ActiveSurface::Document;
-                } else {
-                    sync_active_surface_from_dock(w);
-                }
-            });
+        PaneTab::Settings
+        | PaneTab::SyntaxStudio
+        | PaneTab::Problems
+        | PaneTab::Review
+        | PaneTab::Folders => {
+            if matches!(tab, PaneTab::SyntaxStudio) {
+                super::dispatch_studio_action(
+                    state,
+                    window_key,
+                    crate::syntax_studio::StudioHostAction::Close,
+                    None,
+                );
+            } else {
+                state.with_window_mut(window_key, |w| {
+                    if matches!(tab, PaneTab::Settings) {
+                        w.settings_panel.set_open(false);
+                    }
+                    w.sub.dock.close_singleton(tab);
+                    if w.sub.dock.active_tab().is_none() {
+                        w.sub.active_surface = ActiveSurface::Document;
+                    } else {
+                        sync_active_surface_from_dock(w);
+                    }
+                });
+            }
         }
     }
     mark_session_dirty(state, window_key);
@@ -723,7 +738,11 @@ pub(crate) fn capture_session_state(state: &WorkbenchState, window_key: &str) ->
                         .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
                     make_tab_session(path.as_str().to_owned(), resource_tab_position(pos_ms))
                 }),
-                PaneTab::Folders | PaneTab::Problems | PaneTab::Review | PaneTab::Settings => None,
+                PaneTab::Folders
+                | PaneTab::Problems
+                | PaneTab::Review
+                | PaneTab::Settings
+                | PaneTab::SyntaxStudio => None,
             };
             if let Some(tab_sess) = entry {
                 if active_tab == Some(tab) {

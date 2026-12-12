@@ -587,6 +587,7 @@ pub(crate) fn sync_window_title(state: &mut WorkbenchState, window_key: &str, tx
                     ActiveSurface::Problems => Some(crate::i18n::tr("panels.problems")),
                     ActiveSurface::Review => Some(crate::i18n::tr("status.agent_review")),
                     ActiveSurface::Settings => Some(crate::i18n::tr("settings.title")),
+                    ActiveSurface::SyntaxStudio => Some(crate::i18n::tr("syntax_studio.title")),
                 };
                 (w.sub.session_mode.clone(), item)
             })
@@ -871,6 +872,7 @@ pub(super) fn close_tab_in_slot_unchecked(
         PaneTab::Pdf(_)
         | PaneTab::Resource(_)
         | PaneTab::Settings
+        | PaneTab::SyntaxStudio
         | PaneTab::Problems
         | PaneTab::Review
         | PaneTab::Folders => {
@@ -1106,6 +1108,12 @@ pub(crate) fn open_export_for_document(
     doc_id: DocumentId,
 ) {
     state.with_window_ctx(window_key, |ctx| {
+        let global_custom_syntax = ctx
+            .window
+            .settings_panel
+            .applied_settings()
+            .custom_syntax
+            .clone();
         let target = ctx
             .workspace
             .document_path(doc_id)
@@ -1114,6 +1122,7 @@ pub(crate) fn open_export_for_document(
                 doc: doc_id,
                 source: ctx.workspace.absolute(rel),
                 workspace_root: ctx.workspace.root().to_path_buf(),
+                global_custom_syntax,
             })
             .ok_or(pica_workbench::export_model::Unavailable::NoDocument);
         ctx.window.sub.export_panel.open(target);

@@ -110,7 +110,11 @@ pub(crate) fn applied_stylesheet(
     state: &impl WorkbenchRead,
     system_dark: bool,
 ) -> crate::layout_engine::DocumentStyleSheet {
-    let ws_custom = &state.window().sub.workspace_custom_syntax;
+    let ws_custom = if state.window().syntax_studio.is_open() {
+        &state.window().syntax_studio.draft_workspace
+    } else {
+        &state.window().sub.workspace_custom_syntax
+    };
     state.window().settings_panel.with_applied(|settings| {
         let theme = theme_for_settings(settings, system_dark);
         let merged =

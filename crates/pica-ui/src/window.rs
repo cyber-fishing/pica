@@ -90,14 +90,16 @@ pub(crate) fn sync_launcher_window_size(state: &mut WorkbenchState, window_key: 
     if window_key != MAIN_WINDOW_KEY {
         return;
     }
-    let Some((was_compact, settings_open)) = state
-        .windows
-        .get(window_key)
-        .map(|w| (w.compact_launcher_window, w.settings_panel.is_open()))
-    else {
+    let Some((was_compact, settings_open, studio_open)) = state.windows.get(window_key).map(|w| {
+        (
+            w.compact_launcher_window,
+            w.settings_panel.is_open(),
+            w.syntax_studio.is_open(),
+        )
+    }) else {
         return;
     };
-    let want_compact = !state.has_workspace && !settings_open;
+    let want_compact = !state.has_workspace && !settings_open && !studio_open;
     if was_compact == want_compact {
         return;
     }
@@ -307,6 +309,28 @@ fn command_key_capture(state: &mut WorkbenchState, event: &KeyEvent, tx: &mut Tx
         {
             return true;
         }
+        if matches!(event.key, Key::Escape)
+            && state.windows.get(&key).is_some_and(|w| {
+                w.syntax_studio.is_open()
+                    && !w.palette.is_open()
+                    && !w.sub.quick_open.is_open()
+                    && !w.sub.export_panel.is_open()
+                    && w.sub.unsaved_prompt.is_none()
+            })
+        {
+            let had_guard = state
+                .with_window_mut(&key, |w| w.syntax_studio.pending_guard.take().is_some())
+                .unwrap_or(false);
+            if !had_guard {
+                crate::workbench_host::dispatch_studio_action(
+                    state,
+                    &key,
+                    crate::syntax_studio::StudioHostAction::Close,
+                    Some(tx),
+                );
+            }
+            return true;
+        }
         if state
             .windows
             .get(&key)
@@ -431,6 +455,7 @@ fn command_key_capture(state: &mut WorkbenchState, event: &KeyEvent, tx: &mut Tx
                 !w.palette.is_open()
                     && !w.find.is_open()
                     && !w.settings_panel.is_open()
+                    && !w.syntax_studio.is_open()
                     && !w.sub.quick_open.is_open()
                     && !w.sub.files_panel.has_active_dialog()
                     && w.sub.unsaved_prompt.is_none()
@@ -515,8 +540,24 @@ fn command_key_capture(state: &mut WorkbenchState, event: &KeyEvent, tx: &mut Tx
                 return true;
             }
             ('s', false) => {
+                if state
+                    .windows
+                    .get(&key)
+                    .is_some_and(|w| w.syntax_studio.is_open())
+                {
+                    if !tx.key_repeat() {
+                        crate::workbench_host::dispatch_studio_action(
+                            state,
+                            &key,
+                            crate::syntax_studio::StudioHostAction::Save,
+                            Some(tx),
+                        );
+                    }
+                    return true;
+                }
                 if state.windows.get(&key).is_some_and(|w| {
                     !w.settings_panel.is_open()
+                        && !w.syntax_studio.is_open()
                         && !w.palette.is_open()
                         && !w.sub.quick_open.is_open()
                         && !w.sub.export_panel.is_open()

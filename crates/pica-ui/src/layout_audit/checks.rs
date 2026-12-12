@@ -854,24 +854,16 @@ pub(super) fn audit_outline_rows(live: &[&ElementInfo], report: &mut LayoutAudit
     }
 }
 
-/// 10. Settings Appearance swatches and Syntax Style Studio tabs must never overlap
-///     and must remain horizontally contained inside `settings-panel`.
+/// 10. Settings Appearance swatches and Syntax Studio library controls must never
+///     overlap and must remain horizontally contained inside their surface root.
 pub(super) fn audit_settings_studio(live: &[&ElementInfo], report: &mut LayoutAuditReport) {
-    let Some(panel) = live
-        .iter()
-        .copied()
-        .find(|e| key_of(e) == crate::settings::PANEL_KEY)
-    else {
-        return;
-    };
-    let pr = AuditRect::from_raw(panel.rect);
-
     let check_disjoint_group =
-        |prefix: &str, kind: &'static str, report: &mut LayoutAuditReport| {
+        |root: &ElementInfo, prefix: &str, kind: &'static str, report: &mut LayoutAuditReport| {
+            let pr = AuditRect::from_raw(root.rect);
             let group: Vec<&ElementInfo> = live
                 .iter()
                 .copied()
-                .filter(|e| is_descendant_of(&e.path, &panel.path) && key_of(e).starts_with(prefix))
+                .filter(|e| is_descendant_of(&e.path, &root.path) && key_of(e).starts_with(prefix))
                 .collect();
             for el in &group {
                 let r = AuditRect::from_raw(el.rect);
@@ -890,9 +882,10 @@ pub(super) fn audit_settings_studio(live: &[&ElementInfo], report: &mut LayoutAu
                     report.push(
                         kind,
                         format!(
-                            "settings control '{}' {} overflows settings-panel {}",
+                            "settings control '{}' {} overflows {} {}",
                             key_of(el),
                             rect_fmt(r),
+                            key_of(root),
                             rect_fmt(pr)
                         ),
                     );
@@ -921,8 +914,49 @@ pub(super) fn audit_settings_studio(live: &[&ElementInfo], report: &mut LayoutAu
             }
         };
 
-    check_disjoint_group("settings-accent-", "settings_accent_overlap", report);
-    check_disjoint_group("settings-style-tab-", "settings_style_tab_overlap", report);
+    if let Some(panel) = live
+        .iter()
+        .copied()
+        .find(|e| key_of(e) == crate::settings::PANEL_KEY)
+    {
+        check_disjoint_group(panel, "settings-accent-", "settings_accent_overlap", report);
+        check_disjoint_group(
+            panel,
+            "settings-font-sans-",
+            "settings_font_chip_overlap",
+            report,
+        );
+        check_disjoint_group(
+            panel,
+            "settings-font-mono-",
+            "settings_font_chip_overlap",
+            report,
+        );
+    }
+    if let Some(studio) = live
+        .iter()
+        .copied()
+        .find(|e| key_of(e) == crate::syntax_studio::STUDIO_ROOT_KEY)
+    {
+        check_disjoint_group(
+            studio,
+            "settings-style-target-",
+            "syntax_studio_target_overlap",
+            report,
+        );
+        check_disjoint_group(
+            studio,
+            "settings-style-preset-",
+            "syntax_studio_preset_overlap",
+            report,
+        );
+        check_disjoint_group(
+            studio,
+            "syntax-studio-rule-card-",
+            "syntax_studio_rule_overlap",
+            report,
+        );
+    }
 }
 
 /// 11. Descendants of non-scrollable cards, settings sections, diff cards, and

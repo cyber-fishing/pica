@@ -939,39 +939,8 @@ fn wrap_snippet_containers(
 /// Renders one custom block container (`:::card`, `:::fold`, `:::columns`, or
 /// single-line directive) in Live/Reading mode with full standard Markdown body
 /// rendering, anti-overlap geometry, optional collapsible toggle, left/top
-/// accent bars, and responsive columns.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn render_custom_block_card<S: 'static>(
-    key: String,
-    matched: &CustomBlockMatch,
-    compiled: &CompiledSyntaxRules,
-    is_collapsed: bool,
-    is_read_only: bool,
-    avail_width: f32,
-    theme: WorkbenchTheme,
-    sheet: &DocumentStyleSheet,
-    on_toggle: impl Fn(&mut S, usize, &mut Tx) + 'static,
-    on_edit: impl Fn(&mut S, BufferOffset, &mut Tx) + 'static,
-) -> El {
-    render_custom_block_card_rich(
-        key,
-        matched,
-        compiled,
-        is_collapsed,
-        is_read_only,
-        avail_width,
-        theme,
-        sheet,
-        None,
-        None,
-        on_toggle,
-        on_edit,
-    )
-}
-
-/// Like [`render_custom_block_card`], additionally accepting optional RaTeX
-/// [`MathStore`] and `Cmd/Ctrl+Click` link navigation callbacks for Live/Reading
-/// document bodies.
+/// accent bars, responsive columns, optional RaTeX [`MathStore`], and
+/// `Cmd/Ctrl+Click` link navigation callbacks.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_custom_block_card_rich<S: 'static>(
     key: String,

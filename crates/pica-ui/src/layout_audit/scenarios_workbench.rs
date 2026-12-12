@@ -1002,20 +1002,19 @@ $$
     rt.step();
     assert!(rt.active_text().contains("![架构示意图](diagram.svg)"));
 
-    // 5. Docked Workbench Style Studio Sidebar + 15-Module Showcase.
+    // 5. Independent Workbench Syntax Studio + Interactive Showcase.
     rt.click_frame(crate::workbench_chrome::ACTIVITY_STYLE_STUDIO_KEY);
-    audit_runtime(&rt).assert_clean("workbench-style-studio-sidebar-with-note");
-    assert!(rt.has_key("style-studio-workbench-sidebar"));
-    rt.click_frame("style-studio-stage-sample");
-    audit_runtime(&rt).assert_clean("workbench-style-studio-full-showcase-stage");
+    audit_runtime(&rt).assert_clean("workbench-syntax-studio-3col");
+    assert!(rt.has_key(crate::syntax_studio::STUDIO_ROOT_KEY));
     assert!(rt.has_key("style-studio-full-document"));
     rt.click_frame("style-doc-callout");
     assert_eq!(
-        rt.main_win().settings_panel.selected_syntax_target(),
-        crate::style_customizer::SyntaxStyleTarget::Callout
+        rt.main_win().syntax_studio.selection,
+        crate::syntax_studio::StudioSelection::Builtin(
+            crate::style_customizer::SyntaxStyleTarget::Callout
+        )
     );
-    rt.click_frame("style-studio-preview-btn");
-    audit_runtime(&rt).assert_clean("workbench-style-studio-after-preview-click");
+    audit_runtime(&rt).assert_clean("workbench-syntax-studio-callout-selected");
 }
 
 #[test]
@@ -1334,29 +1333,47 @@ fn audit_settings_custom_syntax_panel_and_conflict_blocking() {
         let p = &mut s.windows.get_mut(MAIN_WINDOW_KEY).unwrap().settings_panel;
         p.set_open(true);
         p.set_active_section(crate::settings_sections::SettingsSection::CustomSyntax);
-        p.add_custom_inline_preset();
-        p.add_custom_block_preset("fold");
-        p.select_custom_rule(true, 0);
     });
     rt.settle();
-    audit_runtime(&rt).assert_clean("settings-custom-syntax-safe-light");
-    assert!(rt.has_key("settings-custom-syntax-checker-safe"));
-    assert!(rt.has_key("settings-custom-syntax-live-preview"));
+    audit_runtime(&rt).assert_clean("settings-custom-syntax-jump-card-light");
+    assert!(rt.has_key("settings-open-syntax-studio"));
+    assert!(!rt.has_key("settings-custom-syntax-add-inline"));
 
-    let mut saved_conflicting = true;
-    rt.with_tx(|s, _| {
-        let p = &mut s.windows.get_mut(MAIN_WINDOW_KEY).unwrap().settings_panel;
-        p.select_custom_rule(true, 0);
-        p.custom_syntax_form_mut().start.text = "$$".to_owned();
-        p.custom_syntax_form_mut().end.text = "$$".to_owned();
-        p.apply_selected_custom_rule_edits();
-        assert!(!p.custom_syntax_check_report().is_safe());
-        saved_conflicting = p.save();
-    });
-    assert!(!saved_conflicting);
+    // Jump into Syntax Studio, add inline + fold presets, and verify live custom preview.
+    rt.click_frame("settings-open-syntax-studio");
     rt.settle();
-    audit_runtime(&rt).assert_clean("settings-custom-syntax-conflict-light");
-    assert!(rt.has_key("settings-custom-syntax-conflict-0"));
+    assert!(rt.main_win().syntax_studio.is_open());
+    rt.click_frame(crate::syntax_studio::STUDIO_ADD_INLINE_KEY);
+    rt.click_frame(crate::syntax_studio::STUDIO_ADD_FOLD_KEY);
+    rt.settle();
+    audit_runtime(&rt).assert_clean("syntax-studio-custom-rules-safe-light");
+    assert!(rt.has_key("syntax-studio-custom-preview"));
+
+    // Inject conflicting `$$...$$` delimiter -> blocks Save and surfaces visible conflict alert.
+    rt.with_tx(|s, tx| {
+        let w = s.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
+        w.syntax_studio
+            .select(crate::syntax_studio::StudioSelection::CustomInline {
+                id: "focus-tag".to_owned(),
+                fallback_idx: 0,
+            });
+        w.syntax_studio.form.inline_start = rune::TextEdit::new("$$");
+        w.syntax_studio.form.inline_end = rune::TextEdit::new("$$");
+        assert!(w.syntax_studio.apply_custom_text_fields());
+        assert!(!w.syntax_studio.merged_check_report().is_safe());
+        crate::workbench_host::dispatch_studio_action(
+            s,
+            MAIN_WINDOW_KEY,
+            crate::syntax_studio::StudioHostAction::Save,
+            Some(tx),
+        );
+    });
+    rt.settle();
+    assert!(rt.main_win().syntax_studio.is_dirty());
+    assert!(rt.main_win().syntax_studio.error_message.is_some());
+    audit_runtime(&rt).assert_clean("syntax-studio-custom-conflict-light");
+    assert!(rt.has_key(crate::syntax_studio::STUDIO_CHECKER_KEY));
+    assert!(rt.has_key("syntax-studio-rule-conflict"));
 }
 
 #[test]

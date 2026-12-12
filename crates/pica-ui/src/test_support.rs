@@ -400,6 +400,7 @@ fn apply_workbench_settings(
     auto_save: Option<AutoSaveMode>,
     settings_hooks: Vec<SettingsHook>,
 ) {
+    let mut pending_styles = None;
     let (applied, transition) = {
         let w = state.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
         for id in plugin_ids {
@@ -435,15 +436,29 @@ fn apply_workbench_settings(
             w.settings_panel.update_typography(|t| {
                 *t = custom.typography;
             });
-            w.settings_panel.update_styles(|s| {
-                *s = custom.styles.clone();
-            });
+            if custom.styles != before.styles {
+                pending_styles = Some(custom.styles.clone());
+            }
         }
         assert!(w.settings_panel.save());
         (
             w.settings_panel.applied_settings(),
             w.settings_panel.take_plugin_transition(),
         )
+    };
+    let applied = if let Some(styles) = pending_styles {
+        let mut next = state.settings_session().borrow().settings().clone();
+        next.styles = styles;
+        state.settings_session().borrow_mut().save(next).unwrap();
+        let saved = state.settings_session().borrow().settings().clone();
+        for w in state.windows.values_mut() {
+            w.settings_panel.sync_from_session();
+            let ws = w.sub.workspace_custom_syntax.clone();
+            w.syntax_studio.sync_baselines(&saved, &ws);
+        }
+        saved
+    } else {
+        applied
     };
     if let Some(transition) = transition {
         state.app.islands.apply_plugin_transition(&transition);

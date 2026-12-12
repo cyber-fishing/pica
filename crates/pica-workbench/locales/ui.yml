@@ -1643,30 +1643,6 @@ settings:
   max_line_width:
     en: "Max reading width"
     zh-CN: "正文最大宽度"
-  page_width_compact:
-    en: "Compact"
-    zh-CN: "紧凑"
-  page_width_standard:
-    en: "Standard"
-    zh-CN: "标准"
-  page_width_wide:
-    en: "Wide"
-    zh-CN: "宽屏"
-  page_width_full:
-    en: "Full width"
-    zh-CN: "铺满页面"
-  style_studio_open_sidebar:
-    en: "Open Style Sidebar"
-    zh-CN: "在侧边栏打开排版工作台"
-  style_studio_close_sidebar:
-    en: "Close Style Sidebar"
-    zh-CN: "收起排版侧边栏"
-  style_studio_apply_preview:
-    en: "Preview Live Effect"
-    zh-CN: "点击查看实时效果"
-  style_studio_save_apply:
-    en: "Apply & Save Style"
-    zh-CN: "应用并保存样式"
   style_studio_group_page:
     en: "Page & Margins"
     zh-CN: "页面与边距"
@@ -1679,9 +1655,6 @@ settings:
   style_studio_group_inline:
     en: "Inline Modules"
     zh-CN: "行内语法"
-  style_studio_full_doc_title:
-    en: "Live Document Preview (Click any module on the page to inspect)"
-    zh-CN: "完整文档实时预览（点击文档中任意模块即可定位调节）"
   image_resize_hint:
     en: "Drag right edge or pick a width preset to resize image"
     zh-CN: "拖动右侧边缘或点击比例按钮调整图片尺寸"
@@ -2111,36 +2084,9 @@ settings:
   style_preset_focus_contrast:
     en: "Focus Contrast"
     zh-CN: "高对比聚焦"
-  style_custom_hex:
-    en: "Custom HEX"
-    zh-CN: "自定义 HEX"
-  style_hex_placeholder:
-    en: "#RRGGBB or token"
-    zh-CN: "#RRGGBB 或语义色"
-  style_hex_apply:
-    en: "Apply"
-    zh-CN: "应用"
   style_hex_invalid:
     en: "Enter #RGB, #RRGGBB, or a semantic color token (accent, amber, coral, indigo, violet, cyan, rose, ink, muted)."
     zh-CN: "请输入 #RGB、#RRGGBB 或语义色（accent、amber、coral、indigo、violet、cyan、rose、ink、muted）。"
-  style_copy_toml:
-    en: "Copy TOML"
-    zh-CN: "复制 TOML"
-  style_copied_toml:
-    en: "Copied style TOML to clipboard."
-    zh-CN: "已复制样式 TOML 到剪贴板。"
-  style_import_toml:
-    en: "Import TOML"
-    zh-CN: "导入 TOML"
-  style_import_toml_placeholder:
-    en: "Paste [styles.*] TOML snippet..."
-    zh-CN: "粘贴 [styles.*] TOML 片段…"
-  style_import_toml_apply:
-    en: "Apply TOML"
-    zh-CN: "导入并预览"
-  style_imported_toml:
-    en: "Imported style TOML into live preview."
-    zh-CN: "已导入样式 TOML 并实时预览。"
   font_family_title:
     en: "Font families"
     zh-CN: "字体族"
@@ -2174,9 +2120,6 @@ settings:
   font_preset_menlo:
     en: "Menlo / Consolas"
     zh-CN: "Menlo / Consolas"
-  preview:
-    en: "Live document preview"
-    zh-CN: "实时文档预览"
   auto_save:
     en: "Auto save"
     zh-CN: "自动保存"
@@ -4617,115 +4560,318 @@ custom_syntax:
   edit_block_source:
     en: "Edit"
     zh-CN: "编辑源码"
-  add_inline:
-    en: "+ Inline Tag (@@)"
-    zh-CN: "+ 行内标签 (@@)"
-  add_fold:
-    en: "+ Fold Block (:::fold)"
-    zh-CN: "+ 折叠块 (:::fold)"
-  add_card:
-    en: "+ Card Block (:::card)"
-    zh-CN: "+ 卡片块 (:::card)"
-  add_columns:
-    en: "+ Columns (:::columns)"
-    zh-CN: "+ 多栏块 (:::columns)"
-  empty_rules:
-    en: "No custom syntax rules configured yet. Add an inline tag or custom block above, or create a `.pica-syntax.toml` file in your workspace."
-    zh-CN: "尚未配置自定义语法规则。可点击上方按钮快速添加行内标签或排版块，或在工作区根目录创建 `.pica-syntax.toml`。"
-  badge_inline:
-    en: "INLINE"
+
+syntax_studio:
+  title:
+    en: "Syntax Studio"
+    zh-CN: "语法工作台"
+  open_studio:
+    en: "Open Syntax Studio"
+    zh-CN: "打开语法工作台"
+  open_workspace_scope:
+    en: "Open Workspace Rules"
+    zh-CN: "编辑工作区规则"
+  scope_label:
+    en: "Configuration scope"
+    zh-CN: "配置作用域"
+  scope_global:
+    en: "Global"
+    zh-CN: "全局"
+  scope_workspace:
+    en: "Workspace"
+    zh-CN: "工作区"
+  workspace_disabled_reason:
+    en: "Open a workspace folder to edit .pica-syntax.toml"
+    zh-CN: "打开工作区文件夹后可编辑 .pica-syntax.toml"
+  mode_label:
+    en: "Editor mode"
+    zh-CN: "编辑模式"
+  mode_visual:
+    en: "Visual"
+    zh-CN: "可视化"
+  mode_file:
+    en: "File (TOML)"
+    zh-CN: "文件 (TOML)"
+  narrow_tabs_label:
+    en: "Syntax Studio sections"
+    zh-CN: "语法工作台分区"
+  tab_preview:
+    en: "Preview"
+    zh-CN: "预览"
+  tab_library:
+    en: "Library"
+    zh-CN: "语法库"
+  tab_inspector:
+    en: "Inspector"
+    zh-CN: "检查器"
+  dirty_badge:
+    en: "Unsaved"
+    zh-CN: "未保存"
+  save:
+    en: "Save"
+    zh-CN: "保存"
+  cancel:
+    en: "Revert"
+    zh-CN: "撤销"
+  close:
+    en: "Close"
+    zh-CN: "关闭"
+  saved_global:
+    en: "Saved syntax styles and global rules to settings.toml."
+    zh-CN: "已保存内置样式与全局语法规则到 settings.toml。"
+  saved_workspace:
+    en: "Saved workspace custom rules to .pica-syntax.toml."
+    zh-CN: "已保存工作区自定义语法规则到 .pica-syntax.toml。"
+  copied_toml:
+    en: "Copied active scope TOML to clipboard."
+    zh-CN: "已复制当前作用域的 TOML 到剪贴板。"
+  copy_toml:
+    en: "Copy TOML"
+    zh-CN: "复制 TOML"
+  guard_switch_to_workspace:
+    en: "You have unsaved changes in Global scope. Save or discard before switching to Workspace scope?"
+    zh-CN: "当前“全局”作用域有未保存修改。切换到“工作区”作用域前是否保存或放弃？"
+  guard_switch_to_global:
+    en: "You have unsaved changes in Workspace scope. Save or discard before switching to Global scope?"
+    zh-CN: "当前“工作区”作用域有未保存修改。切换到“全局”作用域前是否保存或放弃？"
+  guard_close_global:
+    en: "You have unsaved Global syntax changes. Save or discard before closing Syntax Studio?"
+    zh-CN: "当前“全局”作用域有未保存修改。关闭语法工作台前是否保存或放弃？"
+  guard_close_workspace:
+    en: "You have unsaved Workspace syntax changes. Save or discard before closing Syntax Studio?"
+    zh-CN: "当前“工作区”作用域有未保存修改。关闭语法工作台前是否保存或放弃？"
+  guard_save_continue:
+    en: "Save & Continue"
+    zh-CN: "保存并继续"
+  guard_discard_continue:
+    en: "Discard & Continue"
+    zh-CN: "放弃并继续"
+  guard_stay:
+    en: "Stay"
+    zh-CN: "留在此处"
+  preview_heading:
+    en: "Live Preview"
+    zh-CN: "实时预览"
+  preview_source_label:
+    en: "Preview source"
+    zh-CN: "预览来源"
+  preview_showcase:
+    en: "Showcase"
+    zh-CN: "样例文档"
+  preview_active_note:
+    en: "Active Note"
+    zh-CN: "当前笔记"
+  preview_custom_title:
+    en: "Custom Syntax Live Preview"
+    zh-CN: "自定义语法实时预览"
+  preview_custom_stats:
+    en: "%{inline} inline · %{block} block · %{us} µs"
+    zh-CN: "命中 %{inline} 行内 · %{block} 块级 · %{us} µs"
+  preview_custom_empty:
+    en: "Add an inline or block rule on the right to preview custom syntax rendering live."
+    zh-CN: "在右侧添加行内或块级自定义规则，即可在此实时预览渲染效果。"
+  preview_sample_label:
+    en: "Sample Markdown"
+    zh-CN: "预览样例 Markdown"
+  library_title:
+    en: "Syntax Library"
+    zh-CN: "语法库"
+  custom_rules_title:
+    en: "Custom Syntax Rules"
+    zh-CN: "自定义语法规则"
+  custom_rules_empty:
+    en: "No custom rules yet. Use + below to create an inline tag or custom block."
+    zh-CN: "暂无自定义规则。点击下方按钮快速创建行内标记或块级容器。"
+  custom_inline_group:
+    en: "Inline Rules"
+    zh-CN: "行内规则"
+  custom_block_group:
+    en: "Block Rules"
+    zh-CN: "块级规则"
+  custom_inline_badge:
+    en: "Inline"
     zh-CN: "行内"
-  badge_block:
-    en: "BLOCK"
+  custom_block_badge:
+    en: "Block"
     zh-CN: "块级"
-  enabled:
-    en: "On"
-    zh-CN: "启用"
-  disabled:
+  provenance_global:
+    en: "Global"
+    zh-CN: "全局"
+  provenance_workspace:
+    en: "Workspace"
+    zh-CN: "工作区"
+  provenance_workspace_override:
+    en: "Workspace override"
+    zh-CN: "工作区覆盖"
+  rule_disabled_badge:
     en: "Off"
     zh-CN: "停用"
-  delete:
+  rule_error_badge:
+    en: "Error"
+    zh-CN: "冲突"
+  add_rule_heading:
+    en: "Add Custom Rule"
+    zh-CN: "添加自定义规则"
+  add_inline:
+    en: "+ Inline"
+    zh-CN: "+ 行内"
+  add_fold:
+    en: "+ Fold"
+    zh-CN: "+ 折叠块"
+  add_card:
+    en: "+ Card"
+    zh-CN: "+ 卡片块"
+  add_columns:
+    en: "+ Columns"
+    zh-CN: "+ 多栏块"
+  inspector_title:
+    en: "Inspector"
+    zh-CN: "属性检查器"
+  file_title:
+    en: "TOML Configuration"
+    zh-CN: "TOML 配置"
+  file_editor_label:
+    en: "Syntax Studio TOML configuration editor"
+    zh-CN: "语法工作台 TOML 配置编辑器"
+  file_global_preserve_note:
+    en: "Edits only [styles] and [custom_syntax] (plus accent) in settings.toml; all other settings are preserved."
+    zh-CN: "仅编辑 settings.toml 中的 [styles]、[custom_syntax] 与强调色，保留所有其他设置。"
+  file_workspace_note:
+    en: "Edits workspace-local .pica-syntax.toml rules only. Global rules are not written to this file."
+    zh-CN: "仅编辑当前工作区 .pica-syntax.toml 规则，不会将全局规则混写入工作区文件。"
+  visual_file_error_banner:
+    en: "File (TOML) contains an error (%{err}). Fix or revert in File mode before saving."
+    zh-CN: "文件 (TOML) 存在错误（%{err}）。保存前请切换到文件模式修正或撤销。"
+  jump_to_file_mode:
+    en: "Fix in File Mode"
+    zh-CN: "前往文件模式修正"
+  checker_blocking_summary:
+    en: "%{count} blocking syntax conflict or safety error(s) — fix before saving."
+    zh-CN: "检测到 %{count} 项阻断性语法冲突或安全错误，保存前请先修正。"
+  builtin_global_only_short:
+    en: "Built-in presets belong to Global scope."
+    zh-CN: "内置样式预设归属“全局”作用域。"
+  builtin_global_only_reason:
+    en: "Built-in Markdown syntax styles are stored in Global settings.toml. Switch to Global scope to edit."
+    zh-CN: "内置 Markdown 语法样式保存在全局 settings.toml 中，请切换到“全局”作用域进行编辑。"
+  typography_stays_in_settings:
+    en: "Body font size, line height, page width, and font families remain in Settings → Typography."
+    zh-CN: "正文字号、行高、页面宽度与字体族保留在“设置 → 排版”中调整。"
+  switch_to_global:
+    en: "Switch to Global"
+    zh-CN: "切换到全局"
+  switch_to_workspace:
+    en: "Switch to Workspace"
+    zh-CN: "切换到工作区"
+  global_rule_readonly_in_workspace:
+    en: "This rule is defined in Global scope. Override it in Workspace to customize locally without changing settings.toml."
+    zh-CN: "该规则定义于“全局”作用域。点击下方按钮可在当前工作区创建覆盖版本，而不修改全局 settings.toml。"
+  workspace_rule_readonly_in_global:
+    en: "This rule belongs to Workspace .pica-syntax.toml. Switch to Workspace scope to edit."
+    zh-CN: "该规则归属工作区 .pica-syntax.toml，请切换到“工作区”作用域进行编辑。"
+  override_in_workspace:
+    en: "Override in Workspace"
+    zh-CN: "在工作区中覆盖"
+  duplicate_rule:
+    en: "Duplicate"
+    zh-CN: "复制规则"
+  delete_rule:
     en: "Delete"
-    zh-CN: "删除"
-  checker_title:
-    en: "Syntax Conflict & Safety Checker"
-    zh-CN: "语法冲突与安全检查器"
-  checker_safe:
-    en: "All active rules passed conflict & linear-time safety checks (~%{ms} ms / 100k chars)."
-    zh-CN: "全部启用规则已通过语法冲突与线性耗时安全校验（预估约 %{ms} ms / 10万字）。"
-  checker_blocked:
-    en: "Blocked %{count} conflicting or unsafe rule issue(s) — resolve before saving:"
-    zh-CN: "检测到 %{count} 项语法冲突或安全风险，保存前请修正："
+    zh-CN: "删除规则"
+  select_item_hint:
+    en: "Select a built-in syntax style or custom rule from the Syntax Library."
+    zh-CN: "从语法库中选择内置语法样式或自定义规则进行编辑。"
+  field_enabled:
+    en: "Enabled"
+    zh-CN: "启用规则"
   field_id:
     en: "Rule ID"
     zh-CN: "规则 ID"
   field_name:
     en: "Display Name"
     zh-CN: "显示名称"
-  field_start:
+  field_start_delim:
     en: "Start Delimiter"
     zh-CN: "起始分隔符"
-  field_end:
+  field_end_delim:
     en: "End Delimiter"
     zh-CN: "结束分隔符"
   field_pattern:
-    en: "Regex Pattern (optional, mutually exclusive with delimiters)"
-    zh-CN: "线性正则模式（可选，与分隔符互斥）"
-  field_color:
-    en: "Text Color (#hex or token)"
-    zh-CN: "文字颜色（#hex 或语义色）"
-  field_background:
-    en: "Background (#hex or token)"
-    zh-CN: "背景色（#hex 或语义色）"
+    en: "Regex Pattern (optional)"
+    zh-CN: "正则模式（可选）"
   field_icon_prefix:
     en: "Icon Prefix"
     zh-CN: "前缀图标"
+  field_bold:
+    en: "Bold"
+    zh-CN: "粗体"
+  field_underline:
+    en: "Underline"
+    zh-CN: "下划线"
+  field_block_kind:
+    en: "Block Kind"
+    zh-CN: "块级类型"
+  block_kind_fenced:
+    en: "Fenced (:::)"
+    zh-CN: "容器块 (:::)"
+  block_kind_single_line:
+    en: "Directive"
+    zh-CN: "单行指令"
   field_fence_type:
-    en: "Fence Type (:::type)"
-    zh-CN: "块类型关键词 (:::type)"
+    en: "Fence Keyword"
+    zh-CN: "块关键词 (:::type)"
   field_border_color:
     en: "Border Color"
     zh-CN: "边框颜色"
   field_margin_y:
-    en: "Vertical Margin (px)"
-    zh-CN: "上下外边距 (px)"
-  field_padding_x:
-    en: "Horizontal Padding (px)"
-    zh-CN: "左右内边距 (px)"
-  field_padding_y:
-    en: "Vertical Padding (px)"
-    zh-CN: "上下内边距 (px)"
+    en: "Vertical Margin"
+    zh-CN: "上下外边距"
   field_max_width:
-    en: "Max Width (px, optional)"
-    zh-CN: "最大宽度 (px，可选)"
+    en: "Max Width (optional)"
+    zh-CN: "最大宽度（可选）"
   field_columns:
-    en: "Columns (1–4)"
-    zh-CN: "分栏数 (1–4)"
-  flag_bold:
-    en: "Bold"
-    zh-CN: "粗体"
-  flag_italic:
-    en: "Italic"
-    zh-CN: "斜体"
-  flag_collapsible:
-    en: "Collapsible"
-    zh-CN: "可折叠"
-  flag_default_collapsed:
-    en: "Start Collapsed"
-    zh-CN: "默认折叠"
-  flag_top_bar:
+    en: "Columns"
+    zh-CN: "分栏数"
+  field_top_bar:
     en: "Top Accent Bar"
     zh-CN: "顶部强调条"
-  export_strategy:
-    en: "Export Strategy: %{strategy}"
-    zh-CN: "导出降级策略：%{strategy}"
-  preview_title:
-    en: "Live Test Preview & Conflict Highlight"
-    zh-CN: "实时测试预览与冲突高亮"
-  preview_input_label:
-    en: "Type sample Markdown to test custom syntax rules"
-    zh-CN: "输入测试 Markdown 文本以实时预览自定义语法效果"
-  preview_summary:
-    en: "Matched %{inline} inline tag(s) and %{blocks} custom block(s) (~%{ms} ms / 100k chars)"
-    zh-CN: "命中 %{inline} 处行内标签、%{blocks} 个自定义块（预估约 %{ms} ms / 10万字）"
+  field_collapsible:
+    en: "Collapsible"
+    zh-CN: "可折叠"
+  field_default_collapsed:
+    en: "Collapsed by Default"
+    zh-CN: "默认折叠"
+  requires_collapsible:
+    en: "Enable Collapsible first to start collapsed by default."
+    zh-CN: "需先开启“可折叠”，才可配置默认折叠状态。"
+  field_export_strategy:
+    en: "Export Degradation"
+    zh-CN: "导出降级策略"
+  export_inline_plain:
+    en: "Plain Text"
+    zh-CN: "纯文本"
+  export_inline_bold:
+    en: "Bold (**text**)"
+    zh-CN: "粗体 (**文本**)"
+  export_inline_italic:
+    en: "Italic (*text*)"
+    zh-CN: "斜体 (*文本*)"
+  export_inline_code:
+    en: "Inline Code (`text`)"
+    zh-CN: "行内代码 (`文本`)"
+  export_inline_brackets:
+    en: "Brackets ([text])"
+    zh-CN: "方括号 ([文本])"
+  export_block_quote:
+    en: "Blockquote (>)"
+    zh-CN: "引用块 (>)"
+  export_block_titled:
+    en: "Titled Section (####)"
+    zh-CN: "标题分段 (####)"
+  export_block_plain:
+    en: "Plain Body"
+    zh-CN: "纯正文"
+  export_block_html_details:
+    en: "HTML Details (<details>)"
+    zh-CN: "HTML 折叠 (<details>)"
 

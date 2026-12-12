@@ -16,56 +16,11 @@ pub(crate) fn main_surface_view(
 ) -> El {
     let window = window_view.window;
     let wk = WinKey::new(window_key);
-    if super::style_studio_sidebar_visible(window)
-        && (window.style_studio_show_sample_doc || window.pane.tabs().active().is_none())
-    {
-        let lens: crate::settings::PanelLens<WorkbenchState> =
-            wk.rc_lens(|w| &mut w.settings_panel);
-        let applied = window.settings_panel.applied_settings();
-        let stage_w = (window.sub.viewport_width
-            - 42.0
-            - if window.sub.sidebar_collapsed && !window.search_open {
-                0.0
-            } else {
-                window.sub.sidebar_width
-            }
-            - super::STYLE_STUDIO_SIDEBAR_WIDTH)
-            .max(360.0);
-        let (pad_x, outer_max_w, _) =
-            crate::view::compute_page_column_geometry(stage_w, &applied.typography);
-        let showcase = crate::style_customizer::live_full_document_showcase(
-            &window.settings_panel,
-            theme,
-            Some(&state.app.islands.math),
-            window.display_scale,
-            lens,
-        );
-        let scroll_stage = col()
-            .key("style-studio-main-stage-scroll")
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .fill(theme.paper)
-            .scroll(rune::ScrollSpec::default())
-            .child(
-                col()
-                    .w_full()
-                    .max_w(outer_max_w)
-                    .self_center()
-                    .px(pad_x)
-                    .py(28.0)
-                    .child(showcase),
-            );
-        let kit = theme.kit();
-        return rune_kit::scroll_bar(
-            &kit,
-            "style-studio-main-stage-scroll",
-            "style-studio-main-stage-scrollbar",
-            scroll_stage,
-        )
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0);
+    if window.syntax_studio.is_open() {
+        let hide_ws_chrome = window.sub.session_mode.hide_workspace_chrome();
+        let activity_w = if hide_ws_chrome { 0.0 } else { 42.0 };
+        let avail_width = (window.sub.viewport_width - activity_w).max(320.0);
+        return render_syntax_studio_surface(state, window_view, &wk, avail_width, theme, overlays);
     }
     if window.settings_panel.is_open() {
         let backup_card = build_backup_settings_card(window_view, window_key, theme);
@@ -304,6 +259,10 @@ pub(super) fn render_dock_pane(
             let backup_card = build_backup_settings_card(window_view, wk, theme);
             crate::settings_host::panel_view_with_backup(window_view, cx, wk, backup_card)
         }
+        Some(crate::dock::PaneTab::SyntaxStudio) => {
+            let avail_width = estimated_pane_width(window, Some(slot));
+            render_syntax_studio_surface(state, window_view, wk, avail_width, theme, overlays)
+        }
         None => crate::view::workspace_empty_stage_view(state, window_view, wk, theme),
         Some(tab) => {
             let (surface, doc_override) = match tab {
@@ -313,7 +272,9 @@ pub(super) fn render_dock_pane(
                 crate::dock::PaneTab::Folders => (ActiveSurface::FolderBrowser, None),
                 crate::dock::PaneTab::Problems => (ActiveSurface::Problems, None),
                 crate::dock::PaneTab::Review => (ActiveSurface::Review, None),
-                crate::dock::PaneTab::Settings => unreachable!("handled above"),
+                crate::dock::PaneTab::Settings | crate::dock::PaneTab::SyntaxStudio => {
+                    unreachable!("handled above")
+                }
             };
             render_surface(
                 state,
@@ -393,7 +354,64 @@ pub(crate) fn pane_tab_title(window_view: &WindowView<'_>, tab: &crate::dock::Pa
         crate::dock::PaneTab::Problems => tr("panels.problems"),
         crate::dock::PaneTab::Review => tr("review.title"),
         crate::dock::PaneTab::Settings => tr("settings.title"),
+        crate::dock::PaneTab::SyntaxStudio => tr("syntax_studio.title"),
     }
+}
+
+/// Renders the independent Syntax Studio surface with live preview and host wiring.
+pub(crate) fn render_syntax_studio_surface(
+    state: &WorkbenchState,
+    window_view: &WindowView<'_>,
+    wk: &WinKey,
+    avail_width: f32,
+    theme: WorkbenchTheme,
+    overlays: &mut Vec<El>,
+) -> El {
+    let window = window_view.window;
+    let applied = window.settings_panel.applied_settings();
+    let has_workspace = state.has_workspace && window.sub.session_mode.is_workspace();
+    let active_doc = window_view.active_document();
+    let active_note_preview = if window.syntax_studio.preview_source
+        == crate::syntax_studio::StudioPreviewSource::ActiveNote
+    {
+        active_doc.map(|doc_id| {
+            crate::view::document_view(
+                state,
+                window_view,
+                wk,
+                doc_id,
+                None,
+                theme,
+                window.display_scale,
+                overlays,
+            )
+        })
+    } else {
+        None
+    };
+
+    let cfg = crate::syntax_studio::StudioViewConfig {
+        theme,
+        base_typography: &applied.typography,
+        has_workspace,
+        has_active_note: active_doc.is_some(),
+        math_store: Some(&state.app.islands.math),
+        scale: window.display_scale,
+        avail_width,
+    };
+    let lens = wk.rc_lens(|w| &mut w.syntax_studio);
+    let k_disp = wk.clone();
+    let dispatch: crate::syntax_studio::StudioDispatch<WorkbenchState> =
+        std::rc::Rc::new(move |s, action, tx| {
+            crate::workbench_host::dispatch_studio_action(s, &k_disp, action, tx);
+        });
+    crate::syntax_studio::view(
+        &window.syntax_studio,
+        &cfg,
+        active_note_preview,
+        lens,
+        dispatch,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -513,6 +531,10 @@ pub(super) fn render_surface(
             wk.lens(|w| &mut w.sub.review),
             wk.on_action_tx(dispatch_review_command),
         ),
+        ActiveSurface::SyntaxStudio => {
+            let avail_width = estimated_pane_width(window, pane_slot);
+            render_syntax_studio_surface(state, window_view, wk, avail_width, theme, overlays)
+        }
         ActiveSurface::Document | ActiveSurface::Settings => {
             let active = doc_override.or_else(|| window_view.active_document());
             let Some(doc_id) = active else {

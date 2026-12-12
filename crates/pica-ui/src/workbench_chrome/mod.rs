@@ -158,7 +158,7 @@ pub(crate) fn active_action_target(state: &WorkbenchState, window_key: &str) -> 
     let Some(window) = state.windows.get(window_key) else {
         return ActionTarget::NoDocument;
     };
-    if window.settings_panel.is_open() {
+    if window.settings_panel.is_open() || window.syntax_studio.is_open() {
         return ActionTarget::Settings;
     }
     match &window.sub.active_surface {
@@ -258,23 +258,33 @@ pub(crate) fn activity_bar_view(
             |s: &mut WorkbenchState| &mut s.app.github,
         ));
     }
+    let studio_open = window.syntax_studio.is_open();
     bottom = bottom.child(activity_btn(
         ACTIVITY_STYLE_STUDIO_KEY,
         &ICON_STYLE_STUDIO,
-        tr("settings.syntax_styles_title"),
-        !settings_open && window.style_studio_sidebar_open,
+        tr("syntax_studio.title"),
+        studio_open,
         theme,
         &wk,
-        |s, key, _tx| {
-            s.with_window_mut(key, |w| {
-                if w.settings_panel.is_open() {
-                    w.settings_panel.set_open(false);
-                    w.sub.active_surface = ActiveSurface::Document;
-                    w.style_studio_sidebar_open = true;
-                } else {
-                    w.style_studio_sidebar_open = !w.style_studio_sidebar_open;
-                }
-            });
+        |s, key, tx| {
+            let currently_open = s
+                .with_window(key, |w| w.syntax_studio.is_open())
+                .unwrap_or(false);
+            if currently_open {
+                crate::workbench_host::dispatch_studio_action(
+                    s,
+                    key,
+                    crate::syntax_studio::StudioHostAction::Close,
+                    Some(tx),
+                );
+            } else {
+                crate::workbench_host::open_syntax_studio(
+                    s,
+                    key,
+                    crate::syntax_studio::StudioLaunchTarget::Default,
+                    Some(tx),
+                );
+            }
         },
     ));
     bottom = bottom.child(activity_btn(
@@ -400,7 +410,7 @@ pub(crate) fn sidebar_view(
     overlays: &mut Vec<El>,
 ) -> El {
     let window = window_view.window;
-    if window.sub.sidebar_collapsed && !window.search_open {
+    if window.syntax_studio.is_open() || (window.sub.sidebar_collapsed && !window.search_open) {
         return el().key("navigation-column-collapsed");
     }
     let applied = window.settings_panel.applied_settings();
@@ -529,23 +539,10 @@ const OUTLINE_INSPECTOR_MIN_W: f32 = 176.0;
 const OUTLINE_INSPECTOR_MAX_W: f32 = 380.0;
 const OUTLINE_INSPECTOR_DEFAULT_W: f32 = 224.0;
 
-/// Width of the docked right-side Style Studio sidebar in logical pixels.
-pub(crate) const STYLE_STUDIO_SIDEBAR_WIDTH: f32 = 336.0;
-
-/// Whether the right-side docked Style Studio inspector sidebar is currently visible.
-#[must_use]
-pub(crate) fn style_studio_sidebar_visible(window: &crate::state::WindowState) -> bool {
-    window.style_studio_sidebar_open
-        && !window.settings_panel.is_open()
-        && window.sub.viewport_width >= 720.0
-}
-
-/// Effective width occupied by the right-side inspector slot (Style Studio sidebar or Outline).
+/// Effective width occupied by the right-side inspector slot (Outline).
 #[must_use]
 pub(crate) fn right_inspector_width(window: &crate::state::WindowState) -> f32 {
-    if style_studio_sidebar_visible(window) {
-        STYLE_STUDIO_SIDEBAR_WIDTH
-    } else if outline_inspector_visible(window) {
+    if outline_inspector_visible(window) {
         window.outline_inspector_width
     } else {
         0.0
@@ -554,22 +551,19 @@ pub(crate) fn right_inspector_width(window: &crate::state::WindowState) -> f32 {
 
 /// Whether the right-side resizable Outline inspector rail is currently visible.
 ///
-/// Automatically yields on narrow viewports or in multi-pane split mode.
+/// Automatically yields on narrow viewports, in Syntax Studio, or in multi-pane split mode.
 #[must_use]
 pub(crate) fn outline_inspector_visible(window: &crate::state::WindowState) -> bool {
-    if style_studio_sidebar_visible(window) {
-        return false;
-    }
     window.outline_inspector_open
         && window.sub.viewport_width >= OUTLINE_INSPECTOR_MIN_VIEWPORT
         && window.sub.dock.pane_count() == 1
         && !window.settings_panel.is_open()
+        && !window.syntax_studio.is_open()
         && matches!(effective_surface(window), ActiveSurface::Document)
         && window.pane.tabs().active().is_some()
 }
 
-/// Renders the right-side inspector slot: either the docked Style Studio sidebar
-/// (when toggled open) or the collapsible, drag-resizable Outline inspector rail.
+/// Renders the collapsible, drag-resizable Outline inspector rail.
 pub(crate) fn outline_inspector_view(
     host: &WorkbenchState,
     window_view: &WindowView<'_>,
@@ -579,172 +573,6 @@ pub(crate) fn outline_inspector_view(
 ) -> El {
     let window = window_view.window;
     let wk = WinKey::new(window_key);
-    if style_studio_sidebar_visible(window) {
-        let show_sample = window.style_studio_show_sample_doc;
-        let has_open_note = window.pane.tabs().active().is_some();
-        let lens: crate::settings::PanelLens<WorkbenchState> =
-            wk.rc_lens(|w| &mut w.settings_panel);
-        let mode_switch = row()
-            .w_full()
-            .min_w(0.0)
-            .gap(4.0)
-            .px(3.0)
-            .py(3.0)
-            .radius(6.0)
-            .fill(theme.sunken)
-            .child(
-                row()
-                    .key("style-studio-stage-sample")
-                    .role("tab")
-                    .label(tr("settings.preview"))
-                    .checked(show_sample || !has_open_note)
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .h(22.0)
-                    .px(6.0)
-                    .center()
-                    .radius(4.0)
-                    .cursor(Cursor::Pointer)
-                    .fill(if show_sample || !has_open_note {
-                        theme.paper
-                    } else {
-                        Color::TRANSPARENT
-                    })
-                    .on_press(wk.on_win(|w| w.style_studio_show_sample_doc = true))
-                    .child(
-                        text(tr("settings.preview"))
-                            .font(theme.caption_strong)
-                            .color(if show_sample || !has_open_note {
-                                theme.ink
-                            } else {
-                                theme.muted
-                            })
-                            .truncate()
-                            .min_w(0.0)
-                            .a11y_hidden(),
-                    ),
-            )
-            .child(
-                row()
-                    .key("style-studio-stage-note")
-                    .role("tab")
-                    .label(tr("panels.files"))
-                    .checked(!show_sample && has_open_note)
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .h(22.0)
-                    .px(6.0)
-                    .center()
-                    .radius(4.0)
-                    .cursor(if has_open_note {
-                        Cursor::Pointer
-                    } else {
-                        Cursor::Default
-                    })
-                    .fill(if !show_sample && has_open_note {
-                        theme.paper
-                    } else {
-                        Color::TRANSPARENT
-                    })
-                    .on_press(wk.on_win(move |w| {
-                        if has_open_note {
-                            w.style_studio_show_sample_doc = false;
-                        }
-                    }))
-                    .child(
-                        text(if crate::i18n::current_locale() == "zh-CN" {
-                            "当前打开笔记".to_owned()
-                        } else {
-                            "Current Note".to_owned()
-                        })
-                        .font(theme.caption_strong)
-                        .color(if !show_sample && has_open_note {
-                            theme.ink
-                        } else {
-                            theme.muted.alpha(if has_open_note { 1.0 } else { 0.45 })
-                        })
-                        .truncate()
-                        .min_w(0.0)
-                        .a11y_hidden(),
-                    ),
-            );
-
-        let header = col()
-            .w_full()
-            .min_w(0.0)
-            .px(12.0)
-            .pt(10.0)
-            .pb(8.0)
-            .gap(8.0)
-            .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.55))
-            .child(
-                row()
-                    .w_full()
-                    .min_w(0.0)
-                    .items_center()
-                    .justify_between()
-                    .gap(8.0)
-                    .child(
-                        text(tr("settings.syntax_styles_title"))
-                            .font(theme.ui_strong)
-                            .color(theme.ink)
-                            .truncate()
-                            .min_w(0.0),
-                    )
-                    .child(
-                        button_base(
-                            "style-studio-sidebar-close",
-                            tr("settings.style_studio_close_sidebar"),
-                            theme,
-                        )
-                        .size(22.0, 22.0)
-                        .shrink_by(0.0)
-                        .center()
-                        .radius(4.0)
-                        .on_press(wk.on_win(|w| w.style_studio_sidebar_open = false))
-                        .child(icon(&glyphs::CLOSE, 11.0).color(theme.muted).a11y_hidden()),
-                    ),
-            )
-            .child(mode_switch);
-
-        let scroll_body = col()
-            .key("style-studio-sidebar-scroll")
-            .w_full()
-            .min_w(0.0)
-            .grow(1.0)
-            .min_h(0.0)
-            .px(12.0)
-            .py(10.0)
-            .scroll(rune::ScrollSpec::default())
-            .child(crate::style_customizer::style_studio_inspector_sidebar(
-                &window.settings_panel,
-                theme,
-                lens,
-                false,
-            ));
-        let kit = theme.kit();
-        let scrolled = rune_kit::scroll_bar(
-            &kit,
-            "style-studio-sidebar-scroll",
-            "style-studio-sidebar-scrollbar",
-            scroll_body,
-        )
-        .grow(1.0)
-        .min_w(0.0)
-        .min_h(0.0);
-
-        return col()
-            .key("style-studio-workbench-sidebar")
-            .w(STYLE_STUDIO_SIDEBAR_WIDTH)
-            .shrink_by(0.0)
-            .min_w(0.0)
-            .h_full()
-            .min_h(0.0)
-            .fill(theme.canvas)
-            .border_sides([0.0, 0.0, 0.0, 1.0], theme.rule.alpha(0.55))
-            .child(header)
-            .child(scrolled);
-    }
     if !outline_inspector_visible(window) {
         return el().key("outline-inspector-collapsed");
     }
@@ -809,9 +637,14 @@ pub(crate) fn outline_inspector_view(
 /// returning to `ActiveSurface::Document` even when closed from its own button.
 #[must_use]
 pub(crate) fn effective_surface(window: &crate::state::WindowState) -> ActiveSurface {
-    if window.settings_panel.is_open() {
+    if window.syntax_studio.is_open() {
+        ActiveSurface::SyntaxStudio
+    } else if window.settings_panel.is_open() {
         ActiveSurface::Settings
-    } else if matches!(window.sub.active_surface, ActiveSurface::Settings) {
+    } else if matches!(
+        window.sub.active_surface,
+        ActiveSurface::Settings | ActiveSurface::SyntaxStudio
+    ) {
         ActiveSurface::Document
     } else {
         window.sub.active_surface.clone()

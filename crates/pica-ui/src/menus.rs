@@ -95,6 +95,8 @@ pub(crate) enum MenuCommand {
     ToggleNotifications,
     /// Cycle Light / Dark theme.
     ToggleTheme,
+    /// Open the independent Syntax Studio.
+    OpenSyntaxStudio,
     /// Editor zoom in (`Mod+=`).
     ZoomIn,
     /// Editor zoom out (`Mod+-`).
@@ -462,6 +464,7 @@ fn build_menu_specs(snapshot: &MenuSnapshot) -> Vec<MenuSpec> {
                 sep;
                 item "native-view-projection", tr("menu.toggle_projection"), S::Action(actions::TOGGLE_PROJECTION_ID), snapshot.target.is_markdown() => C::Action(actions::TOGGLE_PROJECTION_ID);
                 item "native-view-theme", tr("menu.toggle_theme"), S::None, true => C::ToggleTheme;
+                item "native-view-syntax-studio", tr("syntax_studio.title"), S::None, true => C::OpenSyntaxStudio;
                 sep;
                 item "native-view-zoom-in", tr("menu.zoom_in"), S::Platform { disp_mac: "⌘+", disp_other: "Ctrl++", native_mac: "Cmd+=", native_other: "Ctrl+=" }, true => C::ZoomIn;
                 item "native-view-zoom-out", tr("menu.zoom_out"), S::Mod("-"), true => C::ZoomOut;

@@ -317,8 +317,15 @@ fn split_pane_and_settings_style_studio_pass_layout_audit() {
 
     rt.click_settle("settings-nav-typography");
     let typo_report = audit_runtime(&rt);
-    typo_report.assert_clean("settings-typography-style-studio");
-    assert!(typo_report.checked_settings_controls >= 12);
+    typo_report.assert_clean("settings-typography");
+    assert!(rt.has_key("settings-open-syntax-studio-from-typography"));
+    assert!(typo_report.checked_settings_controls >= 6);
+
+    rt.click_frame("settings-open-syntax-studio-from-typography");
+    rt.settle();
+    let studio_report = audit_runtime(&rt);
+    studio_report.assert_clean("settings-typography-syntax-studio");
+    assert!(studio_report.checked_settings_controls >= 15);
 }
 
 #[test]
@@ -542,7 +549,7 @@ fn style_studio_presets_custom_hex_toml_roundtrip_and_font_families_pass_audit()
     rt.use_clipboard(&mem_clip);
     audit_runtime(&rt).assert_clean("style-studio-initial");
 
-    // Narrow-window Settings preview card wraps cleanly inside card.
+    // Narrow-window Settings Typography card wraps cleanly and links to Syntax Studio.
     {
         let mut narrow_rt = boot_audit(
             &[(
@@ -562,7 +569,7 @@ fn style_studio_presets_custom_hex_toml_roundtrip_and_font_families_pass_audit()
         let rep = audit_runtime(&narrow_rt);
         rep.assert_clean("style-studio-narrow-860px");
         assert!(rep.checked_contained_nodes > 0);
-        assert!(narrow_rt.has_key("settings-preview-heading-level"));
+        assert!(narrow_rt.has_key("settings-open-syntax-studio-from-typography"));
     }
 
     // H1..H4 heading badges mount in both Live Preview editor and Outline inspector.
@@ -599,82 +606,7 @@ fn style_studio_presets_custom_hex_toml_roundtrip_and_font_families_pass_audit()
         rt.click_frame(target_key);
     };
 
-    // 1. Apply Technical preset via UI button and audit.
-    click_settings(&mut rt, "settings-style-preset-technical");
-    let applied = rt.main_win().settings_panel.applied_settings();
-    assert_eq!(applied.appearance.accent, AccentPalette::Indigo);
-    assert_eq!(applied.styles.strong.color.as_deref(), Some("amber"));
-    audit_runtime(&rt).assert_clean("style-studio-preset-technical");
-
-    // 2. Apply custom #RRGGBB HEX color on Strong foreground & verify invalid HEX rejection.
-    rt.with_tx(|s, _| {
-        let p = &mut s
-            .windows
-            .get_mut(crate::state::MAIN_WINDOW_KEY)
-            .unwrap()
-            .settings_panel;
-        *p.style_hex_edit(crate::style_customizer::StyleColorSlot::Foreground) =
-            rune::TextEdit::new("#FF6B4A");
-    });
-    click_settings(&mut rt, "settings-style-hex-fg-apply");
-    assert_eq!(
-        rt.main_win()
-            .settings_panel
-            .applied_settings()
-            .styles
-            .strong
-            .color
-            .as_deref(),
-        Some("#FF6B4A")
-    );
-    audit_runtime(&rt).assert_clean("style-studio-custom-hex-applied");
-
-    rt.with_tx(|s, _| {
-        let p = &mut s
-            .windows
-            .get_mut(crate::state::MAIN_WINDOW_KEY)
-            .unwrap()
-            .settings_panel;
-        *p.style_hex_edit(crate::style_customizer::StyleColorSlot::Foreground) =
-            rune::TextEdit::new("not-a-hex");
-    });
-    click_settings(&mut rt, "settings-style-hex-fg-apply");
-    assert!(rt.has_key("settings-style-hex-error"));
-    assert_eq!(
-        rt.main_win()
-            .settings_panel
-            .applied_settings()
-            .styles
-            .strong
-            .color
-            .as_deref(),
-        Some("#FF6B4A")
-    );
-
-    // 3. Copy TOML snippet & import custom TOML through inline drawer.
-    click_settings(&mut rt, "settings-style-copy-toml");
-    assert!(mem_clip.text().expect("copied TOML").contains("#FF6B4A"));
-    click_settings(&mut rt, "settings-style-toml-toggle");
-    audit_runtime(&rt).assert_clean("style-studio-toml-drawer-open");
-
-    rt.with_tx(|s, _| {
-        let p = &mut s
-            .windows
-            .get_mut(crate::state::MAIN_WINDOW_KEY)
-            .unwrap()
-            .settings_panel;
-        *p.style_toml_edit() = rune::TextEdit::new(
-            "accent = \"coral\"\n\n[styles.h2]\ncolor = \"#4A9EFF\"\nborder_left = 3.0\n",
-        );
-    });
-    click_settings(&mut rt, "settings-style-toml-apply");
-    let applied = rt.main_win().settings_panel.applied_settings();
-    assert_eq!(applied.appearance.accent, AccentPalette::Coral);
-    assert_eq!(applied.styles.h2.color.as_deref(), Some("#4A9EFF"));
-    assert_eq!(applied.styles.h2.border_left, Some(3.0));
-    audit_runtime(&rt).assert_clean("style-studio-toml-imported");
-
-    // 4. Select custom body & mono font families and reset back to System Default.
+    // 1. Select custom body & mono font families inside Settings → Typography and reset.
     click_settings(&mut rt, "settings-font-sans-serif");
     click_settings(&mut rt, "settings-font-mono-jetbrains");
     let applied = rt.main_win().settings_panel.applied_settings();
@@ -693,6 +625,98 @@ fn style_studio_presets_custom_hex_toml_roundtrip_and_font_families_pass_audit()
     let applied = rt.main_win().settings_panel.applied_settings();
     assert_eq!(applied.typography.font_family, None);
     assert_eq!(applied.typography.mono_font_family, None);
+
+    // 2. Jump from Settings → Typography into independent Syntax Studio.
+    click_settings(&mut rt, "settings-open-syntax-studio-from-typography");
+    rt.settle();
+    assert!(rt.main_win().syntax_studio.is_open());
+    assert!(rt.has_key(crate::syntax_studio::STUDIO_ROOT_KEY));
+    audit_runtime(&rt).assert_clean("syntax-studio-opened-from-typography");
+
+    // 3. Apply Technical preset inside Syntax Studio and audit.
+    rt.click_frame("settings-style-preset-technical");
+    let applied = rt.main_win().settings_panel.applied_settings();
+    assert_eq!(applied.appearance.accent, AccentPalette::Indigo);
+    assert_eq!(applied.styles.strong.color.as_deref(), Some("amber"));
+    audit_runtime(&rt).assert_clean("style-studio-preset-technical");
+
+    // 4. Apply custom #RRGGBB HEX color on Strong foreground & verify invalid HEX rejection.
+    rt.with_tx(|s, tx| {
+        let w = s.windows.get_mut(crate::state::MAIN_WINDOW_KEY).unwrap();
+        w.syntax_studio.form.hex_fg = rune::TextEdit::new("#FF6B4A");
+        assert!(
+            w.syntax_studio
+                .apply_color_input(crate::style_customizer::StyleColorSlot::Foreground, false)
+        );
+        crate::workbench_host::dispatch_studio_action(
+            s,
+            crate::state::MAIN_WINDOW_KEY,
+            crate::syntax_studio::StudioHostAction::PreviewChanged,
+            Some(tx),
+        );
+    });
+    assert_eq!(
+        rt.main_win()
+            .settings_panel
+            .applied_settings()
+            .styles
+            .strong
+            .color
+            .as_deref(),
+        Some("#FF6B4A")
+    );
+    audit_runtime(&rt).assert_clean("style-studio-custom-hex-applied");
+
+    rt.with_tx(|s, _| {
+        let w = s.windows.get_mut(crate::state::MAIN_WINDOW_KEY).unwrap();
+        w.syntax_studio.form.hex_fg = rune::TextEdit::new("not-a-hex");
+        assert!(
+            !w.syntax_studio
+                .apply_color_input(crate::style_customizer::StyleColorSlot::Foreground, false)
+        );
+    });
+    assert!(rt.main_win().syntax_studio.form.hex_error.is_some());
+    assert_eq!(
+        rt.main_win()
+            .settings_panel
+            .applied_settings()
+            .styles
+            .strong
+            .color
+            .as_deref(),
+        Some("#FF6B4A")
+    );
+
+    // 5. Switch to File (TOML) view, copy TOML, and round-trip edit TOML directly.
+    rt.with_tx(|s, _| {
+        let w = s.windows.get_mut(crate::state::MAIN_WINDOW_KEY).unwrap();
+        w.syntax_studio.form.hex_error = None;
+        w.syntax_studio
+            .set_view_mode(crate::syntax_studio::StudioViewMode::File);
+    });
+    rt.settle();
+    audit_runtime(&rt).assert_clean("style-studio-file-mode-open");
+    rt.click_frame("syntax-studio-copy-toml");
+    assert!(mem_clip.text().expect("copied TOML").contains("#FF6B4A"));
+
+    rt.with_tx(|s, tx| {
+        let w = s.windows.get_mut(crate::state::MAIN_WINDOW_KEY).unwrap();
+        w.syntax_studio.file_edit = rune::TextEdit::new(
+            "[appearance]\naccent = \"coral\"\n\n[styles.h2]\ncolor = \"#4A9EFF\"\nborder_left = 3.0\n",
+        );
+        assert!(w.syntax_studio.on_file_text_changed());
+        crate::workbench_host::dispatch_studio_action(
+            s,
+            crate::state::MAIN_WINDOW_KEY,
+            crate::syntax_studio::StudioHostAction::PreviewChanged,
+            Some(tx),
+        );
+    });
+    let applied = rt.main_win().settings_panel.applied_settings();
+    assert_eq!(applied.appearance.accent, AccentPalette::Coral);
+    assert_eq!(applied.styles.h2.color.as_deref(), Some("#4A9EFF"));
+    assert_eq!(applied.styles.h2.border_left, Some(3.0));
+    audit_runtime(&rt).assert_clean("style-studio-toml-imported");
 }
 
 #[test]

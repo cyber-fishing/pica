@@ -66,7 +66,7 @@ const PANEL_WIDTH: f32 = 408.0;
 ///
 /// Holds only identity and paths — text, syntax tree, and revision are captured
 /// copy-on-write when export starts.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ExportTarget {
     /// Document handle inside the workspace session.
     pub doc: DocumentId,
@@ -74,6 +74,8 @@ pub(crate) struct ExportTarget {
     pub source: PathBuf,
     /// Absolute workspace root used to sandbox portable-export assets.
     pub workspace_root: PathBuf,
+    /// Effective global custom syntax rules merged with workspace `.pica-syntax.toml`.
+    pub global_custom_syntax: pica_markdown::CustomSyntaxRuleSet,
 }
 
 impl ExportTarget {
@@ -634,10 +636,10 @@ impl ExportPanel {
                 OutputLayout::SingleFile
             },
             timeout: EXPORT_TIMEOUT,
-            custom_syntax: crate::custom_syntax::load_workspace_custom_syntax(
-                &target.workspace_root,
-            )
-            .active_safe_subset(),
+            custom_syntax: crate::custom_syntax::effective_custom_syntax(
+                &target.global_custom_syntax,
+                &crate::custom_syntax::load_workspace_custom_syntax(&target.workspace_root),
+            ),
         })
     }
 

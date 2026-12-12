@@ -45,6 +45,8 @@ pub(crate) enum PaneTab {
     Resource(WorkspacePath),
     /// Window-level singleton Settings page.
     Settings,
+    /// Window-level singleton independent Syntax Studio page.
+    SyntaxStudio,
     /// Window-level singleton Agent Review Center (`agent_review` plugin).
     Review,
     /// Window-level singleton Workspace Problems page (`markdown_checks` plugin).
@@ -59,7 +61,7 @@ impl PaneTab {
     pub(crate) fn is_singleton(&self) -> bool {
         matches!(
             self,
-            Self::Settings | Self::Review | Self::Problems | Self::Folders
+            Self::Settings | Self::SyntaxStudio | Self::Review | Self::Problems | Self::Folders
         )
     }
 
@@ -71,6 +73,7 @@ impl PaneTab {
             Self::Pdf(path) => format!("pdf:{}", path.as_str()),
             Self::Resource(path) => format!("res:{}", path.as_str()),
             Self::Settings => "page:settings".to_owned(),
+            Self::SyntaxStudio => "page:syntax-studio".to_owned(),
             Self::Review => "page:review".to_owned(),
             Self::Problems => "page:problems".to_owned(),
             Self::Folders => "page:folders".to_owned(),

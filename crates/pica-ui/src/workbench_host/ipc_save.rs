@@ -52,6 +52,7 @@ fn active_surface_slug(surface: &ActiveSurface) -> String {
         ActiveSurface::Problems => "problems".to_owned(),
         ActiveSurface::Review => "review".to_owned(),
         ActiveSurface::Settings => "settings".to_owned(),
+        ActiveSurface::SyntaxStudio => "syntax_studio".to_owned(),
     }
 }
 
@@ -665,6 +666,10 @@ fn cli_ui_reload_settings(
     }
     for window in state.windows.values_mut() {
         window.settings_panel.sync_from_session();
+        if !window.syntax_studio.is_dirty() {
+            let ws_rules = window.sub.workspace_custom_syntax.clone();
+            window.syntax_studio.sync_baselines(&applied, &ws_rules);
+        }
         window.snapshot_cache.borrow_mut().clear();
         window.sub.last_theme_key = None;
         window.sub.theme_epoch = window.sub.theme_epoch.saturating_add(1);

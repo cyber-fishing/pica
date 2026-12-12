@@ -110,6 +110,7 @@ impl WorkspaceFixture {
             doc,
             source,
             workspace_root: session.root().to_path_buf(),
+            global_custom_syntax: pica_markdown::CustomSyntaxRuleSet::default(),
         };
         Self {
             _dir: dir,
