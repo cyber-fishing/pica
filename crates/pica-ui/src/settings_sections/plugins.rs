@@ -47,9 +47,9 @@ pub(crate) fn plugins_section<S: 'static>(
         }
         block = block.child(
             text(tr(category.title_key()))
-                .font(theme.ui)
-                .color(theme.muted)
-                .pt(6.0),
+                .font(theme.heading_md)
+                .color(theme.ink)
+                .pt(8.0),
         );
         for plugin in plugins {
             let id = plugin.id;
@@ -104,13 +104,7 @@ pub(crate) fn plugins_section<S: 'static>(
             let mut card = col()
                 .key(format!("settings-plugin-card-{id}"))
                 .w_full()
-                .max_w(720.0)
-                .px(14.0)
-                .py(11.0)
-                .gap(8.0)
-                .radius(8.0)
-                .fill(theme.paper)
-                .border(1.0, theme.rule)
+                .gap(10.0)
                 .child(
                     row()
                         .w_full()
@@ -122,7 +116,7 @@ pub(crate) fn plugins_section<S: 'static>(
                                 .grow(1.0)
                                 .min_w(0.0)
                                 .gap(2.0)
-                                .child(text(plugin_name).font(theme.detail).color(theme.ink))
+                                .child(text(plugin_name).font(theme.heading_sm).color(theme.ink))
                                 .child(
                                     text(plugin_desc)
                                         .font(theme.detail)
@@ -184,7 +178,6 @@ fn layer0_packs_subsection<S: 'static>(
         .child(
             row()
                 .w_full()
-                .max_w(720.0)
                 .items_center()
                 .justify_between()
                 .gap(8.0)
@@ -274,7 +267,6 @@ fn layer0_packs_subsection<S: 'static>(
         let card = col()
             .key(format!("settings-pack-card-{pack_id}"))
             .w_full()
-            .max_w(720.0)
             .px(14.0)
             .py(11.0)
             .gap(6.0)
@@ -353,7 +345,6 @@ fn layer1_sandbox_subsection<S: 'static>(
         .child(
             col()
                 .w_full()
-                .max_w(720.0)
                 .gap(2.0)
                 .child(
                     text(tr("settings.plugins_layer1_title"))
@@ -437,7 +428,6 @@ fn layer1_sandbox_subsection<S: 'static>(
         let mut card = col()
             .key(format!("settings-sandbox-card-{id}"))
             .w_full()
-            .max_w(720.0)
             .px(14.0)
             .py(11.0)
             .gap(6.0)

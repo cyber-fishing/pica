@@ -260,35 +260,27 @@ pub(crate) fn accent_picker_section<S: 'static>(
                 .label(label.clone())
                 .checked(selected)
                 .focusable(true)
-                .h(30.0)
-                .px(10.0)
-                .gap(7.0)
+                .h(36.0)
+                .px(12.0)
+                .gap(8.0)
                 .items_center()
-                .radius(6.0)
+                .radius(8.0)
                 .cursor(Cursor::Pointer)
                 .fill(if selected {
-                    theme.active_tab
+                    swatch_color.alpha(0.12)
                 } else {
-                    Color::TRANSPARENT
+                    theme.canvas
                 })
-                .border(
-                    1.0,
-                    if selected {
-                        swatch_color.alpha(0.65)
-                    } else {
-                        theme.rule.alpha(0.75)
-                    },
-                )
                 .hover(theme.hover)
                 .focus_ring(1.5, 1.0, focus_color(theme))
                 .on_press(move |host: &mut S, _tx: &mut rune::Tx| {
                     l(host).set_accent(palette);
                 })
-                .child(el().size(11.0, 11.0).radius(6.0).fill(swatch_color))
+                .child(el().size(15.0, 15.0).radius(8.0).fill(swatch_color))
                 .child(
                     text(label)
-                        .font(theme.detail)
-                        .color(if selected { theme.ink } else { theme.muted })
+                        .font(theme.ui)
+                        .color(if selected { swatch_color } else { theme.ink })
                         .a11y_hidden(),
                 ),
         );
@@ -300,7 +292,7 @@ pub(crate) fn accent_picker_section<S: 'static>(
         .pt(6.0)
         .child(
             text(tr("settings.accent_title"))
-                .font(TextStyle::new(12.5, 560.0).lh(17.0))
+                .font(theme.heading_sm)
                 .color(theme.ink),
         )
         .child(
@@ -442,14 +434,13 @@ pub(crate) fn font_families_section<S: 'static>(
         .w_full()
         .gap(10.0)
         .pt(8.0)
-        .border_sides([1.0, 0.0, 0.0, 0.0], theme.rule.alpha(0.6))
         .child(
             col()
                 .w_full()
                 .gap(3.0)
                 .child(
                     text(tr("settings.font_family_title"))
-                        .font(TextStyle::new(12.5, 560.0).lh(17.0))
+                        .font(theme.heading_sm)
                         .color(theme.ink),
                 )
                 .child(

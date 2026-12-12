@@ -448,6 +448,14 @@ fn status_word_count_and_statistics_dashboard_pass_audit() {
 
     rt.set_theme(ThemeSetting::Light);
     audit_runtime(&rt).assert_clean("statistics-dashboard-light");
+    assert!(rt.has_key("stats-duration-bars"));
+    rt.click_settle("stats-opens");
+    assert!(has_live_key(&rt, "stats-launch-bars"));
+    rt.click_settle("stats-time");
+    assert!(has_live_key(&rt, "stats-duration-bars"));
+    rt.click_settle("stats-scope");
+    assert!(has_live_key(&rt, "stats-explanation"));
+    audit_runtime(&rt).assert_clean("statistics-dashboard-details");
 }
 
 #[test]
@@ -608,7 +616,11 @@ fn audit_empty_folder_cleanup_card_and_off_thread_prune() {
     rt.open_navigation();
     rt.click_frame(ACTIVITY_SETTINGS_KEY);
     rt.click("settings-nav-statistics");
-    assert!(rt.settle_until(8_000, 10, |r| has_live_key(r, "stats-empty-dirs-card")));
+    assert!(rt.settle_until(8_000, 10, |r| has_live_key(r, "stats-maintenance")));
+    assert!(!rt.has_key("stats-empty-dirs-card"));
+    assert!(!rt.has_key("stats-media-images"));
+    rt.click_settle("stats-maintenance");
+    assert!(has_live_key(&rt, "stats-empty-dirs-card"));
     audit_runtime(&rt).assert_clean("stats-empty-dirs-dark");
 
     rt.set_theme(ThemeSetting::Light);
@@ -1475,6 +1487,13 @@ fn audit_settings_unified_items_bilingual_narrow_and_long_text() {
             SettingsSection::Editor,
             SettingsSection::Files,
             SettingsSection::Typography,
+            SettingsSection::CustomSyntax,
+            SettingsSection::Export,
+            SettingsSection::Keybindings,
+            SettingsSection::Statistics,
+            SettingsSection::Plugins,
+            SettingsSection::About,
+            SettingsSection::Backup,
             SettingsSection::AiPrompts,
         ] {
             rt.with_tx(|s, _| {

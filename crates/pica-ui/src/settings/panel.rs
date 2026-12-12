@@ -36,6 +36,9 @@ pub(crate) struct SettingsPanel {
     pub(super) open: bool,
     pub(crate) show_files: bool,
     pub(crate) show_media_first: bool,
+    pub(crate) stats_maintenance: bool,
+    pub(crate) stats_scope: bool,
+    pub(crate) stats_time: bool,
     pub(super) draft: Settings,
     pub(super) typography_form: Box<TypographyForm>,
     pub(super) core_form: Box<CoreSettingsForm>,
@@ -105,6 +108,9 @@ impl SettingsPanel {
             open: false,
             show_files: false,
             show_media_first: false,
+            stats_maintenance: false,
+            stats_scope: false,
+            stats_time: true,
             draft: committed,
             typography_form,
             core_form,
@@ -243,6 +249,8 @@ impl SettingsPanel {
         if !open {
             self.show_files = false;
             self.show_media_first = false;
+            self.stats_maintenance = false;
+            self.stats_scope = false;
         }
         if was_open && !open && self.dirty() && self.error.is_none() {
             let _ = self.save();

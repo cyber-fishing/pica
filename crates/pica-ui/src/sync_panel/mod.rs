@@ -18,12 +18,6 @@ mod view_config;
 
 use rune::Icon;
 
-static ICON_CLOUD_SYNC: Icon = Icon {
-    name: "pica-sync-cloud",
-    view: 16.0,
-    body: r#"<path d="M4.2 12.2H11.6A2.6 2.6 0 0 0 11.9 7.05A3.9 3.9 0 0 0 4.4 6.1A2.9 2.9 0 0 0 4.2 12.2Z" stroke="currentColor" stroke-linejoin="round"/><path d="M6.4 9.6L8 8L9.6 9.6M8 8V11.2" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
-
 static ICON_REFRESH: Icon = Icon {
     name: "pica-sync-refresh",
     view: 16.0,

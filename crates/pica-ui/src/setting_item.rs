@@ -507,27 +507,10 @@ fn render_shell(meta: SettingItemMeta, control: El, theme: WorkbenchTheme) -> El
     let mut header =
         col()
             .min_w(0.0)
-            .gap(2.0)
-            .child(wrapped_text(meta.title, theme.label_sm, title_color));
+            .gap(4.0)
+            .child(wrapped_text(meta.title, theme.heading_sm, title_color));
     if let Some(hint) = meta.hint {
-        header = header.child(
-            row().w_full().min_w(0.0).child(
-                row()
-                    .shrink_by(1.0)
-                    .min_w(0.0)
-                    .px(6.0)
-                    .py(1.5)
-                    .radius(4.0)
-                    .fill(theme.sunken)
-                    .child(
-                        text(hint)
-                            .font(theme.mono_xs)
-                            .color(theme.muted)
-                            .min_w(0.0)
-                            .wrap_anywhere(),
-                    ),
-            ),
-        );
+        header = header.child(wrapped_text(hint, theme.detail, theme.muted));
     }
     if let Some(desc) = meta.description {
         header = header.child(wrapped_text(desc, theme.detail, theme.muted));

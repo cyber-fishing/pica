@@ -29,7 +29,7 @@ use pica_settings::{AUTO_SAVE_DELAY_MAX, AUTO_SAVE_DELAY_MIN, ThemeSetting};
 use crate::setting_item::NumericSpec;
 
 const SETTINGS_PANEL_KEY: &str = "settings-panel";
-const SETTINGS_BODY_KEY: &str = "settings-body";
+pub(crate) const SETTINGS_BODY_KEY: &str = "settings-body";
 const SETTINGS_MESSAGE_KEY: &str = "settings-message";
 const SETTINGS_PREVIEW_NOTE_KEY: &str = "settings-preview-note";
 const SETTINGS_LOAD_NOTICE_KEY: &str = "settings-load-notice";

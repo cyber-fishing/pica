@@ -1,20 +1,150 @@
 //! Media Vault housekeeping card, empty-folder cleanup card, and consolidation
 //! progress bar views.
 
-use pica_workspace::{
-    CollectProgress, EmptyDirsPlan, MediaCollectPlan, MediaVaultReport, VaultKindStats,
-};
-use rune::{El, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize};
+use std::rc::Rc;
 
-use super::dashboard::stat_tile;
-use super::text_stats::format_bytes;
+use pica_workspace::{
+    CollectProgress, EmptyDirsPlan, MANAGED_MEDIA_DIR, MediaCollectPlan, MediaVaultReport,
+    VaultKindStats,
+};
+use rune::{El, col, el, icon, row, text};
+use rune_kit::{Button, ButtonVariant, ControlSize, glyphs};
+
+use super::text_stats::{WorkspaceStats, format_bytes, format_grouped};
 use crate::i18n::{tr, tr_fmt};
+use crate::settings::{PanelLens, SettingsPanel};
 use crate::theme::WorkbenchTheme;
-use crate::ui_kit::{card, section_header, sunken_card};
+use crate::ui_kit::{button_base, card, section_header, sunken_card};
+
+pub(super) fn maintenance<S: 'static>(
+    w: &WorkspaceStats,
+    panel: &SettingsPanel,
+    theme: WorkbenchTheme,
+    lens: PanelLens<S>,
+) -> Option<El> {
+    let scattered = w.scattered_media.as_ref().filter(|p| p.has_cleanup_work());
+    if w.media_vault.is_none() && scattered.is_none() && w.empty_dirs.is_none() {
+        return None;
+    }
+    let expanded = panel.stats_maintenance || panel.show_media_first;
+    let toggle = Rc::clone(&lens);
+    let mut section = col()
+        .key("stats-maintenance-section")
+        .w_full()
+        .min_w(0.0)
+        .gap(12.0)
+        .child(
+            button_base("stats-maintenance", tr("stats.maintenance"), theme)
+                .expanded(expanded)
+                .w_full()
+                .items_center()
+                .justify_between()
+                .px(14.0)
+                .h(44.0)
+                .radius(9.0)
+                .fill(theme.canvas)
+                .on_press(move |host: &mut S, tx: &mut rune::Tx| {
+                    let panel = toggle(host);
+                    panel.show_media_first = false;
+                    panel.stats_maintenance = !expanded;
+                    if !expanded {
+                        tx.scroll_into_view("stats-maintenance-section");
+                    }
+                })
+                .child(
+                    text(tr("stats.maintenance"))
+                        .font(theme.heading_sm)
+                        .color(theme.ink),
+                )
+                .child(
+                    icon(
+                        if expanded {
+                            &glyphs::CHEVRON_UP
+                        } else {
+                            &glyphs::CHEVRON_DOWN
+                        },
+                        15.0,
+                    )
+                    .color(theme.muted),
+                ),
+        );
+    if !expanded {
+        return Some(section);
+    }
+    let snap = panel.usage_insights();
+    let kit = theme.kit();
+    if w.media_vault.is_some() || scattered.is_some() {
+        let fallback = MediaVaultReport {
+            vault_dir: MANAGED_MEDIA_DIR.to_owned(),
+            ..MediaVaultReport::default()
+        };
+        let gc = Rc::clone(&lens);
+        let keep = Rc::clone(&lens);
+        let collect = Rc::clone(&lens);
+        section = section.child(media_vault_card(
+            w.media_vault.as_ref().unwrap_or(&fallback),
+            scattered,
+            snap.media_gc_running,
+            snap.media_collect_running,
+            snap.media_collect_progress.as_ref(),
+            snap.media_collect_keep_originals,
+            theme,
+            &kit,
+            move |host| gc(host).requests_mut().media_vault_gc = true,
+            move |host| keep(host).toggle_media_collect_keep_originals(),
+            move |host| collect(host).request_media_collect(),
+        ));
+    }
+    if let Some(plan) = w.empty_dirs.as_ref() {
+        section = section.child(empty_dirs_card(
+            plan,
+            snap.empty_clean_running,
+            theme,
+            &kit,
+            move |host| lens(host).requests_mut().clean_empty_dirs = true,
+        ));
+    }
+    Some(section)
+}
+
+fn stat_tile(
+    key: &'static str,
+    title: String,
+    count: usize,
+    detail: String,
+    detail_color: rune::Color,
+    theme: WorkbenchTheme,
+) -> El {
+    card(theme)
+        .key(key)
+        .grow(1.0)
+        .min_w(90.0)
+        .px(10.0)
+        .py(8.0)
+        .gap(2.0)
+        .radius(6.0)
+        .child(
+            text(title)
+                .font(theme.caption)
+                .color(theme.muted)
+                .truncate(),
+        )
+        .child(
+            text(format_grouped(count as u64))
+                .font(theme.heading_md)
+                .color(theme.ink)
+                .truncate(),
+        )
+        .child(
+            text(detail)
+                .font(theme.mono_xs)
+                .color(detail_color)
+                .wrap_anywhere(),
+        )
+}
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn media_vault_card<S: 'static>(
+fn media_vault_card<S: 'static>(
     vault: &MediaVaultReport,
     scattered: Option<&MediaCollectPlan>,
     gc_running: bool,
@@ -91,7 +221,8 @@ pub(super) fn media_vault_card<S: 'static>(
                                 .color(theme.muted),
                         ),
                 )
-                .child(text(summary).font(theme.mono_sm).color(theme.muted)),
+                .flex_wrap()
+                .child(text(summary).font(theme.detail).color(theme.muted)),
         )
         .child(
             text(tr("media_vault.subtitle"))
@@ -100,50 +231,47 @@ pub(super) fn media_vault_card<S: 'static>(
                 .font(theme.caption)
                 .color(theme.muted)
                 .wrap_anywhere(),
-        )
-        .child(
-            row()
-                .w_full()
-                .min_w(0.0)
-                .gap(8.0)
-                .child(vault_tile(
-                    "stats-vault-images",
-                    tr("media_vault.kind_images"),
-                    vault.images,
-                ))
-                .child(vault_tile(
-                    "stats-vault-audio",
-                    tr("media_vault.kind_audio"),
-                    vault.audio,
-                ))
-                .child(vault_tile(
-                    "stats-vault-video",
-                    tr("media_vault.kind_video"),
-                    vault.video,
-                )),
-        )
-        .child(
-            row()
-                .w_full()
-                .min_w(0.0)
-                .items_center()
-                .justify_between()
-                .gap(10.0)
-                .child(status_line.grow(1.0).min_w(0.0))
-                .child(
-                    Button::new(gc_label)
-                        .variant(if vault.orphan_assets > 0 {
-                            ButtonVariant::Submit
-                        } else {
-                            ButtonVariant::Outline
-                        })
-                        .control_size(ControlSize::Small)
-                        .disabled(gc_running || vault.orphan_assets == 0)
-                        .on_press(on_gc_media)
-                        .build(kit)
-                        .key("stats-media-vault-gc-btn"),
-                ),
         );
+    if vault.total_assets > 0 {
+        let mut kinds = row().w_full().min_w(0.0).gap(8.0).flex_wrap();
+        for (key, label, stats) in [
+            (
+                "stats-vault-images",
+                "media_vault.kind_images",
+                vault.images,
+            ),
+            ("stats-vault-audio", "media_vault.kind_audio", vault.audio),
+            ("stats-vault-video", "media_vault.kind_video", vault.video),
+        ] {
+            if stats.total_count != 0 {
+                kinds = kinds.child(vault_tile(key, tr(label), stats));
+            }
+        }
+        vault_card = vault_card.child(kinds);
+    }
+    vault_card = vault_card.child(
+        row()
+            .w_full()
+            .min_w(0.0)
+            .items_center()
+            .justify_between()
+            .gap(10.0)
+            .flex_wrap()
+            .child(status_line.grow(1.0).min_w(0.0))
+            .child(
+                Button::new(gc_label)
+                    .variant(if vault.orphan_assets > 0 {
+                        ButtonVariant::Submit
+                    } else {
+                        ButtonVariant::Outline
+                    })
+                    .control_size(ControlSize::Small)
+                    .disabled(gc_running || vault.orphan_assets == 0)
+                    .on_press(on_gc_media)
+                    .build(kit)
+                    .key("stats-media-vault-gc-btn"),
+            ),
+    );
 
     if let Some(plan) = scattered {
         let (collect_summary, breakdown) = if plan.total_files == 0
@@ -210,6 +338,7 @@ pub(super) fn media_vault_card<S: 'static>(
                 .items_center()
                 .justify_between()
                 .gap(8.0)
+                .flex_wrap()
                 .child(
                     Button::new(mode_label)
                         .variant(ButtonVariant::Outline)
@@ -235,7 +364,7 @@ pub(super) fn media_vault_card<S: 'static>(
     vault_card
 }
 
-pub(super) fn empty_dirs_card<S: 'static>(
+fn empty_dirs_card<S: 'static>(
     plan: &EmptyDirsPlan,
     running: bool,
     theme: WorkbenchTheme,

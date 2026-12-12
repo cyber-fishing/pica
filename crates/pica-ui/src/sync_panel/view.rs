@@ -10,7 +10,7 @@ use crate::ui_kit::format_bytes;
 use super::ops::format_timestamp;
 use super::state::{SyncOpKind, SyncPanelState};
 use super::view_config::config_form_view;
-use super::{ICON_CLOUD_SYNC, ICON_REFRESH, ICON_SLIDERS};
+use super::{ICON_REFRESH, ICON_SLIDERS};
 
 pub(super) fn on_sync<S: 'static>(
     lens: &(impl Fn(&mut S) -> &mut SyncPanelState + Clone + 'static),
@@ -21,7 +21,7 @@ pub(super) fn on_sync<S: 'static>(
 }
 
 /// Renders Backup & Sync natively inside **Settings → Backup & Sync**
-/// (`max_w(720.0)` settings card), including Automatic Background Backup
+/// (settings page), including Automatic Background Backup
 /// controls, storage backend configuration, and snapshot history.
 pub(crate) fn settings_card_view<S: 'static>(
     panel: &SyncPanelState,
@@ -78,12 +78,7 @@ pub(crate) fn settings_card_view<S: 'static>(
             row()
                 .gap(7.0)
                 .items_center()
-                .child(icon(&ICON_CLOUD_SYNC, 15.0).color(theme.accent))
-                .child(
-                    text(tr("sync.panel"))
-                        .font(TextStyle::new(15.0, 620.0).lh(20.0))
-                        .color(theme.ink),
-                ),
+                .child(text(tr("sync.panel")).font(theme.title).color(theme.ink)),
         )
         .child(header_actions);
 
@@ -226,12 +221,6 @@ pub(crate) fn settings_card_view<S: 'static>(
         .key("settings-card-backup")
         .w_full()
         .min_w(0.0)
-        .max_w(720.0)
-        .px(20.0)
-        .py(16.0)
-        .radius(10.0)
-        .fill(theme.paper)
-        .border(1.0, theme.rule)
         .child(content)
 }
 

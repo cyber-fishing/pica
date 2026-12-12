@@ -1486,9 +1486,6 @@ shell:
   unsaved_changes:
     en: "Unsaved changes"
     zh-CN: "有未保存更改"
-  up_to_date:
-    en: "Up to date"
-    zh-CN: "已是最新"
   pdf_link_inserted:
     en: "Inserted link to PDF page %{page}"
     zh-CN: "已插入 PDF 第 %{page} 页链接"
@@ -2007,8 +2004,11 @@ settings:
     en: "Search settings"
     zh-CN: "搜索设置"
   search_placeholder:
-    en: "Filter by name or description"
-    zh-CN: "按名称或说明筛选"
+    en: "Search settings…"
+    zh-CN: "搜索设置…"
+  clear_search:
+    en: "Clear search"
+    zh-CN: "清空搜索"
   reset:
     en: "Reset"
     zh-CN: "恢复默认"
@@ -2280,8 +2280,8 @@ settings:
     en: "Language of menus, dialogs and window controls. Applies to every window when you save."
     zh-CN: "菜单、对话框和窗口控件使用的语言。保存后对所有窗口生效。"
   theme_description:
-    en: "Light, dark or follow the system. Previewed in every window right away; Save keeps it, Cancel releases this window's preview."
-    zh-CN: "浅色、深色或跟随系统。会立即在所有窗口预览；保存后保留，取消会释放本窗口的预览。"
+    en: "Changes appear in all windows. Choose Cancel to restore the previous theme."
+    zh-CN: "所有窗口都会实时预览。点「取消」可恢复原来的主题。"
   accent_title:
     en: "Accent color"
     zh-CN: "强调色"
@@ -4452,6 +4452,36 @@ glossary_browser:
     zh-CN: "工作区"
 
 stats:
+  details:
+    en: "How it’s counted"
+    zh-CN: "统计说明"
+  usage_scope:
+    en: "Usage covers all workspaces on this device, including time spent reading."
+    zh-CN: "使用时长包含本机所有工作区的阅读、编辑等活动。"
+  week:
+    en: "Last 7 days"
+    zh-CN: "近 7 天"
+  duration:
+    en: "Time"
+    zh-CN: "使用时长"
+  opens:
+    en: "Launches"
+    zh-CN: "打开次数"
+  first_launch:
+    en: "1 launch"
+    zh-CN: "1 次"
+  launches:
+    en: "%{n} launches"
+    zh-CN: "%{n} 次"
+  awaiting_activity:
+    en: "Your daily chart will appear as you use Pica."
+    zh-CN: "有使用记录后，这里会显示每天的时长。"
+  lifetime:
+    en: "On this device"
+    zh-CN: "本机累计"
+  today:
+    en: "Today"
+    zh-CN: "今天"
   nav_label:
     en: "Statistics"
     zh-CN: "数据统计"
@@ -4459,8 +4489,8 @@ stats:
     en: "Statistics"
     zh-CN: "数据统计"
   section_description:
-    en: "Local only. Reading estimates use 300 words per minute."
-    zh-CN: "仅保存在本机。预计阅读时间按每分钟 300 字估算。"
+    en: "Stored locally. Document counts include unsaved edits. Characters exclude whitespace. Reading time assumes 300 words per minute."
+    zh-CN: "统计记录仅保存在本机。当前文档包含未保存的修改，阅读时间按每分钟 300 字估算。"
   refresh:
     en: "Refresh"
     zh-CN: "刷新"
@@ -4474,8 +4504,8 @@ stats:
     en: "Cannot read the workspace. Check the folder and refresh."
     zh-CN: "无法读取工作区，请检查目录后刷新。"
   workspace_title:
-    en: "%{name} · Saved files"
-    zh-CN: "%{name} · 磁盘上的文件"
+    en: "Workspace · %{name}"
+    zh-CN: "工作区 · %{name}"
   partial:
     en: "Partial totals. Text skipped for %{notes} large or unreadable notes. %{entries} entries inaccessible."
     zh-CN: "仅显示已统计部分。%{notes} 篇过大或无法读取的笔记未计入正文，另有 %{entries} 个条目无法访问。"
@@ -4483,8 +4513,8 @@ stats:
     en: "Scan limit reached."
     zh-CN: "扫描已达到条目上限。"
   scope:
-    en: "Counts Markdown source on disk, including ignored files. Skips symlinks, target, node_modules and .pica-cache."
-    zh-CN: "字数按磁盘上的 Markdown 源文统计，包含被忽略的文件。跳过符号链接、target、node_modules 和 .pica-cache。"
+    en: "Workspace totals count Markdown source on disk, including ignored files. Skips symlinks, target, node_modules and .pica-cache."
+    zh-CN: "工作区字数按磁盘上的 Markdown 源文统计，包含被忽略的文件。跳过符号链接、target、node_modules 和 .pica-cache。"
   text_unavailable:
     en: "Text unavailable"
     zh-CN: "正文无法统计"
@@ -4493,7 +4523,7 @@ stats:
     zh-CN: "工作区维护"
   kpi_lines_title:
     en: "Markdown notes"
-    zh-CN: "Markdown 笔记"
+    zh-CN: "笔记数量"
   lines_value:
     en: "%{n} lines"
     zh-CN: "%{n} 行"
@@ -4509,21 +4539,15 @@ stats:
   kpi_words_sub:
     en: "%{read} to read"
     zh-CN: "预计阅读 %{read}"
-  kpi_usage_title:
-    en: "App time · all workspaces"
-    zh-CN: "本机累计使用时间 · 所有工作区"
   kpi_usage_sub:
     en: "%{opens} launches in total · %{freq} per recorded day (%{days} days)"
     zh-CN: "累计打开 %{opens} 次 · 最近有记录的 %{days} 天里平均每天打开 %{freq} 次"
   kpi_size_title:
     en: "Disk usage"
     zh-CN: "磁盘占用"
-  kpi_size_sub:
-    en: "Media %{media}"
-    zh-CN: "媒体 %{media}"
   active_doc_title:
-    en: "Current document · live"
-    zh-CN: "当前文档 · 实时统计"
+    en: "Current document"
+    zh-CN: "当前文档"
   doc_words:
     en: "Words"
     zh-CN: "字数"
@@ -4536,15 +4560,9 @@ stats:
   doc_reading:
     en: "Reading Time"
     zh-CN: "预计阅读"
-  daily_frequency_title:
-    en: "Daily Open Frequency (Last 7 Days)"
-    zh-CN: "近 7 天打开频率"
   today_summary:
     en: "Today: %{opens} opens · %{duration}"
     zh-CN: "今日打开 %{opens} 次 · 已使用 %{duration}"
-  media_title:
-    en: "Media Assets & Storage"
-    zh-CN: "媒体资源与存储分布"
   media_summary:
     en: "%{count} media files · %{size}"
     zh-CN: "共 %{count} 个媒体文件 · %{size}"
@@ -4560,9 +4578,6 @@ stats:
   media_pdfs:
     en: "PDFs"
     zh-CN: "PDF"
-  workspace_storage_title:
-    en: "Workspace Breakdown"
-    zh-CN: "工作区体积构成"
   total_files_size:
     en: "%{files} files · %{size}"
     zh-CN: "共 %{files} 个文件 · %{size}"
@@ -4578,6 +4593,9 @@ stats:
   storage_git:
     en: ".git"
     zh-CN: ".git"
+  short_minute:
+    en: "<1m"
+    zh-CN: "<1分"
   duration_zero:
     en: "0 min"
     zh-CN: "0 分钟"

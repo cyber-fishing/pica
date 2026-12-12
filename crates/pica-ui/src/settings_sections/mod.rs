@@ -14,12 +14,12 @@ use std::rc::Rc;
 
 use pica_workbench::actions::rebindable_actions;
 use pica_workbench::plugins::{OFFICIAL_PLUGINS, ids as plugin_ids};
-use rune::{Color, El, Tx, col, row, text};
+use rune::{Color, El, Icon, Tx, col, icon, text};
 use rune_kit::{Button, ButtonVariant, ControlSize};
 
 use crate::i18n::tr;
 use crate::settings::{PanelLens, SettingsPanel};
-use crate::theme::{WorkbenchTheme, focus_color};
+use crate::theme::WorkbenchTheme;
 
 #[allow(unused_imports)]
 pub(crate) use self::about_prompts::{about_section, ai_prompts_section, custom_syntax_section};
@@ -61,6 +61,12 @@ pub(crate) enum SettingsSection {
     About,
 }
 
+static PLUGIN_ICON: Icon = Icon {
+    name: "settings-plugin",
+    view: 16.0,
+    body: r#"<path d="M2 2h4.5v4.5H2zM2 9.5h4.5V14H2zM9.5 9.5H14V14H9.5zM9.5 4.25H14M11.75 2v4.5" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.3"/>"#,
+};
+
 impl SettingsSection {
     /// Keep related destinations together, including when plugins are disabled.
     pub(crate) const ALL: [Self; 13] = [
@@ -78,6 +84,25 @@ impl SettingsSection {
         Self::Plugins,
         Self::About,
     ];
+
+    fn glyph(self) -> &'static Icon {
+        use rune_kit::glyphs;
+        match self {
+            Self::General => &crate::workbench_chrome::ICON_SETTINGS,
+            Self::Appearance => &glyphs::EYEDROPPER,
+            Self::Typography => &glyphs::CURSOR_TEXT,
+            Self::Editor => &crate::status_chrome::ICON_PENCIL,
+            Self::CustomSyntax => &glyphs::FILE_CODE,
+            Self::Keybindings => &glyphs::KEYBOARD,
+            Self::Files => &glyphs::FOLDER,
+            Self::Backup => &crate::status_chrome::ICON_CLOUD_SYNC,
+            Self::Export => &crate::status_chrome::ICON_EXTERNAL_LINK,
+            Self::Statistics => &crate::usage_stats::ICON_STATS,
+            Self::AiPrompts => &glyphs::SPARKLE,
+            Self::Plugins => &PLUGIN_ICON,
+            Self::About => &glyphs::INFO,
+        }
+    }
 
     const fn group(self) -> &'static str {
         match self {
@@ -222,6 +247,7 @@ impl SettingsSection {
 pub(crate) fn navigation_rail<S: 'static>(
     panel: &SettingsPanel,
     theme: WorkbenchTheme,
+    short: bool,
     lens: PanelLens<S>,
 ) -> El {
     let query = panel.search_query();
@@ -230,10 +256,11 @@ pub(crate) fn navigation_rail<S: 'static>(
         .key("settings-nav-rail")
         .role("navigation")
         .label(tr("settings.title"))
-        .w(164.0)
-        .h_full()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
         .gap(2.0)
-        .pr(6.0)
+        .pr(2.0)
         .scroll(rune::ScrollSpec::default());
 
     let mut group = None;
@@ -249,7 +276,7 @@ pub(crate) fn navigation_rail<S: 'static>(
                     .font(theme.caption_strong)
                     .color(theme.muted)
                     .px(8.0)
-                    .pt(if group.is_some() { 10.0 } else { 2.0 })
+                    .pt(if group.is_some() && !short { 15.0 } else { 2.0 })
                     .pb(3.0)
                     .shrink_by(0.0),
             );
@@ -257,9 +284,9 @@ pub(crate) fn navigation_rail<S: 'static>(
         }
         let sec_lens = Rc::clone(&lens);
         rail = rail.child(nav_item(
-            section.nav_key(),
-            section.label(),
+            section,
             active == Some(section),
+            short,
             theme,
             move |host| sec_lens(host).set_active_section(section),
         ));
@@ -268,54 +295,69 @@ pub(crate) fn navigation_rail<S: 'static>(
 }
 
 fn nav_item<S: 'static>(
-    key: &'static str,
-    label: String,
+    section: SettingsSection,
     selected: bool,
+    short: bool,
     theme: WorkbenchTheme,
     on_press: impl Fn(&mut S) + 'static,
 ) -> El {
-    row()
-        .key(key)
-        .role("button")
-        .label(label.clone())
+    let label = section.label();
+    crate::ui_kit::button_base(section.nav_key(), label.clone(), theme)
         .checked(selected)
-        .focusable(true)
         .w_full()
-        .min_h(28.0)
+        .min_h(if short { 29.0 } else { 34.0 })
+        .gap(10.0)
         .shrink_by(0.0)
         .px(10.0)
         .items_center()
-        .radius(5.0)
+        .radius(7.0)
         .fill(if selected {
-            theme.active_tab
+            theme.accent.alpha(if theme.dark { 0.15 } else { 0.09 })
         } else {
             Color::TRANSPARENT
         })
-        .hover(theme.hover)
-        .focus_ring(1.5, 1.0, focus_color(theme))
-        .on_press(move |host: &mut S, _tx: &mut Tx| on_press(host))
+        .on_press(move |host: &mut S, tx: &mut Tx| {
+            on_press(host);
+            tx.scroll_to_instant(crate::settings::SETTINGS_BODY_KEY, 0.0, 0.0);
+        })
         .child(
-            text(label)
-                .font(theme.detail)
-                .color(if selected { theme.ink } else { theme.muted })
+            icon(section.glyph(), 16.0)
+                .color(if selected { theme.accent } else { theme.muted })
+                .a11y_hidden(),
+        )
+        .child(
+            text(label.clone())
+                .min_w(0.0)
+                .truncate()
+                .help(label)
+                .font(if selected { theme.heading_sm } else { theme.ui })
+                .color(if selected { theme.accent } else { theme.ink })
                 .a11y_hidden(),
         )
 }
 
 pub(super) fn section_heading_block(title: String, theme: WorkbenchTheme) -> El {
-    col()
-        .w_full()
-        .min_w(0.0)
-        .gap(12.0)
-        .child(text(title).font(theme.heading_sm).color(theme.ink))
+    col().w_full().min_w(0.0).gap(18.0).child(
+        text(title)
+            .role("heading")
+            .level(2)
+            .font(theme.title)
+            .color(theme.ink),
+    )
 }
 
 pub(super) fn section_block(title: String, description: String, theme: WorkbenchTheme) -> El {
     col()
         .w_full()
         .min_w(0.0)
-        .gap(10.0)
-        .child(text(title).font(theme.heading_sm).color(theme.ink))
+        .gap(16.0)
+        .child(
+            text(title)
+                .role("heading")
+                .level(2)
+                .font(theme.title)
+                .color(theme.ink),
+        )
         .child(
             text(description)
                 .font(theme.detail)

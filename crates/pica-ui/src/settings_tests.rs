@@ -380,6 +380,11 @@ fn all_settings_aggregate_page_is_removed_in_en_and_zh_and_search_stays_single_s
             mounted_section_cards(&rt),
             vec!["settings-card-empty".to_owned()]
         );
+        rt.click("settings-clear-search");
+        settle(&mut rt);
+        assert!(rt.state.panel.search_query().is_empty());
+        assert!(!has_live_key(&rt, "settings-clear-search"));
+        assert!(has_live_key(&rt, "settings-nav-statistics"));
     }
 }
 

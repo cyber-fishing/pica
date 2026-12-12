@@ -1,11 +1,13 @@
 use std::rc::Rc;
 
-use rune::{Cx, El, InputMode, LiveRegion, ScrollSpec, col, icon, row, text, text_input};
+use rune::{Cx, El, InputMode, LiveRegion, ScrollSpec, col, el, icon, row, text, text_input};
 use rune_kit::{Button, ButtonVariant, ControlSize, glyphs};
 
+use crate::i18n::tr;
 use crate::setting_item::{self, SettingItemMeta};
 use crate::settings_sections::SettingsSection;
 use crate::theme::WorkbenchTheme;
+use crate::ui_kit::button_base;
 
 use super::forms::TypographyField;
 use super::panel::SettingsPanel;
@@ -29,21 +31,14 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
     let lens: PanelLens<S> = Rc::new(lens);
     let applied = panel.applied_settings();
     let theme = crate::settings_host::theme_for_settings(&applied, cx.system_dark());
+    let (width, height) = cx.window_size();
+    let compact = width < 960.0;
+    let short = height < 710.0;
+    let inset = if compact { 18.0 } else { 30.0 };
     let current_theme = panel.draft().appearance.theme;
     let visible_section = panel.effective_section();
 
-    let card = |content: El| {
-        col()
-            .w_full()
-            .min_w(0.0)
-            .max_w(720.0)
-            .px(20.0)
-            .py(16.0)
-            .gap(14.0)
-            .radius(10.0)
-            .fill(theme.paper)
-            .child(content)
-    };
+    let card = |content: El| col().w_full().min_w(0.0).child(content);
 
     let mut body = col()
         .key(SETTINGS_BODY_KEY)
@@ -53,8 +48,8 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
         .min_w(0.0)
         .grow(1.0)
         .min_h(0.0)
-        .pr(12.0)
-        .pb(20.0)
+        .px(inset)
+        .py(if short { 16.0 } else { 26.0 })
         .gap(14.0)
         .scroll(ScrollSpec::default());
 
@@ -68,19 +63,29 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
                 .iter()
                 .position(|(setting, _)| *setting == current_theme);
             let theme_lens = Rc::clone(&lens);
-            let theme_item = setting_item::segmented_item(
-                SettingItemMeta::new(THEME_GROUP_KEY, crate::i18n::tr("settings.theme"))
-                    .description(crate::i18n::tr("settings.theme_description"))
-                    .stacked(),
-                &theme_labels,
-                theme_selected,
-                Some(360.0),
-                theme,
-                move |host: &mut S, idx, _tx| {
+            let mut themes = rune_kit::SegmentedControl::new(&theme_labels, theme_selected)
+                .label(tr("settings.theme"))
+                .segment_size(180.0, 68.0)
+                .width(None)
+                .on_pick(move |host: &mut S, idx, _tx| {
                     if let Some((setting, _)) = THEME_CHOICES.get(idx).copied() {
                         theme_lens(host).set_theme(setting);
                     }
-                },
+                });
+            if width >= 780.0 {
+                for (idx, (setting, _)) in THEME_CHOICES.iter().enumerate() {
+                    themes = themes.trailing(idx, theme_preview(*setting, panel, theme));
+                }
+            }
+            let theme_item = setting_item::custom_item(
+                SettingItemMeta::new(THEME_GROUP_KEY, tr("settings.theme"))
+                    .description(tr("settings.theme_description"))
+                    .stacked(),
+                col()
+                    .w_full()
+                    .max_w(660.0)
+                    .child(themes.build(&theme.kit()).key(THEME_GROUP_KEY)),
+                theme,
             );
             body = body.child(
                 card(
@@ -148,13 +153,7 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
                 .key("settings-card-typography")
                 .w_full()
                 .min_w(0.0)
-                .max_w(1180.0)
-                .px(20.0)
-                .py(18.0)
-                .gap(16.0)
-                .radius(10.0)
-                .fill(theme.paper)
-                .border(1.0, theme.rule)
+                .gap(20.0)
                 .child(section(
                     crate::i18n::tr("settings.section_typography"),
                     crate::i18n::tr("settings.section_typography_description"),
@@ -192,13 +191,7 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
                 .key("settings-card-custom-syntax")
                 .w_full()
                 .min_w(0.0)
-                .max_w(1180.0)
-                .px(20.0)
-                .py(18.0)
-                .gap(14.0)
-                .radius(10.0)
-                .fill(theme.paper)
-                .border(1.0, theme.rule)
+                .gap(20.0)
                 .child(crate::settings_sections::custom_syntax_section(
                     panel,
                     theme,
@@ -278,20 +271,11 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
             );
         }
         Some(SettingsSection::Statistics) => {
-            let stats_lens = Rc::clone(&lens);
-            let gc_lens = Rc::clone(&lens);
-            let toggle_keep_lens = Rc::clone(&lens);
-            let collect_lens = Rc::clone(&lens);
-            let clean_empty_lens = Rc::clone(&lens);
             body = body.child(crate::usage_stats::statistics_section_view(
-                panel.usage_insights(),
-                panel.show_media_first,
+                panel,
+                short,
                 theme,
-                move |host| stats_lens(host).requests_mut().stats_refresh = true,
-                move |host| gc_lens(host).requests_mut().media_vault_gc = true,
-                move |host| toggle_keep_lens(host).toggle_media_collect_keep_originals(),
-                move |host| collect_lens(host).request_media_collect(),
-                move |host| clean_empty_lens(host).requests_mut().clean_empty_dirs = true,
+                Rc::clone(&lens),
             ));
         }
         Some(SettingsSection::About) => {
@@ -328,7 +312,7 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
 
     let search_lens = Rc::clone(&lens);
     let search_chg_lens = Rc::clone(&lens);
-    let search_input = text_input(&panel.search, theme.detail)
+    let search_input = text_input(&panel.search, theme.ui)
         .key("settings-search")
         .role("searchbox")
         .label(crate::i18n::tr("settings.search"))
@@ -341,36 +325,41 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
         .min_w(0.0)
         .py(5.0)
         .on_edit(move |host| search_lens(host).search_edit())
-        .on_input_change(move |host, _tx| {
+        .on_input_change(move |host, tx| {
             search_chg_lens(host).sync_active_section_for_search();
+            tx.scroll_to_instant(SETTINGS_BODY_KEY, 0.0, 0.0);
         });
-    let search_box = row()
-        .w(200.0)
-        .min_w(140.0)
-        .h(30.0)
+    let mut search_box = row()
+        .w_full()
+        .h(34.0)
         .px(10.0)
-        .gap(6.0)
+        .gap(8.0)
         .items_center()
-        .radius(6.0)
+        .radius(8.0)
         .fill(theme.paper)
-        .child(icon(&glyphs::SEARCH, 13.0).color(theme.muted).a11y_hidden())
+        .child(icon(&glyphs::SEARCH, 15.0).color(theme.muted).a11y_hidden())
         .child(search_input);
-
-    let rail = crate::settings_sections::navigation_rail(panel, theme, Rc::clone(&lens));
+    if !panel.search_query().is_empty() {
+        let clear = Rc::clone(&lens);
+        search_box = search_box.child(
+            button_base("settings-clear-search", tr("settings.clear_search"), theme)
+                .size(20.0, 20.0)
+                .radius(5.0)
+                .center()
+                .on_press(move |host: &mut S, _tx: &mut rune::Tx| {
+                    let panel = clear(host);
+                    panel.search_edit().replace_text("");
+                    panel.sync_active_section_for_search();
+                })
+                .child(icon(&glyphs::CIRCLE_X, 14.0).color(theme.muted)),
+        );
+    }
+    let rail = crate::settings_sections::navigation_rail(panel, theme, short, Rc::clone(&lens));
     let kit = theme.kit();
     let scrolled_body = rune_kit::scroll_bar(&kit, SETTINGS_BODY_KEY, "settings-scrollbar", body)
         .grow(1.0)
         .min_w(0.0)
         .min_h(0.0);
-    let content_split = row()
-        .w_full()
-        .min_w(0.0)
-        .grow(1.0)
-        .min_h(0.0)
-        .gap(16.0)
-        .child(rail)
-        .child(scrolled_body);
-
     let mut footer = col().w_full().pt(12.0).gap(8.0);
     if let Some(note) = panel.preview_note() {
         footer = footer.child(
@@ -428,66 +417,51 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
         .on_press(move |host: &mut S, _tx: &mut rune::Tx| cancel_lens(host).reload())
         .build(&kit)
         .key(SETTINGS_CANCEL_KEY);
-    let close_lens = Rc::clone(&lens);
-    let close = Button::new(crate::i18n::tr("settings.close_settings"))
-        .variant(ButtonVariant::Ghost)
-        .control_size(ControlSize::Regular)
-        .on_press(move |host: &mut S, _tx: &mut rune::Tx| close_lens(host).set_open(false))
-        .build(&kit)
-        .key(SETTINGS_CLOSE_KEY);
-
-    let invalid = TypographyField::ALL
-        .iter()
-        .any(|&f| f.spec().live_error(panel.number_state(f)).is_some());
-    let show_actions = panel.dirty() || invalid || panel.error().is_some();
-    let mut root = col()
-        .key(SETTINGS_PANEL_KEY)
-        .role("region")
-        .label(crate::i18n::tr("settings.title"))
-        .w_full()
-        .min_w(0.0)
+    let close = button_base(SETTINGS_CLOSE_KEY, tr("settings.close_settings"), theme)
+        .help(tr("settings.close_settings"))
+        .size(28.0, 28.0)
+        .center()
+        .radius(6.0)
+        .on_press(move |host: &mut S, _tx: &mut rune::Tx| lens(host).set_open(false))
+        .child(icon(&glyphs::CLOSE, 15.0).color(theme.muted));
+    let sidebar = col()
+        .w(if compact { 180.0 } else { 202.0 })
+        .shrink_by(0.0)
         .h_full()
-        .fill(theme.canvas)
-        .px(24.0)
-        .py(20.0)
-        .gap(16.0)
+        .min_h(0.0)
+        .gap(14.0)
         .child(
             row()
                 .w_full()
-                .min_w(0.0)
-                .flex_wrap()
                 .items_center()
                 .justify_between()
-                .gap(12.0)
+                .pl(8.0)
                 .child(
-                    text(crate::i18n::tr("settings.title"))
+                    text(tr("settings.title"))
                         .key("settings-title")
                         .role("heading")
                         .level(1)
                         .font(theme.title)
                         .color(theme.ink),
                 )
-                .child(
-                    row()
-                        .min_w(0.0)
-                        .flex_wrap()
-                        .items_center()
-                        .gap(10.0)
-                        .child(search_box)
-                        .child(
-                            text(if panel.dirty() {
-                                crate::i18n::tr("shell.unsaved_changes")
-                            } else {
-                                crate::i18n::tr("shell.up_to_date")
-                            })
-                            .font(theme.detail)
-                            .color(theme.muted)
-                            .a11y_hidden(),
-                        )
-                        .child(close),
-                ),
+                .child(close),
         )
-        .child(content_split);
+        .child(search_box)
+        .child(rail);
+
+    let invalid = TypographyField::ALL
+        .iter()
+        .any(|&f| f.spec().live_error(panel.number_state(f)).is_some());
+    let show_actions = panel.dirty() || invalid || panel.error().is_some();
+    let mut page = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .min_h(0.0)
+        .radius(14.0)
+        .clip_rounded(14.0)
+        .fill(theme.paper)
+        .child(scrolled_body);
     if show_actions {
         footer = footer.child(
             row()
@@ -495,17 +469,105 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
                 .items_center()
                 .gap(8.0)
                 .child(save)
-                .child(cancel),
+                .child(cancel)
+                .child(
+                    text(tr("shell.unsaved_changes"))
+                        .font(theme.detail)
+                        .color(theme.muted),
+                ),
         );
     }
     if show_actions || panel.preview_note().is_some() || panel.status().is_some() {
-        root = root.child(footer);
+        page = page.child(footer.px(inset).pb(18.0));
     }
-    root
+    col()
+        .key(SETTINGS_PANEL_KEY)
+        .role("region")
+        .label(tr("settings.title"))
+        .w_full()
+        .min_w(0.0)
+        .h_full()
+        .fill(theme.canvas)
+        .px(if compact { 14.0 } else { 24.0 })
+        .py(if short { 10.0 } else { 18.0 })
+        .items_center()
+        .child(
+            row()
+                .w_full()
+                .max_w(1120.0)
+                .min_w(0.0)
+                .grow(1.0)
+                .min_h(0.0)
+                .gap(if compact { 14.0 } else { 24.0 })
+                .child(sidebar)
+                .child(page),
+        )
+}
+
+// Use the active accent in all three thumbnails. System shows both palettes.
+fn theme_preview(
+    setting: pica_settings::ThemeSetting,
+    panel: &SettingsPanel,
+    theme: WorkbenchTheme,
+) -> El {
+    use pica_settings::ThemeSetting;
+    let palette = panel.draft().appearance.accent;
+    let left = WorkbenchTheme::with_accent(setting == ThemeSetting::Dark, palette);
+    let right = WorkbenchTheme::with_accent(setting != ThemeSetting::Light, palette);
+    row()
+        .size(64.0, 42.0)
+        .radius(6.0)
+        .clip_rounded(6.0)
+        .border(1.0, theme.rule.alpha(0.5))
+        .a11y_hidden()
+        .child(
+            col()
+                .w(20.0)
+                .h_full()
+                .px(3.0)
+                .pt(7.0)
+                .gap(4.0)
+                .fill(left.canvas)
+                .child(el().w_full().h(5.0).radius(2.0).fill(left.accent))
+                .child(
+                    el().w_full()
+                        .h(3.0)
+                        .radius(1.5)
+                        .fill(left.muted.alpha(0.42)),
+                )
+                .child(el().w(10.0).h(3.0).radius(1.5).fill(left.muted.alpha(0.42))),
+        )
+        .child(
+            col()
+                .grow(1.0)
+                .h_full()
+                .px(6.0)
+                .pt(8.0)
+                .gap(4.0)
+                .fill(right.paper)
+                .child(el().w(18.0).h(4.0).radius(2.0).fill(right.ink))
+                .child(
+                    el().w_full()
+                        .h(3.0)
+                        .radius(1.5)
+                        .fill(right.muted.alpha(0.46)),
+                )
+                .child(
+                    el().w(24.0)
+                        .h(3.0)
+                        .radius(1.5)
+                        .fill(right.muted.alpha(0.46)),
+                )
+                .child(el().w(13.0).h(3.0).radius(1.5).fill(right.accent)),
+        )
 }
 
 fn section_heading(title: String, theme: WorkbenchTheme) -> El {
-    text(title).font(theme.heading_sm).color(theme.ink)
+    text(title)
+        .role("heading")
+        .level(2)
+        .font(theme.title)
+        .color(theme.ink)
 }
 
 fn section(title: String, description: String, theme: WorkbenchTheme) -> El {

@@ -78,7 +78,7 @@ pub(crate) fn about_section<S: 'static>(
                 .child(
                     text(status_text)
                         .key("settings-about-status")
-                        .font(theme.detail)
+                        .font(theme.heading_md)
                         .color(status_color)
                         .wrap_anywhere()
                         .grow(1.0),
@@ -410,50 +410,29 @@ pub(crate) fn custom_syntax_section<S: 'static>(
     let l_global = Rc::clone(&lens);
     let l_ws = Rc::clone(&lens);
 
-    let mut root = col()
-        .key("settings-custom-syntax-section")
-        .w_full()
-        .min_w(0.0)
-        .gap(12.0)
-        .child(
-            col()
-                .w_full()
-                .min_w(0.0)
-                .gap(4.0)
-                .child(
-                    text(tr("settings.section_custom_syntax"))
-                        .font(theme.label_sm)
-                        .color(theme.ink)
-                        .w_full()
-                        .min_w(0.0)
-                        .wrap_anywhere(),
-                )
-                .child(
-                    text(tr("settings.section_custom_syntax_description"))
-                        .font(theme.detail)
-                        .color(theme.muted)
-                        .w_full()
-                        .min_w(0.0)
-                        .wrap_anywhere(),
-                ),
-        )
-        .child(
-            row()
-                .w_full()
-                .min_w(0.0)
-                .flex_wrap()
-                .gap(8.0)
-                .child(crate::ui_kit::stat_pill(
-                    tr("syntax_studio.custom_inline_group"),
-                    inline_count.to_string(),
-                    theme,
-                ))
-                .child(crate::ui_kit::stat_pill(
-                    tr("syntax_studio.custom_block_group"),
-                    block_count.to_string(),
-                    theme,
-                )),
-        );
+    let mut root = section_block(
+        tr("settings.section_custom_syntax"),
+        tr("settings.section_custom_syntax_description"),
+        theme,
+    )
+    .key("settings-custom-syntax-section")
+    .child(
+        row()
+            .w_full()
+            .min_w(0.0)
+            .flex_wrap()
+            .gap(8.0)
+            .child(crate::ui_kit::stat_pill(
+                tr("syntax_studio.custom_inline_group"),
+                inline_count.to_string(),
+                theme,
+            ))
+            .child(crate::ui_kit::stat_pill(
+                tr("syntax_studio.custom_block_group"),
+                block_count.to_string(),
+                theme,
+            )),
+    );
 
     if !report.is_safe() {
         let count = report.errors().count().to_string();
