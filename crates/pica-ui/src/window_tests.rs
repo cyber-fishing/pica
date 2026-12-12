@@ -29,6 +29,10 @@ fn runtime(state: WorkbenchState) -> Runtime<WorkbenchState> {
 }
 
 fn open_second(runtime: &mut Runtime<WorkbenchState>) -> String {
+    if runtime.find(NEW_WINDOW_KEY).is_none() {
+        runtime.click(TITLEBAR_SIDEBAR_KEY);
+        runtime.frame(1.0 / 60.0);
+    }
     runtime.click(NEW_WINDOW_KEY);
     runtime.frame(1.0 / 60.0);
     assert_eq!(runtime.shared_window_keys(), ["workspace-1"]);
@@ -149,6 +153,10 @@ fn dynamic_windows_share_document_text_but_not_panes_tabs_or_projection() {
     );
 
     runtime.with_window(&key, |window| {
+        if window.find("files-row-second.md").is_none() {
+            window.click(TITLEBAR_SIDEBAR_KEY);
+            window.frame(1.0 / 60.0);
+        }
         window.click("files-row-second.md");
         window.frame(1.0 / 60.0);
     });

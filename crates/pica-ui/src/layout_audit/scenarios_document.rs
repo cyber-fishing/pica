@@ -27,6 +27,9 @@ fn rich_document_passes_full_layout_audit_across_themes_and_viewports() {
         (true, (640.0, 700.0), "rich-dark-compact-640x700"),
     ] {
         let mut rt = boot_audit(&[("audit.md", RICH_AUDIT_MD)], "audit.md", size, dark);
+        if size.0 >= 1000. {
+            rt.click_settle("desk-outline");
+        }
         settle_math_and_layout(&mut rt);
 
         let report = audit_runtime(&rt);
@@ -134,6 +137,7 @@ fn extreme_hostile_custom_syntax_styles_never_overlap_or_clip() {
             };
         })
         .boot_strict((1440.0, 900.0), true);
+    rt.click_settle("desk-outline");
     settle_math_and_layout(&mut rt);
 
     let report = audit_runtime(&rt);
@@ -336,8 +340,10 @@ fn auditor_detects_injected_block_overlap_table_collision_overflow_and_zero_math
         (1440.0, 900.0),
         true,
     );
+    rt.click_settle("desk-outline");
     settle_math_and_layout(&mut rt);
 
+    rt.open_navigation();
     let baseline = rt.elements();
     let vp = rt.window_viewport();
     audit_elements(&baseline, vp).assert_clean("fault-injection-baseline");
@@ -575,7 +581,7 @@ fn style_studio_presets_custom_hex_toml_roundtrip_and_font_families_pass_audit()
 
     // H1..H4 heading badges mount in both Live Preview editor and Outline inspector.
     {
-        let h_rt = boot_audit(
+        let mut h_rt = boot_audit(
             &[(
                 "headings.md",
                 "# 标题一\n\n## 标题二\n\n### 标题三\n\n#### 标题四\n\n正文。\n",
@@ -584,6 +590,7 @@ fn style_studio_presets_custom_hex_toml_roundtrip_and_font_families_pass_audit()
             (1280.0, 800.0),
             true,
         );
+        h_rt.click_settle("desk-outline");
         audit_runtime(&h_rt).assert_clean("heading-level-badges-editor-and-outline");
         assert_eq!(h_rt.keys_with_prefix("heading-level-").len(), 4);
         assert_eq!(h_rt.keys_with_prefix("outline-level-").len(), 4);

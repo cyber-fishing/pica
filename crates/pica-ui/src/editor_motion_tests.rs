@@ -1747,13 +1747,13 @@ fn issue_498_multi_hop_seek_skips_non_text_blocks_and_aligns_2d_table_columns() 
     // 1. Entering a 3-column Live 2D table from above (Down) and below (Up)
     //    preserves `goal_x` and lands directly in the horizontally matching column.
     let tbl_src = "\
-0123456789 0123456789 0123456789 col2
+0123456789 0123456789 0123456789 0123456789 0123 col2
 
 | Col0 | Col1 | Col2 |
 | --- | --- | --- |
 | val0 | val1 | val2 |
 
-0123456789 0123456789 0123456789 col2";
+0123456789 0123456789 0123456789 0123456789 0123 col2";
     let (_tmp, mut state, id) = workspace(tbl_src);
     state.set_projection(ProjectionPolicy::LiveWysiwyg);
     let mut rt = runtime(state);

@@ -163,7 +163,10 @@ pub(super) fn memoized_block_row(
             is_live,
             is_read_only,
             shared.table_ops_enabled,
-            object_inspector_visible(window),
+            (
+                object_inspector_visible(window),
+                crate::workbench_chrome::actions::focused(window),
+            ),
             is_copied_code,
             is_callout_toggled,
         ),

@@ -4,7 +4,7 @@
 use super::{blocks::*, document::*, launcher::*, leaves::*, *};
 
 mod selection_actions;
-pub(in crate::view) use selection_actions::object_inspector_visible;
+pub(crate) use selection_actions::{context_controls, object_inspector_visible};
 
 pub(crate) fn palette_view<S: WindowHost>(state: &WindowView<'_>, cx: &mut Cx<S>) -> El {
     let key = cx
@@ -401,12 +401,6 @@ pub(crate) fn outline_section(
         .grow(1.0)
         .min_h(0.0)
         .w_full()
-        .children(selection_actions::view(
-            host,
-            state,
-            window_key,
-            crate::settings_host::applied_theme(state, cx.system_dark()),
-        ))
         .child(rune::region_with(&memo_id, memo_ver, || {
             let math_ctx = active_doc.filter(|_| math_enabled).map(|doc| {
                 workspace_search::OutlineMathContext {
@@ -453,27 +447,6 @@ pub(crate) fn outline_section(
 /// line up at the exact same horizontal coordinate for rapid consecutive closing.
 pub(super) const TAB_ITEM_WIDTH: f32 = 158.0;
 
-fn tab_close_button(
-    key: String,
-    label: String,
-    icon_color: Color,
-    theme: WorkbenchTheme,
-    on_press: impl Fn(&mut WorkbenchState, &mut rune::Tx) + 'static,
-) -> El {
-    button_base(key, label, theme)
-        .size(18.0, 18.0)
-        .shrink_by(0.0)
-        .center()
-        .radius(4.0)
-        .press(theme.hover)
-        .on_press(on_press)
-        .child(
-            rune::icon(&rune_kit::glyphs::CLOSE, 10.0)
-                .color(icon_color)
-                .a11y_hidden(),
-        )
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(super) fn tab_view(
     state: &WindowView<'_>,
@@ -496,7 +469,7 @@ pub(super) fn tab_view(
     let title_font = theme.tab_label_font(active, is_preview);
     let wk = WinKey::new(window_key);
     let wk_ctx = wk.clone();
-    let close_btn = tab_close_button(
+    let close_btn = super::titlebar::tab_close_button(
         close_key(id),
         format!("Close {path}"),
         tc.close_icon,
@@ -511,8 +484,20 @@ pub(super) fn tab_view(
             );
         },
     );
+    let mut label = text(title);
+    let is_title = active && super::titlebar::tab_is_title(state, id);
+    let parent = (is_title && super::titlebar::single_tab(state))
+        .then(|| {
+            path.rsplit_once('/')
+                .map(|(dir, _)| dir.rsplit('/').next().unwrap_or(dir))
+        })
+        .flatten();
+    if is_title {
+        label = label.key("document-title");
+    }
     let tab = row()
         .key(tab_key(id))
+        .help(path.to_owned())
         .role("tab")
         .label(format!(
             "{path}{}{}",
@@ -558,8 +543,15 @@ pub(super) fn tab_view(
                 [pos.x, pos.y],
             );
         })
+        .children(parent.map(|name| {
+            text(format!("{name}  / "))
+                .font(theme.detail)
+                .color(theme.muted)
+                .max_w(52.)
+                .truncate()
+        }))
         .child(
-            text(title)
+            label
                 .font(title_font)
                 .color(tc.label)
                 .grow(1.0)
@@ -581,7 +573,11 @@ pub(super) fn tab_view(
         );
     let mut pill = row()
         .key(tab_item_key(id))
-        .w(TAB_ITEM_WIDTH)
+        .w(if super::titlebar::single_tab(state) {
+            super::titlebar::single_width(state, id)
+        } else {
+            TAB_ITEM_WIDTH
+        })
         .shrink_by(0.0)
         .h(25.0)
         .pl(4.0)
@@ -645,7 +641,7 @@ pub(super) fn surface_tab_view(
         .on_middle_press(wk.on_tx(move |s, k, tx| {
             crate::workbench_host::close_pane_tab_guarded(s, k, slot, &tab_mid, tx);
         }))
-        .child(tab_close_button(
+        .child(super::titlebar::tab_close_button(
             format!("close-surface-tab-{}", tab.tab_key()),
             "Close tab".to_owned(),
             tc.close_icon,

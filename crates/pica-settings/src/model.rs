@@ -48,7 +48,7 @@ pub const MAX_LINE_WIDTH_MIN: f32 = 480.0;
 /// Maximum reading column width in logical pixels (`>= 2000` spans full pane width).
 pub const MAX_LINE_WIDTH_MAX: f32 = 2400.0;
 /// Default maximum reading column width in logical pixels.
-pub const MAX_LINE_WIDTH_DEFAULT: f32 = 880.0;
+pub const MAX_LINE_WIDTH_DEFAULT: f32 = 688.0;
 
 /// Version-gated opt-in plugin migrations: upgrading from `version < min_version`
 /// preserves previously bundled features by enabling them unless already toggled.
@@ -386,7 +386,7 @@ impl SettingsSectionModel for AppearanceSettings {
 pub struct LayoutSettings {
     /// Width of the expanded sidebar in logical pixels (180–600).
     pub sidebar_width: f32,
-    /// Whether the sidebar content is collapsed. The activity bar stays visible.
+    /// Whether to start with the navigation column collapsed.
     pub sidebar_collapsed: bool,
 }
 
@@ -394,7 +394,7 @@ impl Default for LayoutSettings {
     fn default() -> Self {
         Self {
             sidebar_width: SIDEBAR_WIDTH_DEFAULT,
-            sidebar_collapsed: false,
+            sidebar_collapsed: true,
         }
     }
 }

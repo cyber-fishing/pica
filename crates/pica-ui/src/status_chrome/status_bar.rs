@@ -121,6 +121,9 @@ impl ActiveTargetStatus {
 pub(crate) struct StatusBarProps {
     /// Window width in logical points (`< 720.0` enables compact badge layout).
     pub viewport_width: f32,
+    /// Compact saved/dirty status in document-first layout.
+    pub document_status: Option<String>,
+    pub actions_visible: bool,
     /// Active official plugin settings (`markdown_checks`, `agent_review`, `feishu`).
     pub plugins: PluginSettings,
     /// Workspace diagnostic count (`markdown_checks`).
@@ -139,6 +142,8 @@ impl Default for StatusBarProps {
     fn default() -> Self {
         Self {
             viewport_width: 1200.0,
+            document_status: None,
+            actions_visible: false,
             plugins: PluginSettings::new(),
             problem_count: 0,
             review_pending_count: 0,
@@ -233,8 +238,17 @@ pub(crate) fn status_bar_view<S: 'static>(
         .px(10.0)
         .gap(8.0)
         .items_center()
-        .fill(theme.canvas)
-        .border_sides([1.0, 0.0, 0.0, 0.0], theme.rule.alpha(0.45));
+        .fill(theme.canvas);
+    let writing = props.document_status.is_some();
+    if let Some(label) = &props.document_status {
+        bar = bar.child(
+            text(label)
+                .font(theme.caption)
+                .color(theme.muted)
+                .truncate()
+                .min_w(0.),
+        );
+    }
 
     if props.plugins.enabled(FEISHU)
         && let Some(feishu_state) = props.feishu_status
@@ -250,10 +264,18 @@ pub(crate) fn status_bar_view<S: 'static>(
     bar = bar.child(notice_summary_slot(notices, theme, &kit, on_action.clone()));
 
     if let Some(target) = props.target {
-        bar = append_target_controls(bar, target, compact, theme, &kit, on_action.clone());
+        bar = append_target_controls(
+            bar,
+            target,
+            compact,
+            !writing,
+            theme,
+            &kit,
+            on_action.clone(),
+        );
     }
 
-    if props.plugins.enabled(MARKDOWN_CHECKS) {
+    if props.plugins.enabled(MARKDOWN_CHECKS) && (!writing || props.problem_count > 0) {
         let summary = count_summary(
             &tr("status.workspace_problems"),
             props.problem_count,
@@ -273,7 +295,7 @@ pub(crate) fn status_bar_view<S: 'static>(
         ));
     }
 
-    if props.plugins.enabled(AGENT_REVIEW) {
+    if props.plugins.enabled(AGENT_REVIEW) && (!writing || props.review_pending_count > 0) {
         let summary = count_summary(
             &tr("status.agent_review"),
             props.review_pending_count,
@@ -293,14 +315,22 @@ pub(crate) fn status_bar_view<S: 'static>(
         ));
     }
 
-    bar = bar.child(agent_read_only_button(
-        props.agent_read_only,
-        compact,
-        &kit,
-        on_action.clone(),
-    ));
-
-    bar = bar.child(task_center_trigger(tasks, theme, &kit, on_action.clone()));
+    if !props.actions_visible {
+        bar = bar.child(agent_read_only_button(
+            props.agent_read_only,
+            compact,
+            &kit,
+            on_action.clone(),
+        ));
+    }
+    if !writing
+        || !props.actions_visible
+        || tasks.is_open()
+        || !tasks.active().is_empty()
+        || tasks.unread_count() > 0
+    {
+        bar = bar.child(task_center_trigger(tasks, theme, &kit, on_action.clone()));
+    }
 
     if notices.is_open() {
         let close_cb = on_action.clone();
@@ -445,6 +475,7 @@ fn append_target_controls<S: 'static>(
     mut bar: El,
     target: ActiveTargetStatus,
     compact: bool,
+    show_position: bool,
     theme: WorkbenchTheme,
     kit: &Kit,
     on_action: impl Fn(&mut S, StatusAction, &mut Tx) + 'static,
@@ -462,6 +493,9 @@ fn append_target_controls<S: 'static>(
                     theme,
                     move |s: &mut S, tx| on_action(s, StatusAction::OpenStatistics, tx),
                 ));
+            }
+            if !show_position {
+                return bar;
             }
             let pos_label =
                 tr_fmt!("status.position", line => position.line, column => position.column);
@@ -633,103 +667,5 @@ fn agent_read_only_button<S: 'static>(
     }
 }
 
-fn task_center_trigger<S: 'static>(
-    tasks: &TaskCenterHost,
-    theme: WorkbenchTheme,
-    kit: &Kit,
-    on_action: impl Fn(&mut S, StatusAction, &mut Tx) + 'static,
-) -> El {
-    let active = tasks.active();
-    let count = active.len();
-    let unread = tasks.unread_count();
-    let tip = active.last().map_or_else(
-        || {
-            if unread > 0 {
-                tr_fmt!("tasks.unread_label", count => unread)
-            } else if tasks.attention() {
-                tr("tasks.new_results")
-            } else {
-                tr("tasks.title")
-            }
-        },
-        |task| tr_fmt!("tasks.active_label", count => count, status => task_activity_summary(task)),
-    );
-
-    if count > 0 {
-        // State 1: Running tasks — live spinner + count.
-        let count_text = format_badge_count(count);
-        let spinner = Spinner::new().size(13.0).color(theme.accent).build(kit);
-        small_ghost_button(format!("{} {count_text}", tr("tasks.title")))
-            .expanded(tasks.is_open())
-            .leading(spinner)
-            .label_with(move |font, ink| text(count_text).font(font).color(ink))
-            .help(tip)
-            .on_press(move |s: &mut S, tx: &mut Tx| {
-                on_action(s, StatusAction::ToggleTaskCenter, tx)
-            })
-            .build(kit)
-            .key(STATUS_TASKS_KEY)
-    } else if unread > 0 || tasks.attention() {
-        // State 2: Completed & Unread — inbox icon + attention dot + unread count.
-        let dot_color = if tasks.has_unread_failed() {
-            theme.error
-        } else if tasks.attention() {
-            theme.accent
-        } else {
-            theme.saved
-        };
-        let glyph_el = el()
-            .size(16.0, 16.0)
-            .center()
-            .child(icon(&ICON_INBOX, 14.0).color(theme.ink))
-            .child(
-                el().key(STATUS_TASKS_ATTENTION_KEY)
-                    .pin(None, Some(0.0), Some(0.0), None)
-                    .size(6.0, 6.0)
-                    .radius(3.0)
-                    .fill(dot_color),
-            );
-        if unread > 0 {
-            let count_text = format_badge_count(unread);
-            small_ghost_button(format!("{} {count_text}", tr("tasks.title")))
-                .expanded(tasks.is_open())
-                .leading(glyph_el)
-                .label_with(move |font, _| text(count_text).font(font).color(dot_color))
-                .help(tip)
-                .on_press(move |s: &mut S, tx: &mut Tx| {
-                    on_action(s, StatusAction::ToggleTaskCenter, tx)
-                })
-                .build(kit)
-                .key(STATUS_TASKS_KEY)
-        } else {
-            IconButton::from_el(glyph_el)
-                .variant(IconButtonVariant::GhostMuted)
-                .control_size(ControlSize::Small)
-                .expanded(tasks.is_open())
-                .label(tip.clone())
-                .help(tip)
-                .on_press(move |s: &mut S, tx: &mut Tx| {
-                    on_action(s, StatusAction::ToggleTaskCenter, tx)
-                })
-                .build(kit)
-                .key(STATUS_TASKS_KEY)
-        }
-    } else {
-        // State 3 / Idle: Quiet muted inbox icon.
-        let glyph_el = el()
-            .size(16.0, 16.0)
-            .center()
-            .child(icon(&ICON_INBOX, 14.0).color(theme.muted));
-        IconButton::from_el(glyph_el)
-            .variant(IconButtonVariant::GhostMuted)
-            .control_size(ControlSize::Small)
-            .expanded(tasks.is_open())
-            .label(tip.clone())
-            .help(tip)
-            .on_press(move |s: &mut S, tx: &mut Tx| {
-                on_action(s, StatusAction::ToggleTaskCenter, tx)
-            })
-            .build(kit)
-            .key(STATUS_TASKS_KEY)
-    }
-}
+mod tasks;
+use tasks::task_center_trigger;

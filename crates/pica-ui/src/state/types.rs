@@ -255,6 +255,7 @@ impl VirtualHeightTable {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) enum RightInspectorTab {
     #[default]
+    Actions,
     Outline,
     Comments,
     PluginPanel,
@@ -265,6 +266,9 @@ pub(crate) struct WindowState {
     pub(crate) pane: WorkspacePane,
     pub(crate) find: FindPanel,
     pub(crate) palette: Palette,
+    pub(crate) action_filter: Palette,
+    pub(crate) menu_expanded: bool,
+    pub(crate) focus_writing: bool,
     pub(crate) vertical_goal: Option<crate::editor_motion::VerticalGoalState>,
     /// The remembered visual column of consecutive Up/Down presses, scoped by
     /// document, pane, projection, revision, layout geometry, and primary head
@@ -462,15 +466,20 @@ impl WindowState {
             display_scale: 1.0,
             last_system_dark: std::cell::Cell::new(false),
             outline_inspector_open: is_workspace,
-            right_inspector_tab: RightInspectorTab::Outline,
+            right_inspector_tab: RightInspectorTab::Actions,
+            action_filter: Palette::default(),
+            menu_expanded: false,
+            focus_writing: false,
             inspector_format_open: false,
-            outline_inspector_width: 224.0,
+            outline_inspector_width: crate::workbench_chrome::OUTLINE_INSPECTOR_DEFAULT_W,
             sidebar_width_live: rune::Live::new(applied.layout.sidebar_width.clamp(
                 pica_settings::SIDEBAR_WIDTH_MIN,
                 pica_settings::SIDEBAR_WIDTH_MAX,
             )),
             inbox_width_live: rune::Live::new(crate::inbox_panel::INBOX_SIDEBAR_DEFAULT_W),
-            outline_width_live: rune::Live::new(224.0),
+            outline_width_live: rune::Live::new(
+                crate::workbench_chrome::OUTLINE_INSPECTOR_DEFAULT_W,
+            ),
             last_window_title: String::new(),
             last_window_size: None,
             window_size_profile: if is_workspace {

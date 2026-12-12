@@ -490,6 +490,8 @@ fn status_bar_renders_compact_wide_popovers_and_clipboard_details_in_headless_ru
         App {
             props: StatusBarProps {
                 viewport_width: 1024.0,
+                document_status: None,
+                actions_visible: false,
                 plugins,
                 problem_count: 150,
                 review_pending_count: 120,

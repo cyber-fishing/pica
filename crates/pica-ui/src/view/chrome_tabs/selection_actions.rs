@@ -21,8 +21,8 @@ use crate::theme::{WorkbenchTheme, resolve_color_spec};
 use crate::ui_kit::button_base;
 use crate::workbench_host::{dispatch_menu_command, open_syntax_studio, selection_query};
 
-pub(in crate::view) fn object_inspector_visible(window: &WindowState) -> bool {
-    window.right_inspector_tab == RightInspectorTab::Outline
+pub(crate) fn object_inspector_visible(window: &WindowState) -> bool {
+    window.right_inspector_tab == RightInspectorTab::Actions
         && crate::workbench_chrome::outline_inspector_visible(window)
 }
 
@@ -102,12 +102,12 @@ fn style_link(
         }))
 }
 
-pub(super) fn view(
+pub(crate) fn context_controls(
     host: &WorkbenchState,
     state: &WindowView<'_>,
     window_key: &str,
     theme: WorkbenchTheme,
-) -> Option<El> {
+) -> Option<(Option<&'static str>, El)> {
     let id = state.active_document()?;
     let (doc, pane) = state.document_and_pane(id)?;
     let path = state.document_path(id)?;
@@ -169,9 +169,11 @@ pub(super) fn view(
                 MenuCommand::AddComment,
             ));
         }
-        return Some(block);
+        return Some((Some("desk.image"), block));
     }
+    let mut kind = None;
     if live && let Some(node) = ctx.code {
+        kind = Some("desk.code");
         block = block.children(crate::view::leaves::code_actions::inspector(
             state.window,
             window_key,
@@ -190,6 +192,7 @@ pub(super) fn view(
             .plugins
             .enabled(plugin_ids::TABLE_OPERATIONS)
     {
+        kind = Some("desk.table");
         block = block.children(objects::table(target, state, &wk, sel.start(), theme));
     }
     if selected {
@@ -327,5 +330,5 @@ pub(super) fn view(
     {
         block = block.child(style_link(state, &wk, style, theme));
     }
-    Some(block)
+    Some((kind, block))
 }

@@ -568,7 +568,7 @@ pub(super) fn render_surface(
             let is_md = window_view
                 .document_path(doc_id)
                 .is_some_and(|p| p.is_markdown());
-            let projection_slot = if is_md {
+            let projection_slot = if is_md && !actions::writing(window) {
                 let target = (doc_id, pane_slot);
                 let (proj, proj_ctrl) =
                     crate::view::projection_control(wk, window_view, target, theme, overlays);
@@ -630,10 +630,11 @@ pub(super) fn render_surface(
             let conflict_banner = disk_conflict_banner_view(state, window_view, wk, doc_id, theme);
             col()
                 .key("document-surface-col")
+                .motion(rune::Spring::NONE)
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
-                .child(loc)
+                .children((!crate::view::tab_is_title(window_view, doc_id)).then_some(loc))
                 .child(conflict_banner)
                 .child(crate::view::document_view(
                     state,
@@ -732,38 +733,6 @@ pub(super) fn doc_action_toast_view(
         .justify_center()
         .wheel_passes_below()
         .child(pill)
-}
-
-pub(super) fn estimated_pane_width(
-    window: &crate::state::WindowState,
-    pane_slot: Option<crate::dock::PaneSlotId>,
-) -> f32 {
-    let inspector_w = if outline_inspector_visible(window) {
-        window.outline_inspector_width
-    } else {
-        0.0
-    };
-    let activity_w = if window.sub.session_mode.is_workspace() {
-        42.0
-    } else {
-        0.0
-    };
-    let sidebar_w = if window.sub.session_mode.is_quick_note() {
-        if window.sub.inbox_sidebar_collapsed || window.syntax_studio.is_open() {
-            0.0
-        } else {
-            window.sub.inbox_sidebar_width
-        }
-    } else if !window.sub.session_mode.is_workspace()
-        || (window.sub.sidebar_collapsed && !window.search_open)
-    {
-        0.0
-    } else {
-        window.sub.sidebar_width
-    };
-    let total_main_w =
-        (window.sub.viewport_width - activity_w - inspector_w - sidebar_w).max(240.0);
-    window.sub.dock.slot_width(pane_slot, total_main_w)
 }
 
 #[allow(clippy::too_many_arguments)]

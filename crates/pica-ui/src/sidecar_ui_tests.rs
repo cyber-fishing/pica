@@ -575,12 +575,15 @@ fn bilingual_light_dark_and_narrow_layout_audit_with_comments_and_table_overlays
         let mut rt = wb.boot_strict((w, h), dark);
         set_language(&mut rt, lang);
         rt.set_theme(theme);
-        if w < 840.0 {
-            rt.main_win_mut().sub.sidebar_collapsed = true;
-        }
         poll_workbench(&mut rt);
 
-        rt.click_frame(COMMENTS_TOGGLE_KEY);
+        if w < crate::workbench_chrome::OUTLINE_INSPECTOR_MIN_VIEWPORT {
+            rt.click_settle(crate::window::INSPECTOR_TOGGLE_KEY);
+            rt.press_key(rune::Key::Text("workbench.toggle_comments".into()));
+            rt.press_key(rune::Key::Enter);
+        } else {
+            rt.click_frame(COMMENTS_TOGGLE_KEY);
+        }
         assert_eq!(
             rt.main_win().right_inspector_tab,
             RightInspectorTab::Comments

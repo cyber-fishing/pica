@@ -529,6 +529,11 @@ pub(crate) fn mount_overlays(
     mount_status_notice_pill(window_view, &wk, theme, overlays);
 
     // 11. Unified Top-Center Micro-Toast (instant confirmations: Save, Format, Export done, Copy...)
+    // Leave the top row clickable while conflict or review actions are present.
+    let has_banner = window
+        .active_document_id()
+        .is_some_and(|id| window.sub.autosave.is_conflicted(id))
+        || !state.app.inline_review.is_empty();
     let toast_top_offset = crate::window::titlebar_band_height(cx.chrome_insets()) + 10.0;
     if let Some(top_pill) = window.sub.toasts.top_center_view::<WorkbenchState>(
         theme,
@@ -536,7 +541,16 @@ pub(crate) fn mount_overlays(
         wk.lens(|w| &mut w.sub.toasts),
         wk.on_action_tx(dispatch_result_action),
     ) {
-        overlays.push(top_pill);
+        overlays.push(if has_banner {
+            top_pill.pin(
+                Some(0.),
+                None,
+                Some(0.),
+                Some(crate::status_chrome::STATUS_BAR_HEIGHT + 12.),
+            )
+        } else {
+            top_pill
+        });
     } else if let Some(flash) = window.sub.doc_flash {
         overlays.push(doc_action_toast_view(
             window_key,

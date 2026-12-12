@@ -44,6 +44,7 @@ fn boot_parity(size: (f32, f32)) -> TestRuntime {
 fn activity_bar_switches_all_sidebars_and_surfaces_end_to_end() {
     let mut rt = boot_parity((1280.0, 800.0));
 
+    rt.open_navigation();
     for key in [
         ACTIVITY_FILES_KEY,
         ACTIVITY_SEARCH_KEY,
@@ -152,6 +153,7 @@ fn quick_open_shortcut_opens_overlay_filters_and_switches_document() {
 fn disabling_official_plugins_updates_activity_bar_and_closes_owned_surfaces() {
     let mut rt = boot_parity((1280.0, 800.0));
 
+    rt.open_navigation();
     rt.click_frame(STATUS_PROBLEMS_KEY);
     assert_eq!(rt.main_win().sub.active_surface, ActiveSurface::Problems);
 
@@ -1541,6 +1543,7 @@ fn workspace_launcher_single_file_quick_note_move_and_drill_down_navigation_work
         crate::files_panel::FilesNavMode::DrillDown
     );
 
+    rt_ws.open_navigation();
     rt_ws.click_frame("files-row-chapters");
     assert!(rt_ws.has_key(crate::files_panel::FILES_DRILL_UP_KEY));
     assert!(rt_ws.has_key("files-row-chapters%2F01-intro.md"));

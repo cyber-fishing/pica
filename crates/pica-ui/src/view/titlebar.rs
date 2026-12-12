@@ -1,0 +1,197 @@
+//! One window band for navigation, document mode and actions.
+use super::*;
+pub(super) fn titlebar(
+    state: &WorkbenchState,
+    window_view: &WindowView<'_>,
+    cx: &Cx<WorkbenchState>,
+    window_key: &WinKey,
+    tabs: El,
+    overlays: &mut Vec<El>,
+    theme: WorkbenchTheme,
+) -> El {
+    let window = window_view.window;
+    let active = window_view.active_document();
+    let writing = crate::workbench_chrome::actions::writing(window);
+    let single = single_tab(window_view);
+    let hide_ws_chrome = window.sub.session_mode.hide_workspace_chrome();
+    let is_quick_note = window.sub.session_mode.is_quick_note();
+    let sidebar_open = if is_quick_note {
+        !window.sub.inbox_sidebar_collapsed
+    } else {
+        !hide_ws_chrome && (!window.sub.sidebar_collapsed || window.search_open)
+    };
+    let inspector_open = outline_inspector_visible(window);
+    let kit = theme.kit();
+    let mut chrome_insets = cx.chrome_insets();
+    chrome_insets.leading = chrome_insets.leading.max(cx.titlebar_inset());
+    rune_kit::WindowTitlebar::from_insets(chrome_insets)
+        .key("workspace-titlebar")
+        .height(crate::window::titlebar_band_height(chrome_insets))
+        .top_padding(chrome_insets.top)
+        .leading_padding(if chrome_insets.leading > 0.0 {
+            10.0
+        } else {
+            12.0
+        })
+        .gap(8.0)
+        .fill(if writing {
+            theme.canvas
+        } else {
+            theme.titlebar_bg()
+        })
+        .leading({
+            let launcher_label = crate::i18n::tr("shell.open_launcher");
+            let launcher_help = crate::i18n::tr("shell.open_launcher_help");
+            if writing {
+                crate::workbench_chrome::actions::leading(window, window_key, sidebar_open, theme)
+            } else if hide_ws_chrome {
+                let mut lead = row().shrink_by(0.0).items_center().gap(6.0);
+                if is_quick_note {
+                    lead = lead.child(crate::window::sidebar_toggle_button(sidebar_open, theme));
+                }
+                lead.child(
+                    button_base(
+                        crate::window::TITLEBAR_OPEN_LAUNCHER_KEY,
+                        launcher_label.clone(),
+                        theme,
+                    )
+                    .help(launcher_help)
+                    .px(8.0)
+                    .py(4.0)
+                    .radius(5.0)
+                    .on_press(window_key.on_tx(crate::workbench_host::show_workspace_launcher))
+                    .child(
+                        text(format!("← {launcher_label}"))
+                            .font(theme.detail)
+                            .color(theme.muted)
+                            .a11y_hidden(),
+                    ),
+                )
+                .child(el().w(1.0).h(15.0).fill(theme.rule.alpha(0.75)))
+            } else {
+                row()
+                    .shrink_by(0.0)
+                    .items_center()
+                    .gap(6.0)
+                    .child(crate::window::sidebar_toggle_button(sidebar_open, theme))
+                    .child(crate::window::open_launcher_button(window_key, theme))
+                    .child(el().w(1.0).h(15.0).fill(theme.rule.alpha(0.75)))
+            }
+        })
+        .tabs(
+            if writing
+                && let Some(id) = active
+                && window_view
+                    .document_path(id)
+                    .is_some_and(|p| p.is_markdown())
+            {
+                let (_, mode) =
+                    projection_control(window_key, window_view, (id, None), theme, overlays);
+                let tabs = if single {
+                    row()
+                        .w(single_width(window_view, id) + 6.0)
+                        .min_w(0.0)
+                        .shrink()
+                        .child(tabs)
+                } else {
+                    tabs
+                };
+                row()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(2.0)
+                    .items_center()
+                    .child(tabs)
+                    .child(mode)
+            } else {
+                tabs
+            },
+        )
+        .trailing(if writing {
+            crate::workbench_chrome::actions::toggle(state, window, window_key, theme)
+        } else {
+            let comments_open = inspector_open
+                && window_view.window.right_inspector_tab
+                    == crate::state::RightInspectorTab::Comments;
+            let open_comments_count = window_view
+                .window
+                .sub
+                .sidecar
+                .active()
+                .map_or(0, crate::sidecar_host::ActiveDocSidecar::open_comment_count);
+            let mut tr_row = row()
+                .shrink_by(0.0)
+                .gap(4.0)
+                .items_center()
+                .child(crate::window::command_palette_button(theme));
+            if window_view.window.sub.session_mode.is_workspace() {
+                tr_row = tr_row.child(crate::window::new_window_button(theme));
+            }
+            tr_row
+                .child(crate::window::comments_inspector_button(
+                    comments_open,
+                    open_comments_count,
+                    theme,
+                ))
+                .child(crate::window::outline_inspector_button(
+                    inspector_open,
+                    theme,
+                ))
+        })
+        .build(&kit)
+}
+pub(super) fn single_tab(window_view: &WindowView<'_>) -> bool {
+    let window = window_view.window;
+    crate::workbench_chrome::actions::writing(window)
+        && window
+            .sub
+            .dock
+            .active()
+            .is_some_and(|p| p.ordered_tabs().len() <= 1)
+        && window_view.tabs().tabs().len() <= 1
+}
+
+pub(crate) fn tab_is_title(v: &WindowView<'_>, id: DocumentId) -> bool {
+    let w = v.window;
+    crate::workbench_chrome::actions::writing(w)
+        && (w.sub.sidebar_collapsed || w.focus_writing)
+        && !w.menu_expanded
+        && !w.sub.dock.history.has_next()
+        && w.sub.return_origin.is_none()
+        && v.document_path(id).is_some_and(|p| p.is_markdown())
+        && !w.sub.save_errors.contains_key(&id)
+        && !(w.sub.autosave.is_conflicted(id) && w.sub.hidden_conflict_docs.contains(&id))
+}
+
+pub(super) fn tab_close_button(
+    key: String,
+    label: String,
+    icon_color: Color,
+    theme: WorkbenchTheme,
+    on_press: impl Fn(&mut WorkbenchState, &mut rune::Tx) + 'static,
+) -> El {
+    button_base(key, label, theme)
+        .size(18.0, 18.0)
+        .shrink_by(0.0)
+        .center()
+        .radius(4.0)
+        .press(theme.hover)
+        .on_press(on_press)
+        .child(
+            rune::icon(&rune_kit::glyphs::CLOSE, 10.0)
+                .color(icon_color)
+                .a11y_hidden(),
+        )
+}
+
+/// Give a long single title room without changing the fixed-width multi-tab strip.
+pub(super) fn single_width(v: &WindowView<'_>, id: DocumentId) -> f32 {
+    let path = v.document_path(id).map_or("", |path| path.as_str());
+    let units: usize = path
+        .rsplit('/')
+        .take(2)
+        .flat_map(str::chars)
+        .map(|c| if c.is_ascii() { 7 } else { 13 })
+        .sum();
+    (units as f32 + 62.).clamp(TAB_ITEM_WIDTH, 294.)
+}

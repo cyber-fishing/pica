@@ -42,7 +42,7 @@ fn wait_for_window(
 }
 
 fn open_settings(rt: &mut TestRuntime) {
-    rt.click_frame(crate::window::COMMANDS_KEY);
+    rt.press(crate::test_support::cmd_key('k'));
     rt.press_key(Key::Text("settings".to_owned()));
     rt.press_key(Key::Enter);
     rt.settle();
@@ -177,8 +177,8 @@ fn command_palette_shortcut_filters_and_executes_in_the_originating_window() {
         .boot((900.0, 650.0), true);
     let id = rt.active_doc();
     rt.press(cmd_shift_key('p'));
-    assert!(rt.has_key(crate::commands::PALETTE_KEY));
-    assert!(rt.element(crate::commands::QUERY_KEY).focused);
+    assert!(rt.has_key("actions-panel"));
+    assert!(rt.element("actions-query").focused);
 
     rt.press_key(Key::Text("实时".to_owned()));
     rt.press_key(Key::Enter);
@@ -195,7 +195,7 @@ fn palette_quit_command_checks_shared_dirty_windows_before_quitting() {
         .open_markdown("note.md")
         .boot((900.0, 650.0), true);
     rt.state.insert_text("draft ");
-    rt.click_frame(crate::window::COMMANDS_KEY);
+    rt.press(crate::test_support::cmd_key('k'));
     rt.press_key(Key::Text("退出".to_owned()));
     rt.click_settle(&crate::commands::row_key(crate::commands::CommandId::Quit));
     assert!(!rt.quitted());
@@ -209,7 +209,7 @@ fn palette_quit_command_checks_shared_dirty_windows_before_quitting() {
     rt.click_frame("unsaved-prompt-cancel");
 
     rt.state.save_active().unwrap();
-    rt.click_frame(crate::window::COMMANDS_KEY);
+    rt.press(crate::test_support::cmd_key('k'));
     rt.press_key(Key::Text("退出".to_owned()));
     rt.click_settle(&crate::commands::row_key(crate::commands::CommandId::Quit));
     assert_eq!(rt.shell_request, Some(rune::el::Shell::Quit));
@@ -243,7 +243,7 @@ fn selection_search_starts_with_literal_text_and_keeps_the_document_intact() {
     let start = md.find("0.2").unwrap();
     rt.select_range(start..start + 3);
     rt.main_win_mut().search_host.search_mut().toggle_regex();
-    rt.click_frame(crate::window::COMMANDS_KEY);
+    rt.press(crate::test_support::cmd_key('k'));
     rt.press_key(Key::Text("workspace".to_owned()));
     rt.press_key(Key::Enter);
     rt.settle();
@@ -326,7 +326,7 @@ fn palette_workspace_search_opens_the_panel_and_results_jump_to_the_hit() {
         .boot((900.0, 650.0), true);
     let first = rt.active_doc();
 
-    rt.click_frame(crate::window::COMMANDS_KEY);
+    rt.press(crate::test_support::cmd_key('k'));
     rt.press_key(Key::Text("workspace".to_owned()));
     rt.press_key(Key::Enter);
     rt.settle();
@@ -371,6 +371,7 @@ fn outline_tracks_the_active_document_and_jumps_to_heading_targets() {
         .open_markdown("outline.md")
         .boot((900.0, 650.0), true);
     let id = rt.active_doc();
+    rt.click_settle("desk-outline");
     assert!(
         rt.settle_until(3_000, 2, |r| {
             has_live_key(r, &crate::workspace_search::outline_entry_key(0))
@@ -401,7 +402,7 @@ fn escape_closes_workspace_search_and_returns_focus_to_the_editor() {
         .with_file("note.md", "alpha RUNE\n")
         .open_markdown("note.md")
         .boot((900.0, 650.0), true);
-    rt.click_frame(crate::window::COMMANDS_KEY);
+    rt.press(crate::test_support::cmd_key('k'));
     rt.press_key(Key::Text("workspace".to_owned()));
     rt.press_key(Key::Enter);
     rt.settle();
@@ -427,6 +428,7 @@ fn workspace_search_runs_per_window_over_the_shared_workspace() {
         .open_markdown("第一篇.md")
         .boot((900.0, 650.0), true);
     let first = rt.active_doc();
+    rt.open_navigation();
     rt.click_frame(crate::window::NEW_WINDOW_KEY);
     let key = "workspace-1".to_owned();
     rt.with_window(&key, |window| {
@@ -547,6 +549,7 @@ fn settings_preview_is_shared_and_noted_in_the_other_window() {
     open_settings(&mut rt);
     rt.click_frame(crate::settings::THEME_DARK_KEY);
 
+    rt.open_navigation();
     rt.click_frame(crate::window::NEW_WINDOW_KEY);
     let key = "workspace-1".to_owned();
     rt.with_window(&key, |window| {
@@ -617,7 +620,7 @@ fn titlebar_keeps_full_height_when_macos_fullscreen_top_inset_reveals() {
     assert!((bar[3] - expected_h).abs() <= 0.5);
     for key in [
         crate::window::TITLEBAR_SIDEBAR_KEY,
-        crate::window::COMMANDS_KEY,
+        crate::window::INSPECTOR_TOGGLE_KEY,
     ] {
         let r = rt.element_rect(key);
         assert!(r[1] >= 28.0 && r[3] >= 24.0 && r[1] + r[3] <= bar[1] + bar[3] + 0.5);
@@ -768,6 +771,7 @@ fn virtualized_large_doc_uses_scrollbar_keys_sidebar_and_keeps_wide_tables_non_o
         .open_markdown("large-abi.md")
         .boot_view((1280.0, 800.0), false);
 
+    rt.open_navigation();
     for key in [
         "document-scroll",
         "document-scrollbar",
@@ -2252,6 +2256,7 @@ fn issue_441_titlebar_launcher_button_exposes_clear_bilingual_semantics_and_open
             .boot((920.0, 640.0), false);
 
         // 1. Workspace mode: folder icon button has explicit Launcher / Switch Workspace semantics.
+        rt.open_navigation();
         let btn = rt.element(crate::window::TITLEBAR_OPEN_LAUNCHER_KEY);
         assert_eq!(btn.role, "button");
         assert!(btn.focusable);

@@ -469,6 +469,7 @@ fn artifact_panel_lists_diffs_restores_and_queues_rereview() {
     });
     settle_math_and_layout(&mut rt);
 
+    rt.open_navigation();
     assert!(rt.has_key(ACTIVITY_ARTIFACTS_KEY));
     rt.click_settle(ACTIVITY_ARTIFACTS_KEY);
     assert_eq!(rt.main_win().sub.active_surface, ActiveSurface::Artifacts);
@@ -540,7 +541,7 @@ fn agent_read_only_safety_lock_blocks_writes_and_allows_reads() {
         rt.state.applied_settings(MAIN_WINDOW_KEY).mcp.write_mode,
         McpWriteMode::ReadOnly
     );
-    assert!(all_texts(&rt).iter().any(|t| t == "Agent RO"));
+    assert!(all_texts(&rt).iter().any(|t| t == "Read only"));
     let status = cli_cmd(&mut rt, "ui_status", json!({}), Some("claude-code"), None).unwrap();
     assert_eq!(status["write_mode"], json!("read-only"));
     assert_eq!(status["agent_read_only"], json!(true));

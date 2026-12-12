@@ -1,0 +1,176 @@
+//! Shared title bar controls.
+use super::*;
+pub(crate) fn sidebar_toggle_button(open: bool, theme: WorkbenchTheme) -> El {
+    let label = crate::i18n::tr("status.toggle_sidebar");
+    let shortcut = if cfg!(target_os = "macos") {
+        "⌘⇧B"
+    } else {
+        "Ctrl+Shift+B"
+    };
+    titlebar_icon_btn(
+        TITLEBAR_SIDEBAR_KEY,
+        &rune_kit::shell::SIDEBAR,
+        label.clone(),
+        format!("{label}  {shortcut}"),
+        open,
+        theme,
+        |state, tx| {
+            let key = WorkbenchState::event_key(tx).to_owned();
+            crate::workbench_host::dispatch_status_action(
+                state,
+                &key,
+                crate::status_chrome::StatusAction::ToggleSidebar,
+                tx,
+            );
+        },
+    )
+    .preserve_focus_on_press(true)
+}
+
+/// Titlebar Workspace Launcher / workspace-switcher icon button.
+///
+/// Shares the same `GhostMuted` hover/press chrome as sibling titlebar controls
+/// while exposing explicit Launcher / Switch Workspace label and hover help so
+/// it is never confused with the sidebar file tree or a file-info button.
+pub(crate) fn open_launcher_button(window_key: &crate::state::WinKey, theme: WorkbenchTheme) -> El {
+    let label = crate::i18n::tr("shell.open_launcher");
+    let help = crate::i18n::tr("shell.open_launcher_help");
+    titlebar_icon_btn(
+        TITLEBAR_OPEN_LAUNCHER_KEY,
+        &glyphs::FOLDER,
+        label,
+        help,
+        false,
+        theme,
+        window_key.on_tx(crate::workbench_host::show_workspace_launcher),
+    )
+}
+
+pub(crate) fn comments_inspector_button(
+    open_comments: bool,
+    open_count: usize,
+    theme: WorkbenchTheme,
+) -> El {
+    let label = crate::i18n::tr("panels.comments");
+    let on_press = |state: &mut WorkbenchState, tx: &mut Tx| {
+        let key = WorkbenchState::event_key(tx).to_owned();
+        crate::workbench_host::toggle_comments_inspector(state, &key, tx);
+    };
+    if open_count == 0 {
+        return titlebar_icon_btn(
+            COMMENTS_TOGGLE_KEY,
+            &ICON_COMMENTS,
+            label.clone(),
+            label,
+            open_comments,
+            theme,
+            on_press,
+        );
+    }
+    button_base(
+        COMMENTS_TOGGLE_KEY,
+        format!("{label} ({open_count})"),
+        theme,
+    )
+    .help(label)
+    .checked(open_comments)
+    .h(26.0)
+    .px(7.0)
+    .gap(4.0)
+    .items_center()
+    .radius(6.0)
+    .fill(if open_comments {
+        theme.accent.alpha(if theme.dark { 0.22 } else { 0.14 })
+    } else {
+        rune::Color::TRANSPARENT
+    })
+    .on_press(on_press)
+    .child(
+        icon(&ICON_COMMENTS, 13.5)
+            .color(if open_comments {
+                theme.accent
+            } else {
+                theme.muted
+            })
+            .a11y_hidden(),
+    )
+    .child(
+        text(open_count.to_string())
+            .font(theme.mono_xs)
+            .color(if open_comments {
+                theme.accent
+            } else {
+                theme.muted
+            })
+            .a11y_hidden(),
+    )
+}
+
+pub(crate) fn outline_inspector_button(open: bool, theme: WorkbenchTheme) -> El {
+    let label = crate::i18n::tr("panels.outline");
+    titlebar_icon_btn(
+        INSPECTOR_TOGGLE_KEY,
+        &rune_kit::shell::INSPECTOR,
+        label.clone(),
+        label,
+        open,
+        theme,
+        |state, tx| {
+            let key = WorkbenchState::event_key(tx).to_owned();
+            if let Some(w) = state.windows.get_mut(&key) {
+                w.outline_inspector_open = !w.outline_inspector_open;
+            }
+        },
+    )
+}
+
+pub(crate) fn new_window_button(theme: WorkbenchTheme) -> El {
+    titlebar_icon_btn(
+        NEW_WINDOW_KEY,
+        &glyphs::PLUS,
+        crate::i18n::tr("shell.new_window_btn"),
+        crate::i18n::tr("menu.new_window"),
+        false,
+        theme,
+        open_workspace_window,
+    )
+}
+
+/// Opens the closed command registry in the originating native window.
+pub(crate) fn command_palette_button(theme: WorkbenchTheme) -> El {
+    let shortcut = if cfg!(target_os = "macos") {
+        "⌘K"
+    } else {
+        "Ctrl+K"
+    };
+    let label = crate::i18n::tr("command_palette.title");
+    button_base(COMMANDS_KEY, label, theme)
+        .help(format!(
+            "{}  {shortcut}",
+            crate::i18n::tr("menu.command_palette")
+        ))
+        .h(26.0)
+        .px(8.0)
+        .gap(5.0)
+        .items_center()
+        .radius(6.0)
+        .fill(theme.hover)
+        .hover(theme.active_tab)
+        .press(theme.active_tab)
+        .on_press(|state: &mut WorkbenchState, tx: &mut Tx| {
+            let key = WorkbenchState::event_key(tx).to_owned();
+            if state.palette_mut(&key).is_some_and(|palette| {
+                palette.open();
+                true
+            }) {
+                tx.focus(crate::commands::QUERY_KEY, false);
+            }
+        })
+        .child(icon(&glyphs::SEARCH, 12.0).color(theme.muted).a11y_hidden())
+        .child(
+            text(shortcut)
+                .font(theme.mono_xs)
+                .color(theme.muted)
+                .a11y_hidden(),
+        )
+}

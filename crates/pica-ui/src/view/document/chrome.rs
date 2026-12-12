@@ -359,14 +359,27 @@ pub(crate) fn projection_control(
     })
     .hover(theme.hover)
     .child(
-        text(label.clone())
-            .font(theme.label_sm)
-            .color(if projection.is_read_only() {
-                theme.accent
-            } else {
-                theme.ink
-            })
-            .a11y_hidden(),
+        if projection == ProjectionPolicy::LiveWysiwyg
+            && crate::workbench_chrome::actions::writing(view.window)
+        {
+            static PENCIL: rune::Icon = rune::Icon {
+                name: "live-edit",
+                view: 16.,
+                body: r#"<path d="m2 14 1-4 8.2-8.2a1.3 1.3 0 0 1 1.8 0L14.2 3a1.3 1.3 0 0 1 0 1.8L6 13zM9.5 3.5l3 3" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" fill="none" />"#,
+            };
+            rune::icon(&PENCIL, 14.0)
+                .color(theme.accent)
+                .a11y_hidden()
+        } else {
+            text(label.clone())
+                .font(theme.label_sm)
+                .color(if projection.is_read_only() {
+                    theme.accent
+                } else {
+                    theme.ink
+                })
+                .a11y_hidden()
+        },
     )
     .child(
         rune::icon(&glyphs::CHEVRON_DOWN, 12.0)

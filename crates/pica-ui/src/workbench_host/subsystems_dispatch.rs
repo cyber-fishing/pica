@@ -1408,8 +1408,7 @@ pub(crate) fn toggle_comments_inspector(
         if showing_comments {
             w.outline_inspector_open = false;
         } else {
-            w.outline_inspector_open = true;
-            w.right_inspector_tab = crate::state::RightInspectorTab::Comments;
+            crate::workbench_chrome::actions::show(w, crate::state::RightInspectorTab::Comments);
             if w.sub.session_mode.is_workspace() {
                 w.sub.sidecar.mark_disk_dirty();
             }
@@ -1426,8 +1425,7 @@ pub(crate) fn start_new_comment_from_selection(
     tx: &mut Tx,
 ) {
     state.with_window_mut(window_key, |w| {
-        w.outline_inspector_open = true;
-        w.right_inspector_tab = crate::state::RightInspectorTab::Comments;
+        crate::workbench_chrome::actions::show(w, crate::state::RightInspectorTab::Comments);
     });
     if !state.is_workspace_session(window_key) {
         return;

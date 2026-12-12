@@ -713,7 +713,9 @@ pub(crate) fn dispatch_command_effect(
         CommandEffect::ToggleSidebar => {
             if state.is_workspace_session(window_key) {
                 state.with_window_ctx(window_key, |ctx| {
-                    ctx.window.sub.sidebar_collapsed = !ctx.window.sub.sidebar_collapsed;
+                    ctx.window.sub.sidebar_collapsed =
+                        !ctx.window.focus_writing && !ctx.window.sub.sidebar_collapsed;
+                    ctx.window.focus_writing = false;
                     ctx.window.settings_panel.persist_layout(
                         ctx.window.sub.sidebar_width,
                         ctx.window.sub.sidebar_collapsed,
@@ -1282,8 +1284,7 @@ pub(crate) fn dispatch_action_id(
 
     match action_id {
         actions::SHOW_COMMAND_PALETTE_ID => {
-            state.with_window_mut(window_key, |w| w.palette.open());
-            tx.focus(crate::commands::QUERY_KEY, false);
+            crate::workbench_chrome::actions::invoke(state, window_key, tx);
         }
         actions::TOGGLE_PROJECTION_ID => {
             state.route(window_key, |w| {
@@ -1542,6 +1543,7 @@ pub(crate) fn dispatch_quick_open_action(
         }
         QuickOpenAction::SearchWorkspace(query) => {
             state.with_window_ctx(window_key, |ctx| {
+                ctx.window.focus_writing = false;
                 ctx.window.search_open = true;
                 ctx.window.sub.sidebar_collapsed = false;
                 ctx.window.sub.sidebar_tab = SidebarTab::Search;

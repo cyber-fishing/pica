@@ -181,6 +181,7 @@ fn incremental_typing_in_40k_word_document_avoids_whole_doc_reshape() {
 fn sidebar_and_outline_drag_resize_uses_zero_view_rebuilds() {
     let md = "# Resize Perf\n\n## Section A\n\nParagraph text.\n\n## Section B\n\nMore text.\n";
     let mut rt = open_live_runtime(md, (1440.0, 900.0));
+    rt.open_navigation();
     settle_math_and_layout(&mut rt);
 
     // Disable debug live_only self-check while counting exact rebuilds (per Rune FrameStats docs).

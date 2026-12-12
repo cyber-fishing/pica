@@ -308,15 +308,7 @@ pub(crate) fn document_view(
             .wrap_anywhere()
     };
 
-    let sidebar_w = if state.window.sub.sidebar_collapsed && !state.window.search_open {
-        0.0
-    } else {
-        state.window.sub.sidebar_width
-    };
-    let inspector_w = right_inspector_width(state.window);
-    let total_main_w =
-        (state.window.sub.viewport_width - 42.0 - sidebar_w - inspector_w).max(240.0);
-    let main_w = state.window.sub.dock.slot_width(pane_slot, total_main_w);
+    let main_w = crate::workbench_chrome::estimated_pane_width(state.window, pane_slot);
     let typography = crate::settings_host::applied_typography(state);
     let (horiz_pad, outer_max_w, avail_content_w) =
         compute_page_column_geometry(main_w, &typography);
