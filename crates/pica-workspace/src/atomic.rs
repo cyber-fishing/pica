@@ -59,9 +59,35 @@ pub(crate) fn write_atomic(real: &Path, bytes: &[u8]) -> Result<(), WorkspaceErr
             .map_err(io)?;
     }
     temp.as_file().sync_all().map_err(io)?;
-    temp.persist(real).map_err(|error| io(error.error))?;
+    persist_atomic(temp, real).map_err(io)?;
     sync_directory(directory);
     Ok(())
+}
+
+#[cfg(not(windows))]
+fn persist_atomic(temp: tempfile::NamedTempFile, real: &Path) -> std::io::Result<()> {
+    temp.persist(real).map(|_| ()).map_err(|error| error.error)
+}
+
+#[cfg(windows)]
+fn persist_atomic(mut temp: tempfile::NamedTempFile, real: &Path) -> std::io::Result<()> {
+    // Windows Defender, search indexers, or directory watchers can hold a brief
+    // transient lock (`ERROR_ACCESS_DENIED` = 5 / `ERROR_SHARING_VIOLATION` = 32)
+    // on newly written files during atomic rename; retry with short backoff.
+    for delay_ms in [5_u64, 10, 20, 40, 80] {
+        match temp.persist(real) {
+            Ok(_) => return Ok(()),
+            Err(err)
+                if err.error.kind() == std::io::ErrorKind::PermissionDenied
+                    || matches!(err.error.raw_os_error(), Some(5 | 32)) =>
+            {
+                temp = err.file;
+                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+            }
+            Err(err) => return Err(err.error),
+        }
+    }
+    temp.persist(real).map(|_| ()).map_err(|error| error.error)
 }
 
 /// Flushes the directory entry created by a rename so it survives a crash.
