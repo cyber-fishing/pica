@@ -1060,7 +1060,6 @@ fn m4_user_keybinding_chord_precedence_and_native_menu_sync() {
     let proj_before = rt.state.projection();
     let now = std::time::Instant::now();
     let ctrl_mods = Mods {
-        cmd: true,
         ctrl: true,
         ..Mods::default()
     };
