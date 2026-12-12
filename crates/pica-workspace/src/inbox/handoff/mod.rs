@@ -1,12 +1,13 @@
 //! Crash-safe `Plan → Commit → Source Cleanup` Workspace handoff engine for
 //! Quick Note Inbox items and standalone Markdown files.
 
+mod cleanup;
 mod commit;
 mod io;
 mod paths;
 mod plan;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -242,13 +243,33 @@ pub struct NoteHandoffPlan {
     pub blocking_issues: Vec<HandoffBlockingIssue>,
     initial_attempt: u32,
     source_text: String,
+    source_base: Option<crate::RecoveryBase>,
     span_rewrites: Vec<PlannedSpanRewrite>,
-    source_vault_asset_rels: BTreeSet<String>,
+    source_vault_asset_rels: BTreeMap<String, String>,
     remove_source: bool,
     clean_source_vault: bool,
 }
 
 impl NoteHandoffPlan {
+    /// Check that the source on disk is still the baseline of the editor
+    /// buffer being moved, including for unsaved edits.
+    #[must_use]
+    pub fn matches_document(
+        &self,
+        workspace: &crate::WorkspaceSession,
+        id: crate::DocumentId,
+    ) -> bool {
+        let Some(open) = workspace.registry.get(id) else {
+            return false;
+        };
+        let loaded = open.fingerprint.recovery_base();
+        self.source_root == workspace.root()
+            && self.source_rel == open.path.as_str()
+            && self
+                .source_base
+                .is_some_and(|base| base.len == loaded.len && base.checksum == loaded.checksum)
+    }
+
     /// Returns `true` when preflight found zero blocking issues and the plan is
     /// safe to commit.
     #[must_use]

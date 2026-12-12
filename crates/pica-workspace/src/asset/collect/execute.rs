@@ -289,13 +289,12 @@ where
         let _guard = ledger_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut ledger = AssetLedger::load(&vault_abs);
+        let (mut ledger, check) = AssetLedger::load_for_update(&vault_abs)?;
         for record in pending_provenance {
             ledger.upsert(record);
         }
-        if let Err(err) = ledger.save(&vault_abs) {
-            report.warnings.push(format!("save ledger.json: {err}"));
-        }
+        // If the ledger cannot be updated, keep the old links and originals.
+        check.save(&ledger)?;
     }
 
     Ok(ImportedSources {

@@ -13,6 +13,8 @@
 //!     └── ledger.json           (unique SHA-256 provenance + optional publish URLs)
 //! ```
 
+mod ledger;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::Read as _;
@@ -207,9 +209,10 @@ pub(crate) fn record_provenance(vault_abs: &Path, record: AssetProvenance) {
     let _guard = ledger_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut ledger = AssetLedger::load(vault_abs);
-    ledger.upsert(record);
-    let _ = ledger.save(vault_abs);
+    if let Ok((mut ledger, check)) = AssetLedger::load_for_update(vault_abs) {
+        ledger.upsert(record);
+        let _ = check.save(&ledger);
+    }
 }
 
 /// Per-category storage & reference totals inside the managed media vault.
@@ -366,32 +369,30 @@ fn scan_media_vault_internal(
             referenced.entry(real).or_default().extend(notes);
         }
     }
-    let _guard = ledger_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut ledger = AssetLedger::load(&vault_abs);
-    let mut ledger_dirty = false;
-
+    // Read a versioned snapshot. Hashing newly discovered media can take
+    // seconds and must not hold up an unrelated paste or import.
+    let (ledger, check) = AssetLedger::load_for_update(&vault_abs)?;
+    let mut changes = Vec::new();
     disk_files.sort_by(|a, b| a.0.cmp(&b.0));
-
-    let by_path: BTreeMap<String, AssetProvenance> = ledger
+    let by_path: BTreeMap<_, _> = ledger
         .entries
         .values()
-        .cloned()
-        .map(|entry| (entry.relative_path.clone(), entry))
+        .map(|entry| (entry.relative_path.as_str(), entry))
         .collect();
 
     for (rel_path, abs_path, bytes, modified_secs) in disk_files {
-        let provenance = if let Some(existing) = by_path.get(&rel_path) {
+        let provenance = if let Some(&existing) = by_path.get(rel_path.as_str()) {
             let mut updated = existing.clone();
             if updated.bytes != bytes {
                 updated.bytes = bytes;
-                ledger.upsert(updated.clone());
-                ledger_dirty = true;
+                if update_ledger {
+                    changes.push(updated.clone());
+                }
             }
             updated
         } else {
-            let digest = hash_file_sha256(&abs_path).unwrap_or_else(|_| rel_path.clone());
+            let digest = hash_file_sha256(&abs_path)
+                .map_err(|err| WorkspaceError::from_io(&abs_path, err))?;
             let kind = infer_kind_from_vault_path(&rel_path);
             let discovered = AssetProvenance {
                 asset_id: format!("sha256:{digest}"),
@@ -407,14 +408,15 @@ fn scan_media_vault_internal(
                     .and_then(|notes| notes.iter().next().cloned()),
                 public_urls: BTreeMap::new(),
             };
-            ledger.upsert(discovered.clone());
-            ledger_dirty = true;
+            if update_ledger {
+                changes.push(discovered.clone());
+            }
             discovered
         };
 
         let refs: Vec<String> = referenced
-            .get(&rel_path)
-            .map(|set| set.iter().cloned().collect())
+            .remove(&rel_path)
+            .map(|set| set.into_iter().collect())
             .unwrap_or_default();
         let is_orphan = refs.is_empty();
 
@@ -448,8 +450,15 @@ fn scan_media_vault_internal(
         });
     }
 
-    if ledger_dirty && update_ledger {
-        let _ = ledger.save(&vault_abs);
+    if !changes.is_empty() {
+        let _guard = ledger_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut ledger = ledger;
+        for record in changes {
+            ledger.upsert(record);
+        }
+        check.save(&ledger)?;
     }
 
     Ok((report, unreadable_notes))
@@ -553,11 +562,12 @@ pub(super) fn gc_with_trash(
         let _guard = ledger_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut ledger = AssetLedger::load(&vault_abs);
+        let (mut ledger, check) = AssetLedger::load_for_update(&vault_abs)?;
         ledger.entries.retain(|id, entry| {
-            !removed_ids.contains(id) && root.join(&entry.relative_path).is_file()
+            !removed_ids.contains(id)
+                || root.join(&entry.relative_path).try_exists().unwrap_or(true)
         });
-        ledger.save(&vault_abs)?;
+        check.save(&ledger)?;
     }
 
     Ok(gc)

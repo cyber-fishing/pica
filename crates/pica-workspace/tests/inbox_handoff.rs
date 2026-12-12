@@ -12,7 +12,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::BTreeSet;
-use std::fs::{File, FileTimes};
+use std::fs::{self, File, FileTimes};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Barrier};
 use std::time::{Duration, UNIX_EPOCH};
@@ -1129,4 +1129,119 @@ fn rollback_cleans_brand_new_target_ledger_and_self_link_follows_autosuffix() {
         content.contains("[jump](guide-2.md#intro)"),
         "self-link must follow final auto-suffixed filename: {content}"
     );
+}
+
+#[test]
+fn handoff_preserves_original_if_source_target_or_media_changes_at_cleanup() {
+    for variant in ["source", "target", "copied asset", "source asset"] {
+        let fx = FaultFixture::setup(TargetCollisionPolicy::AutoSuffix);
+        let note = fx.target.join("notes/target-note.md");
+        let src_asset = fx.inbox.join(&fx.new_img_1_rel);
+        let dest_asset = fx.target.join(&fx.new_img_1_rel);
+        let hook = |stage: &HandoffStage| -> Result<(), std::io::Error> {
+            if matches!(stage, HandoffStage::DeleteSourceNote) {
+                let modified = match variant {
+                    "target" => &note,
+                    "source" => &fx.source_note_abs,
+                    "copied asset" => &dest_asset,
+                    _ => &src_asset,
+                };
+                let mut bytes = std::fs::read(modified)?;
+                bytes[0] ^= 1;
+                std::fs::write(modified, bytes)?;
+            }
+            Ok(())
+        };
+        let report = handoff_note_to_workspace_with_hooks(&fx.options, Some(&hook)).unwrap();
+        assert!(
+            !report.removed_source,
+            "unexpected source removal after {variant} changed"
+        );
+        assert!(report.source_cleanup_warning.is_some());
+        assert!(fx.source_note_abs.is_file() && src_asset.is_file() && note.is_file());
+    }
+}
+
+#[test]
+fn handoff_never_deletes_new_vault_contents_at_the_last_step() {
+    let fx = FaultFixture::setup(TargetCollisionPolicy::AutoSuffix);
+    let source = fx.inbox.join(&fx.new_img_1_rel);
+    let hook = |stage: &HandoffStage| -> Result<(), std::io::Error> {
+        if matches!(stage, HandoffStage::CleanupSourceOrphans) {
+            std::fs::write(&source, "another program's changes")?;
+        }
+        Ok(())
+    };
+    let report = handoff_note_to_workspace_with_hooks(&fx.options, Some(&hook)).unwrap();
+    assert!(report.removed_source);
+    assert_eq!(
+        std::fs::read_to_string(source).unwrap(),
+        "another program's changes"
+    );
+    assert!(report.source_cleanup_warning.is_some());
+}
+
+#[test]
+fn rollback_respects_other_writers_to_new_assets_and_existing_ledger_rows() {
+    let fx = FaultFixture::setup(TargetCollisionPolicy::AutoSuffix);
+    let vault = fx.target.join(MANAGED_MEDIA_DIR);
+    let changed = fx.target.join(&fx.new_img_1_rel);
+    let hook = |stage: &HandoffStage| -> std::io::Result<()> {
+        if matches!(stage, HandoffStage::CommitTargetNote { .. }) {
+            fs::write(&changed, b"another file")?;
+            let mut ledger = AssetLedger::load(&vault);
+            assert!(ledger.set_public_url(
+                &fx.shared_asset_id,
+                "site",
+                "https://cdn.example/updated"
+            ));
+            ledger.save(&vault).unwrap();
+            return Err(std::io::Error::other("injected failure"));
+        }
+        Ok(())
+    };
+    assert!(handoff_note_to_workspace_with_hooks(&fx.options, Some(&hook)).is_err());
+    assert!(fx.source_note_abs.is_file());
+    assert_eq!(fs::read(changed).unwrap(), b"another file");
+    assert_eq!(
+        AssetLedger::load(&vault).entries[&fx.shared_asset_id].public_urls["site"],
+        "https://cdn.example/updated"
+    );
+    assert!(!fx.target.join(&fx.new_img_2_rel).exists());
+}
+
+#[test]
+fn handoff_does_not_replace_unreadable_or_future_ledger() {
+    for raw in ["{invalid", r#"{"version":42, "entries":{}}"#] {
+        let fx = FaultFixture::setup(TargetCollisionPolicy::AutoSuffix);
+        let path = fx.target.join(MANAGED_MEDIA_DIR).join("ledger.json");
+        fs::write(&path, raw).unwrap();
+        assert!(handoff_note_to_workspace_with_hooks(&fx.options, None).is_err());
+        assert_eq!(fs::read_to_string(path).unwrap(), raw);
+        assert!(fx.source_note_abs.is_file());
+        assert!(!fx.target.join(&fx.new_img_1_rel).exists());
+        assert!(!fx.target.join("notes/target-note.md").exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn handoff_does_not_use_redirected_target_vault_or_ledger() {
+    for redirect_vault in [true, false] {
+        let fx = FaultFixture::setup(TargetCollisionPolicy::AutoSuffix);
+        let vault = fx.target.join(MANAGED_MEDIA_DIR);
+        let path = if redirect_vault {
+            vault.clone()
+        } else {
+            vault.join("ledger.json")
+        };
+        let other = fx.target.join("other");
+        fs::rename(&path, &other).unwrap();
+        std::os::unix::fs::symlink(&other, &path).unwrap();
+        assert!(handoff_note_to_workspace_with_hooks(&fx.options, None).is_err());
+        assert!(path.is_symlink());
+        assert!(fx.source_note_abs.is_file());
+        assert!(!fx.target.join(&fx.new_img_1_rel).exists());
+        assert!(!fx.target.join("notes/target-note.md").exists());
+    }
 }

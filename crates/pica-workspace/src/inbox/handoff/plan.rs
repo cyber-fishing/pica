@@ -1,10 +1,10 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use pica_buffer::{BufferMetadata, Rope};
+use pica_buffer::DecodeError;
 use pica_markdown::{DialectFlags, SyntaxTree};
 use pica_media::{Container, MediaKind, decode_raster, probe_reader};
 
@@ -48,14 +48,6 @@ pub fn plan_note_handoff(options: &NoteHandoffOptions) -> Result<NoteHandoffPlan
         &source_wp,
         Path::new(source_wp.as_str()),
     )?;
-    if options.markdown_override.is_none() {
-        match std::fs::metadata(&source_abs) {
-            Ok(meta) if meta.is_file() => {}
-            Ok(_) => return Err(WorkspaceError::NotAFile { path: source_abs }),
-            Err(source) => return Err(WorkspaceError::from_io(&source_abs, source)),
-        }
-    }
-
     let (target_root_resolved, target_root_exists) = match std::fs::metadata(&options.target_root) {
         Ok(meta) if meta.is_dir() => (
             std::fs::canonicalize(&options.target_root)
@@ -88,36 +80,50 @@ pub fn plan_note_handoff(options: &NoteHandoffOptions) -> Result<NoteHandoffPlan
 
     let same_workspace = target_root_exists && canonical_source_root == target_root_resolved;
 
-    // Decode source note losslessly, remembering UTF-8 BOM while keeping CRLF/LF verbatim.
-    let (has_bom, source_text) = match &options.markdown_override {
-        Some(text) => match text.strip_prefix('\u{FEFF}') {
-            Some(stripped) => (true, stripped.to_owned()),
-            None => (false, text.clone()),
-        },
-        None => {
-            let raw_bytes = std::fs::read(&source_abs)
-                .map_err(|source| WorkspaceError::from_io(&source_abs, source))?;
-            let (rope, meta) =
-                BufferMetadata::decode(&raw_bytes).map_err(|source| WorkspaceError::Decode {
-                    path: source_abs.clone(),
-                    source,
-                })?;
-            (meta.has_bom, rope.to_string())
-        }
+    // Capture the actual disk version independently of an unsaved editor
+    // override. No preflight path writes the source file.
+    let (source_base, mut source_text) = if let Some(text) = &options.markdown_override {
+        let base = if options.remove_source {
+            match crate::disk::read_regular(&source_abs, &source_abs) {
+                Ok((bytes, meta)) => Some(crate::RecoveryBase::of(&bytes, Some(&meta))),
+                Err(WorkspaceError::NotFound { .. }) => None,
+                Err(err) => return Err(err),
+            }
+        } else {
+            None
+        };
+        (base, text.clone())
+    } else {
+        let (bytes, meta) = crate::disk::read_regular(&source_abs, &source_abs)?;
+        let base = crate::RecoveryBase::of(&bytes, Some(&meta));
+        let text = String::from_utf8(bytes).map_err(|err| WorkspaceError::Decode {
+            path: source_abs.clone(),
+            source: DecodeError::InvalidUtf8 {
+                position: err.utf8_error().valid_up_to(),
+            },
+        })?;
+        (Some(base), text)
     };
-
-    // Walk lossless CST via `pica-workspace::link_scan` (zero hand-rolled Markdown scanners).
-    let rope = Rope::from(source_text.as_str());
-    let tree = SyntaxTree::parse(&rope, DialectFlags::pica());
+    let has_bom = source_text.starts_with('\u{feff}');
+    if has_bom {
+        source_text.remove(0);
+    }
     let mut spans: Vec<DestinationSpan> = Vec::new();
-    collect_destination_spans(&tree, &rope, &source_text, &mut spans);
+    {
+        let tree = SyntaxTree::parse(source_text.as_str(), DialectFlags::pica());
+        collect_destination_spans(&tree, source_text.as_str(), &source_text, &mut spans);
+    }
 
-    let source_ledger = AssetLedger::load(&canonical_source_root.join(MANAGED_MEDIA_DIR));
+    let source_ledger = if spans.is_empty() {
+        AssetLedger::default()
+    } else {
+        AssetLedger::load_for_update(&canonical_source_root.join(MANAGED_MEDIA_DIR))?.0
+    };
     let mut resources: Vec<PlannedHandoffResource> = Vec::new();
     let mut resource_index_by_vault_rel: BTreeMap<String, usize> = BTreeMap::new();
     let mut analyzed_by_source: BTreeMap<PathBuf, Result<WorkspacePath, HandoffBlockingIssue>> =
         BTreeMap::new();
-    let mut source_vault_asset_rels: BTreeSet<String> = BTreeSet::new();
+    let mut source_vault_asset_rels = BTreeMap::new();
     let mut span_rewrites: Vec<PlannedSpanRewrite> = Vec::new();
     let mut blocking_issues: Vec<HandoffBlockingIssue> = Vec::new();
 
@@ -239,13 +245,14 @@ pub fn plan_note_handoff(options: &NoteHandoffOptions) -> Result<NoteHandoffPlan
         }
 
         let from_source_vault = crate::is_managed_media_path(&local_wp);
-        if from_source_vault {
-            source_vault_asset_rels.insert(local_wp.as_str().to_owned());
-        }
 
         if let Some(cached) = analyzed_by_source.get(&canonical_ref) {
             match cached {
                 Ok(vault_wp) => {
+                    if from_source_vault {
+                        source_vault_asset_rels
+                            .insert(local_wp.as_str().to_owned(), vault_wp.as_str().to_owned());
+                    }
                     span_rewrites.push(PlannedSpanRewrite {
                         byte_range: span.byte_range,
                         target: RewriteTarget::VaultAsset(vault_wp.clone()),
@@ -268,6 +275,12 @@ pub fn plan_note_handoff(options: &NoteHandoffOptions) -> Result<NoteHandoffPlan
             target_root_exists,
         ) {
             Ok(planned_resource) => {
+                if from_source_vault {
+                    source_vault_asset_rels.insert(
+                        local_wp.as_str().to_owned(),
+                        planned_resource.target_vault_rel.clone(),
+                    );
+                }
                 let target_vault_wp =
                     WorkspacePath::from_normalized(planned_resource.target_vault_rel.clone());
                 if let Some(&existing_idx) =
@@ -321,6 +334,7 @@ pub fn plan_note_handoff(options: &NoteHandoffOptions) -> Result<NoteHandoffPlan
         blocking_issues,
         initial_attempt,
         source_text,
+        source_base,
         span_rewrites,
         source_vault_asset_rels,
         remove_source: options.remove_source,

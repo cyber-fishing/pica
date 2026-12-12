@@ -187,15 +187,17 @@ fn run_set_url(
     } else {
         vault.trim()
     };
-    let vault_abs = workspace.join(vault_dir);
-    let mut ledger = AssetLedger::load(&vault_abs);
-    if !ledger.set_public_url(asset_id, profile, trimmed_url) {
+    if !AssetLedger::assign_public_url(
+        workspace,
+        vault_dir,
+        asset_id,
+        profile,
+        trimmed_url,
+        dry_run,
+    )? {
         return Err(CliError::Usage(format!(
             "asset `{asset_id}` not found in {vault_dir}/ledger.json (run `pica media status` first)"
         )));
-    }
-    if !dry_run {
-        ledger.save(&vault_abs)?;
     }
     match format {
         OutputFormat::Json => {

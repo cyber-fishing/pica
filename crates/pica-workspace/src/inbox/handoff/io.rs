@@ -2,13 +2,13 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-use pica_buffer::{BufferMetadata, LineEnding, Rope};
 use sha2::{Digest, Sha256};
 use tempfile::Builder;
 
 use super::super::DEFAULT_MAX_NAME_ATTEMPTS;
 #[cfg(unix)]
 use super::NEW_FILE_MODE;
+use super::cleanup::unchanged_path;
 use super::commit::CommitRollback;
 use super::paths::compose_target_rel;
 use super::{NoteHandoffPlan, PlannedHandoffResource, RewriteTarget, TargetCollisionPolicy};
@@ -24,15 +24,13 @@ pub(super) fn materialize_asset_noclobber(
     res: &PlannedHandoffResource,
     rollback: &mut CommitRollback,
 ) -> Result<bool, WorkspaceError> {
-    let initial_dest =
-        sandbox::check_real(canonical_target_root, dest_wp, Path::new(dest_wp.as_str()))?;
+    let initial_dest = unchanged_path(canonical_target_root, dest_wp.as_str())?;
     if let Some(parent) = initial_dest.parent()
         && !parent.exists()
     {
         create_dir_all_tracked(parent, &mut rollback.created_dirs)?;
     }
-    let dest_abs =
-        sandbox::check_real(canonical_target_root, dest_wp, Path::new(dest_wp.as_str()))?;
+    let dest_abs = unchanged_path(canonical_target_root, dest_wp.as_str())?;
     let parent = dest_abs
         .parent()
         .ok_or_else(|| WorkspaceError::InvalidPath {
@@ -91,7 +89,9 @@ pub(super) fn materialize_asset_noclobber(
     match staging.persist_noclobber(&dest_abs) {
         Ok(_) => {
             atomic::sync_directory(parent);
-            rollback.created_asset_files.push(dest_abs);
+            rollback
+                .created_asset_files
+                .push((dest_abs, res.bytes, res.sha256.clone()));
             Ok(false)
         }
         Err(err) if err.error.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -109,7 +109,9 @@ pub(super) fn materialize_asset_noclobber(
             ) {
                 Ok(()) => {
                     atomic::sync_directory(parent);
-                    rollback.created_asset_files.push(dest_abs);
+                    rollback
+                        .created_asset_files
+                        .push((dest_abs, res.bytes, res.sha256.clone()));
                     Ok(false)
                 }
                 Err(WorkspaceError::AlreadyExists { .. }) => {
@@ -127,7 +129,7 @@ pub(super) fn commit_target_note_noclobber(
     plan: &NoteHandoffPlan,
     canonical_target_root: &Path,
     initial_target_wp: &WorkspacePath,
-) -> Result<(WorkspacePath, PathBuf, usize, usize), WorkspaceError> {
+) -> Result<(WorkspacePath, PathBuf, crate::RecoveryBase, usize), WorkspaceError> {
     let has_self_rewrite = plan
         .span_rewrites
         .iter()
@@ -135,17 +137,13 @@ pub(super) fn commit_target_note_noclobber(
 
     match plan.collision_policy {
         TargetCollisionPolicy::FailIfExists => {
-            let target_abs = sandbox::check_real(
-                canonical_target_root,
-                initial_target_wp,
-                Path::new(initial_target_wp.as_str()),
-            )?;
+            let target_abs = unchanged_path(canonical_target_root, initial_target_wp.as_str())?;
             let (bytes, rewritten_links) = build_rewritten_bytes(plan, initial_target_wp);
             write_new_atomic_noclobber(&target_abs, &bytes)?;
             Ok((
                 initial_target_wp.clone(),
                 target_abs,
-                bytes.len(),
+                crate::RecoveryBase::of(&bytes, None),
                 rewritten_links,
             ))
         }
@@ -160,11 +158,7 @@ pub(super) fn commit_target_note_noclobber(
                     attempt,
                 );
                 let candidate_wp = sandbox::resolve(canonical_target_root, &candidate_rel)?;
-                let candidate_abs = sandbox::check_real(
-                    canonical_target_root,
-                    &candidate_wp,
-                    Path::new(candidate_wp.as_str()),
-                )?;
+                let candidate_abs = unchanged_path(canonical_target_root, candidate_wp.as_str())?;
                 last_candidate_abs = candidate_abs.clone();
 
                 if has_self_rewrite && &candidate_wp != initial_target_wp {
@@ -173,7 +167,12 @@ pub(super) fn commit_target_note_noclobber(
 
                 match write_new_atomic_noclobber(&candidate_abs, &cached.0) {
                     Ok(()) => {
-                        return Ok((candidate_wp, candidate_abs, cached.0.len(), cached.1));
+                        return Ok((
+                            candidate_wp,
+                            candidate_abs,
+                            crate::RecoveryBase::of(&cached.0, None),
+                            cached.1,
+                        ));
                     }
                     Err(WorkspaceError::AlreadyExists { .. }) => continue,
                     Err(err) => return Err(err),
@@ -202,11 +201,10 @@ fn build_rewritten_bytes(plan: &NoteHandoffPlan, target_wp: &WorkspacePath) -> (
         ));
     }
     let (rewritten, rewritten_links) = apply_span_replacements(&plan.source_text, &mut edits);
-    let metadata = BufferMetadata {
-        has_bom: plan.has_bom,
-        line_ending: LineEnding::Lf,
-    };
-    let bytes = metadata.encode(&Rope::from(rewritten.as_str()));
+    let mut bytes = rewritten.into_bytes();
+    if plan.has_bom {
+        bytes.splice(..0, [0xef, 0xbb, 0xbf]);
+    }
     (bytes, rewritten_links)
 }
 

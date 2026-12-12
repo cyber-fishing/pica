@@ -1,6 +1,8 @@
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use super::cleanup::{
+    cleanup_source_vault_orphans, remove_verified_source, unchanged_path, verify_note,
+};
 use super::io::{
     commit_target_note_noclobber, create_dir_all_tracked, materialize_asset_noclobber,
     verify_existing_asset,
@@ -13,7 +15,6 @@ use super::{
 };
 use crate::asset::{AssetKind, AssetLedger, AssetProvenance, MEDIA_LEDGER_FILE, ledger_lock};
 use crate::error::WorkspaceError;
-use crate::session::WorkspaceConfig;
 use crate::{MANAGED_MEDIA_DIR, sandbox};
 
 /// Commits a validated [`NoteHandoffPlan`] using the crash-safe order:
@@ -42,6 +43,11 @@ pub fn commit_note_handoff_with_hooks(
         return Err(blocking_issue_to_error(first_issue));
     }
 
+    if plan.remove_source
+        && let Some(base) = plan.source_base
+    {
+        verify_note(&plan.source_root, &plan.source_rel, &plan.source_abs, base)?;
+    }
     let mut rollback = CommitRollback::new(plan.target_root.join(MANAGED_MEDIA_DIR));
 
     if !plan.target_root.exists() {
@@ -53,6 +59,7 @@ pub fn commit_note_handoff_with_hooks(
     rollback.target_vault_abs = target_vault_abs.clone();
 
     let initial_target_wp = sandbox::resolve(&canonical_target_root, &plan.initial_target_rel)?;
+    unchanged_path(&canonical_target_root, initial_target_wp.as_str())?;
 
     // Stage A: Materialize all non-deduplicated target assets FIRST.
     let mut migrated_media = 0usize;
@@ -69,11 +76,7 @@ pub fn commit_note_handoff_with_hooks(
                 return Err(err);
             }
         };
-        let dest_abs = match sandbox::check_real(
-            &canonical_target_root,
-            &dest_wp,
-            Path::new(dest_wp.as_str()),
-        ) {
+        let dest_abs = match unchanged_path(&canonical_target_root, dest_wp.as_str()) {
             Ok(abs) => abs,
             Err(err) => {
                 rollback.rollback();
@@ -152,36 +155,36 @@ pub fn commit_note_handoff_with_hooks(
             rollback.rollback();
             return Err(WorkspaceError::from_io(&ledger_path, io_err));
         }
-        let ledger_result = {
+        let ledger_result = (|| {
             let _guard = ledger_lock()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            rollback.ledger_existed_before = ledger_path.is_file();
-            let mut ledger = AssetLedger::load(&target_vault_abs);
-            for prov in &pending_provenance {
-                rollback.touched_ledger_entries.push((
-                    prov.asset_id.clone(),
-                    ledger.entries.get(&prov.asset_id).cloned(),
-                ));
-                ledger.upsert(prov.clone());
-            }
-            if !target_vault_abs.exists() {
-                if let Err(err) =
-                    create_dir_all_tracked(&target_vault_abs, &mut rollback.created_dirs)
+            unchanged_path(&canonical_target_root, MANAGED_MEDIA_DIR)?;
+            let (mut ledger, check) = AssetLedger::load_for_update(&target_vault_abs)?;
+            rollback.ledger_existed_before = check.existed();
+            for prov in pending_provenance {
+                let id = prov.asset_id.clone();
+                let previous = ledger.entries.get(&id).cloned();
+                ledger.upsert(prov);
+                if let Some(current) = ledger.entries.get(&id)
+                    && previous.as_ref() != Some(current)
                 {
-                    Err(err)
-                } else {
-                    ledger.save(&target_vault_abs)
+                    rollback.touched_ledger_entries.push(LedgerChange {
+                        previous,
+                        written: current.clone(),
+                    });
                 }
-            } else {
-                ledger.save(&target_vault_abs)
             }
-        };
+            if rollback.touched_ledger_entries.is_empty() {
+                return Ok(());
+            }
+            check.save(&ledger)
+        })();
         if let Err(err) = ledger_result {
             rollback.rollback();
             return Err(err);
         }
-        rollback.ledger_committed = true;
+        rollback.ledger_committed = !rollback.touched_ledger_entries.is_empty();
     }
 
     // Stage C: Atomically commit target Markdown note THIRD with no-clobber semantics.
@@ -195,7 +198,7 @@ pub fn commit_note_handoff_with_hooks(
                 return Err(err);
             }
         };
-        match sandbox::check_real(&canonical_target_root, &dir_wp, Path::new(dir_wp.as_str())) {
+        match unchanged_path(&canonical_target_root, dir_wp.as_str()) {
             Ok(abs) => abs,
             Err(err) => {
                 rollback.rollback();
@@ -221,7 +224,7 @@ pub fn commit_note_handoff_with_hooks(
         return Err(WorkspaceError::from_io(&initial_abs, io_err));
     }
 
-    let (final_target_wp, final_target_abs, written_len, rewritten_links) =
+    let (final_target_wp, final_target_abs, target_base, rewritten_links) =
         match commit_target_note_noclobber(plan, &canonical_target_root, &initial_target_wp) {
             Ok(committed) => committed,
             Err(err) => {
@@ -239,31 +242,30 @@ pub fn commit_note_handoff_with_hooks(
             final_target_wp.as_str(),
         );
         if let Err(err) = patch_result {
-            let _ = std::fs::remove_file(&final_target_abs);
-            rollback.rollback();
+            if verify_note(
+                &canonical_target_root,
+                final_target_wp.as_str(),
+                &final_target_abs,
+                target_base,
+            )
+            .is_ok()
+                && std::fs::remove_file(&final_target_abs).is_ok()
+            {
+                rollback.rollback();
+            }
             return Err(err);
         }
     }
 
-    // Verify committed target note exists with exact byte length before disarming rollback.
-    match std::fs::metadata(&final_target_abs) {
-        Ok(meta) if meta.is_file() && meta.len() == written_len as u64 => {}
-        Ok(_) => {
-            let _ = std::fs::remove_file(&final_target_abs);
-            rollback.rollback();
-            return Err(WorkspaceError::Io {
-                path: final_target_abs,
-                source: std::io::Error::other("committed target note verification failed"),
-            });
-        }
-        Err(err) => {
-            rollback.rollback();
-            return Err(WorkspaceError::from_io(&final_target_abs, err));
-        }
-    }
-
-    // Target assets, target ledger, and target note are all persisted and verified.
+    // Another process can replace a file immediately after creation. Do
+    // not roll back over its edits or remove assets its new note may use.
     rollback.disarm();
+    verify_note(
+        &canonical_target_root,
+        final_target_wp.as_str(),
+        &final_target_abs,
+        target_base,
+    )?;
 
     // Stage D: Source cleanup LAST, surfacing any failure as an explicit warning.
     let mut removed_source = false;
@@ -277,11 +279,16 @@ pub fn commit_note_handoff_with_hooks(
                 plan.source_rel
             ));
         } else {
-            match std::fs::remove_file(&plan.source_abs) {
+            match remove_verified_source(
+                plan,
+                &canonical_target_root,
+                final_target_wp.as_str(),
+                &final_target_abs,
+                target_base,
+            ) {
                 Ok(()) => removed_source = true,
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => removed_source = true,
                 Err(err) => warnings.push(format!(
-                    "failed to remove source note `{}`: {err}",
+                    "kept source note '{}' because the move could not be verified: {err}",
                     plan.source_rel
                 )),
             }
@@ -298,13 +305,23 @@ pub fn commit_note_handoff_with_hooks(
                     "failed to clean orphaned source vault assets: {io_err}"
                 ));
             } else {
-                cleanup_source_vault_orphans(
-                    &plan.source_root,
-                    &source_vault_abs,
-                    &plan.source_vault_asset_rels,
-                    &mut cleaned_source_orphans,
-                    &mut warnings,
-                );
+                if let Err(err) = verify_note(
+                    &canonical_target_root,
+                    final_target_wp.as_str(),
+                    &final_target_abs,
+                    target_base,
+                ) {
+                    warnings.push(format!(
+                        "kept source assets because target note changed: {err}"
+                    ));
+                } else {
+                    cleanup_source_vault_orphans(
+                        plan,
+                        &canonical_target_root,
+                        &mut cleaned_source_orphans,
+                        &mut warnings,
+                    );
+                }
             }
         }
     }
@@ -401,13 +418,18 @@ pub fn migrate_note_to_workspace_with_options(
     handoff_note_to_workspace(&options)
 }
 
+struct LedgerChange {
+    previous: Option<AssetProvenance>,
+    written: AssetProvenance,
+}
+
 pub(super) struct CommitRollback {
     target_vault_abs: PathBuf,
-    pub(super) created_asset_files: Vec<PathBuf>,
+    pub(super) created_asset_files: Vec<(PathBuf, u64, String)>,
     pub(super) created_dirs: Vec<PathBuf>,
     ledger_committed: bool,
     ledger_existed_before: bool,
-    touched_ledger_entries: Vec<(String, Option<AssetProvenance>)>,
+    touched_ledger_entries: Vec<LedgerChange>,
     armed: bool,
 }
 
@@ -434,141 +456,83 @@ impl CommitRollback {
         }
         self.armed = false;
 
-        // 1. Delete ONLY target asset files newly created during this commit.
-        for path in self.created_asset_files.drain(..).rev() {
-            let _ = std::fs::remove_file(&path);
-        }
-
-        // 2. Restore target `ledger.json` entries modified by this commit.
+        // If another writer has taken ownership of a row, keep its asset too.
+        let mut claimed = std::collections::BTreeSet::new();
         if self.ledger_committed {
             let _guard = ledger_lock()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut ledger = AssetLedger::load(&self.target_vault_abs);
-            for (asset_id, previous) in self.touched_ledger_entries.drain(..) {
-                match previous {
-                    Some(prev) => {
-                        ledger.entries.insert(asset_id, prev);
-                    }
-                    None => {
-                        ledger.entries.remove(&asset_id);
-                    }
+            let Ok((mut ledger, check)) = AssetLedger::load_for_update(&self.target_vault_abs)
+            else {
+                return;
+            };
+            let mut changed = false;
+            for entry in self.touched_ledger_entries {
+                let id = entry.written.asset_id.clone();
+                if ledger.entries.get(&id) != Some(&entry.written) {
+                    claimed.insert(id);
+                    continue;
+                }
+                changed = true;
+                if let Some(previous) = entry.previous {
+                    ledger.entries.insert(id, previous);
+                } else {
+                    ledger.entries.remove(&id);
                 }
             }
-            let ledger_path = self.target_vault_abs.join(MEDIA_LEDGER_FILE);
-            if !self.ledger_existed_before && ledger.entries.is_empty() {
-                let _ = std::fs::remove_file(&ledger_path);
-            } else {
-                let _ = ledger.save(&self.target_vault_abs);
+            if changed {
+                let result = if !self.ledger_existed_before && ledger.entries.is_empty() {
+                    check.remove()
+                } else {
+                    check.save(&ledger)
+                };
+                if result.is_err() {
+                    return;
+                }
             }
         }
-
-        // 3. Remove any directories newly created during this commit if now empty.
-        for dir in self.created_dirs.drain(..).rev() {
-            let _ = std::fs::remove_dir(&dir);
+        for (path, len, hash) in self.created_asset_files.into_iter().rev() {
+            if !claimed.contains(&format!("sha256:{hash}"))
+                && std::fs::canonicalize(&path).is_ok_and(|real| real == path)
+                && verify_existing_asset(&path, len, &hash).is_ok()
+            {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+        for dir in self.created_dirs.into_iter().rev() {
+            if std::fs::canonicalize(&dir).is_ok_and(|real| real == dir) {
+                let _ = std::fs::remove_dir(&dir);
+            }
         }
     }
 }
 
 fn patch_ledger_first_inserted_in(
     target_vault_abs: &Path,
-    touched: &[(String, Option<AssetProvenance>)],
+    touched: &[LedgerChange],
     final_target_rel: &str,
 ) -> Result<(), WorkspaceError> {
     let _guard = ledger_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut ledger = AssetLedger::load(target_vault_abs);
+    let (mut ledger, check) = AssetLedger::load_for_update(target_vault_abs)?;
     let mut dirty = false;
-    for (asset_id, prev) in touched {
-        let should_update = match prev {
-            None => true,
-            Some(old) => old.first_inserted_in.is_none(),
-        };
-        if should_update && let Some(entry) = ledger.entries.get_mut(asset_id) {
+    for change in touched {
+        if change
+            .previous
+            .as_ref()
+            .is_none_or(|old| old.first_inserted_in.is_none())
+            && let Some(entry) = ledger.entries.get_mut(&change.written.asset_id)
+            && *entry == change.written
+        {
             entry.first_inserted_in = Some(final_target_rel.to_owned());
             dirty = true;
         }
     }
     if dirty {
-        ledger.save(target_vault_abs)?;
+        check.save(&ledger)?;
     }
     Ok(())
-}
-
-fn cleanup_source_vault_orphans(
-    source_root: &Path,
-    source_vault_abs: &Path,
-    source_vault_asset_rels: &BTreeSet<String>,
-    cleaned_source_orphans: &mut usize,
-    warnings: &mut Vec<String>,
-) {
-    let report = match crate::scan_media_vault(
-        source_root,
-        &WorkspaceConfig::default(),
-        MANAGED_MEDIA_DIR,
-        &[],
-    ) {
-        Ok(report) => report,
-        Err(err) => {
-            warnings.push(format!(
-                "failed to audit source vault for orphan cleanup: {err}"
-            ));
-            return;
-        }
-    };
-
-    let mut removed_ids = BTreeSet::new();
-    for item in &report.items {
-        if !item.referenced_by.is_empty()
-            || !source_vault_asset_rels.contains(&item.provenance.relative_path)
-        {
-            continue;
-        }
-        let Ok(wp) = sandbox::resolve(source_root, &item.provenance.relative_path) else {
-            continue;
-        };
-        let Ok(real) = sandbox::check_real(source_root, &wp, Path::new(wp.as_str())) else {
-            continue;
-        };
-        if !real.is_file() {
-            continue;
-        }
-        let removed = if trash::delete(&real).is_ok() || !real.exists() {
-            true
-        } else {
-            match std::fs::remove_file(&real) {
-                Ok(()) => true,
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => true,
-                Err(err) => {
-                    warnings.push(format!(
-                        "failed to delete orphaned source asset `{}`: {err}",
-                        item.provenance.relative_path
-                    ));
-                    false
-                }
-            }
-        };
-        if removed {
-            removed_ids.insert(item.provenance.asset_id.clone());
-            *cleaned_source_orphans += 1;
-        }
-    }
-
-    if !removed_ids.is_empty() {
-        let _guard = ledger_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut ledger = AssetLedger::load(source_vault_abs);
-        ledger.entries.retain(|id, entry| {
-            !removed_ids.contains(id) && source_root.join(&entry.relative_path).is_file()
-        });
-        if let Err(err) = ledger.save(source_vault_abs) {
-            warnings.push(format!(
-                "failed to update source inbox ledger after orphan cleanup: {err}"
-            ));
-        }
-    }
 }
 
 fn invoke_hook(

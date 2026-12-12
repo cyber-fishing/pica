@@ -1318,3 +1318,64 @@ fn unsaved_metadata_alone_keeps_scattered_media_referenced_from_a_closed_note() 
     assert_eq!(report.cleaned_originals, 0);
     assert!(root.path().join("photo.png").is_file());
 }
+
+#[test]
+fn ledger_edits_recheck_the_snapshot_including_initial_creation() {
+    let root = tempfile::tempdir().expect("root");
+    let vault = root.path().join(".pica-assets");
+    std::fs::create_dir(&vault).expect("vault");
+    let path = vault.join("ledger.json");
+    let (first, missing) = AssetLedger::load_for_update(&vault).expect("empty");
+    let raw = r#"{"version":1,"entries":{}}"#;
+    std::fs::write(&path, raw).expect("initial");
+    assert!(matches!(
+        missing.save(&first),
+        Err(WorkspaceError::DiskChanged { .. })
+    ));
+    let (second, check) = AssetLedger::load_for_update(&vault).expect("loaded");
+    let changed = raw.replace(":1", ":2");
+    std::fs::write(&path, &changed).expect("concurrent edit");
+    assert!(matches!(
+        check.save(&second),
+        Err(WorkspaceError::DiskChanged { .. })
+    ));
+    assert_eq!(std::fs::read_to_string(&path).expect("preserved"), changed);
+    assert!(
+        AssetLedger::assign_public_url(
+            root.path(),
+            "../other",
+            "id",
+            "site",
+            "https://example.org",
+            false
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn corrupt_ledger_blocks_cleanup_and_cannot_be_replaced_by_a_scan() {
+    let (root, _session, doc) = workspace();
+    let store = AssetStore::new(root.path(), ".pica-assets").expect("store");
+    let stored = store
+        .import_bytes(&doc, &png(2, 2, [15, 25, 35, 255]))
+        .expect("import");
+    let file = root.path().join(stored.path.as_str());
+    let path = root.path().join(".pica-assets/ledger.json");
+    std::fs::write(&path, b"corrupt").expect("replace");
+    for dry_run in [true, false] {
+        assert!(
+            gc_media_vault(
+                root.path(),
+                &WorkspaceConfig::default(),
+                ".pica-assets",
+                &[],
+                0,
+                dry_run
+            )
+            .is_err()
+        );
+        assert!(file.is_file());
+        assert_eq!(std::fs::read(&path).expect("kept"), b"corrupt");
+    }
+}
