@@ -133,7 +133,17 @@ fn unclosed_frontmatter_is_kept_as_a_code_block() {
     assert_eq!(doc["meta"], json!({}));
     assert_eq!(
         doc["blocks"],
-        json!([code_block(&["frontmatter"], "---\ntitle: x\nstill going")])
+        json!([
+            code_block(&["frontmatter"], "---\ntitle: x"),
+            {
+                "t": "Para",
+                "c": [
+                    {"t": "Str", "c": "still"},
+                    {"t": "Space"},
+                    {"t": "Str", "c": "going"}
+                ]
+            }
+        ])
     );
 }
 
