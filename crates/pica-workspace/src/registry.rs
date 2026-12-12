@@ -49,6 +49,8 @@ pub(crate) struct OpenDocument {
     /// not yet finished or cancelled. Other writers of the file refuse while
     /// it is set.
     pub(crate) saving: bool,
+    /// The latest explicit request made while a background write is pending.
+    pub(crate) queued_save: Option<Box<crate::SavePlan>>,
 }
 
 /// Open documents indexed by identity.

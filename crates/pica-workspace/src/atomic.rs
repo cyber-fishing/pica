@@ -35,6 +35,16 @@ pub(crate) fn write_atomic_checked(
     bytes: &[u8],
     check: impl FnOnce() -> Result<(), WorkspaceError>,
 ) -> Result<(), WorkspaceError> {
+    write_atomic_with(real, |file| file.write_all(bytes), check)
+}
+
+/// Write into the sibling temporary file incrementally. The same permissions,
+/// durability and last-moment disk check apply to both byte and stream writes.
+pub(crate) fn write_atomic_with(
+    real: &Path,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+    check: impl FnOnce() -> Result<(), WorkspaceError>,
+) -> Result<(), WorkspaceError> {
     let io = |source: std::io::Error| WorkspaceError::from_io(real, source);
     let directory = real.parent().ok_or_else(|| WorkspaceError::InvalidPath {
         path: real.to_path_buf(),
@@ -62,7 +72,7 @@ pub(crate) fn write_atomic_checked(
         builder.permissions(std::fs::Permissions::from_mode(NEW_FILE_MODE));
     }
     let mut temp = builder.tempfile_in(directory).map_err(io)?;
-    temp.write_all(bytes).map_err(io)?;
+    write(temp.as_file_mut()).map_err(io)?;
     if let Some(existing) = existing {
         temp.as_file()
             .set_permissions(existing.permissions())

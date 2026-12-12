@@ -9,13 +9,14 @@ use super::{panels_tasks::*, system::*, workspace::*, *};
 
 pub(super) fn handle_save_outcome(
     ctx: &mut WindowCtx<'_>,
-    doc_id: DocumentId,
-    outcome: Result<pica_workspace::SaveOutcome, pica_workspace::WorkspaceError>,
+    completed: crate::persistence::FinishedSave,
     now: f64,
+    now_inst: Instant,
     tx: &mut Tx,
     toasts: &mut Vec<ToastItem>,
 ) {
-    match outcome {
+    let doc_id = completed.document;
+    match completed.outcome {
         Ok(pica_workspace::SaveOutcome::Saved) => {
             ctx.window.sub.autosave.clear_conflict(doc_id);
             ctx.window.sub.autosave.clear_failure(doc_id);
@@ -25,7 +26,13 @@ pub(super) fn handle_save_outcome(
                 .workspace
                 .document_path(doc_id)
                 .map_or_else(|| format!("document {doc_id:?}"), |p| p.as_str().to_owned());
-            ctx.window.status = Some(format!("Saved {path_label}"));
+            let newer_edits = ctx
+                .workspace
+                .document(doc_id)
+                .is_some_and(pica_editor::DocumentSession::is_dirty);
+            if ctx.window.active_document_id() == Some(doc_id) {
+                ctx.window.status = (!newer_edits).then(|| format!("Saved {path_label}"));
+            }
             if ctx.window.notice.is_some() {
                 let dirty_paths: Vec<String> = ctx
                     .window
@@ -52,14 +59,26 @@ pub(super) fn handle_save_outcome(
                     )
                 });
             }
-            let flash_until = now + DOC_FLASH_SECS;
-            ctx.window.sub.toasts.dismiss_top_center(now, Some(tx));
-            ctx.window.sub.doc_flash = Some(DocActionFlash {
-                doc_id,
-                kind: DocFlashKind::Saved,
-                expires_at: Some(flash_until),
-            });
-            tx.wake_at(flash_until);
+            if newer_edits {
+                if ctx
+                    .window
+                    .sub
+                    .doc_flash
+                    .as_ref()
+                    .is_some_and(|flash| flash.doc_id == doc_id)
+                {
+                    ctx.window.sub.doc_flash = None;
+                }
+            } else if ctx.window.active_document_id() == Some(doc_id) {
+                let flash_until = now + DOC_FLASH_SECS;
+                ctx.window.sub.toasts.dismiss_top_center(now, Some(tx));
+                ctx.window.sub.doc_flash = Some(DocActionFlash {
+                    doc_id,
+                    kind: DocFlashKind::Saved,
+                    expires_at: Some(flash_until),
+                });
+                tx.wake_at(flash_until);
+            }
             let notice_gen = ctx
                 .window
                 .sub
@@ -75,7 +94,13 @@ pub(super) fn handle_save_outcome(
                 .files_panel
                 .sync_open_documents(ctx.workspace);
             if let Some(rel) = ctx.workspace.document_path(doc_id).cloned() {
-                ctx.window.sub.recovery.discard(ctx.workspace.root(), &rel);
+                if newer_edits {
+                    // A previous recovery flush may already be based on the
+                    // disk version we just replaced. Rebase it in this poll.
+                    ctx.window.sub.recovery.request_immediate(doc_id, now_inst);
+                } else {
+                    ctx.window.sub.recovery.discard(ctx.workspace.root(), &rel);
+                }
                 if let WindowSessionMode::QuickNote {
                     session_placeholders,
                 } = &mut ctx.window.sub.session_mode
@@ -87,14 +112,12 @@ pub(super) fn handle_save_outcome(
                         .inbox_panel
                         .refresh(ctx.workspace.root().to_path_buf(), prefer_sync);
                 }
-                if let Some(doc) = ctx.workspace.document(doc_id) {
-                    ctx.window.sub.local_history.record_rope_async(
-                        rel.as_str(),
-                        doc.text().clone(),
-                        crate::local_history::HistoryReason::Saved,
-                        false,
-                    );
-                }
+                ctx.window.sub.local_history.record_rope_async(
+                    rel.as_str(),
+                    completed.text,
+                    crate::local_history::HistoryReason::Saved,
+                    false,
+                );
                 ctx.app.publish_host_event(
                     ctx.has_workspace.then(|| ctx.workspace.root()),
                     "document_saved",
@@ -169,10 +192,11 @@ pub(super) fn poll_saves_recovery_and_media_import(
     deferred: &mut PollDeferred,
 ) -> bool {
     let mut changed = false;
-    for (doc_id, reviewed, outcome) in ctx.window.sub.save_flow.drain(ctx.workspace) {
-        if reviewed
+    for completed in ctx.window.sub.save_flow.drain(ctx.workspace) {
+        let doc_id = completed.document;
+        if completed.reviewed
             && matches!(
-                outcome,
+                completed.outcome,
                 Err(pica_workspace::WorkspaceError::DiskChanged { .. })
             )
             && !ctx.window.sub.comparison.is_open()
@@ -181,7 +205,7 @@ pub(super) fn poll_saves_recovery_and_media_import(
             show_disk_comparison(ctx, doc_id);
         }
         changed = true;
-        handle_save_outcome(ctx, doc_id, outcome, now, tx, &mut deferred.toasts);
+        handle_save_outcome(ctx, completed, now, now_inst, tx, &mut deferred.toasts);
     }
 
     let composing_doc = ctx.window.composition_doc();

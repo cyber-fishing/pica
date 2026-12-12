@@ -176,6 +176,12 @@ impl RecoveryController {
         }
     }
 
+    pub(crate) fn request_immediate(&mut self, document: DocumentId, now: Instant) {
+        if self.store.is_some() {
+            self.pending.insert(document, now);
+        }
+    }
+
     /// Returns whether `document` has a pending debounced crash-recovery draft.
     #[cfg(test)]
     #[must_use]

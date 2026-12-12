@@ -9,12 +9,13 @@
 //! and renames that move the document. The mark ends with
 //! [`WorkspaceSession::finish_save`] or [`WorkspaceSession::cancel_save`].
 
+use std::io::{BufWriter, Write};
 use std::path::PathBuf;
 
 use pica_buffer::{BufferMetadata, Revision, Rope};
 
 use crate::RecoveryBase;
-use crate::atomic::write_atomic_checked;
+use crate::atomic::write_atomic_with;
 use crate::disk::{Fingerprint, open_regular};
 use crate::error::WorkspaceError;
 use crate::registry::{DocumentId, FileId, file_id};
@@ -84,7 +85,14 @@ impl SavePlan {
         self.revision
     }
 
-    /// Encodes the snapshot and atomically replaces the file with it. Touches
+    /// Exact copy-on-write text of the requested revision, without a BOM.
+    /// History and other consumers must not re-read a later editor revision.
+    #[must_use]
+    pub fn text(&self) -> &Rope {
+        &self.text
+    }
+
+    /// Streams the snapshot and atomically replaces the file with it. Touches
     /// no session, so it may run on any thread. The bytes are encoded first;
     /// then the file is compared with what the document was loaded from or
     /// last saved as, right before the replace.
@@ -109,28 +117,37 @@ impl SavePlan {
     /// Returns the same errors as the normal save, comparing against the
     /// reviewed disk version even if the size and mtime have not changed.
     pub fn write_if_matches(self, reviewed: RecoveryBase) -> Result<SaveReceipt, WorkspaceError> {
-        let bytes = self.metadata.encode(&self.text);
         let target = sandbox::save_target(&self.root, &self.canonical)?;
-        write_atomic_checked(&target, &bytes, || {
-            let changed = || WorkspaceError::DiskChanged {
-                path: self.shown.clone(),
-            };
-            if sandbox::save_target(&self.root, &self.canonical)? != target {
-                return Err(changed());
-            }
-            let (file, metadata) = match open_regular(&target, &self.shown) {
-                Err(WorkspaceError::NotFound { .. }) => return Err(changed()),
-                result => result?,
-            };
-            if metadata.len() != reviewed.len
-                || !reviewed
-                    .matches_reader(file)
-                    .map_err(|err| WorkspaceError::from_io(&self.shown, err))?
-            {
-                return Err(changed());
-            }
-            Ok(())
-        })?;
+        write_atomic_with(
+            &target,
+            |file| {
+                let mut writer = BufWriter::with_capacity(self.text.len().min(64 * 1024), file);
+                for bytes in self.metadata.encoded_chunks(&self.text) {
+                    writer.write_all(bytes)?;
+                }
+                writer.flush()
+            },
+            || {
+                let changed = || WorkspaceError::DiskChanged {
+                    path: self.shown.clone(),
+                };
+                if sandbox::save_target(&self.root, &self.canonical)? != target {
+                    return Err(changed());
+                }
+                let (file, metadata) = match open_regular(&target, &self.shown) {
+                    Err(WorkspaceError::NotFound { .. }) => return Err(changed()),
+                    result => result?,
+                };
+                if metadata.len() != reviewed.len
+                    || !reviewed
+                        .matches_reader(file)
+                        .map_err(|err| WorkspaceError::from_io(&self.shown, err))?
+                {
+                    return Err(changed());
+                }
+                Ok(())
+            },
+        )?;
         // The atomic replace gave the file a new inode and modification time.
         let metadata = std::fs::metadata(&target).ok();
         Ok(SaveReceipt {
@@ -138,7 +155,10 @@ impl SavePlan {
             revision: self.revision,
             canonical: self.canonical,
             expected: self.expected,
-            fingerprint: Fingerprint::of(&bytes, metadata.as_ref()),
+            fingerprint: Fingerprint::of_chunks(
+                self.metadata.encoded_chunks(&self.text),
+                metadata.as_ref(),
+            ),
             identity: metadata.as_ref().and_then(file_id),
         })
     }
@@ -154,16 +174,45 @@ impl WorkspaceSession {
     /// Returns [`WorkspaceError::UnknownDocument`], or
     /// [`WorkspaceError::SaveInProgress`] when a plan is already out.
     pub fn begin_save(&mut self, id: DocumentId) -> Result<SavePlan, WorkspaceError> {
+        if self.is_saving(id) {
+            let open = self
+                .registry
+                .get(id)
+                .ok_or(WorkspaceError::UnknownDocument(id))?;
+            return Err(WorkspaceError::SaveInProgress {
+                path: shown(&open.path),
+            });
+        }
+        self.capture_save(id)
+    }
+
+    /// Queue one follow-up write at exactly the revision requested. When a
+    /// second window requests a save, the existing writer drains it too.
+    /// A failed or superseded write cancels its queue without touching disk.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the document has been closed.
+    pub fn request_save(&mut self, id: DocumentId) -> Result<Option<SavePlan>, WorkspaceError> {
+        let pending = self.is_saving(id);
+        let plan = self.capture_save(id)?;
+        if !pending {
+            return Ok(Some(plan));
+        }
+        let open = self
+            .registry
+            .get_mut(id)
+            .ok_or(WorkspaceError::UnknownDocument(id))?;
+        open.queued_save = Some(Box::new(plan));
+        Ok(None)
+    }
+
+    fn capture_save(&mut self, id: DocumentId) -> Result<SavePlan, WorkspaceError> {
         let root = self.root.clone();
         let open = self
             .registry
             .get_mut(id)
             .ok_or(WorkspaceError::UnknownDocument(id))?;
-        if open.saving {
-            return Err(WorkspaceError::SaveInProgress {
-                path: shown(&open.path),
-            });
-        }
         open.saving = true;
         open.session.break_undo_step();
         Ok(SavePlan {
@@ -187,24 +236,61 @@ impl WorkspaceSession {
     /// Returns [`WorkspaceError::UnknownDocument`] when the document closed in
     /// the meantime.
     pub fn finish_save(&mut self, receipt: SaveReceipt) -> Result<SaveOutcome, WorkspaceError> {
+        self.finish_write(receipt, false)
+            .map(|(outcome, _)| outcome)
+    }
+
+    /// Completes a write started by [Self::request_save]. The caller must
+    /// submit the next plan if present or cancel its saving mark. Repeated
+    /// requests for exactly the same revision never issue another write.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the document has been closed.
+    pub fn finish_requested_save(
+        &mut self,
+        receipt: SaveReceipt,
+    ) -> Result<(SaveOutcome, Option<SavePlan>), WorkspaceError> {
+        self.finish_write(receipt, true)
+    }
+
+    fn finish_write(
+        &mut self,
+        receipt: SaveReceipt,
+        follow_up: bool,
+    ) -> Result<(SaveOutcome, Option<SavePlan>), WorkspaceError> {
         let open = self
             .registry
             .get_mut(receipt.id)
             .ok_or(WorkspaceError::UnknownDocument(receipt.id))?;
         open.saving = false;
+        let queued = open.queued_save.take();
         if open.canonical != receipt.canonical || open.fingerprint != receipt.expected {
-            return Ok(SaveOutcome::Superseded);
+            return Ok((SaveOutcome::Superseded, None));
         }
         open.fingerprint = receipt.fingerprint;
         open.session.mark_saved_at(receipt.revision);
+        let next = queued
+            .filter(|plan| {
+                follow_up
+                    && plan.revision != receipt.revision
+                    && plan.canonical == receipt.canonical
+                    && plan.expected == receipt.expected
+            })
+            .map(|mut plan| {
+                plan.expected = receipt.fingerprint;
+                *plan
+            });
+        open.saving = next.is_some();
         self.registry.refresh_file_id(receipt.id, receipt.identity);
-        Ok(SaveOutcome::Saved)
+        Ok((SaveOutcome::Saved, next))
     }
 
     /// Ends the saving mark of a document whose write failed or was dropped.
     pub fn cancel_save(&mut self, id: DocumentId) {
         if let Some(open) = self.registry.get_mut(id) {
             open.saving = false;
+            open.queued_save = None;
         }
     }
 

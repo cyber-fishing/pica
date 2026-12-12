@@ -29,14 +29,25 @@ pub(crate) struct Fingerprint {
 impl Fingerprint {
     /// The fingerprint of `bytes` stored in a file with `metadata`.
     pub(crate) fn of(bytes: &[u8], metadata: Option<&Metadata>) -> Self {
+        Self::of_chunks([bytes], metadata)
+    }
+
+    pub(crate) fn of_chunks<'a>(
+        chunks: impl IntoIterator<Item = &'a [u8]>,
+        metadata: Option<&Metadata>,
+    ) -> Self {
         let mut hasher = DefaultHasher::new();
-        hasher.write(bytes);
-        let recovery = RecoveryBase::of(bytes, metadata);
+        let mut base = RecoveryBase::of(&[], None);
+        for chunk in chunks {
+            hasher.write(chunk);
+            base.len = base.len.saturating_add(chunk.len() as u64);
+            base.checksum = crate::recovery::fnv64_with(base.checksum, chunk);
+        }
         Self {
-            len: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+            len: base.len,
             modified: metadata.and_then(|metadata| metadata.modified().ok()),
             hash: hasher.finish(),
-            recovery_checksum: recovery.checksum,
+            recovery_checksum: base.checksum,
         }
     }
 

@@ -48,23 +48,28 @@ impl RecoveryBase {
 
     /// Compare a regular file without holding a second copy of its contents.
     /// Checking the byte count as well catches truncation or growth during I/O.
-    pub(crate) fn matches_reader(self, mut reader: impl Read) -> std::io::Result<bool> {
+    pub(crate) fn matches_reader(self, reader: impl Read) -> std::io::Result<bool> {
+        Ok(Self::of_reader(reader, self.len)?.is_some_and(|base| self.checksum == base.checksum))
+    }
+
+    /// Hash exactly the file size observed on open. Refuse both truncation
+    /// and growth without reading an unbounded tail on a continuously written file.
+    pub(crate) fn of_reader(mut reader: impl Read, len: u64) -> std::io::Result<Option<Self>> {
+        let mut base = Self::of(&[], None);
         let mut buffer = [0u8; 32 * 1024];
-        let mut hash = fnv64(&[]);
-        let mut remaining = self.len;
         loop {
             let count = match reader.read(&mut buffer) {
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                 result => result?,
             };
             if count == 0 {
-                return Ok(remaining == 0 && hash == self.checksum);
+                return Ok((base.len == len).then_some(base));
             }
-            let Some(left) = remaining.checked_sub(count as u64) else {
-                return Ok(false);
-            };
-            remaining = left;
-            hash = fnv64_with(hash, &buffer[..count]);
+            base.len = base.len.saturating_add(count as u64);
+            if base.len > len {
+                return Ok(None);
+            }
+            base.checksum = fnv64_with(base.checksum, &buffer[..count]);
         }
     }
 
@@ -529,7 +534,7 @@ fn fnv64(bytes: &[u8]) -> u64 {
     fnv64_with(0xcbf29ce484222325, bytes)
 }
 
-fn fnv64_with(mut hash: u64, bytes: &[u8]) -> u64 {
+pub(crate) fn fnv64_with(mut hash: u64, bytes: &[u8]) -> u64 {
     for byte in bytes {
         hash ^= u64::from(*byte);
         hash = hash.wrapping_mul(0x100000001b3);

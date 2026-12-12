@@ -1072,8 +1072,15 @@ fn keyboard_and_command_palette_save_are_non_blocking_under_slow_disk_and_histor
     assert_eq!(snaps[0].content, "kbd pal initial\n");
     assert_eq!(snaps[1].content, "kbd initial\n");
 
-    // 3. Revision superseded semantics: editing while a save is in flight produces
-    //    SaveOutcome::Superseded and keeps the document dirty.
+    // The written revision is saved. The newer revision stays dirty, must
+    // have its own recovery base, and must never appear as a saved version.
+    let recovery_dir = dir.path().join("drafts");
+    state
+        .windows
+        .get_mut(crate::state::MAIN_WINDOW_KEY)
+        .unwrap()
+        .sub
+        .recovery = RecoveryController::open(recovery_dir.clone());
     let gate = Arc::new(std::sync::Barrier::new(2));
     let win_mut = state
         .windows
@@ -1098,6 +1105,17 @@ fn keyboard_and_command_palette_save_are_non_blocking_under_slow_disk_and_histor
     );
     // Mutate document while worker is paused at barrier.
     assert!(state.insert_text("revB "));
+    let recovery = &mut state
+        .windows
+        .get_mut(crate::state::MAIN_WINDOW_KEY)
+        .unwrap()
+        .sub
+        .recovery;
+    recovery.schedule(doc_id, Instant::now());
+    assert_eq!(
+        recovery.flush_due(&state.workspace, Instant::now() + RECOVERY_DEBOUNCE),
+        1
+    );
     gate.wait();
     state
         .windows
@@ -1120,4 +1138,34 @@ fn keyboard_and_command_palette_save_are_non_blocking_under_slow_disk_and_histor
         state.workspace.document(doc_id).expect("doc").is_dirty(),
         "superseded save must leave newer revision dirty"
     );
+    let sub = &mut state
+        .windows
+        .get_mut(crate::state::MAIN_WINDOW_KEY)
+        .unwrap()
+        .sub;
+    sub.local_history.request_load_async("note.md");
+    sub.local_history.flush_for_test();
+    assert_eq!(
+        sub.local_history.snapshots("note.md")[0].content,
+        "kbd pal revA initial\n"
+    );
+    assert!(sub.doc_flash.is_none());
+    sub.recovery
+        .flush_due(&state.workspace, Instant::now() + RECOVERY_DEBOUNCE);
+    let store = RecoveryStore::new(recovery_dir);
+    let deadline = Instant::now() + Duration::from_secs(4);
+    loop {
+        let report = store.scan().unwrap();
+        if report.drafts.iter().any(|draft| {
+            draft.content == "kbd pal revA revB initial\n"
+                && draft.base.same_content(b"kbd pal revA initial\n")
+        }) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "new edits lost after a save: {report:?}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }

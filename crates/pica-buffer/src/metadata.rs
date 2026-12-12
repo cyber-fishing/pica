@@ -121,15 +121,23 @@ impl BufferMetadata {
         ))
     }
 
+    /// Iterates the exact bytes to be saved without flattening the rope.
+    /// The optional UTF-8 BOM is always the first chunk.
+    pub fn encoded_chunks<'a>(&self, text: &'a Rope) -> impl Iterator<Item = &'a [u8]> {
+        self.has_bom
+            .then_some(UTF8_BOM)
+            .into_iter()
+            .chain(text.chunks().map(str::as_bytes))
+    }
+
     /// Encodes `text` for saving: the BOM if the file had one, then the rope
     /// bytes exactly as they are.
     #[must_use]
     pub fn encode(&self, text: &Rope) -> Vec<u8> {
         let bom = if self.has_bom { UTF8_BOM } else { &[] };
         let mut bytes = Vec::with_capacity(bom.len() + text.len());
-        bytes.extend_from_slice(bom);
-        for chunk in text.chunks() {
-            bytes.extend_from_slice(chunk.as_bytes());
+        for chunk in self.encoded_chunks(text) {
+            bytes.extend_from_slice(chunk);
         }
         bytes
     }

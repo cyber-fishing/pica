@@ -84,8 +84,14 @@ pub fn plan_note_handoff(options: &NoteHandoffOptions) -> Result<NoteHandoffPlan
     // override. No preflight path writes the source file.
     let (source_base, mut source_text) = if let Some(text) = &options.markdown_override {
         let base = if options.remove_source {
-            match crate::disk::read_regular(&source_abs, &source_abs) {
-                Ok((bytes, meta)) => Some(crate::RecoveryBase::of(&bytes, Some(&meta))),
+            match crate::disk::open_regular(&source_abs, &source_abs) {
+                Ok((file, meta)) => Some(
+                    crate::RecoveryBase::of_reader(file, meta.len())
+                        .map_err(|err| WorkspaceError::from_io(&source_abs, err))?
+                        .ok_or_else(|| WorkspaceError::DiskChanged {
+                            path: source_abs.clone(),
+                        })?,
+                ),
                 Err(WorkspaceError::NotFound { .. }) => None,
                 Err(err) => return Err(err),
             }

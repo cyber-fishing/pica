@@ -185,6 +185,7 @@ impl WorkspaceSession {
             session,
             fingerprint,
             saving: false,
+            queued_save: None,
         }))
     }
 }

@@ -305,10 +305,11 @@ impl WindowViewMut<'_> {
         let Some(id) = self.active_document() else {
             return false;
         };
-        let is_dirty_or_err = self
-            .workspace
-            .document(id)
-            .is_some_and(pica_editor::DocumentSession::is_dirty)
+        let is_dirty_or_err = self.workspace.is_saving(id)
+            || self
+                .workspace
+                .document(id)
+                .is_some_and(pica_editor::DocumentSession::is_dirty)
             || self.window.sub.autosave.is_conflicted(id)
             || self.window.sub.save_errors.contains_key(&id);
         if !is_dirty_or_err {

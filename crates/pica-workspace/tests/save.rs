@@ -541,3 +541,75 @@ fn a_write_for_a_reloaded_document_is_superseded_not_recorded() {
     );
     assert!(!ws.is_saving(id));
 }
+
+#[test]
+fn followup_save_coalesces_requests_and_only_writes_the_last_requested_revision() {
+    let (_dir, mut ws) = workspace();
+    write(ws.root(), "x.md", ORIGINAL);
+    let id = ws.open_document(&path(&ws, "x.md")).unwrap();
+    edit_line_two(&mut ws, id);
+    let first = ws.request_save(id).unwrap().unwrap();
+    let write_more = |ws: &mut WorkspaceSession, value: &str| {
+        ws.document_mut(id)
+            .unwrap()
+            .commit(
+                None,
+                &Transaction::new(vec![TextEdit::insert(BufferOffset::ZERO, value)]),
+                None,
+                Timestamp::from_millis(4),
+            )
+            .unwrap();
+    };
+    for prefix in ["B ", "C "] {
+        write_more(&mut ws, prefix);
+        assert!(ws.request_save(id).unwrap().is_none());
+    }
+    let queued = ws.document(id).unwrap().to_bytes();
+    write_more(&mut ws, "unsaved ");
+    assert!(ws.is_saving(id));
+    let (_, next) = ws.finish_requested_save(first.write().unwrap()).unwrap();
+    assert!(ws.is_saving(id));
+    let (_, next) = ws
+        .finish_requested_save(next.unwrap().write().unwrap())
+        .unwrap();
+    assert!(next.is_none());
+    assert!(!ws.is_saving(id));
+    assert!(ws.document(id).unwrap().is_dirty());
+    assert_eq!(fs::read(ws.root().join("x.md")).unwrap(), queued);
+    ws.save_document(id).unwrap();
+    assert!(!ws.document(id).unwrap().is_dirty());
+}
+
+#[test]
+fn duplicate_save_is_a_noop_and_failed_writes_retire_the_queue() {
+    let (_dir, mut ws) = workspace();
+    write(ws.root(), "x.md", ORIGINAL);
+    let id = ws.open_document(&path(&ws, "x.md")).unwrap();
+    let plan = ws.request_save(id).unwrap().unwrap();
+    assert!(ws.request_save(id).unwrap().is_none());
+    assert!(
+        ws.finish_requested_save(plan.write().unwrap())
+            .unwrap()
+            .1
+            .is_none()
+    );
+    let plan = ws.request_save(id).unwrap().unwrap();
+    edit_line_two(&mut ws, id);
+    assert!(ws.request_save(id).unwrap().is_none());
+    write(ws.root(), "x.md", b"other writer");
+    assert!(matches!(
+        plan.write(),
+        Err(WorkspaceError::DiskChanged { .. })
+    ));
+    ws.cancel_save(id);
+    assert!(!ws.is_saving(id));
+    assert_eq!(fs::read(ws.root().join("x.md")).unwrap(), b"other writer");
+    write(ws.root(), "x.md", ORIGINAL);
+    let retry = ws.request_save(id).unwrap().unwrap();
+    assert!(
+        ws.finish_requested_save(retry.write().unwrap())
+            .unwrap()
+            .1
+            .is_none()
+    );
+}
