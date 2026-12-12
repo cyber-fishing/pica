@@ -266,6 +266,14 @@ impl VirtualHeightTable {
     }
 }
 
+/// Active tab inside the right-side collapsible inspector rail (`Outline | Comments`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) enum RightInspectorTab {
+    #[default]
+    Outline,
+    Comments,
+}
+
 /// UI-local state for one native window over the shared workspace.
 pub(crate) struct WindowState {
     pub(crate) pane: WorkspacePane,
@@ -345,8 +353,10 @@ pub(crate) struct WindowState {
     /// Last `cx.system_dark()` observed during `view()`, so pointer hit-testing resolves
     /// the exact same inline-math theme cache key as the rendered frame.
     pub(crate) last_system_dark: std::cell::Cell<bool>,
-    /// Whether the right-side collapsible Outline inspector rail is open.
+    /// Whether the right-side collapsible inspector rail (`Outline | Comments`) is open.
     pub(crate) outline_inspector_open: bool,
+    /// Active tab inside the right-side collapsible inspector rail.
+    pub(crate) right_inspector_tab: RightInspectorTab,
     /// User-resizable width in points of the right-side Outline inspector rail.
     pub(crate) outline_inspector_width: f32,
     /// Live Taffy width driving left sidebar resize at 120fps without `view()` rebuilds.
@@ -384,7 +394,7 @@ pub(crate) struct WindowState {
     pub(crate) virtual_height_table: std::rc::Rc<std::cell::RefCell<VirtualHeightTable>>,
     /// Full-parity workbench subsystems (Files, Folders, PDF, Resource, Problems,
     /// Review, Git, Publish, Export, Site, Feishu, Tasks, Toasts, Persistence, Dock).
-    pub(crate) sub: crate::workbench_host::WindowSubsystems,
+    pub(crate) sub: Box<crate::workbench_host::WindowSubsystems>,
 }
 
 impl WindowState {
@@ -464,6 +474,7 @@ impl WindowState {
             display_scale: 1.0,
             last_system_dark: std::cell::Cell::new(false),
             outline_inspector_open: is_workspace,
+            right_inspector_tab: RightInspectorTab::Outline,
             outline_inspector_width: 224.0,
             sidebar_width_live: rune::Live::new(applied.layout.sidebar_width.clamp(
                 pica_settings::SIDEBAR_WIDTH_MIN,

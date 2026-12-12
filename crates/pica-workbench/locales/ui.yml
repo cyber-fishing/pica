@@ -70,6 +70,12 @@ menu:
   toggle_sidebar:
     en: "Toggle Sidebar"
     zh-CN: "切换侧栏"
+  toggle_comments:
+    en: "Toggle Comments"
+    zh-CN: "切换批注侧栏"
+  add_comment:
+    en: "Add Comment"
+    zh-CN: "添加批注"
   view_notifications:
     en: "Notification Center"
     zh-CN: "通知中心"
@@ -298,6 +304,21 @@ code:
   language_search_placeholder:
     en: "Filter or enter language…"
     zh-CN: "搜索或输入语言…"
+  wrap:
+    en: "Wrap"
+    zh-CN: "换行"
+  nowrap:
+    en: "No Wrap"
+    zh-CN: "不换行"
+  fold:
+    en: "Fold"
+    zh-CN: "折叠"
+  unfold:
+    en: "Expand"
+    zh-CN: "展开"
+  folded_lines:
+    en: "%{count} lines folded — click to expand"
+    zh-CN: "已折叠 %{count} 行 — 点击展开"
 
 history:
   button:
@@ -427,6 +448,9 @@ panels:
   outline:
     en: "Outline"
     zh-CN: "大纲"
+  comments:
+    en: "Comments"
+    zh-CN: "批注"
   search:
     en: "Search"
     zh-CN: "搜索"
@@ -2447,6 +2471,33 @@ table:
   align_right:
     en: "Right"
     zh-CN: "右对齐"
+  resize_column:
+    en: "Drag to resize column (double-click to reset)"
+    zh-CN: "拖动调整列宽（双击重置）"
+  display_overlay:
+    en: "Display Overlay (Non-Mutating)"
+    zh-CN: "展示覆盖（不修改原文）"
+  widen_column:
+    en: "Widen Column"
+    zh-CN: "加宽当前列"
+  narrow_column:
+    en: "Narrow Column"
+    zh-CN: "收窄当前列"
+  nowrap_column:
+    en: "No-Wrap Column"
+    zh-CN: "当前列不换行"
+  merge_right:
+    en: "Merge Right (Display Only)"
+    zh-CN: "向右合并（仅展示）"
+  merge_down:
+    en: "Merge Down (Display Only)"
+    zh-CN: "向下合并（仅展示）"
+  unmerge_cell:
+    en: "Unmerge Cell"
+    zh-CN: "取消合并"
+  reset_display:
+    en: "Reset Table Display"
+    zh-CN: "重置表格展示"
 
 mermaid:
   rendering:
@@ -4909,4 +4960,90 @@ inbox:
   empty_note_preview:
     en: "Empty note"
     zh-CN: "空白笔记"
+
+comments:
+  title:
+    en: "Comments"
+    zh-CN: "批注"
+  new:
+    en: "New Comment"
+    zh-CN: "新建批注"
+  refresh:
+    en: "Refresh Comments"
+    zh-CN: "刷新批注"
+  filter_open:
+    en: "Open (%{count})"
+    zh-CN: "未解决 (%{count})"
+  filter_resolved:
+    en: "Resolved (%{count})"
+    zh-CN: "已解决 (%{count})"
+  filter_all:
+    en: "All (%{count})"
+    zh-CN: "全部 (%{count})"
+  workspace_only_title:
+    en: "Workspace required"
+    zh-CN: "需要打开工作区"
+  workspace_only_body:
+    en: "Zero-intrusion Sidecar comments are saved per workspace and stay disabled in Single-File or Quick Note mode so external folders are never modified."
+    zh-CN: "无侵入式侧车批注按工作区保存，在单文件或便签模式下自动停用，绝不污染外部目录。"
+  no_document:
+    en: "Open a Markdown note to view or add comments."
+    zh-CN: "打开一篇 Markdown 笔记以查看或添加批注。"
+  empty_open:
+    en: "No open comments"
+    zh-CN: "暂无未解决批注"
+  empty_resolved:
+    en: "No resolved comments"
+    zh-CN: "暂无已解决批注"
+  empty_all:
+    en: "No comments yet"
+    zh-CN: "暂无批注"
+  empty_hint:
+    en: "Select text in the note and click + to anchor a thread without changing the Markdown file."
+    zh-CN: "选中正文文字后点击 +，即可在不修改 Markdown 原文的前提下锚定讨论。"
+  composer_placeholder:
+    en: "Write a comment…"
+    zh-CN: "输入批注内容…"
+  reply_placeholder:
+    en: "Write a reply…"
+    zh-CN: "输入回复内容…"
+  post:
+    en: "Post"
+    zh-CN: "发布"
+  cancel:
+    en: "Cancel"
+    zh-CN: "取消"
+  reply:
+    en: "Reply"
+    zh-CN: "回复"
+  resolve:
+    en: "Resolve"
+    zh-CN: "解决"
+  reopen:
+    en: "Reopen"
+    zh-CN: "重新打开"
+  delete:
+    en: "Delete"
+    zh-CN: "删除"
+  jump:
+    en: "Locate"
+    zh-CN: "定位"
+  badge_fuzzy:
+    en: "Relocated"
+    zh-CN: "已重定位"
+  badge_orphaned:
+    en: "Original quote changed"
+    zh-CN: "原引用已变更"
+  badge_resolved:
+    en: "Resolved"
+    zh-CN: "已解决"
+  no_selection_hint:
+    en: "Select text or place the caret on a non-empty line to anchor a comment."
+    zh-CN: "请先选中文字或将光标置于非空正文行上以锚定批注。"
+  added_toast:
+    en: "Comment added"
+    zh-CN: "已添加批注"
+  deleted_toast:
+    en: "Comment deleted"
+    zh-CN: "已删除批注"
 

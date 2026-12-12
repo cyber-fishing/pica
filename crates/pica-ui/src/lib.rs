@@ -12,6 +12,7 @@ mod async_slot;
 pub mod bench_support;
 mod clipboard;
 mod commands;
+mod comments_panel;
 mod comparison;
 mod custom_syntax;
 mod definitions;
@@ -64,6 +65,9 @@ mod setting_item;
 mod settings;
 mod settings_host;
 mod settings_sections;
+mod sidecar_host;
+#[cfg(test)]
+mod sidecar_ui_tests;
 mod site_export;
 mod site_visibility;
 mod state;

@@ -18,8 +18,8 @@ use pica_editor::{
 use pica_editor::{Leaf, LeafKind};
 use pica_markdown::SyntaxTree;
 use rune::{
-    Align, Color, Cursor, El, GridTrack, InlineBox, PointerButton, Side, Span, TextHighlight,
-    TextStyle, Tx, col, el, icon, row, spacer, text,
+    Align, Color, Cursor, El, GridTrack, InlineBox, Phase, PointerButton, Side, Span,
+    TextHighlight, TextStyle, Tx, col, el, icon, row, spacer, text,
 };
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Menu, Placement};
 
@@ -107,6 +107,19 @@ pub(crate) struct TableMediaContext<'a> {
     pub store: &'a MediaIslandStore,
     /// Workspace-relative path of the owning Markdown document.
     pub doc_rel: &'a str,
+}
+
+/// Optional fingerprint-guarded display overlay context from `pica_workspace::SidecarStore`.
+#[derive(Clone, Copy)]
+pub(crate) struct TablePresentationContext<'a> {
+    /// Deterministic CST table fingerprint key (`tbl:<hash>#<occ>`).
+    pub table_key: &'a str,
+    /// Resolved display-only presentation (`widths`, `nowrap`, `merges`).
+    pub presentation: Option<&'a pica_workspace::TablePresentation>,
+    /// Active drag-resize live preview `(col_idx, width_pt)` for this table.
+    pub live_resize: Option<(usize, f32)>,
+    /// Whether this window can persist display overlays (`true` only in Workspace mode).
+    pub can_persist: bool,
 }
 
 /// Safe inline HTML style range inside a projected table cell.
@@ -955,6 +968,9 @@ type TableHoverOpCb<S> = Rc<dyn Fn(&mut S, Option<TableOp>, &mut Tx)>;
 type TableApplyOpCb<S> = Rc<dyn Fn(&mut S, Range<BufferOffset>, TableOp, &mut Tx)>;
 type TableOpenDefinitionCb<S> = Rc<dyn Fn(&mut S, crate::definitions::DefinitionPopover, &mut Tx)>;
 type TableFollowLinkCb<S> = Rc<dyn Fn(&mut S, &str, &mut Tx)>;
+type TablePresentationCb<S> =
+    Rc<dyn Fn(&mut S, String, usize, usize, crate::sidecar_host::TableOverlayOp, &mut Tx)>;
+type TableLiveResizeCb<S> = Rc<dyn Fn(&mut S, Option<(String, usize, f32)>, &mut Tx)>;
 
 /// Event callbacks wired by the host view into [`table_island_view`].
 pub(crate) struct TableCallbacks<S: 'static> {
@@ -972,6 +988,10 @@ pub(crate) struct TableCallbacks<S: 'static> {
     pub on_open_definition: Option<TableOpenDefinitionCb<S>>,
     /// Optional handler following a Markdown link on `Cmd/Ctrl+Click` inside a non-active cell.
     pub on_follow_link: Option<TableFollowLinkCb<S>>,
+    /// Optional handler persisting display-only presentation overlays (never mutates `.md`).
+    pub on_presentation: Option<TablePresentationCb<S>>,
+    /// Optional handler updating transient live column-resize preview during header drag.
+    pub on_live_resize: Option<TableLiveResizeCb<S>>,
 }
 
 /// Live projected text, inline spans, caret, IME preedit, and highlights for the
@@ -1043,6 +1063,7 @@ pub(crate) fn table_island_view_configured<S: 'static>(
         None,
         None,
         None,
+        None,
     )
 }
 
@@ -1063,6 +1084,7 @@ pub(crate) fn table_island_view_with_edit<S: 'static>(
     glossary: Option<&pica_markdown::GlossaryIndex>,
     stylesheet: Option<&DocumentStyleSheet>,
     selection: Option<&Range<BufferOffset>>,
+    pres_ctx: Option<TablePresentationContext<'_>>,
 ) -> El {
     let fallback_sheet;
     let sheet = match stylesheet {
@@ -1091,14 +1113,17 @@ pub(crate) fn table_island_view_with_edit<S: 'static>(
     } else {
         Color::TRANSPARENT
     };
-    let (tracks, total_min_w) = compute_column_tracks(model);
-    let inline_corner_trigger = show_ops_menu && overlay_layer.is_none();
+    let merges = valid_merges(pres_ctx.as_ref(), rows, columns);
+    let (col_widths, tracks, total_min_w, has_custom_sizing) =
+        compute_column_tracks(model, pres_ctx.as_ref(), !merges.is_empty());
+    let show_any_menu = show_ops_menu;
+    let inline_corner_trigger = show_any_menu && overlay_layer.is_none();
 
     let header_font = sheet.table_header_font;
     let body_font = sheet.table_body_font;
 
     let mut grid = col().w_full();
-    if total_min_w > 680.0 {
+    if total_min_w > 680.0 || has_custom_sizing {
         grid = grid.min_w(total_min_w);
     }
 
@@ -1116,7 +1141,10 @@ pub(crate) fn table_island_view_with_edit<S: 'static>(
         &model.header_images,
         &model.header_safe_html,
         columns,
+        &col_widths,
         &tracks,
+        &merges,
+        pres_ctx.as_ref(),
         header_font,
         active_cell,
         active_edit,
@@ -1161,7 +1189,10 @@ pub(crate) fn table_island_view_with_edit<S: 'static>(
             row_images,
             row_safe_html,
             columns,
+            &col_widths,
             &tracks,
+            &merges,
+            pres_ctx.as_ref(),
             body_font,
             active_cell,
             active_edit,
@@ -1207,10 +1238,21 @@ pub(crate) fn table_island_view_with_edit<S: 'static>(
     table = table.child(el().w_full().min_w(0.0).scroll_x().child(grid));
 
     // Mount floating anchored trigger (`El::anchored_fit`) and `rune_kit::Menu` in `overlay_layer`.
-    if show_ops_menu && let Some(layer) = overlay_layer {
+    if show_any_menu && let Some(layer) = overlay_layer {
         let ref_cell = active_cell.unwrap_or((0, 0));
         mount_table_menu(
-            model, &table_key, &menu_key, ref_cell, is_open, preview_op, theme, &callbacks, layer,
+            model,
+            &table_key,
+            &menu_key,
+            ref_cell,
+            is_open,
+            show_ops_menu,
+            preview_op,
+            pres_ctx.as_ref(),
+            &col_widths,
+            theme,
+            &callbacks,
+            layer,
         );
     }
 
@@ -1223,6 +1265,8 @@ pub(crate) fn table_island_view_with_edit<S: 'static>(
 pub(crate) fn mount_active_table_menu_overlay<S: 'static>(
     model: &TableModel,
     menu_state: &TableMenuState,
+    show_ops_menu: bool,
+    pres_ctx: Option<TablePresentationContext<'_>>,
     theme: WorkbenchTheme,
     callbacks: &TableCallbacks<S>,
     overlay_layer: &mut Vec<El>,
@@ -1234,11 +1278,16 @@ pub(crate) fn mount_active_table_menu_overlay<S: 'static>(
     let menu_key = format!("{table_key}-actions");
     let ref_cell = menu_state.active_cell_for(&model.range).unwrap_or((0, 0));
     let preview_op = menu_state.hovered_op_for(&model.range);
+    let merges = valid_merges(pres_ctx.as_ref(), model.rows(), model.columns.max(1));
+    let (col_widths, _, _, _) = compute_column_tracks(model, pres_ctx.as_ref(), !merges.is_empty());
     mount_table_menu_overlay(
         model,
         &menu_key,
         ref_cell,
+        show_ops_menu,
         preview_op,
+        pres_ctx.as_ref(),
+        &col_widths,
         theme,
         callbacks,
         overlay_layer,
@@ -1253,10 +1302,46 @@ fn insert_row_bar(table_key: &str, at: usize, theme: WorkbenchTheme) -> El {
         .a11y_hidden()
 }
 
+/// Validates persisted display-only cell merges against `(rows, columns)` and
+/// drops any out-of-bounds or overlapping spans so display layout never glitches.
+fn valid_merges(
+    pres_ctx: Option<&TablePresentationContext<'_>>,
+    rows: usize,
+    columns: usize,
+) -> Vec<pica_workspace::CellMerge> {
+    let Some(pres) = pres_ctx.and_then(|p| p.presentation) else {
+        return Vec::new();
+    };
+    let mut accepted: Vec<pica_workspace::CellMerge> = Vec::new();
+    for m in &pres.merges {
+        if m.row_span == 0
+            || m.col_span == 0
+            || (m.row_span == 1 && m.col_span == 1)
+            || m.row + m.row_span > rows
+            || m.col + m.col_span > columns
+        {
+            continue;
+        }
+        let overlaps = accepted.iter().any(|e| {
+            e.row < m.row + m.row_span
+                && m.row < e.row + e.row_span
+                && e.col < m.col + m.col_span
+                && m.col < e.col + e.col_span
+        });
+        if !overlaps {
+            accepted.push(m.clone());
+        }
+    }
+    accepted
+}
+
 /// Estimates proportional CSS grid tracks (`minmax(min, share fr)`) from cell
-/// contents so compact columns stay tight, prose columns get room, and wide
-/// multi-column tables engage smooth horizontal scrolling instead of overlapping.
-fn compute_column_tracks(model: &TableModel) -> (Vec<GridTrack>, f32) {
+/// contents plus any fingerprint-guarded sidecar `widths` / `nowrap` overlays.
+fn compute_column_tracks(
+    model: &TableModel,
+    pres_ctx: Option<&TablePresentationContext<'_>>,
+    has_merges: bool,
+) -> (Vec<f32>, Vec<GridTrack>, f32, bool) {
     let cols = model.columns.max(1);
     let mut max_ems = vec![4.0_f32; cols];
     let measure = |s: &str| -> f32 {
@@ -1294,15 +1379,43 @@ fn compute_column_tracks(model: &TableModel) -> (Vec<GridTrack>, f32) {
         }
     }
     let min_cap = if cols >= 6 { 180.0 } else { 220.0 };
+    let pres = pres_ctx.and_then(|p| p.presentation);
+    let live_resize = pres_ctx.and_then(|p| p.live_resize);
+    let mut has_custom = false;
+    let mut col_widths = Vec::with_capacity(cols);
+    for (c, &em) in max_ems.iter().enumerate() {
+        let explicit = live_resize
+            .filter(|(lc, _)| *lc == c)
+            .map(|(_, w)| w)
+            .or_else(|| pres.and_then(|p| p.widths.get(c).copied().flatten()));
+        let is_nowrap = pres.is_some_and(|p| p.nowrap.get(c).copied().unwrap_or(false));
+        let w = if let Some(ew) = explicit {
+            has_custom = true;
+            ew.clamp(
+                crate::sidecar_host::TABLE_COL_WIDTH_MIN,
+                crate::sidecar_host::TABLE_COL_WIDTH_MAX,
+            )
+        } else if is_nowrap {
+            has_custom = true;
+            (em * 8.4 + 34.0).clamp(96.0, 420.0)
+        } else {
+            (em * 7.8 + 28.0).clamp(72.0, min_cap)
+        };
+        col_widths.push(w);
+    }
+    let proportional = has_custom || has_merges;
     let mut tracks = Vec::with_capacity(cols);
     let mut total_min = 0.0_f32;
-    for em in max_ems {
-        let min_w = (em * 7.8 + 28.0).clamp(72.0, min_cap);
-        let share = em.clamp(4.0, 32.0);
-        total_min += min_w;
-        tracks.push(GridTrack::new(min_w, share));
+    for (&w, &em) in col_widths.iter().zip(max_ems.iter()) {
+        total_min += w;
+        let share = if proportional {
+            (w / 10.0).max(1.0)
+        } else {
+            em.clamp(4.0, 32.0)
+        };
+        tracks.push(GridTrack::new(w, share));
     }
-    (tracks, total_min)
+    (col_widths, tracks, total_min, has_custom)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1316,7 +1429,10 @@ fn build_row<S: 'static>(
     row_images: &[Vec<CellImageSpan>],
     row_safe_html: &[Vec<CellSafeHtmlSpan>],
     columns: usize,
+    col_widths: &[f32],
     tracks: &[GridTrack],
+    merges: &[pica_workspace::CellMerge],
+    pres_ctx: Option<&TablePresentationContext<'_>>,
     font: TextStyle,
     active_cell: Option<(usize, usize)>,
     active_edit: Option<&ActiveCellDisplay>,
@@ -1347,12 +1463,97 @@ fn build_row<S: 'static>(
         sheet.table.border_bottom.max(0.0)
     };
     let left_accent = if delete_row_hit { 3.0 } else { 0.0 };
-    let mut r = row()
+
+    let mut row_tracks: Vec<GridTrack> = Vec::with_capacity(columns);
+    let mut row_children: Vec<El> = Vec::with_capacity(columns);
+    let mut col_idx = 0_usize;
+    while col_idx < columns {
+        let cover = merges
+            .iter()
+            .find(|m| crate::sidecar_host::merge_covers(m, row_idx, col_idx));
+        let (span, is_continuation, anchor_cell, merged_down) = match cover {
+            Some(m) if m.col == col_idx => {
+                let s = m.col_span.min(columns - col_idx).max(1);
+                let cont = row_idx > m.row;
+                let down = row_idx + 1 < m.row + m.row_span;
+                (s, cont, (m.row, m.col), down)
+            }
+            Some(_) => {
+                col_idx += 1;
+                continue;
+            }
+            None => (1, false, (row_idx, col_idx), false),
+        };
+        if span == 1 {
+            if let Some(t) = tracks.get(col_idx) {
+                row_tracks.push(*t);
+            }
+        } else {
+            let span_w: f32 = col_widths[col_idx..col_idx + span].iter().sum();
+            row_tracks.push(GridTrack::new(span_w, (span_w / 10.0).max(1.0)));
+        }
+
+        if is_continuation {
+            row_children.push(build_merged_continuation_cell(
+                model,
+                row_idx,
+                col_idx,
+                anchor_cell,
+                font,
+                theme,
+                sheet,
+                callbacks,
+            ));
+        } else {
+            let value = cells.get(col_idx).map_or("", String::as_str);
+            let spans = row_spans.get(col_idx).map_or(&[][..], Vec::as_slice);
+            let cell_math = row_math.get(col_idx).map_or(&[][..], Vec::as_slice);
+            let cell_images = row_images.get(col_idx).map_or(&[][..], Vec::as_slice);
+            let cell_safe_html = row_safe_html.get(col_idx).map_or(&[][..], Vec::as_slice);
+            let cell_edit = active_edit.filter(|e| e.cell == (row_idx, col_idx));
+            let extra_pr = reserve_corner_trigger && col_idx + span >= columns;
+            let cur_w = col_widths.get(col_idx).copied().unwrap_or(120.0);
+            let col_nowrap = pres_ctx
+                .and_then(|p| p.presentation)
+                .is_some_and(|p| p.nowrap.get(col_idx).copied().unwrap_or(false));
+            row_children.push(build_cell(
+                model,
+                row_idx,
+                col_idx,
+                is_header,
+                value,
+                spans,
+                cell_math,
+                cell_images,
+                cell_safe_html,
+                align_of(model.alignment(col_idx)),
+                font,
+                active_cell == Some((row_idx, col_idx)),
+                cell_edit,
+                preview_op,
+                extra_pr,
+                col_nowrap,
+                span > 1 || merged_down,
+                cur_w,
+                pres_ctx,
+                theme,
+                sheet,
+                math_ctx,
+                media_ctx,
+                glossary,
+                selection,
+                callbacks,
+            ));
+        }
+        col_idx += span;
+    }
+
+    row()
         .key(format!("{}-row-{row_idx}", model.element_key()))
         .role("row")
         .row_index(row_idx + 1)
         .w_full()
-        .grid_columns(tracks)
+        .grid_columns(&row_tracks)
         .fill(row_fill)
         .border_sides(
             [0.0, 0.0, bottom_rule, left_accent],
@@ -1363,42 +1564,51 @@ fn build_row<S: 'static>(
             } else {
                 sheet.table.accent_color.alpha(0.45)
             },
-        );
+        )
+        .children(row_children)
+}
 
-    for col_idx in 0..columns {
-        let value = cells.get(col_idx).map_or("", String::as_str);
-        let spans = row_spans.get(col_idx).map_or(&[][..], Vec::as_slice);
-        let cell_math = row_math.get(col_idx).map_or(&[][..], Vec::as_slice);
-        let cell_images = row_images.get(col_idx).map_or(&[][..], Vec::as_slice);
-        let cell_safe_html = row_safe_html.get(col_idx).map_or(&[][..], Vec::as_slice);
-        let cell_edit = active_edit.filter(|e| e.cell == (row_idx, col_idx));
-        let extra_pr = reserve_corner_trigger && col_idx + 1 == columns;
-        r = r.child(build_cell(
-            model,
-            row_idx,
-            col_idx,
-            is_header,
-            value,
-            spans,
-            cell_math,
-            cell_images,
-            cell_safe_html,
-            align_of(model.alignment(col_idx)),
-            font,
-            active_cell == Some((row_idx, col_idx)),
-            cell_edit,
-            preview_op,
-            extra_pr,
-            theme,
-            sheet,
-            math_ctx,
-            media_ctx,
-            glossary,
-            selection,
-            callbacks,
-        ));
-    }
-    r
+#[allow(clippy::too_many_arguments)]
+fn build_merged_continuation_cell<S: 'static>(
+    model: &TableModel,
+    row_idx: usize,
+    col_idx: usize,
+    anchor: (usize, usize),
+    font: TextStyle,
+    theme: WorkbenchTheme,
+    sheet: &DocumentStyleSheet,
+    callbacks: &TableCallbacks<S>,
+) -> El {
+    let cell_px = sheet.table.padding_x.max(8.0);
+    let cell_py = sheet.table.padding_y.max(5.0);
+    let range_click = model.range.clone();
+    let on_click = Rc::clone(&callbacks.on_cell_click);
+    let range_ctx = model.range.clone();
+    let on_ctx = Rc::clone(&callbacks.on_toggle_menu);
+    col()
+        .key(format!(
+            "{}-r{row_idx}-c{col_idx}-merged",
+            model.element_key()
+        ))
+        .role("cell")
+        .column_index(col_idx + 1)
+        .label(format!(
+            "Merged continuation of row {}, column {}",
+            anchor.0 + 1,
+            anchor.1 + 1
+        ))
+        .min_w(0.0)
+        .min_h((font.line_px() + cell_py * 2.0).max(32.0))
+        .px(cell_px)
+        .py(cell_py)
+        .fill(theme.accent.alpha(if theme.dark { 0.05 } else { 0.03 }))
+        .hover(theme.hover)
+        .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+            on_click(s, range_click.clone(), anchor.0, anchor.1, tx);
+        })
+        .on_secondary_press(move |s: &mut S, _pos, tx: &mut Tx| {
+            on_ctx(s, range_ctx.clone(), (row_idx, col_idx), tx);
+        })
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
@@ -1418,6 +1628,10 @@ fn build_cell<S: 'static>(
     cell_edit: Option<&ActiveCellDisplay>,
     preview_op: Option<&TableOp>,
     reserve_right_pad: bool,
+    col_nowrap: bool,
+    is_merged_anchor: bool,
+    current_col_width: f32,
+    pres_ctx: Option<&TablePresentationContext<'_>>,
     theme: WorkbenchTheme,
     sheet: &DocumentStyleSheet,
     math_ctx: Option<TableMathContext<'_>>,
@@ -1530,6 +1744,8 @@ fn build_cell<S: 'static>(
 
     if let Some(tint) = col_tint {
         cell = cell.fill(tint);
+    } else if is_merged_anchor {
+        cell = cell.fill(theme.accent.alpha(if theme.dark { 0.06 } else { 0.04 }));
     }
 
     if insert_left {
@@ -2021,8 +2237,12 @@ fn build_cell<S: 'static>(
                 .font(font)
                 .color(sheet.table.color)
                 .align(align)
-                .w_full()
-                .wrap_anywhere();
+                .w_full();
+            t = if col_nowrap {
+                t.min_w(0.0).truncate()
+            } else {
+                t.wrap_anywhere()
+            };
             if inline_boxes.is_empty() {
                 t = t.a11y_hidden();
             }
@@ -2050,7 +2270,101 @@ fn build_cell<S: 'static>(
             cell = cell.child(t);
         }
     }
+    if is_header
+        && let Some(pres) = pres_ctx.filter(|p| p.can_persist)
+        && let Some(on_pres) = &callbacks.on_presentation
+    {
+        let grip = build_col_resize_grip(
+            model,
+            pres.table_key,
+            col_idx,
+            current_col_width,
+            theme,
+            on_pres,
+            callbacks.on_live_resize.as_ref(),
+        );
+        cell = cell.child(
+            el().key(format!("{}-col-resize-slot-{col_idx}", model.element_key()))
+                .pin(None, Some(0.0), Some(0.0), Some(0.0))
+                .w(6.0)
+                .child(grip),
+        );
+    }
     cell
+}
+
+fn build_col_resize_grip<S: 'static>(
+    model: &TableModel,
+    table_key: &str,
+    col_idx: usize,
+    start_width: f32,
+    theme: WorkbenchTheme,
+    on_pres: &TablePresentationCb<S>,
+    on_live_resize: Option<&TableLiveResizeCb<S>>,
+) -> El {
+    let tk_owned = table_key.to_owned();
+    let cols = model.columns.max(1);
+    let rows = model.rows();
+    let pres_cb = Rc::clone(on_pres);
+    let live_cb = on_live_resize.cloned();
+    el().key(format!("{}-col-resize-{col_idx}", model.element_key()))
+        .role("separator")
+        .label(tr("table.resize_column"))
+        .w(6.0)
+        .h_full()
+        .cursor(Cursor::ResizeEw)
+        .hover(theme.accent.alpha(0.35))
+        .on_drag(move |s: &mut S, drag, tx: &mut Tx| {
+            let min_w = crate::sidecar_host::TABLE_COL_WIDTH_MIN;
+            let max_w = crate::sidecar_host::TABLE_COL_WIDTH_MAX;
+            match drag.phase {
+                Phase::Down if drag.clicks >= 2 => {
+                    if let Some(live) = &live_cb {
+                        live(s, None, tx);
+                    }
+                    pres_cb(
+                        s,
+                        tk_owned.clone(),
+                        cols,
+                        rows,
+                        crate::sidecar_host::TableOverlayOp::SetWidth {
+                            col: col_idx,
+                            width: None,
+                        },
+                        tx,
+                    );
+                }
+                Phase::Down => {
+                    drag.data = start_width.clamp(min_w, max_w);
+                    tx.live_only();
+                }
+                Phase::Move => {
+                    let next = (drag.data + drag.dx).round().clamp(min_w, max_w);
+                    if let Some(live) = &live_cb {
+                        live(s, Some((tk_owned.clone(), col_idx, next)), tx);
+                    }
+                }
+                Phase::Up => {
+                    if let Some(live) = &live_cb {
+                        live(s, None, tx);
+                    }
+                    if !drag.cancelled() {
+                        let final_w = (drag.data + drag.dx).round().clamp(min_w, max_w);
+                        pres_cb(
+                            s,
+                            tk_owned.clone(),
+                            cols,
+                            rows,
+                            crate::sidecar_host::TableOverlayOp::SetWidth {
+                                col: col_idx,
+                                width: Some(final_w),
+                            },
+                            tx,
+                        );
+                    }
+                }
+            }
+        })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2073,7 +2387,8 @@ fn build_table_menu_trigger<S: 'static>(
         .on_press_tx(move |s: &mut S, tx: &mut Tx| {
             on_toggle(s, toggle_range.clone(), ref_cell, tx);
         })
-        .build(&kit);
+        .build(&kit)
+        .key(format!("{menu_key}-trigger"));
 
     Menu::new(menu_key)
         .trigger(trigger_btn)
@@ -2086,20 +2401,16 @@ fn mount_table_menu_overlay<S: 'static>(
     model: &TableModel,
     menu_key: &str,
     ref_cell: (usize, usize),
+    show_ops_menu: bool,
     preview_op: Option<&TableOp>,
+    pres_ctx: Option<&TablePresentationContext<'_>>,
+    col_widths: &[f32],
     theme: WorkbenchTheme,
     callbacks: &TableCallbacks<S>,
     overlay_layer: &mut Vec<El>,
 ) {
     let kit = theme.kit();
     let (ref_row, ref_col) = ref_cell;
-    let items = table_action_items(
-        ref_row,
-        ref_col,
-        model.schema_columns,
-        model.alignment(ref_col),
-    );
-
     let on_close = Rc::clone(&callbacks.on_close_menu);
     let mut menu = Menu::new(menu_key)
         .label(tr("table.actions"))
@@ -2110,28 +2421,209 @@ fn mount_table_menu_overlay<S: 'static>(
             on_close(s, tx);
         });
 
-    for (idx, item) in items.into_iter().enumerate() {
-        if let Some(ref section) = item.section {
-            if idx > 0 {
-                menu = menu.separator();
+    if show_ops_menu {
+        let items = table_action_items(
+            ref_row,
+            ref_col,
+            model.schema_columns,
+            model.alignment(ref_col),
+        );
+        for (idx, item) in items.into_iter().enumerate() {
+            if let Some(ref section) = item.section {
+                if idx > 0 {
+                    menu = menu.separator();
+                }
+                menu = menu.group_label(section);
             }
-            menu = menu.group_label(section);
+            let is_previewed = preview_op == Some(&item.op);
+            let row_el = menu_action_row(
+                menu_key,
+                idx,
+                model.range.clone(),
+                item,
+                is_previewed,
+                &kit,
+                theme,
+                callbacks,
+            );
+            menu = menu.custom(row_el);
         }
-        let is_previewed = preview_op == Some(&item.op);
-        let row_el = menu_action_row(
+    }
+
+    if let Some(pres) = pres_ctx.filter(|p| p.can_persist)
+        && let Some(on_pres) = &callbacks.on_presentation
+    {
+        if show_ops_menu {
+            menu = menu.separator();
+        }
+        menu = append_presentation_menu_items(
+            menu,
             menu_key,
-            idx,
-            model.range.clone(),
-            item,
-            is_previewed,
+            model,
+            ref_cell,
+            pres,
+            col_widths,
             &kit,
             theme,
-            callbacks,
+            on_pres,
+            &callbacks.on_close_menu,
         );
-        menu = menu.custom(row_el);
     }
 
     menu.build_overlay(&kit, overlay_layer);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append_presentation_menu_items<S: 'static>(
+    mut menu: Menu,
+    menu_key: &str,
+    model: &TableModel,
+    ref_cell: (usize, usize),
+    pres_ctx: &TablePresentationContext<'_>,
+    col_widths: &[f32],
+    kit: &Kit,
+    theme: WorkbenchTheme,
+    on_pres: &TablePresentationCb<S>,
+    on_close: &TableCloseMenuCb<S>,
+) -> Menu {
+    use crate::sidecar_host::{TABLE_COL_WIDTH_MAX, TABLE_COL_WIDTH_MIN, TableOverlayOp};
+    let (ref_row, ref_col) = ref_cell;
+    let cols = model.columns.max(1);
+    let rows = model.rows();
+    let cur_w = col_widths.get(ref_col).copied().unwrap_or(140.0);
+    let pres = pres_ctx.presentation;
+    let is_nowrap = pres.is_some_and(|p| p.nowrap.get(ref_col).copied().unwrap_or(false));
+    let is_merged = pres.is_some_and(|p| {
+        p.merges
+            .iter()
+            .any(|m| crate::sidecar_host::merge_covers(m, ref_row, ref_col))
+    });
+    let has_overlay = pres.is_some_and(|p| !p.is_empty());
+
+    menu = menu.group_label(tr("table.display_overlay"));
+    let entries: Vec<(&str, String, bool, bool, TableOverlayOp)> = vec![
+        (
+            "widen",
+            tr("table.widen_column"),
+            ref_col < cols && cur_w < TABLE_COL_WIDTH_MAX,
+            false,
+            TableOverlayOp::SetWidth {
+                col: ref_col,
+                width: Some((cur_w + 48.0).clamp(TABLE_COL_WIDTH_MIN, TABLE_COL_WIDTH_MAX)),
+            },
+        ),
+        (
+            "narrow",
+            tr("table.narrow_column"),
+            ref_col < cols && cur_w > TABLE_COL_WIDTH_MIN,
+            false,
+            TableOverlayOp::SetWidth {
+                col: ref_col,
+                width: Some((cur_w - 48.0).clamp(TABLE_COL_WIDTH_MIN, TABLE_COL_WIDTH_MAX)),
+            },
+        ),
+        (
+            "nowrap",
+            tr("table.nowrap_column"),
+            ref_col < cols,
+            is_nowrap,
+            TableOverlayOp::ToggleNowrap { col: ref_col },
+        ),
+        (
+            "merge-right",
+            tr("table.merge_right"),
+            ref_col + 1 < cols,
+            false,
+            TableOverlayOp::AddMerge(pica_workspace::CellMerge {
+                row: ref_row,
+                col: ref_col,
+                row_span: 1,
+                col_span: 2,
+            }),
+        ),
+        (
+            "merge-down",
+            tr("table.merge_down"),
+            ref_row + 1 < rows,
+            false,
+            TableOverlayOp::AddMerge(pica_workspace::CellMerge {
+                row: ref_row,
+                col: ref_col,
+                row_span: 2,
+                col_span: 1,
+            }),
+        ),
+        (
+            "unmerge",
+            tr("table.unmerge_cell"),
+            is_merged,
+            false,
+            TableOverlayOp::UnmergeCell {
+                row: ref_row,
+                col: ref_col,
+            },
+        ),
+        (
+            "reset-display",
+            tr("table.reset_display"),
+            has_overlay,
+            false,
+            TableOverlayOp::Reset,
+        ),
+    ];
+
+    for (slug, label, enabled, checked, op) in entries {
+        let tk = pres_ctx.table_key.to_owned();
+        let cb = Rc::clone(on_pres);
+        let close = Rc::clone(on_close);
+        let is_check = slug == "nowrap";
+        let mut r = row()
+            .key(format!("{menu_key}-pres-{slug}"))
+            .role(if is_check {
+                "menuitemcheckbox"
+            } else {
+                "menuitem"
+            })
+            .label(label.clone())
+            .min_h(28.0)
+            .px(10.0)
+            .py(4.0)
+            .gap(8.0)
+            .items_center()
+            .radius(4.0)
+            .disabled(!enabled)
+            .focusable(enabled);
+        if is_check {
+            r = r.checked(checked);
+        }
+        if enabled {
+            r = r
+                .hover(theme.hover)
+                .focus_ring(1.5, 1.0, theme.accent)
+                .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+                    cb(s, tk.clone(), cols, rows, op.clone(), tx);
+                    close(s, tx);
+                });
+        } else {
+            r = r.opacity(0.55);
+        }
+        r = r.child(
+            text(label)
+                .font(theme.ui)
+                .color(if enabled { theme.ink } else { theme.muted })
+                .shrink()
+                .a11y_hidden(),
+        );
+        if checked {
+            r = r.child(spacer()).child(
+                icon(kit.glyph.check_small, 14.0)
+                    .color(theme.accent)
+                    .a11y_hidden(),
+            );
+        }
+        menu = menu.custom(r);
+    }
+    menu
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2141,7 +2633,10 @@ fn mount_table_menu<S: 'static>(
     menu_key: &str,
     ref_cell: (usize, usize),
     is_open: bool,
+    show_ops_menu: bool,
     preview_op: Option<&TableOp>,
+    pres_ctx: Option<&TablePresentationContext<'_>>,
+    col_widths: &[f32],
     theme: WorkbenchTheme,
     callbacks: &TableCallbacks<S>,
     overlay_layer: &mut Vec<El>,
@@ -2156,7 +2651,10 @@ fn mount_table_menu<S: 'static>(
             model,
             menu_key,
             ref_cell,
+            show_ops_menu,
             preview_op,
+            pres_ctx,
+            col_widths,
             theme,
             callbacks,
             overlay_layer,

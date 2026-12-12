@@ -75,8 +75,8 @@ pub(crate) use mermaid::{
 #[allow(unused_imports)]
 pub(crate) use table::{
     ActiveCellDisplay, TableActionItem, TableApplyError, TableCallbacks, TableMathContext,
-    TableMediaContext, TableMenuState, TableModel, apply_table_op_at, enter_table_cell,
-    mount_active_table_menu_overlay, navigate_table, table_action_items,
+    TableMediaContext, TableMenuState, TableModel, TablePresentationContext, apply_table_op_at,
+    enter_table_cell, mount_active_table_menu_overlay, navigate_table, table_action_items,
     table_island_view_with_edit,
 };
 #[cfg(test)]

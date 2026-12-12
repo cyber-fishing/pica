@@ -279,6 +279,13 @@ fn poll_github_and_fs(
                 .iter()
                 .any(|p| p.as_str() == pica_markdown::WORKSPACE_SYNTAX_FILE),
         };
+        let sidecar_changed = match &fs_update.changes {
+            pica_workspace::FileChanges::None => false,
+            pica_workspace::FileChanges::Rescan => true,
+            pica_workspace::FileChanges::Paths(paths) => paths
+                .iter()
+                .any(|p| pica_workspace::is_sidecar_rel(p.as_str())),
+        };
         let reloaded_ws_syntax = workspace_syntax_changed
             .then(|| crate::custom_syntax::load_workspace_custom_syntax(state.workspace.root()));
         let committed_settings = reloaded_ws_syntax
@@ -314,6 +321,9 @@ fn poll_github_and_fs(
                 window
                     .sub
                     .schedule_glossary_reload(root.clone(), glossary_global.clone());
+            }
+            if sidecar_changed && state.has_workspace && window.sub.session_mode.is_workspace() {
+                window.sub.sidecar.mark_disk_dirty();
             }
             if let Some(ref rules) = reloaded_ws_syntax
                 && window.sub.workspace_custom_syntax != *rules
@@ -564,6 +574,34 @@ fn poll_active_doc_and_channels(
         ctx.window
             .search_host
             .schedule_outline(ctx.workspace, active_path, active_rev);
+
+    let prev_sidecar_doc = ctx.window.sub.sidecar.active().map(|a| a.doc_id);
+    let sidecar_target = if ctx.has_workspace && ctx.window.sub.session_mode.is_workspace() {
+        active_id.zip(active_path).and_then(|(id, path)| {
+            let doc = ctx.workspace.document(id)?;
+            Some(crate::sidecar_host::SidecarDocRef {
+                doc_id: id,
+                doc_rel: path.as_str(),
+                doc,
+            })
+        })
+    } else {
+        None
+    };
+    let prefer_sync_sidecar = ctx.isolated || cfg!(test) || rune::is_headless();
+    if ctx
+        .window
+        .sub
+        .sidecar
+        .poll(sidecar_target, prefer_sync_sidecar)
+    {
+        changed = true;
+    }
+    let next_sidecar_doc = ctx.window.sub.sidecar.active().map(|a| a.doc_id);
+    if prev_sidecar_doc != next_sidecar_doc {
+        ctx.window.sub.comments_panel.clear_for_doc_switch();
+        ctx.window.sub.table_resize_preview = None;
+    }
 
     // Keep cached active document word/line stats warm and record edit deltas.
     if let Some(id) = active_id

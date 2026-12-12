@@ -131,6 +131,8 @@ pub(crate) fn menubar_section(
             } else {
                 false
             },
+            comments_visible: window.outline_inspector_open
+                && window.right_inspector_tab == crate::state::RightInspectorTab::Comments,
         };
         let keybindings = window.settings_panel.keybindings();
         let kit = theme.kit();
@@ -629,27 +631,39 @@ pub(crate) fn inbox_sidebar_view(
 
 /// Minimum window width at which the right-side Outline inspector rail stays visible.
 pub(crate) const OUTLINE_INSPECTOR_MIN_VIEWPORT: f32 = 840.0;
+/// Minimum window width at which the right-side Comments inspector rail stays visible.
+const COMMENTS_INSPECTOR_MIN_VIEWPORT: f32 = 640.0;
 const OUTLINE_INSPECTOR_MIN_W: f32 = 176.0;
 const OUTLINE_INSPECTOR_MAX_W: f32 = 380.0;
 const OUTLINE_INSPECTOR_DEFAULT_W: f32 = 224.0;
 
-/// Effective width occupied by the right-side inspector slot (Outline).
+/// Effective width occupied by the right-side inspector slot (`Outline | Comments`).
 #[must_use]
 pub(crate) fn right_inspector_width(window: &crate::state::WindowState) -> f32 {
-    if outline_inspector_visible(window) {
-        window.outline_inspector_width
-    } else {
-        0.0
+    if !outline_inspector_visible(window) {
+        return 0.0;
     }
+    let max_w = if window.sub.viewport_width < OUTLINE_INSPECTOR_MIN_VIEWPORT {
+        (window.sub.viewport_width * 0.36).max(OUTLINE_INSPECTOR_MIN_W)
+    } else {
+        OUTLINE_INSPECTOR_MAX_W
+    };
+    window
+        .outline_inspector_width
+        .clamp(OUTLINE_INSPECTOR_MIN_W, max_w)
 }
 
-/// Whether the right-side resizable Outline inspector rail is currently visible.
+/// Whether the right-side resizable inspector rail (`Outline | Comments`) is currently visible.
 ///
 /// Automatically yields on narrow viewports, in Syntax Studio, or in multi-pane split mode.
 #[must_use]
 pub(crate) fn outline_inspector_visible(window: &crate::state::WindowState) -> bool {
+    let min_vp = match window.right_inspector_tab {
+        crate::state::RightInspectorTab::Outline => OUTLINE_INSPECTOR_MIN_VIEWPORT,
+        crate::state::RightInspectorTab::Comments => COMMENTS_INSPECTOR_MIN_VIEWPORT,
+    };
     window.outline_inspector_open
-        && window.sub.viewport_width >= OUTLINE_INSPECTOR_MIN_VIEWPORT
+        && window.sub.viewport_width >= min_vp
         && window.sub.dock.pane_count() == 1
         && !window.settings_panel.is_open()
         && !window.syntax_studio.is_open()
@@ -657,7 +671,7 @@ pub(crate) fn outline_inspector_visible(window: &crate::state::WindowState) -> b
         && window.pane.tabs().active().is_some()
 }
 
-/// Renders the collapsible, drag-resizable Outline inspector rail.
+/// Renders the collapsible, drag-resizable right inspector rail (`Outline | Comments`).
 pub(crate) fn outline_inspector_view(
     host: &WorkbenchState,
     window_view: &WindowView<'_>,
@@ -670,9 +684,8 @@ pub(crate) fn outline_inspector_view(
     if !outline_inspector_visible(window) {
         return el().key("outline-inspector-collapsed");
     }
-    let width = window
-        .outline_inspector_width
-        .clamp(OUTLINE_INSPECTOR_MIN_W, OUTLINE_INSPECTOR_MAX_W);
+    let width = right_inspector_width(window);
+    let is_narrow = window.sub.viewport_width < OUTLINE_INSPECTOR_MIN_VIEWPORT;
     let k_read = wk.clone();
     let k_live = wk.clone();
     let k_commit = wk.clone();
@@ -699,32 +712,157 @@ pub(crate) fn outline_inspector_view(
             });
         },
     );
-    row()
+
+    let active_tab = window.right_inspector_tab;
+    let open_comments = window
+        .sub
+        .sidecar
+        .active()
+        .map_or(0, crate::sidecar_host::ActiveDocSidecar::open_comment_count);
+    let comments_tab_label = if open_comments > 0 {
+        format!("{} ({open_comments})", tr("panels.comments"))
+    } else {
+        tr("panels.comments")
+    };
+    let make_tab = |key: &'static str, label: String, tab: crate::state::RightInspectorTab| {
+        let selected = active_tab == tab;
+        let k_tab = wk.clone();
+        row()
+            .key(key)
+            .role("tab")
+            .label(label.clone())
+            .a11y_selected(selected)
+            .focusable(true)
+            .grow(1.0)
+            .min_w(0.0)
+            .h(26.0)
+            .px(6.0)
+            .center()
+            .radius(5.0)
+            .cursor(Cursor::Pointer)
+            .fill(if selected {
+                theme.paper
+            } else {
+                Color::TRANSPARENT
+            })
+            .hover(theme.hover)
+            .focus_ring(1.5, 1.0, crate::theme::focus_color(theme))
+            .on_press(move |s: &mut WorkbenchState| {
+                s.with_window_mut(&k_tab, |w| {
+                    w.right_inspector_tab = tab;
+                    w.outline_inspector_open = true;
+                });
+            })
+            .child(
+                text(label)
+                    .font(if selected {
+                        theme.caption_strong
+                    } else {
+                        theme.caption
+                    })
+                    .color(if selected { theme.ink } else { theme.muted })
+                    .truncate()
+                    .shrink()
+                    .a11y_hidden(),
+            )
+    };
+    let tab_bar = row()
+        .key("inspector-tab-bar")
+        .role("tablist")
+        .w_full()
+        .min_w(0.0)
+        .px(4.0)
+        .py(4.0)
+        .gap(4.0)
+        .items_center()
+        .fill(theme.sunken)
+        .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.6))
+        .child(make_tab(
+            "inspector-tab-outline",
+            tr("panels.outline"),
+            crate::state::RightInspectorTab::Outline,
+        ))
+        .child(make_tab(
+            "inspector-tab-comments",
+            comments_tab_label,
+            crate::state::RightInspectorTab::Comments,
+        ));
+
+    let body = match active_tab {
+        crate::state::RightInspectorTab::Outline => {
+            crate::view::outline_section(host, window_view, cx, window_key)
+        }
+        crate::state::RightInspectorTab::Comments => {
+            let workspace_enabled = host.is_workspace_session(window_key);
+            let active_doc = window.active_document_id();
+            let sidecar_active = active_doc.and_then(|id| window.sub.sidecar.for_document(id));
+            let k_act = wk.clone();
+            let k_comp = wk.clone();
+            let k_rep = wk.clone();
+            let hooks = crate::comments_panel::CommentsPanelHooks::<WorkbenchState> {
+                on_action: Rc::new(move |s, action, tx| {
+                    crate::workbench_host::dispatch_comment_action(s, &k_act, action, tx);
+                }),
+                edit_composer: Rc::new(move |s| {
+                    &mut s
+                        .windows
+                        .get_mut(k_comp.as_str())
+                        .unwrap_or_else(|| unreachable!("window exists"))
+                        .sub
+                        .comments_panel
+                        .composer_body
+                }),
+                edit_reply: Rc::new(move |s| {
+                    &mut s
+                        .windows
+                        .get_mut(k_rep.as_str())
+                        .unwrap_or_else(|| unreachable!("window exists"))
+                        .sub
+                        .comments_panel
+                        .reply_body
+                }),
+            };
+            crate::comments_panel::view(
+                &window.sub.comments_panel,
+                sidecar_active,
+                workspace_enabled,
+                active_doc.is_some(),
+                theme,
+                hooks,
+            )
+        }
+    };
+
+    let mut rail = row()
         .key("outline-inspector")
         .w(width)
-        .live_width(&window.outline_width_live)
         .shrink_by(0.0)
         .min_w(0.0)
         .h_full()
         .min_h(0.0)
         .clip_rounded(0.0)
         .motion(rune::Spring::NONE)
-        .fill(theme.canvas)
-        .child(resize_handle)
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .h_full()
-                .min_h(0.0)
-                .clip_rounded(0.0)
-                .child(crate::view::outline_section(
-                    host,
-                    window_view,
-                    cx,
-                    window_key,
-                )),
-        )
+        .fill(theme.canvas);
+    if !is_narrow {
+        rail = rail.live_width(&window.outline_width_live);
+    }
+    rail.child(resize_handle).child(
+        col()
+            .grow(1.0)
+            .min_w(0.0)
+            .h_full()
+            .min_h(0.0)
+            .clip_rounded(0.0)
+            .child(tab_bar)
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .min_h(0.0)
+                    .clip_rounded(0.0)
+                    .child(body),
+            ),
+    )
 }
 
 /// Resolves the visible primary surface, treating a closed Settings panel as

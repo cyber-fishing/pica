@@ -84,6 +84,13 @@ pub(crate) const NEW_WINDOW_KEY: &str = "new-workspace-window";
 pub(crate) const COMMANDS_KEY: &str = "open-command-palette";
 pub(crate) const TITLEBAR_SIDEBAR_KEY: &str = "titlebar-toggle-sidebar";
 pub(crate) const INSPECTOR_TOGGLE_KEY: &str = "toggle-outline-inspector";
+pub(crate) const COMMENTS_TOGGLE_KEY: &str = "toggle-comments-inspector";
+
+static ICON_COMMENTS: rune::Icon = rune::Icon {
+    name: "pica-titlebar-comments",
+    view: 16.0,
+    body: r#"<path d="M3 3.5H13C13.6 3.5 14 3.9 14 4.5V10.5C14 11.1 13.6 11.5 13 11.5H7.2L4.2 13.8V11.5H3C2.4 11.5 2 11.1 2 10.5V4.5C2 3.9 2.4 3.5 3 3.5Z" stroke="currentColor" stroke-linejoin="round"/>"#,
+};
 
 /// Clamps a logical window size `(w, h)` to `[min, work_area]`, respecting small displays
 /// so the window never overflows the primary display's usable work area.
@@ -1139,6 +1146,66 @@ pub(crate) fn sidebar_toggle_button(open: bool, theme: WorkbenchTheme) -> El {
                 tx,
             );
         },
+    )
+}
+
+pub(crate) fn comments_inspector_button(
+    open_comments: bool,
+    open_count: usize,
+    theme: WorkbenchTheme,
+) -> El {
+    let label = crate::i18n::tr("panels.comments");
+    let on_press = |state: &mut WorkbenchState, tx: &mut Tx| {
+        let key = WorkbenchState::event_key(tx).to_owned();
+        crate::workbench_host::toggle_comments_inspector(state, &key, tx);
+    };
+    if open_count == 0 {
+        return titlebar_icon_btn(
+            COMMENTS_TOGGLE_KEY,
+            &ICON_COMMENTS,
+            label.clone(),
+            label,
+            open_comments,
+            theme,
+            on_press,
+        );
+    }
+    button_base(
+        COMMENTS_TOGGLE_KEY,
+        format!("{label} ({open_count})"),
+        theme,
+    )
+    .help(label)
+    .checked(open_comments)
+    .h(26.0)
+    .px(7.0)
+    .gap(4.0)
+    .items_center()
+    .radius(6.0)
+    .fill(if open_comments {
+        theme.accent.alpha(if theme.dark { 0.22 } else { 0.14 })
+    } else {
+        rune::Color::TRANSPARENT
+    })
+    .on_press_tx(on_press)
+    .child(
+        icon(&ICON_COMMENTS, 13.5)
+            .color(if open_comments {
+                theme.accent
+            } else {
+                theme.muted
+            })
+            .a11y_hidden(),
+    )
+    .child(
+        text(open_count.to_string())
+            .font(theme.mono_xs)
+            .color(if open_comments {
+                theme.accent
+            } else {
+                theme.muted
+            })
+            .a11y_hidden(),
     )
 }
 

@@ -1296,6 +1296,7 @@ fn notify_windows_doc_reloaded(
             })
         })
         .flatten();
+    let reloaded_rel = state.workspace.document_path(doc_id).cloned();
     for window in state.windows.values_mut() {
         window.snapshot_cache.borrow_mut().clear();
         window.sub.autosave.clear_conflict(doc_id);
@@ -1305,6 +1306,20 @@ fn notify_windows_doc_reloaded(
         window.sub.hidden_conflict_docs.remove(&doc_id);
         if let Some(live) = live_mermaid.as_ref() {
             window.sub.mermaid_zoom.prune_document_offsets(doc_id, live);
+        }
+        if state.has_workspace
+            && window.sub.session_mode.is_workspace()
+            && let Some(rel) = reloaded_rel.as_ref()
+            && let Some(doc) = state.workspace.document(doc_id)
+        {
+            window
+                .sub
+                .sidecar
+                .on_external_md_reloaded(crate::sidecar_host::SidecarDocRef {
+                    doc_id,
+                    doc_rel: rel.as_str(),
+                    doc,
+                });
         }
         window
             .sub

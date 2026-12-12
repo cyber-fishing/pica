@@ -42,6 +42,7 @@ pub(crate) fn build_menu_snapshot(
             can_split: true,
             can_close_pane: false,
             sidebar_visible: true,
+            comments_visible: false,
         };
     };
     let (is_read_only, can_undo, can_redo) = active_doc_edit_flags(state, window);
@@ -61,6 +62,8 @@ pub(crate) fn build_menu_snapshot(
         can_close_pane: window.sub.dock.pane_count() > 1,
         sidebar_visible: (window.sub.session_mode.is_workspace() && !window.sub.sidebar_collapsed)
             || (window.sub.session_mode.is_quick_note() && !window.sub.inbox_sidebar_collapsed),
+        comments_visible: window.outline_inspector_open
+            && window.right_inspector_tab == crate::state::RightInspectorTab::Comments,
     }
 }
 
@@ -94,7 +97,7 @@ fn hash_menu_signature_fields(
     plugins: &pica_settings::PluginSettings,
     target: &pica_workbench::actions::ActionTarget,
     recents: &[pica_settings::RecentEntry],
-    flags: [bool; 9],
+    flags: [bool; 10],
 ) -> u64 {
     use std::hash::{Hash as _, Hasher as _};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -134,7 +137,9 @@ fn live_menu_signature(state: &WorkbenchState, window_key: &str) -> u64 {
             &pica_settings::PluginSettings::default(),
             &target,
             &[],
-            [false, false, false, false, false, false, true, false, true],
+            [
+                false, false, false, false, false, false, true, false, true, false,
+            ],
         );
     };
     let is_ws = window.sub.session_mode.is_workspace();
@@ -150,6 +155,8 @@ fn live_menu_signature(state: &WorkbenchState, window_key: &str) -> u64 {
         window.sub.dock.can_split(),
         window.sub.dock.pane_count() > 1,
         (is_ws && !window.sub.sidebar_collapsed) || (is_qn && !window.sub.inbox_sidebar_collapsed),
+        window.outline_inspector_open
+            && window.right_inspector_tab == crate::state::RightInspectorTab::Comments,
     ];
     let recents = window.sub.session_persistence.app_state.recents();
     window.settings_panel.with_applied(|s| {
@@ -178,6 +185,7 @@ pub(crate) fn menu_snapshot_signature(
         snapshot.can_split,
         snapshot.can_close_pane,
         snapshot.sidebar_visible,
+        snapshot.comments_visible,
     ];
     hash_menu_signature_fields(
         state,
@@ -702,6 +710,12 @@ pub(crate) fn dispatch_command_effect(
         CommandEffect::ToggleNotifications => {
             state.with_window_mut(window_key, |w| w.sub.notifications.toggle());
         }
+        CommandEffect::ToggleComments => {
+            toggle_comments_inspector(state, window_key, tx);
+        }
+        CommandEffect::AddComment => {
+            start_new_comment_from_selection(state, window_key, tx);
+        }
         CommandEffect::PrintDocument => {
             crate::native_export::print_active_surface(state, window_key, tx);
         }
@@ -877,7 +891,9 @@ const fn menu_to_command_effect(command: &MenuCommand) -> Option<CommandEffect> 
         MenuCommand::NewFile => Some(CommandEffect::NewNote),
         MenuCommand::PrintDocument => Some(CommandEffect::PrintDocument),
         MenuCommand::Find => Some(CommandEffect::Find),
+        MenuCommand::AddComment => Some(CommandEffect::AddComment),
         MenuCommand::ToggleSidebar => Some(CommandEffect::ToggleSidebar),
+        MenuCommand::ToggleComments => Some(CommandEffect::ToggleComments),
         MenuCommand::QuickOpen => Some(CommandEffect::QuickOpen),
         MenuCommand::SplitRight => Some(CommandEffect::SplitRight),
         MenuCommand::FocusNextPane => Some(CommandEffect::FocusNextPane),

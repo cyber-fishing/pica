@@ -281,6 +281,7 @@ pub(crate) fn settle_math_and_layout(rt: &mut Runtime<WorkbenchState>) {
                 && w.sub.path_probe_rx.is_none()
                 && w.sub.glossary_rx.is_none()
                 && w.sub.custom_syntax_rx.is_none()
+                && w.sub.sidecar.is_settled()
                 && !matches!(
                     w.search_host.outline().phase(),
                     crate::workspace_search::OutlinePhase::Loading

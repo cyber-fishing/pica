@@ -3,6 +3,50 @@
 #[allow(unused_imports)]
 use super::{chrome_tabs::*, document::*, launcher::*, leaves::*, *};
 
+pub(super) fn persist_block_overlay(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    doc_id: DocumentId,
+    fold_key: Option<&str>,
+    code_wrap: Option<bool>,
+    folded: Option<bool>,
+) -> bool {
+    let Some(fk) = fold_key else {
+        return false;
+    };
+    if !state.is_workspace_session(window_key) {
+        return false;
+    }
+    let Some(doc_rel) = state
+        .workspace
+        .document_path(doc_id)
+        .map(|p| p.as_str().to_owned())
+    else {
+        return false;
+    };
+    state
+        .with_window_ctx(window_key, |ctx| {
+            let Some(doc) = ctx.workspace.document(doc_id) else {
+                return false;
+            };
+            ctx.window
+                .sub
+                .sidecar
+                .set_block_overlay(
+                    crate::sidecar_host::SidecarDocRef {
+                        doc_id,
+                        doc_rel: &doc_rel,
+                        doc,
+                    },
+                    fk,
+                    code_wrap,
+                    folded,
+                )
+                .is_ok()
+        })
+        .unwrap_or(false)
+}
+
 fn toggle_doc_block_flag(
     set: &mut std::collections::BTreeSet<(DocumentId, usize)>,
     doc_id: DocumentId,
@@ -138,7 +182,27 @@ fn try_render_custom_block(ctx: &BlockRenderCtx<'_>, block: &BlockSnapshot) -> O
         .sub
         .toggled_custom_blocks
         .contains(&(doc_id, custom_match.start_block_index));
-    let is_collapsed = default_collapsed ^ toggled;
+    let fold_lookup = ctx
+        .state
+        .window
+        .sub
+        .sidecar
+        .for_document(doc_id)
+        .and_then(|s| {
+            s.fold_for_range(
+                &cb_buf_range,
+                &[
+                    pica_workspace::FoldBlockKind::CustomFold,
+                    pica_workspace::FoldBlockKind::CustomCard,
+                    pica_workspace::FoldBlockKind::CustomBlock,
+                ],
+            )
+        });
+    let fold_key_owned = fold_lookup.map(|f| f.fold_key.to_owned());
+    let is_collapsed = fold_lookup
+        .and_then(|f| f.presentation)
+        .and_then(|p| p.folded)
+        .unwrap_or(default_collapsed ^ toggled);
     let math_ctx = ctx
         .math_enabled
         .then_some((&ctx.host.app.islands.math, ctx.scale));
@@ -157,9 +221,18 @@ fn try_render_custom_block(ctx: &BlockRenderCtx<'_>, block: &BlockSnapshot) -> O
         math_ctx,
         Some(make_follow_link_callback()),
         ctx.wk.on_action_tx(move |s, k, blk_idx, _| {
-            s.with_window_mut(k, |w| {
-                toggle_doc_block_flag(&mut w.sub.toggled_custom_blocks, doc_id, blk_idx);
-            });
+            if !persist_block_overlay(
+                s,
+                k,
+                doc_id,
+                fold_key_owned.as_deref(),
+                None,
+                Some(!is_collapsed),
+            ) {
+                s.with_window_mut(k, |w| {
+                    toggle_doc_block_flag(&mut w.sub.toggled_custom_blocks, doc_id, blk_idx);
+                });
+            }
         }),
         ctx.wk.on_action_tx(focus_fixed_offset),
     );
@@ -259,6 +332,7 @@ fn try_render_html_details_block(
 struct OutermostBlockContainer {
     callout_kind: Option<String>,
     callout_fold: Option<bool>,
+    callout_fold_key: Option<String>,
     callout_is_collapsed: bool,
     is_quote: bool,
 }
@@ -295,6 +369,18 @@ fn detect_outermost_container(
         };
     let callout_kind = block_callout.as_ref().map(|(kind, _, _)| kind.clone());
     let callout_fold = block_callout.as_ref().and_then(|(_, _, fold)| *fold);
+    let callout_lookup = block_callout.as_ref().and_then(|(_, range, _)| {
+        ctx.state
+            .window
+            .sub
+            .sidecar
+            .for_document(ctx.id)
+            .and_then(|s| s.fold_for_range(range, &[pica_workspace::FoldBlockKind::Callout]))
+    });
+    let callout_fold_key = callout_lookup.map(|f| f.fold_key.to_owned());
+    let persisted_callout_fold = callout_lookup
+        .and_then(|f| f.presentation)
+        .and_then(|p| p.folded);
     let is_quote = ctx.is_live
         && callout_kind.is_none()
         && !block.leaves.is_empty()
@@ -302,7 +388,7 @@ fn detect_outermost_container(
             .leaves
             .iter()
             .all(|l| matches!(l.containers.first(), Some(Container::Quote)));
-    let callout_body_touched = callout_fold.is_some()
+    let callout_body_touched = (callout_fold.is_some() || persisted_callout_fold.is_some())
         && !ctx.policy.is_read_only()
         && block.leaves.iter().skip(1).any(|l| {
             leaf_touches_reveal(&l.range, ctx.document.text(), ctx.reveal)
@@ -315,13 +401,14 @@ fn detect_outermost_container(
             .sub
             .toggled_callouts
             .contains(&(ctx.id, block.index));
-        (default_collapsed ^ toggled) && !callout_body_touched
+        persisted_callout_fold.unwrap_or(default_collapsed ^ toggled) && !callout_body_touched
     } else {
-        false
+        persisted_callout_fold.unwrap_or(false) && !callout_body_touched
     };
     OutermostBlockContainer {
         callout_kind,
         callout_fold,
+        callout_fold_key,
         callout_is_collapsed,
         is_quote,
     }
@@ -614,6 +701,29 @@ fn try_render_table_leaf(
             doc_rel: ctx.doc_rel,
         });
     let table_selection = (!ctx.selection_buffer.is_empty()).then_some(&ctx.selection_buffer);
+    let table_pres = if ctx.host.is_workspace_session(ctx.wk) {
+        ctx.state
+            .window
+            .sub
+            .sidecar
+            .for_document(ctx.id)
+            .and_then(|s| s.table_for_range(&model.range))
+            .map(|lk| TablePresentationContext {
+                table_key: lk.table_key,
+                presentation: lk.presentation,
+                live_resize: ctx
+                    .state
+                    .window
+                    .sub
+                    .table_resize_preview
+                    .as_ref()
+                    .filter(|(tk, _, _)| tk == lk.table_key)
+                    .map(|(_, c, w)| (*c, *w)),
+                can_persist: true,
+            })
+    } else {
+        None
+    };
     let table_el = table_island_view_with_edit(
         &model,
         &ctx.state.window.sub.table_menu,
@@ -627,6 +737,7 @@ fn try_render_table_leaf(
         Some(ctx.glossary),
         Some(&ctx.sheet),
         table_selection,
+        table_pres,
     );
     if active_cell_edit.is_some()
         && ctx.math_enabled
@@ -894,6 +1005,51 @@ fn render_default_leaf(
     } else {
         None
     };
+    let code_overlay = if is_live && matches!(leaf.kind, LeafKind::CodeBlock { .. }) {
+        let fold_lookup = ctx
+            .state
+            .window
+            .sub
+            .sidecar
+            .for_document(ctx.id)
+            .and_then(|s| {
+                s.fold_for_range(
+                    &leaf.range,
+                    &[
+                        pica_workspace::FoldBlockKind::FencedCode,
+                        pica_workspace::FoldBlockKind::IndentedCode,
+                    ],
+                )
+            });
+        let code_wrap = fold_lookup
+            .and_then(|f| f.presentation)
+            .and_then(|p| p.code_wrap)
+            .unwrap_or_else(|| {
+                ctx.state
+                    .window
+                    .sub
+                    .ephemeral_code_wrap
+                    .contains(&(ctx.id, block.index))
+            });
+        let folded = fold_lookup
+            .and_then(|f| f.presentation)
+            .and_then(|p| p.folded)
+            .unwrap_or_else(|| {
+                ctx.state
+                    .window
+                    .sub
+                    .ephemeral_folded_code
+                    .contains(&(ctx.id, block.index))
+            });
+        Some(CodeBlockOverlayCtx {
+            doc_id: ctx.id,
+            fold_key: fold_lookup.map(|f| f.fold_key.to_owned()),
+            code_wrap,
+            folded,
+        })
+    } else {
+        None
+    };
     let source_start_line =
         (!is_live).then(|| ctx.document.text().offset_to_point(leaf.range.start).row as usize + 1);
     let mut base = leaf_element(
@@ -913,6 +1069,7 @@ fn render_default_leaf(
         (ctx.id, ctx.pane_id),
         code_copy_info,
         code_lang_picker,
+        code_overlay,
         source_start_line,
         ctx.typography.font_family.as_deref(),
     );
@@ -942,6 +1099,7 @@ fn render_callout_title_row(
     leaf: &LeafSnapshot,
     kind: &str,
     callout_fold: Option<bool>,
+    callout_fold_key: Option<&str>,
     callout_is_collapsed: bool,
     empty_callout_title: bool,
     rendered_leaf: El,
@@ -986,6 +1144,8 @@ fn render_callout_title_row(
     if callout_fold.is_some() {
         let doc_id_fold = ctx.id;
         let blk_idx_fold = block.index;
+        let fk_owned = callout_fold_key.map(str::to_owned);
+        let next_collapsed = !callout_is_collapsed;
         let chevron = if callout_is_collapsed { "▸" } else { "▾" };
         let toggle_btn = crate::ui_kit::button_base(
             format!("{}callout-fold-b{blk_idx_fold}", ctx.key_prefix),
@@ -999,8 +1159,19 @@ fn render_callout_title_row(
         .size(22.0, 22.0)
         .center()
         .radius(4.0)
-        .on_press_tx(ctx.wk.on_win_tx(move |w, _| {
-            toggle_doc_block_flag(&mut w.sub.toggled_callouts, doc_id_fold, blk_idx_fold);
+        .on_press_tx(ctx.wk.on_tx(move |s, k, _| {
+            if !persist_block_overlay(
+                s,
+                k,
+                doc_id_fold,
+                fk_owned.as_deref(),
+                None,
+                Some(next_collapsed),
+            ) {
+                s.with_window_mut(k, |w| {
+                    toggle_doc_block_flag(&mut w.sub.toggled_callouts, doc_id_fold, blk_idx_fold);
+                });
+            }
         }))
         .child(
             text(chevron)
@@ -1295,6 +1466,7 @@ fn render_semantic_leaf(
         &ctx.selection_buffer,
         ctx.find_matches,
         ctx.agent_ranges,
+        ctx.comment_highlights,
         &extras.leaf_diags,
         extras.code_highlights.as_deref(),
         extras.inline_replacements,
@@ -1334,6 +1506,7 @@ fn render_semantic_leaf(
             leaf,
             kind,
             outer.callout_fold,
+            outer.callout_fold_key.as_deref(),
             outer.callout_is_collapsed,
             empty_callout_title,
             rendered_leaf,

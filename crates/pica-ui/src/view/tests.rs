@@ -88,6 +88,7 @@ fn call_leaf_display<'a>(
         selection,
         find,
         agent,
+        &[],
         diagnostics,
         None,
         Vec::new(),

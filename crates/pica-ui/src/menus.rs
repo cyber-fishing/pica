@@ -89,8 +89,12 @@ pub(crate) enum MenuCommand {
     InsertHorizontalRule,
     /// Open in-document Find bar.
     Find,
+    /// Anchor a new W3C sidecar comment to the current text selection.
+    AddComment,
     /// Toggle left sidebar visibility (`Mod+Shift+B`).
     ToggleSidebar,
+    /// Toggle right-dock W3C Comments sidebar.
+    ToggleComments,
     /// Toggle persistent Notification Center (`Mod+Shift+N`).
     ToggleNotifications,
     /// Cycle Light / Dark theme.
@@ -158,6 +162,8 @@ pub(crate) struct MenuSnapshot {
     pub can_close_pane: bool,
     /// Whether the sidebar is currently shown.
     pub sidebar_visible: bool,
+    /// Whether the right-dock Comments sidebar is currently shown.
+    pub comments_visible: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -450,6 +456,7 @@ fn build_menu_specs(snapshot: &MenuSnapshot) -> Vec<MenuSpec> {
                 ];
                 sep;
                 item "native-edit-find", tr("menu.find"), S::Mod("F"), has_doc || is_pdf => C::Find;
+                item "native-edit-add-comment", tr("menu.add_comment"), S::None, snapshot.target.is_markdown() => C::AddComment;
                 plugins MenuSection::Edit;
             ],
         },
@@ -459,6 +466,7 @@ fn build_menu_specs(snapshot: &MenuSnapshot) -> Vec<MenuSpec> {
             title: tr("menu.view"),
             entries: menu_entries![
                 check "native-view-sidebar", tr("menu.toggle_sidebar"), S::ModShift("B"), true, snapshot.sidebar_visible => C::ToggleSidebar;
+                check "native-view-comments", tr("menu.toggle_comments"), S::None, true, snapshot.comments_visible => C::ToggleComments;
                 item "native-view-notifications", tr("menu.view_notifications"), S::ModShift("N"), true => C::ToggleNotifications;
                 item "native-view-palette", tr("command_palette.title"), S::Action(actions::SHOW_COMMAND_PALETTE_ID), true => C::Action(actions::SHOW_COMMAND_PALETTE_ID);
                 sep;
@@ -878,6 +886,7 @@ mod tests {
             can_split: true,
             can_close_pane: false,
             sidebar_visible: true,
+            comments_visible: false,
         };
         let specs = build_menu_specs(&snapshot);
         let tops: Vec<&str> = specs.iter().map(|s| s.native_top).collect();
@@ -913,6 +922,7 @@ mod tests {
             can_split: true,
             can_close_pane: false,
             sidebar_visible: true,
+            comments_visible: false,
         };
         let specs = build_menu_specs(&editable);
         let edit_spec = specs.iter().find(|s| s.native_top == "Edit").unwrap();

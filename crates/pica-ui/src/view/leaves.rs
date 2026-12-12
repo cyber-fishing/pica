@@ -11,6 +11,7 @@ pub(super) fn leaf_display(
     selection: &Range<BufferOffset>,
     find_matches: &[(Range<BufferOffset>, bool)],
     agent_ranges: &[Range<BufferOffset>],
+    comment_highlights: &[crate::sidecar_host::CommentHighlight],
     leaf_diags: &[(
         usize,
         Range<BufferOffset>,
@@ -450,6 +451,26 @@ pub(super) fn leaf_display(
                 highlights.push((a, theme.agent_highlight));
             }
         }
+        if is_live {
+            for ch in comment_highlights {
+                if let Some(cr) = map_buf_range(&ch.range, &content) {
+                    let (ul_alpha, bg_alpha) = if ch.selected {
+                        (0.90, if theme.dark { 0.24 } else { 0.18 })
+                    } else if ch.resolved {
+                        (0.30, if theme.dark { 0.06 } else { 0.05 })
+                    } else {
+                        (0.68, if theme.dark { 0.14 } else { 0.11 })
+                    };
+                    let tone = if ch.resolved {
+                        theme.muted
+                    } else {
+                        theme.warning
+                    };
+                    spans.push(Span::new(cr.start, cr.end).underline(tone.alpha(ul_alpha)));
+                    highlights.push((cr, tone.alpha(bg_alpha)));
+                }
+            }
+        }
         for (_, diag_range, severity, _, _) in leaf_diags {
             if let Some(d) = map_buf_range(diag_range, &content) {
                 let sev_color = severity_color(*severity, theme);
@@ -608,6 +629,13 @@ pub(super) fn build_line_numbers_column(
     col_el.child(text(joined).font(font).color(color).a11y_hidden())
 }
 
+pub(super) struct CodeBlockOverlayCtx {
+    pub doc_id: DocumentId,
+    pub fold_key: Option<String>,
+    pub code_wrap: bool,
+    pub folded: bool,
+}
+
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub(super) fn leaf_element(
     key_prefix: &str,
@@ -632,6 +660,7 @@ pub(super) fn leaf_element(
     diag_target: (DocumentId, pica_editor::PaneId),
     code_copy: Option<(DocumentId, String, bool)>,
     code_lang_picker: Option<(DocumentId, usize, String)>,
+    code_overlay: Option<CodeBlockOverlayCtx>,
     source_start_line: Option<usize>,
     user_sans_family: Option<&str>,
 ) -> El {
@@ -731,10 +760,13 @@ pub(super) fn leaf_element(
     if !span_boxes.is_empty() {
         element = element.span_boxes(span_boxes);
     }
+    let code_wrap = is_live_code_block && code_overlay.as_ref().is_some_and(|o| o.code_wrap);
+    let code_folded =
+        is_live_code_block && !leaf_revealed && code_overlay.as_ref().is_some_and(|o| o.folded);
     // Preserve 1:1 visual alignment with line-number gutters for Live code blocks
-    // and structured multi-line Source blocks (code, math, frontmatter, tables, HTML)
-    // by scrolling horizontally, while prose paragraphs soft-wrap naturally.
-    if !is_live_code_block && !is_nonwrapping_source {
+    // (unless soft-wrap is toggled on) and structured multi-line Source blocks,
+    // while prose paragraphs and wrapped code blocks soft-wrap naturally.
+    if (!is_live_code_block || code_wrap) && !is_nonwrapping_source {
         element = element.wrap_anywhere();
     }
     for (range, img) in inline_images {
@@ -843,16 +875,19 @@ pub(super) fn leaf_element(
             text(lang_label.to_owned())
                 .font(theme.mono_sm)
                 .color(theme.muted)
+                .truncate()
         };
         let mut header = row()
             .w_full()
+            .min_w(0.0)
+            .gap(6.0)
             .px(cb.padding_x)
             .py(5.0)
             .items_center()
             .justify_between()
             .fill(card_bg)
             .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.4))
-            .child(lang_widget);
+            .child(lang_widget.min_w(0.0).shrink());
         if content_line_count >= 10 {
             header = header.sticky_top(0.0).stuck_shadow(Shadow {
                 x: 0.0,
@@ -862,6 +897,120 @@ pub(super) fn leaf_element(
                 color: Color::BLACK.alpha(if theme.dark { 0.28 } else { 0.08 }),
                 inset: false,
             });
+        }
+        let mut header_trailing = row().shrink_by(0.0).items_center().gap(4.0);
+        if let Some(ov) = &code_overlay
+            && let Some(wkey) = window_key
+        {
+            let wrap_label = if ov.code_wrap {
+                crate::i18n::tr("code.nowrap")
+            } else {
+                crate::i18n::tr("code.wrap")
+            };
+            let wkey_w = wkey.to_owned();
+            let doc_id_w = ov.doc_id;
+            let fk_w = ov.fold_key.clone();
+            let next_wrap = !ov.code_wrap;
+            let wrap_btn = button_base(
+                format!("{key_prefix}code-wrap-btn-b{block_index}"),
+                wrap_label.clone(),
+                theme,
+            )
+            .preserve_focus_on_press(true)
+            .h(20.0)
+            .px(6.0)
+            .items_center()
+            .radius(4.0)
+            .fill(if ov.code_wrap {
+                theme.accent.alpha(if theme.dark { 0.22 } else { 0.14 })
+            } else {
+                Color::TRANSPARENT
+            })
+            .on_press_tx(move |s: &mut WorkbenchState, _| {
+                if !persist_block_overlay(
+                    s,
+                    &wkey_w,
+                    doc_id_w,
+                    fk_w.as_deref(),
+                    Some(next_wrap),
+                    None,
+                ) {
+                    s.with_window_mut(&wkey_w, |w| {
+                        let pair = (doc_id_w, block_index);
+                        if !w.sub.ephemeral_code_wrap.remove(&pair) {
+                            w.sub.ephemeral_code_wrap.insert(pair);
+                        }
+                    });
+                }
+            })
+            .child(
+                text(wrap_label)
+                    .font(if ov.code_wrap {
+                        theme.caption_strong
+                    } else {
+                        theme.micro
+                    })
+                    .color(if ov.code_wrap {
+                        theme.accent
+                    } else {
+                        theme.muted
+                    })
+                    .a11y_hidden(),
+            );
+            header_trailing = header_trailing.child(wrap_btn);
+
+            let fold_label = if ov.folded {
+                crate::i18n::tr("code.unfold")
+            } else {
+                crate::i18n::tr("code.fold")
+            };
+            let wkey_f = wkey.to_owned();
+            let doc_id_f = ov.doc_id;
+            let fk_f = ov.fold_key.clone();
+            let next_fold = !ov.folded;
+            let fold_btn = button_base(
+                format!("{key_prefix}code-fold-btn-b{block_index}"),
+                fold_label.clone(),
+                theme,
+            )
+            .preserve_focus_on_press(true)
+            .h(20.0)
+            .px(6.0)
+            .items_center()
+            .radius(4.0)
+            .fill(if ov.folded {
+                theme.accent.alpha(if theme.dark { 0.22 } else { 0.14 })
+            } else {
+                Color::TRANSPARENT
+            })
+            .on_press_tx(move |s: &mut WorkbenchState, _| {
+                if !persist_block_overlay(
+                    s,
+                    &wkey_f,
+                    doc_id_f,
+                    fk_f.as_deref(),
+                    None,
+                    Some(next_fold),
+                ) {
+                    s.with_window_mut(&wkey_f, |w| {
+                        let pair = (doc_id_f, block_index);
+                        if !w.sub.ephemeral_folded_code.remove(&pair) {
+                            w.sub.ephemeral_folded_code.insert(pair);
+                        }
+                    });
+                }
+            })
+            .child(
+                text(fold_label)
+                    .font(if ov.folded {
+                        theme.caption_strong
+                    } else {
+                        theme.micro
+                    })
+                    .color(if ov.folded { theme.accent } else { theme.muted })
+                    .a11y_hidden(),
+            );
+            header_trailing = header_trailing.child(fold_btn);
         }
         if let Some((doc_id, copy_body, is_copied)) = code_copy {
             let copy_label = if is_copied {
@@ -903,34 +1052,103 @@ pub(super) fn leaf_element(
                     .color(if is_copied { theme.accent } else { theme.muted })
                     .a11y_hidden(),
             );
-            header = header.child(copy_btn);
+            header_trailing = header_trailing.child(copy_btn);
         }
+        header = header.child(header_trailing);
         card = card.child(header);
-        let code_line_labels: Vec<String> = if leaf_revealed && !revealed_fence_lines.is_empty() {
-            revealed_fence_lines
+        if code_folded {
+            let summary_text =
+                crate::i18n::tr_fmt!("code.folded_lines", count => content_line_count);
+            let mut summary = row()
+                .key(format!("{key_prefix}code-folded-summary-b{block_index}"))
+                .role("button")
+                .label(summary_text.clone())
+                .w_full()
+                .min_w(0.0)
+                .px(cb.padding_x)
+                .py(8.0)
+                .items_center()
+                .gap(6.0)
+                .cursor(Cursor::Pointer)
+                .hover(theme.hover)
+                .child(
+                    text("▸")
+                        .font(theme.caption)
+                        .color(theme.muted)
+                        .a11y_hidden(),
+                )
+                .child(
+                    text(summary_text)
+                        .font(theme.caption)
+                        .color(theme.muted)
+                        .truncate()
+                        .shrink()
+                        .a11y_hidden(),
+                );
+            if let Some(ov) = &code_overlay
+                && let Some(wkey) = window_key
+            {
+                let wkey_u = wkey.to_owned();
+                let doc_id_u = ov.doc_id;
+                let fk_u = ov.fold_key.clone();
+                summary = summary
+                    .focusable(true)
+                    .on_press_tx(move |s: &mut WorkbenchState, _| {
+                        if !persist_block_overlay(
+                            s,
+                            &wkey_u,
+                            doc_id_u,
+                            fk_u.as_deref(),
+                            None,
+                            Some(false),
+                        ) {
+                            s.with_window_mut(&wkey_u, |w| {
+                                w.sub.ephemeral_folded_code.remove(&(doc_id_u, block_index));
+                            });
+                        }
+                    });
+            }
+            card.child(summary)
+        } else if code_wrap {
+            let wrapped_body = col()
+                .key(format!(
+                    "{key_prefix}code-wrap-b{block_index}-{}",
+                    leaf.index
+                ))
+                .w_full()
+                .min_w(0.0)
+                .px(cb.padding_x)
+                .py(cb.padding_y)
+                .child(element);
+            card.child(wrapped_body)
         } else {
-            (1..=content_line_count).map(|n| n.to_string()).collect()
-        };
-        let gutter = build_line_numbers_column(
-            format!("{key_prefix}code-line-gutter-b{block_index}-{}", leaf.index),
-            &code_line_labels,
-            font,
-            theme.muted.alpha(0.60),
-            theme.rule.alpha(0.38),
-            theme.ink.alpha(0.015),
-            34.0,
-            cb.padding_y,
-        );
-        let code_body = el()
-            .key(format!("code-scroll-x-{leaf_k}"))
-            .grow(1.0)
-            .min_w(0.0)
-            .px(cb.padding_x)
-            .py(cb.padding_y)
-            .scroll_x()
-            .child(element);
-        let body = row().w_full().min_w(0.0).child(gutter).child(code_body);
-        card.child(body)
+            let code_line_labels: Vec<String> = if leaf_revealed && !revealed_fence_lines.is_empty()
+            {
+                revealed_fence_lines
+            } else {
+                (1..=content_line_count).map(|n| n.to_string()).collect()
+            };
+            let gutter = build_line_numbers_column(
+                format!("{key_prefix}code-line-gutter-b{block_index}-{}", leaf.index),
+                &code_line_labels,
+                font,
+                theme.muted.alpha(0.60),
+                theme.rule.alpha(0.38),
+                theme.ink.alpha(0.015),
+                34.0,
+                cb.padding_y,
+            );
+            let code_body = el()
+                .key(format!("code-scroll-x-{leaf_k}"))
+                .grow(1.0)
+                .min_w(0.0)
+                .px(cb.padding_x)
+                .py(cb.padding_y)
+                .scroll_x()
+                .child(element);
+            let body = row().w_full().min_w(0.0).child(gutter).child(code_body);
+            card.child(body)
+        }
     } else if is_live && let LeafKind::Heading { level } = leaf.kind {
         let hb = sheet.heading(level);
         let clamped_level = level.clamp(1, 6);

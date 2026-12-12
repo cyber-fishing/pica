@@ -843,6 +843,16 @@ pub(crate) struct WindowSubsystems {
     /// Background channel delivering workspace `.pica-syntax.toml` rules off-thread.
     pub(crate) custom_syntax_rx:
         Option<std::sync::mpsc::Receiver<pica_markdown::CustomSyntaxRuleSet>>,
+    /// Per-window workspace sidecar coordinator (disabled outside `Workspace` mode).
+    pub(crate) sidecar: crate::sidecar_host::SidecarHost,
+    /// Per-window UI state for the W3C Comments right-dock sidebar.
+    pub(crate) comments_panel: crate::comments_panel::CommentsPanelState,
+    /// Transient live width preview while dragging a table column divider `(table_key, col_idx, width_pt)`.
+    pub(crate) table_resize_preview: Option<(String, usize, f32)>,
+    /// Ephemeral per-session code-block soft-wrap overrides when outside Workspace mode.
+    pub(crate) ephemeral_code_wrap: BTreeSet<(DocumentId, usize)>,
+    /// Ephemeral per-session code-block fold overrides when outside Workspace mode.
+    pub(crate) ephemeral_folded_code: BTreeSet<(DocumentId, usize)>,
 }
 
 impl WindowSubsystems {
@@ -853,7 +863,7 @@ impl WindowSubsystems {
         isolated: bool,
         auxiliary: bool,
         session_mode: WindowSessionMode,
-    ) -> Self {
+    ) -> Box<Self> {
         let root = workspace.root().to_path_buf();
         let config = *workspace.config();
         let site_enabled = settings.plugins.enabled(plugin_ids::SITE_PUBLISHING);
@@ -927,7 +937,8 @@ impl WindowSubsystems {
             inbox_panel.refresh_sync(&root);
         }
 
-        Self {
+        let sidecar = crate::sidecar_host::SidecarHost::new(&root, &session_mode, isolated);
+        Box::new(Self {
             sidebar_tab: SidebarTab::Files,
             sidebar_collapsed: if is_workspace {
                 settings.layout.sidebar_collapsed
@@ -1057,7 +1068,12 @@ impl WindowSubsystems {
             glossary_global_dir: initial_glossary_global,
             glossary_rx: None,
             custom_syntax_rx: None,
-        }
+            sidecar,
+            comments_panel: crate::comments_panel::CommentsPanelState::default(),
+            table_resize_preview: None,
+            ephemeral_code_wrap: BTreeSet::new(),
+            ephemeral_folded_code: BTreeSet::new(),
+        })
     }
 
     /// Reads the cached existence flag for a recent/pinned workspace or file path without
@@ -1153,6 +1169,7 @@ impl WindowSubsystems {
             self.staged_open => install_waker,
             self.media_import => install_waker,
             self.workspace_stats => install_waker,
+            self.sidecar => install_waker,
         );
         for pdf in self.pdf_tabs.values_mut() {
             pdf.install_waker(waker.clone());

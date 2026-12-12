@@ -1088,6 +1088,8 @@ pub(super) fn make_table_callbacks(
     let wk_t1 = wk.clone();
     let wk_t3 = wk.clone();
     let wk_t4 = wk.clone();
+    let wk_pres = wk.clone();
+    let wk_live = wk.clone();
     TableCallbacks::<WorkbenchState> {
         on_cell_click: Rc::new(move |s, table_range, r, c, tx| {
             let k = WorkbenchState::event_key(tx).to_owned();
@@ -1170,6 +1172,37 @@ pub(super) fn make_table_callbacks(
         }))),
         on_follow_link: Some(Rc::new(move |s, dest, tx| {
             s.follow_link(dest, tx);
+        })),
+        on_presentation: Some(Rc::new(move |s, table_key, cols, rows, op, _tx| {
+            if !s.is_workspace_session(&wk_pres) {
+                return;
+            }
+            let Some(doc_rel) = s
+                .workspace
+                .document_path(doc_id)
+                .map(|p| p.as_str().to_owned())
+            else {
+                return;
+            };
+            let _ = s.with_window_ctx(&wk_pres, |ctx| {
+                if let Some(doc) = ctx.workspace.document(doc_id) {
+                    let target = crate::sidecar_host::SidecarDocRef {
+                        doc_id,
+                        doc_rel: &doc_rel,
+                        doc,
+                    };
+                    let _ = ctx
+                        .window
+                        .sub
+                        .sidecar
+                        .apply_table_op(target, &table_key, cols, rows, op);
+                }
+            });
+        })),
+        on_live_resize: Some(Rc::new(move |s, preview, _tx| {
+            s.with_window_mut(&wk_live, |w| {
+                w.sub.table_resize_preview = preview;
+            });
         })),
     }
 }
@@ -1319,6 +1352,7 @@ pub(super) fn virtualized_document(
     let doc_key_id = document_key(id);
 
     // Mount open TableMenu popup in top-level overlays for virtualized documents.
+    let can_display_table_menu = host.is_workspace_session(window_key);
     if is_live
         && shared_meta.table_ops_enabled
         && state.window.sub.table_menu.open
@@ -1347,10 +1381,34 @@ pub(super) fn virtualized_document(
             &runs,
             document.revision(),
         );
+        let pres_ctx = if can_display_table_menu {
+            state
+                .window
+                .sub
+                .sidecar
+                .for_document(id)
+                .and_then(|s| s.table_for_range(&model.range))
+                .map(|lk| TablePresentationContext {
+                    table_key: lk.table_key,
+                    presentation: lk.presentation,
+                    live_resize: state
+                        .window
+                        .sub
+                        .table_resize_preview
+                        .as_ref()
+                        .filter(|(tk, _, _)| tk == lk.table_key)
+                        .map(|(_, c, w)| (*c, *w)),
+                    can_persist: true,
+                })
+        } else {
+            None
+        };
         let cbs = make_table_callbacks(&wk, id);
         mount_active_table_menu_overlay(
             &model,
             &state.window.sub.table_menu,
+            shared_meta.table_ops_enabled,
+            pres_ctx,
             theme,
             &cbs,
             overlays,
@@ -1805,9 +1863,17 @@ fn memoized_block_row(
     // offsets depend on `block_range.start`; ordinary paragraphs, headings,
     // inline/block math, quotes, callouts, and lists resolve offsets at
     // click time and remain 100% cache-hit across edits in earlier blocks.
-    let offset_dep =
-        (is_table || is_code_block || diag_count > 0 || has_find_overlap || has_agent_overlap)
-            .then_some(block_range.start.get());
+    let has_comment_overlap = shared
+        .comment_highlights
+        .iter()
+        .any(|c| c.range.start < block_range.end && c.range.end > block_range.start);
+    let offset_dep = (is_table
+        || is_code_block
+        || diag_count > 0
+        || has_find_overlap
+        || has_agent_overlap
+        || has_comment_overlap)
+        .then_some(block_range.start.get());
     let is_copied_code = (is_code_block || has_nested_fence)
         && window
             .copied_code_block
@@ -1838,7 +1904,13 @@ fn memoized_block_row(
         shared.theme_epoch,
         has_math.then_some((shared.math_epoch, shared.math_num_sig)),
         has_code.then_some((shared.highlight_epoch, shared.mermaid_epoch)),
-        (shared.glossary_sig, shared.custom_syntax_sig),
+        (
+            shared.glossary_sig,
+            shared.custom_syntax_sig,
+            is_table.then_some(shared.sidecar_tables_sig),
+            (is_code_block || is_container_kind).then_some(shared.sidecar_blocks_sig),
+            has_comment_overlap.then_some(shared.sidecar_comments_sig),
+        ),
         diag_count,
         has_find_overlap.then_some(shared.find_sig),
         has_agent_overlap.then_some((shared.agent_sig, shared.inline_review_gen)),

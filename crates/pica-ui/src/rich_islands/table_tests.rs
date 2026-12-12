@@ -149,6 +149,8 @@ fn table_island_view_renders_accessible_grid_anchored_menu_and_preview_bars() {
             }),
             on_open_definition: None,
             on_follow_link: None,
+            on_presentation: None,
+            on_live_resize: None,
         };
         let table = table_island_view(
             &s.model,
@@ -238,6 +240,8 @@ fn table_cells_render_inline_math_in_headers_and_body_cells() {
             on_apply_op: Rc::new(|_, _, _, _| {}),
             on_open_definition: None,
             on_follow_link: None,
+            on_presentation: None,
+            on_live_resize: None,
         };
         table_island_view_with_edit(
             &s.model,
@@ -251,6 +255,7 @@ fn table_cells_render_inline_math_in_headers_and_body_cells() {
                 store: &s.math,
                 scale: 2.0,
             }),
+            None,
             None,
             None,
             None,
@@ -464,6 +469,8 @@ fn table_rich_cells_support_br_multiline_links_images_sup_sub_math_display_and_s
             on_follow_link: Some(Rc::new(|app, dest, _| {
                 app.followed_links.push(dest.to_owned());
             })),
+            on_presentation: None,
+            on_live_resize: None,
         };
         table_island_view_with_edit(
             &s.model,
@@ -478,6 +485,7 @@ fn table_rich_cells_support_br_multiline_links_images_sup_sub_math_display_and_s
             Some(&s.glossary),
             None,
             s.selection.as_ref(),
+            None,
         )
     }
 

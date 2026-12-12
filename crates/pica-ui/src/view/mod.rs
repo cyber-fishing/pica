@@ -44,8 +44,8 @@ use crate::rich_islands::media::{
 };
 use crate::rich_islands::mermaid::is_mermaid_language;
 use crate::rich_islands::table::{
-    ActiveCellDisplay, TableCallbacks, TableModel, apply_table_op_at, enter_table_cell,
-    mount_active_table_menu_overlay, table_island_view_with_edit,
+    ActiveCellDisplay, TableCallbacks, TableModel, TablePresentationContext, apply_table_op_at,
+    enter_table_cell, mount_active_table_menu_overlay, table_island_view_with_edit,
 };
 use crate::state::{
     CachedSnapshot, WinKey, WindowHost, WindowView, WorkbenchError, WorkbenchRead, WorkbenchState,
@@ -448,6 +448,15 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
         })
         .tabs(tabs)
         .trailing({
+            let comments_open = inspector_open
+                && window_view.window.right_inspector_tab
+                    == crate::state::RightInspectorTab::Comments;
+            let open_comments_count = window_view
+                .window
+                .sub
+                .sidecar
+                .active()
+                .map_or(0, crate::sidecar_host::ActiveDocSidecar::open_comment_count);
             let mut tr_row = row()
                 .shrink_by(0.0)
                 .gap(4.0)
@@ -456,10 +465,16 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
             if window_view.window.sub.session_mode.is_workspace() {
                 tr_row = tr_row.child(crate::window::new_window_button(theme));
             }
-            tr_row.child(crate::window::outline_inspector_button(
-                inspector_open,
-                theme,
-            ))
+            tr_row
+                .child(crate::window::comments_inspector_button(
+                    comments_open,
+                    open_comments_count,
+                    theme,
+                ))
+                .child(crate::window::outline_inspector_button(
+                    inspector_open,
+                    theme,
+                ))
         })
         .build(&kit);
 
@@ -470,12 +485,16 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
         .h_full()
         .fill(theme.canvas)
         .on_window_focus(window_key.on_action_tx(|s, k, focused: bool, tx| {
+            let has_ws = s.has_workspace;
             s.with_window_mut(k, |w| {
                 w.window_focused = focused;
                 if focused {
                     let now = tx.clock();
                     w.caret_activity_at = now;
                     w.caret_blink_visible = true;
+                    if has_ws && w.sub.session_mode.is_workspace() {
+                        w.sub.sidecar.mark_disk_dirty();
+                    }
                     tx.wake_at(now + 0.55);
                 } else {
                     w.caret_blink_visible = true;
@@ -602,6 +621,7 @@ struct BlockRenderCtx<'a> {
     preedit: Option<&'a str>,
     find_matches: &'a [(Range<BufferOffset>, bool)],
     agent_ranges: &'a [Range<BufferOffset>],
+    comment_highlights: &'a [crate::sidecar_host::CommentHighlight],
     inline_hunks: &'a [crate::agent_inline_review::InlineHunkSnapshot],
     glossary: &'a pica_markdown::GlossaryIndex,
     math_block_numbers: &'a std::collections::BTreeMap<usize, String>,
@@ -631,6 +651,7 @@ struct SharedDocMeta {
     selection_buffer: Range<BufferOffset>,
     find_matches: Vec<(Range<BufferOffset>, bool)>,
     agent_ranges: Vec<Range<BufferOffset>>,
+    comment_highlights: Vec<crate::sidecar_host::CommentHighlight>,
     inline_hunks: Vec<crate::agent_inline_review::InlineHunkSnapshot>,
     glossary: std::rc::Rc<pica_markdown::GlossaryIndex>,
     glossary_sig: u64,
@@ -657,6 +678,9 @@ struct SharedDocMeta {
     find_sig: u64,
     agent_sig: u64,
     inline_review_gen: u64,
+    sidecar_tables_sig: u64,
+    sidecar_blocks_sig: u64,
+    sidecar_comments_sig: u64,
 }
 
 impl SharedDocMeta {
@@ -916,6 +940,37 @@ impl SharedDocMeta {
                 .highlight
                 .advance_owner_revision(id, document.revision());
         }
+        let sidecar_doc = state.window.sub.sidecar.for_document(id);
+        let selected_comment = state.window.sub.comments_panel.selected_thread.as_deref();
+        let comment_highlights = if is_live {
+            sidecar_doc
+                .map(|s| s.comment_highlights(selected_comment))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let mut sidecar_tables_sig = sidecar_doc.map_or(0, |s| s.tables_sig);
+        if let Some((ref tk, col, w)) = state.window.sub.table_resize_preview {
+            sidecar_tables_sig ^=
+                fast_hash_bytes(tk.as_bytes()) ^ ((col as u64) << 32) ^ u64::from(w.to_bits());
+        }
+        let mut sidecar_blocks_sig = sidecar_doc.map_or(0, |s| s.blocks_sig);
+        for &(did, blk) in &state.window.sub.ephemeral_code_wrap {
+            if did == id {
+                sidecar_blocks_sig = sidecar_blocks_sig.wrapping_mul(0x0100_0000_01b3)
+                    ^ ((blk as u64) | 0x8000_0000);
+            }
+        }
+        for &(did, blk) in &state.window.sub.ephemeral_folded_code {
+            if did == id {
+                sidecar_blocks_sig = sidecar_blocks_sig.wrapping_mul(0x0100_0000_01b3)
+                    ^ ((blk as u64) | 0x4000_0000);
+            }
+        }
+        let mut sidecar_comments_sig = sidecar_doc.map_or(0, |s| s.comments_sig);
+        if let Some(sel_id) = selected_comment {
+            sidecar_comments_sig ^= fast_hash_bytes(sel_id.as_bytes());
+        }
         Self {
             typography,
             sheet,
@@ -923,6 +978,7 @@ impl SharedDocMeta {
             selection_buffer,
             find_matches,
             agent_ranges,
+            comment_highlights,
             inline_hunks,
             glossary,
             glossary_sig,
@@ -949,6 +1005,9 @@ impl SharedDocMeta {
             find_sig,
             agent_sig,
             inline_review_gen,
+            sidecar_tables_sig,
+            sidecar_blocks_sig,
+            sidecar_comments_sig,
         }
     }
 }
@@ -1038,6 +1097,7 @@ impl<'a> BlockRenderCtx<'a> {
             preedit,
             find_matches: &shared.find_matches,
             agent_ranges: &shared.agent_ranges,
+            comment_highlights: &shared.comment_highlights,
             inline_hunks: &shared.inline_hunks,
             glossary: &shared.glossary,
             math_block_numbers: &shared.math_block_numbers,
