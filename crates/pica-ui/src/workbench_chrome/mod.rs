@@ -587,26 +587,18 @@ pub(crate) fn inbox_sidebar_view(
         crate::inbox_panel::INBOX_SIDEBAR_MIN_W,
         crate::inbox_panel::INBOX_SIDEBAR_MAX_W,
     );
-    let active_dirty = window
-        .active_document_id()
-        .and_then(|id| window_view.document_is_dirty(id))
-        .unwrap_or(false);
+    let active = window.active_document_id().and_then(|id| {
+        let path = window_view.workspace.document_path(id)?;
+        (window.sub.inbox_panel.active_rel() == Some(path.as_str()))
+            .then_some((id, window_view.workspace.document(id)?))
+    });
     let wk = WinKey::new(window_key);
     let k_panel = wk.clone();
-    let k_dirty = wk.clone();
     let body = crate::inbox_panel::view::<WorkbenchState>(
         &window.sub.inbox_panel,
-        active_dirty,
+        active,
         theme,
         move |s| s.windows.get(k_panel.as_str()).map(|w| &w.sub.inbox_panel),
-        move |s| {
-            s.view(Some(k_dirty.as_str()))
-                .and_then(|v| {
-                    let id = v.window.active_document_id()?;
-                    v.document_is_dirty(id)
-                })
-                .unwrap_or(false)
-        },
         wk.on_action_tx(dispatch_inbox_action),
     );
 

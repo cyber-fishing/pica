@@ -1459,6 +1459,9 @@ shell:
   move_modal_filename:
     en: "File name"
     zh-CN: "文件名"
+  note_sync_failed:
+    en: "Couldn’t confirm the new file on disk. Save again. %{error}"
+    zh-CN: "无法确认新文件已写入磁盘，请再次保存。%{error}"
   move_back_note:
     en: "Back to note"
     zh-CN: "返回笔记"

@@ -12,7 +12,6 @@ use pica_workspace::{
 
 use super::{QuickOpenRow, ROW_LIMIT, make_row};
 
-const HEADER_BYTES: usize = 4096;
 const CACHE_BUDGET: usize = 8 * 1024 * 1024;
 const HEADING_LIMIT: usize = 12;
 
@@ -26,18 +25,6 @@ pub(super) struct NoteIndex {
     lister: FileLister,
     open: HashMap<WorkspacePath, Rope>,
     cache: Mutex<Entries>,
-}
-
-pub(crate) fn note_prefix(text: &Rope) -> String {
-    let mut head = String::with_capacity(text.len().min(HEADER_BYTES));
-    for chunk in text.chunks() {
-        let end = chunk.floor_char_boundary(HEADER_BYTES - head.len());
-        head.push_str(&chunk[..end]);
-        if end < chunk.len() || head.len() == HEADER_BYTES {
-            break;
-        }
-    }
-    head
 }
 
 impl NoteIndex {
@@ -61,7 +48,7 @@ impl NoteIndex {
             return None;
         }
         let prefix = if let Some(text) = self.open.get(path) {
-            note_prefix(text)
+            pica_workspace::markdown_preview_prefix(text)
         } else {
             self.lister.markdown_prefix(path).ok()?
         };

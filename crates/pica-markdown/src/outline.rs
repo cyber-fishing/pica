@@ -57,7 +57,7 @@ pub fn outline(tree: &SyntaxTree, source: &(impl TextSource + ?Sized)) -> Vec<Ou
             .map(|content| {
                 let resolved = tree.inline(source, content);
                 let mut text = String::new();
-                plain_text(source, &resolved, &mut text);
+                plain_text(source, &resolved, &mut text, ' ');
                 text.trim().to_owned()
             })
             .unwrap_or_default();
@@ -144,24 +144,95 @@ pub fn slugify(title: &str) -> String {
     slug.trim_matches('-').to_owned()
 }
 
+/// Visible body text for a note preview. Headings, definitions, code, markup
+/// and link destinations stay out of the excerpt. Inline text uses the same
+/// decoder as heading titles, preserving line breaks for snippet selection.
+///
+/// Call on individual blocks from a bounded prefix, in document order.
+#[must_use]
+pub fn block_preview_text(
+    tree: &SyntaxTree,
+    source: &(impl TextSource + ?Sized),
+    block: &RedNode,
+) -> String {
+    let mut text = String::new();
+    preview_into(tree, source, block, &mut text);
+    text
+}
+
+fn preview_into(
+    tree: &SyntaxTree,
+    source: &(impl TextSource + ?Sized),
+    node: &RedNode,
+    out: &mut String,
+) {
+    use SyntaxKind as K;
+    match node.kind() {
+        K::InlineContent => plain_text(source, &tree.inline(source, node), out, '\n'),
+        K::MathBody => out.push_str(&text_without_prefixes(source, node)),
+        K::Paragraph
+        | K::BlockQuote
+        | K::Callout
+        | K::List
+        | K::ListItem
+        | K::MathBlock
+        | K::Table
+        | K::TableBodyRow
+        | K::TableHeaderRow
+        | K::TableCell => {
+            let cells = matches!(node.kind(), K::TableHeaderRow | K::TableBodyRow);
+            let mut first = true;
+            for child in node.child_nodes() {
+                let end = out.len();
+                if !first {
+                    out.push_str(if cells { " · " } else { "\n" });
+                }
+                let start = out.len();
+                preview_into(tree, source, &child, out);
+                if out[start..].trim().is_empty() {
+                    out.truncate(end);
+                } else {
+                    first = false;
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Appends the plain text of resolved inline content to `out`.
 ///
 /// Recursion follows inline nesting, which the inline parser caps.
-fn plain_text(source: &(impl TextSource + ?Sized), node: &RedNode, out: &mut String) {
+fn plain_text(
+    source: &(impl TextSource + ?Sized),
+    node: &RedNode,
+    out: &mut String,
+    line_break: char,
+) {
     let children: Vec<RedElement> = node.children().collect();
-    elements_text(source, &children, out);
+    elements_text(source, &children, out, line_break);
 }
 
-fn elements_text(source: &(impl TextSource + ?Sized), children: &[RedElement], out: &mut String) {
+fn elements_text(
+    source: &(impl TextSource + ?Sized),
+    children: &[RedElement],
+    out: &mut String,
+    line_break: char,
+) {
     for piece in inline_pieces(source, children) {
         match piece {
             InlinePiece::Text(text) => out.push_str(&text),
-            InlinePiece::Node(node) => node_text(source, node, out),
+            InlinePiece::Node(node) => node_text(source, node, out, line_break),
         }
     }
 }
 
-fn node_text(source: &(impl TextSource + ?Sized), node: &RedNode, out: &mut String) {
+fn node_text(
+    source: &(impl TextSource + ?Sized),
+    node: &RedNode,
+    out: &mut String,
+    line_break: char,
+) {
     match node.kind() {
         SyntaxKind::CodeSpan => out.push_str(&code_span_text(source, node, false)),
         SyntaxKind::InlineMath => {
@@ -173,7 +244,7 @@ fn node_text(source: &(impl TextSource + ?Sized), node: &RedNode, out: &mut Stri
             if let Some(text) = child_of_kind(node, SyntaxKind::LinkText) {
                 let children: Vec<RedElement> = text.children().collect();
                 if let Some(inner) = children.get(1..children.len().saturating_sub(1)) {
-                    elements_text(source, inner, out);
+                    elements_text(source, inner, out, line_break);
                 }
             }
         }
@@ -192,10 +263,10 @@ fn node_text(source: &(impl TextSource + ?Sized), node: &RedNode, out: &mut Stri
             let raw = text_without_prefixes(source, node);
             out.push_str(&decode_reference(&raw).unwrap_or(raw));
         }
-        SyntaxKind::SoftBreak | SyntaxKind::HardBreak => out.push(' '),
+        SyntaxKind::SoftBreak | SyntaxKind::HardBreak => out.push(line_break),
         SyntaxKind::InlineHtml | SyntaxKind::FootnoteRef | SyntaxKind::ContainerPrefix => {}
         SyntaxKind::OpenDelim | SyntaxKind::CloseDelim => {}
-        _ => plain_text(source, node, out),
+        _ => plain_text(source, node, out, line_break),
     }
 }
 

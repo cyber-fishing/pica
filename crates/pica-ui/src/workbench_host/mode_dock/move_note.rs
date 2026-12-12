@@ -40,8 +40,9 @@ pub(crate) fn open_move_to_workspace_modal(
             return;
         };
         let fallback_name = path.file_name();
-        let extracted_title =
-            pica_workspace::extract_markdown_title(&crate::quick_open::note_prefix(doc.text()));
+        let extracted_title = pica_workspace::extract_markdown_title(
+            &pica_workspace::markdown_preview_prefix(doc.text()),
+        );
         let suggested =
             pica_workspace::suggest_note_filename(extracted_title.as_deref(), fallback_name);
 

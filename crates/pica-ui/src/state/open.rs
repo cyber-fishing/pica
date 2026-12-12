@@ -299,7 +299,7 @@ impl WorkbenchState {
         isolated: bool,
         single_instance: Option<crate::ipc_mcp_host::SingleInstanceHost>,
     ) -> Result<Self, WorkbenchError> {
-        let created = pica_workspace::create_quick_note_file(inbox_dir)?;
+        let (created, pending) = pica_workspace::reserve_quick_note(inbox_dir)?;
         let note_rel = created.rel_path;
         let mut placeholders = std::collections::BTreeSet::new();
         placeholders.insert(note_rel.clone());
@@ -316,6 +316,7 @@ impl WorkbenchState {
             if let Some(pane) = w.window.sub.dock.active_mut() {
                 pane.open_tab(crate::dock::PaneTab::Document(id), false, None);
             }
+            w.window.sub.save_flow.sync_creation(pending);
             w.window.sub.inbox_panel.set_active_rel(Some(note_rel));
             if isolated || cfg!(test) || rune::is_headless() {
                 w.window.sub.inbox_panel.refresh_sync(&root);

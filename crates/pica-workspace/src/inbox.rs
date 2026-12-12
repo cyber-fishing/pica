@@ -18,10 +18,8 @@ mod handoff;
 mod list;
 
 use std::fs::OpenOptions;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use pica_buffer::TextSource;
 use pica_markdown::frontmatter::Frontmatter;
 use pica_markdown::{DialectFlags, SyntaxKind, SyntaxTree, outline};
 use serde::{Deserialize, Serialize};
@@ -129,6 +127,28 @@ pub(crate) fn create_unique_markdown_file_atomic(
     stem: &str,
     max_attempts: u32,
 ) -> Result<CreatedInboxNote, WorkspaceError> {
+    let (created, pending) = reserve_unique_markdown_file(inbox_dir, stem, max_attempts)?;
+    pending.sync()?;
+    Ok(created)
+}
+
+/// Claim an empty file immediately. The interactive editor can start accepting
+/// input before sending the accompanying sync operation to its worker pool.
+///
+/// # Errors
+///
+/// Returns the creation and collision errors of [create_quick_note_file].
+pub fn reserve_quick_note(
+    inbox_dir: &Path,
+) -> Result<(CreatedInboxNote, PendingNoteSync), WorkspaceError> {
+    reserve_unique_markdown_file(inbox_dir, &local_note_stem(), DEFAULT_MAX_NAME_ATTEMPTS)
+}
+
+fn reserve_unique_markdown_file(
+    inbox_dir: &Path,
+    stem: &str,
+    max_attempts: u32,
+) -> Result<(CreatedInboxNote, PendingNoteSync), WorkspaceError> {
     let base = if stem.is_empty() { "note" } else { stem };
     if base == "."
         || base == ".."
@@ -153,11 +173,14 @@ pub(crate) fn create_unique_markdown_file_atomic(
         last_candidate = candidate.clone();
 
         match create_empty_note(&candidate) {
-            Ok(()) => {
-                return Ok(CreatedInboxNote {
-                    rel_path: filename,
-                    abs_path: candidate,
-                });
+            Ok(pending) => {
+                return Ok((
+                    CreatedInboxNote {
+                        rel_path: filename,
+                        abs_path: candidate,
+                    },
+                    pending,
+                ));
             }
             Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(source) => return Err(WorkspaceError::from_io(&candidate, source)),
@@ -170,7 +193,7 @@ pub(crate) fn create_unique_markdown_file_atomic(
 }
 
 /// Reserve a name without following an existing file or truncating a concurrent write.
-pub(crate) fn create_empty_note(candidate: &Path) -> std::io::Result<()> {
+pub(crate) fn create_empty_note(candidate: &Path) -> std::io::Result<PendingNoteSync> {
     let mut opts = OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
@@ -178,16 +201,36 @@ pub(crate) fn create_empty_note(candidate: &Path) -> std::io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(NEW_NOTE_MODE);
     }
-    let mut file = opts.open(candidate)?;
-    if let Err(source) = file.flush().and_then(|()| file.sync_all()) {
-        drop(file);
-        let _ = std::fs::remove_file(candidate);
-        return Err(source);
+    Ok(PendingNoteSync {
+        file: opts.open(candidate)?,
+        path: candidate.to_owned(),
+    })
+}
+
+/// Flushes the originally reserved handle, even if an atomic save, rename or
+/// another program has since replaced the path. A late error never removes it.
+#[derive(Debug)]
+#[must_use = "schedule the pending sync or call sync before returning"]
+pub struct PendingNoteSync {
+    file: std::fs::File,
+    path: PathBuf,
+}
+
+impl PendingNoteSync {
+    /// Sync the empty note and its parent directory.
+    ///
+    /// # Errors
+    ///
+    /// Returns the file sync error; directory sync is best effort.
+    pub fn sync(self) -> Result<(), WorkspaceError> {
+        self.file
+            .sync_all()
+            .map_err(|err| WorkspaceError::from_io(&self.path, err))?;
+        if let Some(parent) = self.path.parent() {
+            atomic::sync_directory(parent);
+        }
+        Ok(())
     }
-    if let Some(parent) = candidate.parent() {
-        atomic::sync_directory(parent);
-    }
-    Ok(())
 }
 
 /// Generates a clean, non-colliding timestamped Markdown filename inside `dir`
@@ -290,6 +333,22 @@ pub(crate) fn format_numbered_filename(stem: &str, extension: &str, attempt: u32
 fn format_utc_note_stem(unix_secs: u64) -> String {
     let (year, month, day, hour, minute) = civil_ymdhms_utc(unix_secs);
     format!("{year:04}-{month:02}-{day:02}-{hour:02}{minute:02}")
+}
+
+/// Copy at most the first 4 KiB of a live buffer, ending on a UTF-8
+/// boundary. Shared by the inbox, quick open and the move dialog.
+#[must_use]
+pub fn markdown_preview_prefix(text: &pica_buffer::Rope) -> String {
+    const HEADER_BYTES: usize = 4096;
+    let mut head = String::with_capacity(text.len().min(HEADER_BYTES));
+    for chunk in text.chunks() {
+        let end = chunk.floor_char_boundary(HEADER_BYTES - head.len());
+        head.push_str(&chunk[..end]);
+        if end < chunk.len() || head.len() == HEADER_BYTES {
+            break;
+        }
+    }
+    head
 }
 
 /// Extracts the primary display title of a Markdown note: YAML/TOML frontmatter
@@ -400,46 +459,31 @@ pub fn extract_markdown_preview(content: &str, max_lines: usize) -> String {
 }
 
 fn preview_from_tree(tree: &SyntaxTree, source: &str, max_lines: usize) -> String {
-    let mut collected: Vec<String> = Vec::new();
+    let mut out = String::new();
+    let mut lines = 0;
+    let mut gap = false;
     for index in 0..tree.top_level_count() {
         let Some(block) = tree.top_level_block(index) else {
             continue;
         };
-        match block.kind() {
-            SyntaxKind::Frontmatter
-            | SyntaxKind::Heading
-            | SyntaxKind::FencedCodeBlock
-            | SyntaxKind::IndentedCodeBlock => continue,
-            SyntaxKind::BlankLines => {
-                if !collected.is_empty()
-                    && collected.last().is_some_and(|line| !line.is_empty())
-                    && collected.len() < max_lines
-                {
-                    collected.push(String::new());
-                }
-                continue;
-            }
-            _ => {}
+        if block.kind() == SyntaxKind::BlankLines {
+            gap = true;
+            continue;
         }
-        let text = source.slice(block.range());
-        for line in text.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                if !collected.is_empty()
-                    && collected.last().is_some_and(|s| !s.is_empty())
-                    && collected.len() < max_lines
-                {
-                    collected.push(String::new());
-                }
-                continue;
+        let text = pica_markdown::block_preview_text(tree, source, &block);
+        for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
+            if lines > 0 {
+                out.push_str(if gap { "\n\n" } else { "\n" });
             }
-            collected.push(trimmed.chars().take(120).collect());
-            if collected.len() >= max_lines {
-                return collected.join("\n").trim().to_owned();
+            out.extend(line.chars().take(120));
+            gap = false;
+            lines += 1;
+            if lines >= max_lines {
+                return out;
             }
         }
     }
-    collected.join("\n").trim().to_owned()
+    out
 }
 
 fn parse_bounded_prefix(content: &str, max_bytes: usize) -> (&str, SyntaxTree) {

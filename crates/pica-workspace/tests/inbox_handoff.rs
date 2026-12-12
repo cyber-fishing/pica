@@ -1245,3 +1245,36 @@ fn handoff_does_not_use_redirected_target_vault_or_ledger() {
         assert!(!fx.target.join("notes/target-note.md").exists());
     }
 }
+
+#[test]
+fn note_preview_shows_readable_content_and_skips_markdown_destinations() {
+    use pica_workspace::extract_markdown_preview as preview;
+    assert_eq!(
+        preview(
+            "\u{feff}# 研究\r\n\r\n![**新**结果 🌊](.pica-assets/images/123.png)\r\n[数据](https://example.org) &amp; 说明\r\n",
+            2
+        ),
+        "新结果 🌊\n数据 & 说明"
+    );
+    assert_eq!(
+        preview(
+            "![](raw.png)\n\n---\n\n- [ ] 整理 **两组** 结果\n- 去 [学校][link]\n\n[link]: /url\n",
+            2
+        ),
+        "整理 两组 结果\n去 学校"
+    );
+    assert_eq!(
+        preview(
+            "> ![曲线](image.svg)\n\n| A | B |\n| --- | --- |\n| 甲 | 乙 |\n",
+            4
+        ),
+        "曲线\n\nA · B\n甲 · 乙"
+    );
+    assert_eq!(
+        preview(
+            "[link]: /home/user/a.txt\n\n![](file.png)\n\n第一段\n\n第二段\n",
+            2
+        ),
+        "第一段\n\n第二段"
+    );
+}

@@ -184,10 +184,11 @@ pub(crate) fn create_quick_blank_note_in_workspace(
         return;
     }
     let directory = w.sub.files_panel.creation_directory();
-    let path = match state.workspace.create_timestamped_note(directory.as_ref()) {
+    let (path, pending) = match state.workspace.reserve_timestamped_note(directory.as_ref()) {
         Ok(path) => path,
         Err(err) => return state.toast_error(window_key, err.to_string(), tx),
     };
+    w.sub.save_flow.sync_creation(pending);
     let changes = pica_workspace::FileChanges::Paths([path.clone()].into());
     w.sub.files_panel.close_menus();
     w.sub

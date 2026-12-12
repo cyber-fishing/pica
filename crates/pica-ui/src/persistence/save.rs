@@ -26,6 +26,7 @@ pub(crate) struct FinishedSave {
 /// Non-blocking 3-step atomic save runner (`begin_save` -> worker -> `finish_save`).
 pub(crate) struct SaveFlow {
     events: EventChannel<SaveCompletion>,
+    creation_errors: EventChannel<String>,
     in_flight: BTreeSet<DocumentId>,
     #[cfg(test)]
     write_delay_ms: Arc<std::sync::atomic::AtomicU64>,
@@ -45,6 +46,7 @@ impl SaveFlow {
     pub(crate) fn new() -> Self {
         Self {
             events: EventChannel::new(),
+            creation_errors: EventChannel::new(),
             in_flight: BTreeSet::new(),
             #[cfg(test)]
             write_delay_ms: Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -76,7 +78,25 @@ impl SaveFlow {
 
     /// Attaches the Rune waker so completed disk writes wake `poll`.
     pub(crate) fn install_waker(&mut self, waker: Waker) {
+        self.creation_errors.install_waker(waker.clone());
         self.events.install_waker(waker);
+    }
+
+    /// The empty file is already reserved with create_new. Flush that handle
+    /// off the input thread, without racing any subsequent save by path.
+    pub(crate) fn sync_creation(&self, pending: pica_workspace::PendingNoteSync) {
+        let errors = self.creation_errors.sender();
+        if let Err(error) = rune::task::spawn("pica-sync-new-note", move || {
+            if let Err(error) = pending.sync() {
+                let _ = errors.send(error.to_string());
+            }
+        }) {
+            let _ = self.creation_errors.sender().send(error.to_string());
+        }
+    }
+
+    pub(crate) fn take_creation_error(&mut self) -> Option<String> {
+        self.creation_errors.try_recv()
     }
 
     /// Whether a non-blocking write is currently in flight for `document`.

@@ -68,7 +68,7 @@ pub use html_safety::{
 };
 pub use inline::{InlineCacheStats, decode_reference, parse_inline, unescape};
 pub use lexer::{Tokens, token_text_matches, tokenize};
-pub use outline::{OutlineItem, outline, slugify};
+pub use outline::{OutlineItem, block_preview_text, outline, slugify};
 /// The change hull accepted by [`SyntaxTree::reparse`], re-exported from
 /// `pica-buffer` so the buffer and the parser share one definition.
 pub use pica_buffer::InputEdit;

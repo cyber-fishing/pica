@@ -709,3 +709,35 @@ fn handoff_guards_preflight_blocking_autosuffix_recovery_cleanup_and_cleanup_war
                 && n.detail().contains("simulated source delete denied"))
     );
 }
+
+#[test]
+fn inbox_uses_live_title_through_further_edits_and_stale_disk_refresh() {
+    let inbox = TempDir::new().unwrap();
+    let mut state = WorkbenchState::open_quick_note_for_tests(inbox.path()).unwrap();
+    update_test_settings(&mut state, |s| s.files.auto_save = AutoSaveMode::Off);
+    let mut rt = TestRuntime::from_state_strict(state, NOTEBOOK_DEFAULT_SIZE, false);
+    let rel = active_rel(&rt);
+    let key = format!("inbox-title-{}", inbox_row_key(&rel));
+    rt.with_tx(|s, _| assert!(s.insert_text("# 实验记录")));
+    rt.settle();
+    assert_eq!(rt.element(&key).text.as_deref(), Some("实验记录"));
+    rt.with_tx(|s, _| {
+        assert!(s.insert_text(" 2 🌊\n\n![小鼠训练曲线](.pica-assets/images/hash.png)\n"))
+    });
+    rt.settle();
+    assert_eq!(rt.element(&key).text.as_deref(), Some("实验记录 2 🌊"));
+    rt.with_tx(|s, _| {
+        s.windows
+            .get_mut(MAIN_WINDOW_KEY)
+            .unwrap()
+            .sub
+            .inbox_panel
+            .refresh_sync(inbox.path())
+    });
+    rt.settle();
+    assert_eq!(rt.element(&key).text.as_deref(), Some("实验记录 2 🌊"));
+    assert!(fs::read(inbox.path().join(&rel)).unwrap().is_empty());
+    let subtitle = format!("inbox-preview-{}", inbox_row_key(&rel));
+    assert_eq!(rt.element(&subtitle).text.as_deref(), Some("小鼠训练曲线"));
+    assert!(!rt.has_text(&tr("inbox.empty_note_preview")));
+}

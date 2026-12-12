@@ -51,6 +51,21 @@ impl WorkspaceSession {
         &mut self,
         directory: Option<&WorkspacePath>,
     ) -> Result<WorkspacePath, WorkspaceError> {
+        let (path, pending) = self.reserve_timestamped_note(directory)?;
+        pending.sync()?;
+        Ok(path)
+    }
+
+    /// Reserve a new timestamped note without waiting for the filesystem
+    /// flush. The caller owns the returned [crate::PendingNoteSync].
+    ///
+    /// # Errors
+    ///
+    /// Returns the same path and creation errors as [Self::create_timestamped_note].
+    pub fn reserve_timestamped_note(
+        &mut self,
+        directory: Option<&WorkspacePath>,
+    ) -> Result<(WorkspacePath, crate::PendingNoteSync), WorkspaceError> {
         use crate::inbox::{
             DEFAULT_MAX_NAME_ATTEMPTS, create_empty_note, format_numbered_filename, local_note_stem,
         };
@@ -68,7 +83,7 @@ impl WorkspaceSession {
                 result => result?,
             };
             match create_empty_note(&real) {
-                Ok(()) => return Ok(path),
+                Ok(pending) => return Ok((path, pending)),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(WorkspaceError::from_io(shown(&path), e)),
             }

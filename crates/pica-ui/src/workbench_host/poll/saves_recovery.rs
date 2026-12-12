@@ -192,6 +192,14 @@ pub(super) fn poll_saves_recovery_and_media_import(
     deferred: &mut PollDeferred,
 ) -> bool {
     let mut changed = false;
+    while let Some(error) = ctx.window.sub.save_flow.take_creation_error() {
+        push_simple_toast(
+            &mut deferred.toasts,
+            ToastSeverity::Warning,
+            crate::i18n::tr_fmt!("shell.note_sync_failed",error=>error),
+        );
+        changed = true;
+    }
     for completed in ctx.window.sub.save_flow.drain(ctx.workspace) {
         let doc_id = completed.document;
         if completed.reviewed

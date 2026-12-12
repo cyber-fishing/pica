@@ -8,7 +8,9 @@
 //! between Inbox notes smoothly inside Quick Note mode.
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, Datelike as _, Local};
@@ -65,11 +67,24 @@ pub(crate) fn inbox_row_key(rel_path: &str) -> String {
     out
 }
 
+struct LiveSummary {
+    key: (pica_workspace::DocumentId, pica_buffer::Revision),
+    prefix: String,
+    row: Rc<LiveRow>,
+}
+
+struct LiveRow {
+    title: Option<String>,
+    preview: String,
+    empty: bool,
+}
+
 /// Per-window controller for the lightweight Quick Note Inbox sidebar.
 pub(crate) struct InboxPanel {
     inbox_root: Option<PathBuf>,
     entries: Vec<InboxNoteEntry>,
     active_rel: Option<String>,
+    live: RefCell<Option<LiveSummary>>,
     list_version: u64,
     scan_task: TaskSlot<Result<Vec<InboxNoteEntry>, String>>,
     active_cancel: Option<ScanCancel>,
@@ -91,6 +106,7 @@ impl InboxPanel {
             inbox_root: None,
             entries: Vec::new(),
             active_rel: None,
+            live: RefCell::default(),
             list_version: 1,
             scan_task: TaskSlot::new(),
             active_cancel: None,
@@ -111,7 +127,6 @@ impl InboxPanel {
     }
 
     /// Currently active Inbox-relative path highlighted in the list.
-    #[cfg(test)]
     #[must_use]
     pub(crate) fn active_rel(&self) -> Option<&str> {
         self.active_rel.as_deref()
@@ -121,8 +136,45 @@ impl InboxPanel {
     pub(crate) fn set_active_rel(&mut self, rel: Option<String>) {
         if self.active_rel != rel {
             self.active_rel = rel;
+            self.live.get_mut().take();
             self.list_version = self.list_version.wrapping_add(1);
         }
+    }
+
+    /// Never rescan the inbox on a keystroke. A dirty row must also survive
+    /// a stale directory scan that finishes while the user is typing.
+    fn summary(
+        &self,
+        id: pica_workspace::DocumentId,
+        doc: &pica_editor::DocumentSession,
+    ) -> Rc<LiveRow> {
+        let mut live = self.live.borrow_mut();
+        let key = (id, doc.revision());
+        if let Some(old) = live.as_ref()
+            && old.key == key
+        {
+            return Rc::clone(&old.row);
+        }
+        let prefix = pica_workspace::markdown_preview_prefix(doc.text());
+        if let Some(old) = live.as_mut()
+            && old.prefix == prefix
+            && old.row.empty == (prefix.len() == doc.text().len() && prefix.trim().is_empty())
+        {
+            old.key = key;
+            return Rc::clone(&old.row);
+        }
+        let summary = pica_workspace::extract_markdown_summary(&prefix, 0, 2);
+        let row = Rc::new(LiveRow {
+            title: summary.title,
+            preview: summary.preview,
+            empty: prefix.len() == doc.text().len() && prefix.trim().is_empty(),
+        });
+        *live = Some(LiveSummary {
+            key,
+            prefix,
+            row: Rc::clone(&row),
+        });
+        row
     }
 
     /// Whether a background Inbox directory scan is currently running.
@@ -262,29 +314,32 @@ pub(crate) fn format_modified_label(modified_secs: u64, now_secs: u64) -> String
 
 fn collapse_single_line(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len().min(120));
+    let mut remaining = 100;
     let mut prev_ws = false;
     for ch in raw.chars() {
         if ch.is_whitespace() {
             if !prev_ws && !out.is_empty() {
                 out.push(' ');
+                remaining -= 1;
                 prev_ws = true;
             }
         } else {
             out.push(ch);
             prev_ws = false;
-            if out.chars().count() >= 100 {
-                break;
-            }
+            remaining -= 1;
+        }
+        if remaining == 0 {
+            break;
         }
     }
     out.trim().to_owned()
 }
 
-fn row_subtitle(entry: &InboxNoteEntry) -> String {
-    let collapsed = collapse_single_line(&entry.preview);
+fn row_subtitle(entry: &InboxNoteEntry, live: Option<&LiveRow>) -> String {
+    let collapsed = collapse_single_line(live.map_or(&entry.preview, |row| &row.preview));
     if !collapsed.is_empty() {
         collapsed
-    } else if entry.title.is_some() {
+    } else if !live.map_or(entry.is_empty, |row| row.empty) {
         entry.file_name.clone()
     } else {
         tr("inbox.empty_note_preview")
@@ -293,6 +348,7 @@ fn row_subtitle(entry: &InboxNoteEntry) -> String {
 
 fn render_inbox_row<S: 'static>(
     entry: &InboxNoteEntry,
+    live: Option<&LiveRow>,
     is_active: bool,
     is_dirty: bool,
     now_secs: u64,
@@ -302,13 +358,23 @@ fn render_inbox_row<S: 'static>(
     let row_key = inbox_row_key(&entry.rel_path);
     let rel_click = entry.rel_path.clone();
     let time_label = format_modified_label(entry.modified_secs, now_secs);
-    let subtitle = row_subtitle(entry);
+    let subtitle = row_subtitle(entry, live);
+    let title = match live {
+        Some(row) => row.title.as_deref().unwrap_or_else(|| {
+            Path::new(&entry.file_name)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or(&entry.file_name)
+        }),
+        None => &entry.display_title,
+    };
     let active_fill = theme.accent.alpha(if theme.dark { 0.16 } else { 0.10 });
     let active_hover = theme.accent.alpha(if theme.dark { 0.22 } else { 0.15 });
     let active_border = theme.accent.alpha(if theme.dark { 0.34 } else { 0.28 });
 
     let mut title_row = row().w_full().min_w(0.0).items_center().gap(6.0).child(
-        text(&entry.display_title)
+        text(title.to_owned())
+            .key(format!("inbox-title-{row_key}"))
             .font(if is_active { theme.ui_strong } else { theme.ui })
             .color(theme.ink)
             .truncate()
@@ -333,7 +399,8 @@ fn render_inbox_row<S: 'static>(
         );
     }
 
-    let mut card = button_base(row_key, entry.display_title.clone(), theme)
+    let subtitle_key = format!("inbox-preview-{row_key}");
+    let mut card = button_base(row_key, title.to_owned(), theme)
         .role("option")
         .a11y_selected(is_active)
         .w_full()
@@ -362,6 +429,7 @@ fn render_inbox_row<S: 'static>(
                 .child(title_row)
                 .child(
                     text(subtitle)
+                        .key(subtitle_key)
                         .font(theme.caption)
                         .color(theme.muted)
                         .truncate()
@@ -386,10 +454,9 @@ fn render_inbox_row<S: 'static>(
 /// smooth navigation over arbitrarily large Inbox folders.
 pub(crate) fn view<S: 'static>(
     panel: &InboxPanel,
-    active_dirty: bool,
+    active: Option<(pica_workspace::DocumentId, &pica_editor::DocumentSession)>,
     theme: WorkbenchTheme,
     read_panel: impl Fn(&S) -> Option<&InboxPanel> + Clone + 'static,
-    read_dirty: impl Fn(&S) -> bool + Clone + 'static,
     on_action: impl Fn(&mut S, InboxAction, &mut Tx) + Clone + 'static,
 ) -> El {
     let count = panel.entries.len();
@@ -461,10 +528,13 @@ pub(crate) fn view<S: 'static>(
     } else {
         let read_key = read_panel.clone();
         let read_row = read_panel;
-        let version = panel
-            .list_version()
-            .wrapping_mul(2)
-            .wrapping_add(u64::from(active_dirty));
+        let active_dirty = active.is_some_and(|(_, doc)| doc.is_dirty());
+        let live = active.map(|(id, doc)| panel.summary(id, doc));
+        let version = panel.list_version().rotate_left(32)
+            ^ active
+                .map_or(0, |(_, doc)| doc.revision().get())
+                .rotate_left(1)
+            ^ u64::from(active_dirty);
         let selected_key = panel.active_rel.as_deref().map(inbox_row_key);
         col()
             .key(INBOX_LIST_KEY)
@@ -491,9 +561,10 @@ pub(crate) fn view<S: 'static>(
                         return el().h(INBOX_ROW_HEIGHT);
                     };
                     let is_active = p.active_rel.as_deref() == Some(entry.rel_path.as_str());
-                    let is_dirty = is_active && read_dirty(state);
+                    let is_dirty = is_active && active_dirty;
                     render_inbox_row(
                         entry,
+                        if is_active { live.as_deref() } else { None },
                         is_active,
                         is_dirty,
                         now_secs,
