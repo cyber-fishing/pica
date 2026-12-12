@@ -483,3 +483,178 @@ fn retrying_history_after_another_window_wrote_keeps_both_bodies() {
     bodies.sort();
     assert_eq!(bodies, ["新窗口", "旧窗口"]);
 }
+
+fn timeline_runtime() -> crate::test_support::TestRuntime {
+    let mut rt = crate::test_support::TestWorkbench::new()
+        .with_files(&[
+            ("paper.md", "# 海拔\n\n得分随海拔递减 🌊\n"),
+            ("other.md", "# 另一个文档\n"),
+        ])
+        .open_markdown("paper.md")
+        .auto_save(pica_settings::AutoSaveMode::Off)
+        .live()
+        .boot_strict((1140., 760.), false);
+    let id = rt
+        .main_win_mut()
+        .sub
+        .local_history
+        .record(
+            "paper.md",
+            "# 海拔\n\n得分随海拔递增 🌊\n",
+            HistoryReason::Saved,
+        )
+        .unwrap();
+    rt.click_settle("history-open-btn");
+    rt.click_settle(&format!("history-snap-{id}"));
+    rt
+}
+
+#[test]
+fn stale_history_actions_cannot_overwrite_an_edit_a_switch_or_another_preview() {
+    use crate::state::MAIN_WINDOW_KEY;
+    for step in ["edit", "close", "document", "snapshot"] {
+        let mut rt = timeline_runtime();
+        let id = rt.active_doc();
+        let target = rt
+            .main_win()
+            .sub
+            .history_ui
+            .ready(id, rt.state.workspace.document(id).unwrap().revision())
+            .unwrap()
+            .target;
+        assert!(rt.has_key("history-restore-hunk-0"));
+        let current = rt.active_text();
+        match step {
+            "edit" => rt.with_tx(|s, _| assert!(s.insert_text("🌅 "))),
+            "close" => rt.click_settle("history-close-btn"),
+            "document" => rt.with_tx(|s, tx| {
+                crate::workbench_host::open_workspace_path(
+                    s,
+                    MAIN_WINDOW_KEY,
+                    "other.md",
+                    false,
+                    tx,
+                )
+                .unwrap();
+            }),
+            _ => {
+                let next = rt
+                    .main_win_mut()
+                    .sub
+                    .local_history
+                    .record("paper.md", "另一版", HistoryReason::Saved)
+                    .unwrap();
+                rt.with_tx(|s, tx| {
+                    crate::workbench_host::handle_history_action(
+                        s,
+                        MAIN_WINDOW_KEY,
+                        HistoryAction::Select(next),
+                        tx,
+                    )
+                });
+            }
+        }
+        let expected = rt.active_text();
+        for hunk in [None, Some(0)] {
+            rt.with_tx(|s, tx| {
+                crate::workbench_host::handle_history_action(
+                    s,
+                    MAIN_WINDOW_KEY,
+                    HistoryAction::Restore { target, hunk },
+                    tx,
+                )
+            });
+            assert_eq!(rt.active_text(), expected, "stale {step}");
+            if step == "document" {
+                assert_eq!(rt.doc_text(id), current);
+            }
+        }
+    }
+}
+
+#[test]
+fn large_historical_note_reuses_analysis_and_only_mounts_visible_snapshot_rows() {
+    let mut rt = timeline_runtime();
+    let prior = "# 初稿\r\n\r\n中文 🌊\n\n".repeat(20_000);
+    let snapshot = rt
+        .main_win_mut()
+        .sub
+        .local_history
+        .record("paper.md", &prior, HistoryReason::Saved)
+        .unwrap();
+    rt.with_tx(|s, tx| {
+        crate::workbench_host::handle_history_action(
+            s,
+            crate::state::MAIN_WINDOW_KEY,
+            HistoryAction::Select(snapshot),
+            tx,
+        )
+    });
+    assert!(
+        rt.settle_until(5000, 4, |r| crate::test_support::has_live_key(
+            r,
+            "history-restore-full-btn"
+        ))
+    );
+    rt.click_settle("history-mode-snapshot");
+    let id = rt.active_doc();
+    let rev = rt.state.workspace.document(id).unwrap().revision();
+    let cache = rt.main_win().sub.history_ui.ready(id, rev).unwrap();
+    let weak = Arc::downgrade(cache);
+    assert_eq!(cache.snapshot.content, prior);
+    assert!(cache.chunks.len() > 1000);
+    let visible = rt.keys_with_prefix("history-snapshot-row-");
+    assert!(
+        !visible.is_empty() && visible.len() < 100,
+        "{}",
+        visible.len()
+    );
+    rt.click_settle("history-mode-inline");
+    assert!(rt.has_key("history-restore-hunk-0"));
+    assert_eq!(rt.keys_with_prefix("history-restore-hunk-").len(), 1);
+    rt.click_settle("history-mode-split");
+    assert!(Arc::ptr_eq(
+        rt.main_win().sub.history_ui.ready(id, rev).unwrap(),
+        &weak.upgrade().unwrap()
+    ));
+    rt.click_settle("history-close-btn");
+    rt.settle_frames(32);
+    assert!(!rt.main_win().sub.history_ui.open);
+    assert!(
+        weak.upgrade().is_none(),
+        "closed history must release the computed diff"
+    );
+}
+
+#[test]
+fn restoring_one_of_two_adjacent_paragraphs_preserves_the_edited_heading() {
+    let old = "# 旧标题\r\n\r\n正文 v1 🦀\r\n\r\n保持\n";
+    let current = "# 新标题\r\n\r\n正文 v2 🌊\r\n\r\n保持\n";
+    let hunks = compute_history_hunks(old, current);
+    assert_eq!(hunks.len(), 2);
+    let body = &hunks[1];
+    assert!(!body.grouped);
+    let mut surgical = current.to_owned();
+    surgical.replace_range(body.live_range.clone(), &body.before);
+    assert_eq!(surgical, "# 新标题\r\n\r\n正文 v1 🦀\r\n\r\n保持\n");
+    let grouped = compute_history_hunks("第一段\n\n第二段\n\n共同段", "共同段");
+    assert_eq!(grouped.len(), 1);
+    assert!(grouped[0].grouped);
+}
+
+#[test]
+fn unchanged_history_shows_the_version_without_redundant_diff_controls() {
+    let mut rt = crate::test_support::TestWorkbench::new()
+        .with_file("one.md", "# 一份版本\n\n原文。")
+        .open_markdown("one.md")
+        .live()
+        .boot_strict((720., 600.), true);
+    rt.with_tx(|s, tx| {
+        crate::workbench_host::open_local_history_dialog(s, crate::state::MAIN_WINDOW_KEY, tx)
+    });
+    rt.settle();
+    assert!(rt.has_text("原文。"));
+    assert!(rt.has_key("history-snapshot-rows"));
+    assert!(!rt.has_key("history-diff-mode-group"));
+    assert!(!rt.has_key("history-restore-full-btn"));
+}

@@ -12,7 +12,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use pica_buffer::{
@@ -20,9 +20,7 @@ use pica_buffer::{
     UndoPolicy,
 };
 use pica_editor::DocumentSession;
-use rune::{
-    Color, Cursor, El, Icon, Key, KeyEvent, ScrollSpec, Tx, col, el, icon, row, spacer, text,
-};
+use rune::{Color, Cursor, El, Icon, Key, KeyEvent, ScrollSpec, Tx, col, el, icon, row, text};
 use rune_kit::ScrollBar as _;
 use serde::{Deserialize, Serialize};
 
@@ -38,7 +36,7 @@ use crate::ui_kit::{Tone, action_chip_tx, empty_state, icon_button_tx, modal_she
 /// Maximum snapshots kept per document path.
 const MAX_SNAPSHOTS_PER_DOC: usize = 40;
 /// Maximum persisted file size per snapshot (4 MiB) so huge files stay light.
-const MAX_SNAPSHOT_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_SNAPSHOT_BYTES: usize = 4 * 1024 * 1024;
 
 /// Clean 16×16 clock/history stroke icon.
 pub(crate) static ICON_HISTORY: Icon = Icon {
@@ -103,56 +101,14 @@ pub(crate) struct HistoryHunk {
     pub before: String,
     /// Current live paragraph text.
     pub after: String,
+    /// Several paragraphs need to be restored together.
+    pub grouped: bool,
 }
 
-type CachedHistoryHunks = (u64, u64, usize, Rc<[HistoryHunk]>);
-
-/// Transient modal state for the Local History Timeline drawer.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct LocalHistoryUiState {
-    pub open: bool,
-    pub selected_id: Option<u64>,
-    pub diff_mode: HistoryDiffMode,
-    /// Memoized `(snapshot_id, live_text_hash, live_len, hunks)` so `view()` never
-    /// recomputes `O(N*M)` paragraph diffs on cursor blinks or hover frames.
-    cached_hunks: std::cell::RefCell<Option<CachedHistoryHunks>>,
-}
-
-impl PartialEq for LocalHistoryUiState {
-    fn eq(&self, other: &Self) -> bool {
-        self.open == other.open
-            && self.selected_id == other.selected_id
-            && self.diff_mode == other.diff_mode
-    }
-}
-impl Eq for LocalHistoryUiState {}
-
-impl LocalHistoryUiState {
-    pub(crate) fn dismiss(&mut self) {
-        self.open = false;
-        self.selected_id = None;
-        self.cached_hunks.get_mut().take();
-    }
-
-    fn hunks_for(
-        &self,
-        snap: &HistorySnapshot,
-        live_text: &str,
-        live_hash: u64,
-    ) -> Rc<[HistoryHunk]> {
-        let live_len = live_text.len();
-        if let Some((sid, lhash, llen, ref hunks)) = *self.cached_hunks.borrow()
-            && sid == snap.id
-            && lhash == live_hash
-            && llen == live_len
-        {
-            return hunks.clone();
-        }
-        let computed: Rc<[HistoryHunk]> = compute_history_hunks(&snap.content, live_text).into();
-        *self.cached_hunks.borrow_mut() = Some((snap.id, live_hash, live_len, computed.clone()));
-        computed
-    }
-}
+mod preview;
+mod view;
+pub(crate) use preview::{HistoryTarget, LocalHistoryUiState};
+pub(crate) use view::local_history_overlay_view;
 
 /// Compact per-entry metadata stored inside `<doc_hash>/index.json` so
 /// recording one snapshot never re-serializes or rewrites older snapshot bodies.
@@ -249,7 +205,7 @@ pub(crate) struct LocalHistoryStore {
     cache_dir: Option<PathBuf>,
     legacy_dir: Option<PathBuf>,
     next_id: u64,
-    by_path: BTreeMap<String, Vec<HistorySnapshot>>,
+    by_path: BTreeMap<String, Vec<Arc<HistorySnapshot>>>,
     viewing: Option<String>,
     ticket: std::sync::Arc<()>,
     loading: bool,
@@ -459,7 +415,7 @@ impl LocalHistoryStore {
             Cow::Owned(
                 self.snapshots(path)
                     .iter()
-                    .map(HistoryEntryMeta::from_snapshot)
+                    .map(|s| HistoryEntryMeta::from_snapshot(s))
                     .collect(),
             )
         }
@@ -527,8 +483,10 @@ impl LocalHistoryStore {
             if let Some(max_id) = update.snapshots.iter().map(|s| s.id).max() {
                 self.next_id = self.next_id.max(max_id.saturating_add(1));
             }
-            self.by_path
-                .insert(update.rel_path.clone(), update.snapshots);
+            self.by_path.insert(
+                update.rel_path.clone(),
+                update.snapshots.into_iter().map(Arc::new).collect(),
+            );
             applied.push((update.rel_path, update.select_id));
         }
         applied
@@ -590,7 +548,7 @@ impl LocalHistoryStore {
             content: content.to_owned(),
             char_count: content.chars().count(),
         };
-        list.insert(0, snap);
+        list.insert(0, Arc::new(snap));
         if list.len() > MAX_SNAPSHOTS_PER_DOC {
             list.truncate(MAX_SNAPSHOTS_PER_DOC);
         }
@@ -606,8 +564,7 @@ impl LocalHistoryStore {
         let snaps = self.snapshots(path);
         let first = snaps.first()?;
         let id = if let Some(previous) = snaps.get(1)
-            && first.content.len() == live.len()
-            && first.content == live.to_string()
+            && preview::matches_rope(&first.content, live)
         {
             previous.id
         } else {
@@ -619,13 +576,13 @@ impl LocalHistoryStore {
 
     /// Loaded bodies only. The complete disk timeline is available through `rows`.
     #[must_use]
-    pub(crate) fn snapshots(&self, rel_path: &str) -> &[HistorySnapshot] {
+    pub(crate) fn snapshots(&self, rel_path: &str) -> &[Arc<HistorySnapshot>] {
         self.by_path.get(rel_path).map_or(&[], Vec::as_slice)
     }
 
     /// Looks up one cached snapshot by `id` for `rel_path`.
     #[must_use]
-    pub(crate) fn find(&self, rel_path: &str, id: u64) -> Option<&HistorySnapshot> {
+    pub(crate) fn find(&self, rel_path: &str, id: u64) -> Option<&Arc<HistorySnapshot>> {
         self.snapshots(rel_path).iter().find(|s| s.id == id)
     }
 }
@@ -671,6 +628,11 @@ fn split_paragraphs_with_ranges(text: &str) -> Vec<(Range<usize>, &str)> {
                 while j < bytes.len() && (bytes[j] == b'\n' || bytes[j] == b'\r') {
                     j += 1;
                 }
+                // Cap paragraph bookkeeping for pathological tiny paragraphs.
+                // The remaining bytes still form one exact, restorable range.
+                if out.len() == 32_767 {
+                    break;
+                }
                 out.push((start..j, &text[start..j]));
                 start = j;
                 i = j;
@@ -699,7 +661,18 @@ pub(crate) fn compute_history_hunks(snapshot: &str, current: &str) -> Vec<Histor
     let after_texts: Vec<&str> = after_chunks.iter().map(|(_, s)| *s).collect();
 
     let mut hunks = Vec::new();
-    for op in similar::capture_diff_slices(similar::Algorithm::Myers, &before_texts, &after_texts) {
+    let budget = std::time::Duration::from_millis(if snapshot.len() + current.len() <= 8192 {
+        4
+    } else {
+        80
+    });
+    let deadline = std::time::Instant::now().checked_add(budget);
+    for op in similar::capture_diff_slices_deadline(
+        similar::Algorithm::Myers,
+        &before_texts,
+        &after_texts,
+        deadline,
+    ) {
         match op {
             similar::DiffOp::Equal { .. } => {}
             similar::DiffOp::Delete {
@@ -713,6 +686,7 @@ pub(crate) fn compute_history_hunks(snapshot: &str, current: &str) -> Vec<Histor
                     0
                 };
                 hunks.push(HistoryHunk {
+                    grouped: old_len > 1,
                     live_range: anchor..anchor,
                     before: before_texts[old_index..old_index + old_len].concat(),
                     after: String::new(),
@@ -725,6 +699,7 @@ pub(crate) fn compute_history_hunks(snapshot: &str, current: &str) -> Vec<Histor
                     after_chunks[new_index].0.start..after_chunks[new_index + new_len - 1].0.end;
                 hunks.push(HistoryHunk {
                     live_range,
+                    grouped: new_len > 1,
                     before: String::new(),
                     after: after_texts[new_index..new_index + new_len].concat(),
                 });
@@ -735,10 +710,28 @@ pub(crate) fn compute_history_hunks(snapshot: &str, current: &str) -> Vec<Histor
                 new_index,
                 new_len,
             } => {
+                if old_len == new_len {
+                    // Adjacent edits are one Myers run, but each corresponding
+                    // paragraph can be restored without its neighbors.
+                    for n in 0..old_len {
+                        let (range, after) = &after_chunks[new_index + n];
+                        let before = before_texts[old_index + n];
+                        if before != *after {
+                            hunks.push(HistoryHunk {
+                                live_range: range.clone(),
+                                before: before.to_owned(),
+                                after: (*after).to_owned(),
+                                grouped: false,
+                            });
+                        }
+                    }
+                    continue;
+                }
                 let live_range =
                     after_chunks[new_index].0.start..after_chunks[new_index + new_len - 1].0.end;
                 hunks.push(HistoryHunk {
                     live_range,
+                    grouped: true,
                     before: before_texts[old_index..old_index + old_len].concat(),
                     after: after_texts[new_index..new_index + new_len].concat(),
                 });
@@ -798,19 +791,6 @@ pub(crate) fn commit_restore(
     ok
 }
 
-fn format_relative_age(created_at_secs: u64, now_secs: u64) -> String {
-    let diff = now_secs.saturating_sub(created_at_secs);
-    if diff < 60 {
-        tr("history.just_now")
-    } else if diff < 3600 {
-        tr_fmt!("history.minutes_ago", n => diff / 60)
-    } else if diff < 86_400 {
-        tr_fmt!("history.hours_ago", n => diff / 3600)
-    } else {
-        tr_fmt!("history.days_ago", n => diff / 86_400)
-    }
-}
-
 /// Actions dispatched by the Local History Timeline modal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum HistoryAction {
@@ -818,449 +798,10 @@ pub(crate) enum HistoryAction {
     Select(u64),
     SetMode(HistoryDiffMode),
     SaveManualSnapshot,
-    RestoreHunk {
-        live_range: Range<usize>,
-        before: String,
+    Restore {
+        target: HistoryTarget,
+        hunk: Option<usize>,
     },
-    RestoreFull(u64),
-}
-
-/// Renders the Local History Timeline & Three-View Editorial Diff modal overlay.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn local_history_overlay_view<S: 'static>(
-    doc_title: &str,
-    live_text: &str,
-    timeline: (&LocalHistoryStore, &str),
-    ui: &LocalHistoryUiState,
-    read_only: bool,
-    theme: WorkbenchTheme,
-    on_dismiss: impl Fn(&mut S) + 'static,
-    on_action: impl Fn(&mut S, HistoryAction, &mut Tx) + Clone + 'static,
-) -> El {
-    let kit = theme.kit();
-    let now_secs = now_unix_secs();
-    let (store, path) = timeline;
-    let rows = store.rows(path);
-    let selected_id = ui.selected_id.or_else(|| rows.first().map(|s| s.id));
-    let selected = selected_id.and_then(|id| store.find(path, id));
-    let live_hash = fnv1a_u64(live_text.as_bytes());
-
-    let act_close_btn = on_action.clone();
-    let act_esc = on_action.clone();
-    let act_manual = on_action.clone();
-
-    let mode_btn = |mode: HistoryDiffMode, key: &'static str, label: String| {
-        let act = on_action.clone();
-        action_chip_tx(
-            key,
-            label,
-            Tone::Neutral,
-            ui.diff_mode == mode,
-            false,
-            theme,
-            move |s: &mut S, tx| act(s, HistoryAction::SetMode(mode), tx),
-        )
-    };
-
-    let mode_switcher = row()
-        .key("history-diff-mode-group")
-        .padding(2.0)
-        .gap(2.0)
-        .radius(6.0)
-        .fill(theme.sunken)
-        .child(mode_btn(
-            HistoryDiffMode::Inline,
-            "history-mode-inline",
-            tr("history.view_inline"),
-        ))
-        .child(mode_btn(
-            HistoryDiffMode::Split,
-            "history-mode-split",
-            tr("history.view_split"),
-        ))
-        .child(mode_btn(
-            HistoryDiffMode::Snapshot,
-            "history-mode-snapshot",
-            tr("history.view_snapshot"),
-        ));
-
-    let header = row()
-        .w_full()
-        .px(16.0)
-        .py(11.0)
-        .gap(10.0)
-        .items_center()
-        .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.65))
-        .child(icon(&ICON_HISTORY, 15.0).color(theme.accent))
-        .child(
-            text(tr("history.title"))
-                .shrink_by(0.0)
-                .font(theme.heading_sm)
-                .color(theme.ink),
-        )
-        .child(
-            text(doc_title.to_owned())
-                .min_w(0.0)
-                .font(theme.detail)
-                .color(theme.muted)
-                .truncate(),
-        )
-        .child(spacer())
-        .child(mode_switcher.shrink_by(0.0))
-        .child(action_chip_tx(
-            "history-save-snapshot-btn",
-            tr("history.save_snapshot"),
-            Tone::Accent,
-            true,
-            false,
-            theme,
-            move |s: &mut S, tx| act_manual(s, HistoryAction::SaveManualSnapshot, tx),
-        ))
-        .child(icon_button_tx(
-            "history-close-btn",
-            "×",
-            tr("definitions.close"),
-            24.0,
-            theme,
-            move |s: &mut S, tx| act_close_btn(s, HistoryAction::Close, tx),
-        ));
-
-    // Left rail: chronological snapshot list.
-    let live_chars = live_text.chars().count();
-    let mut rail_rows = col().w_full().gap(4.0).padding(8.0);
-    for snap in rows.iter() {
-        let is_selected = selected_id == Some(snap.id);
-        let unchanged = snap.byte_len == live_text.len() && snap.content_hash == live_hash;
-        let delta_label = if unchanged {
-            tr("history.same_as_current")
-        } else if live_chars > snap.char_count {
-            format!("+{}", live_chars - snap.char_count)
-        } else if snap.char_count > live_chars {
-            format!("-{}", snap.char_count - live_chars)
-        } else {
-            tr("history.modified")
-        };
-        let act_sel = on_action.clone();
-        let snap_id = snap.id;
-        rail_rows = rail_rows.child(
-            col()
-                .key(format!("history-snap-{}", snap.id))
-                .role("option")
-                .label(format!(
-                    "{} ({})",
-                    snap.reason.label(),
-                    format_relative_age(snap.created_at_secs, now_secs)
-                ))
-                .focusable(true)
-                .w_full()
-                .min_w(0.0)
-                .px(10.0)
-                .py(7.0)
-                .gap(3.0)
-                .radius(6.0)
-                .cursor(Cursor::Pointer)
-                .fill(if is_selected {
-                    theme.accent.alpha(if theme.dark { 0.16 } else { 0.11 })
-                } else {
-                    Color::TRANSPARENT
-                })
-                .hover(if is_selected {
-                    theme.accent.alpha(if theme.dark { 0.20 } else { 0.14 })
-                } else {
-                    theme.hover
-                })
-                .on_press(move |s: &mut S, tx: &mut Tx| {
-                    act_sel(s, HistoryAction::Select(snap_id), tx)
-                })
-                .child(
-                    row()
-                        .w_full()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            text(snap.reason.label())
-                                .font(if is_selected {
-                                    theme.label_sm
-                                } else {
-                                    theme.detail
-                                })
-                                .color(if is_selected {
-                                    theme.ink
-                                } else {
-                                    theme.ink.alpha(0.86)
-                                }),
-                        )
-                        .child(
-                            text(format_relative_age(snap.created_at_secs, now_secs))
-                                .font(theme.micro)
-                                .color(theme.muted),
-                        ),
-                )
-                .child(
-                    row()
-                        .w_full()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            text(tr_fmt!("history.chars_count", count => snap.char_count))
-                                .font(theme.mono_xs)
-                                .color(theme.muted),
-                        )
-                        .child(text(delta_label).font(theme.mono_xs).color(if unchanged {
-                            theme.muted
-                        } else {
-                            theme.accent
-                        })),
-                ),
-        );
-    }
-
-    let left_rail = col()
-        .key("history-rail")
-        .w(232.0)
-        .shrink_by(0.0)
-        .h_full()
-        .min_h(0.0)
-        .border_sides([0.0, 1.0, 0.0, 0.0], theme.rule.alpha(0.6))
-        .child(
-            col()
-                .key("history-rail-scroll")
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .pr(14.0)
-                .scroll(ScrollSpec::default())
-                .scroll_edge_fade(10.0)
-                .child(rail_rows)
-                .scroll_bar_styled(rune_kit::ScrollBarStyle::scroll_view(&kit))
-                .grow(1.0)
-                .min_h(0.0),
-        );
-
-    // Right main stage: virtualized diff hunks (`El::virtual_rows`) or full snapshot view.
-    let mut restore_footer = el();
-    let stage_scroll = if let Some(snap) = selected {
-        let hunks = ui.hunks_for(snap, live_text, live_hash);
-        if !read_only && snap.content != live_text {
-            let snap_id = snap.id;
-            let act_restore = on_action.clone();
-            restore_footer = row()
-                .w_full()
-                .px(16.0)
-                .py(10.0)
-                .items_center()
-                .justify_between()
-                .border_sides([1.0, 0.0, 0.0, 0.0], theme.rule.alpha(0.6))
-                .child(
-                    text(tr_fmt!("history.hunks_summary", count => hunks.len()))
-                        .font(theme.caption)
-                        .color(theme.muted),
-                )
-                .child(action_chip_tx(
-                    "history-restore-full-btn",
-                    tr("history.restore_version"),
-                    Tone::Primary,
-                    true,
-                    false,
-                    theme,
-                    move |s: &mut S, tx| act_restore(s, HistoryAction::RestoreFull(snap_id), tx),
-                ));
-        }
-        match ui.diff_mode {
-            HistoryDiffMode::Snapshot => col()
-                .key("history-diff-scroll")
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec::default())
-                .scroll_edge_fade(12.0)
-                .child(
-                    col().w_full().min_w(0.0).padding(16.0).child(
-                        sunken_card(theme).padding(14.0).child(
-                            text(snap.content.clone())
-                                .w_full()
-                                .min_w(0.0)
-                                .font(theme.ui)
-                                .color(theme.ink)
-                                .wrap_anywhere(),
-                        ),
-                    ),
-                )
-                .scroll_bar_styled(rune_kit::ScrollBarStyle::scroll_view(&kit))
-                .grow(1.0)
-                .min_h(0.0),
-            HistoryDiffMode::Inline | HistoryDiffMode::Split if hunks.is_empty() => col()
-                .key("history-diff-scroll")
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .padding(16.0)
-                .child(empty_state(
-                    "history-diff-empty",
-                    tr("history.no_changes"),
-                    None,
-                    theme,
-                )),
-            HistoryDiffMode::Inline | HistoryDiffMode::Split => {
-                let count = hunks.len();
-                let version = snap
-                    .id
-                    .wrapping_mul(31)
-                    .wrapping_add(live_hash)
-                    .wrapping_add((ui.diff_mode as u64) << 56)
-                    .wrapping_add(u64::from(read_only) << 60)
-                    ^ theme.cache_signature();
-                let mode = ui.diff_mode;
-                virtual_diff_list(
-                    "history-diff-scroll",
-                    "history-diff-rows",
-                    count,
-                    148.0,
-                    version,
-                    16.0,
-                    &kit,
-                    move |_s: &S, idx: usize| Cow::Owned(format!("history-hunk-row-{idx}")),
-                    move |_s: &S, idx: usize| {
-                        let Some(hunk) = hunks.get(idx) else {
-                            return empty_virtual_row(148.0);
-                        };
-                        col()
-                            .w_full()
-                            .min_w(0.0)
-                            .pb(12.0)
-                            .child(build_history_hunk_card(
-                                idx,
-                                hunk,
-                                mode,
-                                read_only,
-                                theme,
-                                on_action.clone(),
-                            ))
-                    },
-                )
-            }
-        }
-    } else {
-        col()
-            .key("history-diff-scroll")
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .center()
-            .child(
-                text(tr(if store.loading {
-                    "history.loading"
-                } else {
-                    "history.unavailable"
-                }))
-                .font(theme.ui)
-                .color(theme.muted),
-            )
-    };
-
-    let right_stage = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .h_full()
-        .min_h(0.0)
-        .child(stage_scroll)
-        .child(restore_footer);
-
-    let panel = col()
-        .on_key(move |s: &mut S, ev: &KeyEvent, tx| {
-            if matches!(ev.key, Key::Escape) {
-                act_esc(s, HistoryAction::Close, tx);
-                true
-            } else {
-                false
-            }
-        })
-        .child(header)
-        .child(
-            row()
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .child(left_rail)
-                .child(right_stage),
-        );
-
-    modal_shell(
-        "local-history-overlay",
-        "local-history-dialog",
-        tr("history.title"),
-        920.0,
-        580.0,
-        theme,
-        on_dismiss,
-        panel,
-    )
-}
-
-fn build_history_hunk_card<S: 'static>(
-    idx: usize,
-    hunk: &HistoryHunk,
-    mode: HistoryDiffMode,
-    read_only: bool,
-    theme: WorkbenchTheme,
-    on_action: impl Fn(&mut S, HistoryAction, &mut Tx) + 'static,
-) -> El {
-    let ops = diff_editorial_tokens(hunk.before.trim_end(), hunk.after.trim_end());
-    let style = EditorialDiffStyle::history(theme);
-
-    let restore_btn = (!read_only).then(|| {
-        let restore_range = hunk.live_range.clone();
-        let restore_text = hunk.before.clone();
-        action_chip_tx(
-            format!("history-restore-hunk-{idx}"),
-            tr("history.restore_section"),
-            Tone::Accent,
-            true,
-            false,
-            theme,
-            move |s: &mut S, tx| {
-                on_action(
-                    s,
-                    HistoryAction::RestoreHunk {
-                        live_range: restore_range.clone(),
-                        before: restore_text.clone(),
-                    },
-                    tx,
-                );
-            },
-        )
-    });
-
-    let header = hunk_header_bar(
-        tr_fmt!("history.section_index", n => idx + 1),
-        restore_btn,
-        theme,
-    );
-
-    let body = match mode {
-        HistoryDiffMode::Inline => col()
-            .w_full()
-            .min_w(0.0)
-            .padding(12.0)
-            .child(editorial_inline_diff_el(&ops, style)),
-        HistoryDiffMode::Split => editorial_split_diff_el(
-            &ops,
-            tr("history.col_snapshot"),
-            tr("history.col_current"),
-            style,
-            theme,
-        ),
-        HistoryDiffMode::Snapshot => el(),
-    };
-
-    sunken_card(theme)
-        .key(format!("history-hunk-card-{idx}"))
-        .px(0.0)
-        .py(0.0)
-        .gap(0.0)
-        .clip_rounded(7.0)
-        .child(header)
-        .child(body)
 }
 
 #[cfg(test)]

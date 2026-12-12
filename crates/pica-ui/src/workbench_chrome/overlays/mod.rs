@@ -500,7 +500,6 @@ pub(crate) fn mount_overlays(
         && let Some(doc) = state.workspace.document(doc_id)
     {
         let doc_title = rel_path.file_name().to_owned();
-        let live_text = doc.text().to_string();
         let read_only = window
             .active_pane_id(doc_id)
             .and_then(|pid| doc.pane(pid))
@@ -509,12 +508,13 @@ pub(crate) fn mount_overlays(
             WorkbenchState,
         >(
             &doc_title,
-            &live_text,
+            (doc_id, doc),
             (&window.sub.local_history, rel_path.as_str()),
+            window.sub.viewport_width,
             &window.sub.history_ui,
             read_only,
             theme,
-            wk.on_win(|w| w.sub.history_ui.open = false),
+            wk.on_win(|w| w.sub.history_ui.dismiss()),
             wk.on_action_tx(crate::workbench_host::handle_history_action),
         ));
     }

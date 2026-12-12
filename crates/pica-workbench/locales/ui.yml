@@ -477,6 +477,9 @@ history:
   write_failed:
     en: "Couldn’t write a local version of %{path}. Keep the note open and retry."
     zh-CN: "%{path} 的历史版本未能写入，请保持笔记打开并重试。"
+  empty_version:
+    en: "This version is empty."
+    zh-CN: "这个版本没有正文。"
   damaged:
     en: "This version is incomplete or has changed. Choose another version."
     zh-CN: "此版本不完整或已被改动，请选择其他版本。"
@@ -536,7 +539,7 @@ history:
     zh-CN: "%{n} 天前"
   chars_count:
     en: "%{count} chars"
-    zh-CN: "%{count} 字"
+    zh-CN: "%{count} 字符"
   same_as_current:
     en: "Current"
     zh-CN: "与当前一致"
@@ -551,13 +554,16 @@ history:
     zh-CN: "改动 #%{n}"
   restore_section:
     en: "Restore section"
-    zh-CN: "恢复此段"
+    zh-CN: "还原此段"
+  restore_group:
+    en: "Restore group"
+    zh-CN: "还原这组改动"
   restore_version:
     en: "Restore this version"
-    zh-CN: "恢复此版本"
+    zh-CN: "还原此版本"
   hunks_summary:
-    en: "%{count} changed section(s) vs current draft"
-    zh-CN: "与当前正文共有 %{count} 处段落差异"
+    en: "Changes · %{count}"
+    zh-CN: "%{count} 处改动"
   col_snapshot:
     en: "Snapshot"
     zh-CN: "历史版本"

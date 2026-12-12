@@ -104,7 +104,10 @@ impl HistoryWorkerState {
         let mut pending = BTreeMap::new();
         if !store.is_disk_backed() {
             for (path, snaps) in &store.by_path {
-                pending.insert(path.clone(), Timeline::from_snapshots(snaps.clone()));
+                pending.insert(
+                    path.clone(),
+                    Timeline::from_snapshots(snaps.iter().map(|s| (**s).clone()).collect()),
+                );
             }
         }
         Self {

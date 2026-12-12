@@ -679,18 +679,45 @@ fn issue_445_local_history_restore_triggers_autosave_and_recovery() {
             .expect("record snapshot")
     };
 
-    // 1. RestoreHunk from clean document triggers autosave, recovery, and preview promotion.
-    rt.update(|s, tx| {
+    // Exercise the same revision-pinned actions the timeline actually emits.
+    let partial_id = rt
+        .state
+        .windows
+        .get_mut(crate::state::MAIN_WINDOW_KEY)
+        .unwrap()
+        .sub
+        .local_history
+        .record(
+            "hist.md",
+            "局部恢复 🙂\n",
+            crate::local_history::HistoryReason::Saved,
+        )
+        .unwrap();
+    let restore = |s: &mut crate::state::WorkbenchState, tx: &mut rune::Tx, snapshot, hunk| {
+        use crate::local_history::{HistoryAction, HistoryTarget};
+        use crate::state::MAIN_WINDOW_KEY;
+        crate::workbench_host::open_local_history_dialog(s, MAIN_WINDOW_KEY, tx);
         crate::workbench_host::handle_history_action(
             s,
-            crate::state::MAIN_WINDOW_KEY,
-            crate::local_history::HistoryAction::RestoreHunk {
-                live_range: 0..initial.len(),
-                before: "局部恢复 🙂\n".to_owned(),
-            },
+            MAIN_WINDOW_KEY,
+            HistoryAction::Select(snapshot),
             tx,
         );
-    });
+        let revision = s.workspace.document(doc_id).unwrap().revision();
+        let target = HistoryTarget {
+            document: doc_id,
+            revision,
+            snapshot,
+        };
+        crate::workbench_host::handle_history_action(
+            s,
+            MAIN_WINDOW_KEY,
+            HistoryAction::Restore { target, hunk },
+            tx,
+        );
+    };
+    // 1. Per-hunk restore triggers autosave, recovery, and preview promotion.
+    rt.update(|s, tx| restore(s, tx, partial_id, Some(0)));
     assert_eq!(
         rt.state
             .workspace
@@ -717,15 +744,8 @@ fn issue_445_local_history_restore_triggers_autosave_and_recovery() {
         "局部恢复 🙂\n",
     );
 
-    // 2. RestoreFull from clean document also triggers autosave and recovery.
-    rt.update(|s, tx| {
-        crate::workbench_host::handle_history_action(
-            s,
-            crate::state::MAIN_WINDOW_KEY,
-            crate::local_history::HistoryAction::RestoreFull(snap_id),
-            tx,
-        );
-    });
+    // 2. Full restore from a clean document also triggers autosave and recovery.
+    rt.update(|s, tx| restore(s, tx, snap_id, None));
     assert_eq!(
         rt.state
             .workspace

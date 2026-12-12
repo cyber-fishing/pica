@@ -71,6 +71,7 @@ use crate::status_chrome::{
 use crate::sync_panel::{SyncHostAction, SyncPanelState};
 
 mod commands_nav;
+mod history;
 mod ipc_save;
 mod mode_dock;
 mod pending_open;
@@ -85,8 +86,8 @@ use pending_open::{open_document_then, open_workspace_path_for_reveal};
 pub(crate) use workspace_panels::{open_statistics_section, selection_query};
 
 pub(crate) use self::{
-    commands_nav::*, ipc_save::*, mode_dock::*, poll::*, session_recovery::*, studio::*,
-    subsystems_dispatch::*,
+    commands_nav::*, history::*, ipc_save::*, mode_dock::*, poll::*, session_recovery::*,
+    studio::*, subsystems_dispatch::*,
 };
 
 /// Split-borrowed per-window host context allowing simultaneous mutable access
