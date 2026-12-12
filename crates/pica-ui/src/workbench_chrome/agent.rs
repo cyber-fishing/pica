@@ -12,18 +12,24 @@ pub(crate) struct Draft {
     instruction: TextEdit,
 }
 
-pub(crate) fn prepare(wk: &WinKey, id: DocumentId, excerpt: String, t: WorkbenchTheme) -> El {
-    let label = tr("desk.prepare");
-    button_base("agent-prepare", label.clone(), t)
-        .preserve_focus_on_press(true)
-        .w_full()
-        .min_w(0.)
-        .px(6.)
-        .h(29.)
-        .items_center()
-        .hover(t.hover)
-        .radius(5.)
-        .child(text(label).font(t.label_sm).color(t.accent))
+// Large selections are materialized once, when the user opens the preview.
+#[derive(Clone)]
+pub(crate) enum Excerpt {
+    Alt(String),
+    Range(std::ops::Range<pica_buffer::BufferOffset>),
+}
+
+pub(crate) fn prepare(
+    wk: &WinKey,
+    id: DocumentId,
+    revision: pica_buffer::Revision,
+    selection: pica_buffer::Selection,
+    source: Excerpt,
+    t: WorkbenchTheme,
+) -> El {
+    super::actions::item("agent-prepare", tr("desk.prepare"), &glyphs::COPY, "", t)
+        .help(tr("desk.handoff"))
+        .child(icon(&glyphs::CHEVRON_RIGHT, 12.).color(t.muted))
         .on_press(wk.on_tx(move |s, k, tx| {
             let Some(v) = s.view(Some(k)) else {
                 return;
@@ -31,11 +37,21 @@ pub(crate) fn prepare(wk: &WinKey, id: DocumentId, excerpt: String, t: Workbench
             let Some((doc, pane)) = v.document_and_pane(id) else {
                 return;
             };
+            if v.active_document() != Some(id)
+                || doc.revision() != revision
+                || pane.selections().primary() != selection
+            {
+                return;
+            }
+            let excerpt = match &source {
+                Excerpt::Alt(alt) => alt.clone(),
+                Excerpt::Range(range) => doc.text().slice(range.clone()).into_owned(),
+            };
             let draft = Draft {
                 id,
-                revision: doc.revision(),
-                selection: pane.selections().primary(),
-                excerpt: excerpt.clone(),
+                revision,
+                selection,
+                excerpt,
                 instruction: TextEdit::default(),
             };
             s.with_window_mut(k, |w| w.agent_draft = Some(draft));
@@ -97,7 +113,11 @@ pub(super) fn view(v: &WindowView<'_>, wk: &WinKey, t: WorkbenchTheme) -> Option
                 t,
                 back,
             ))
-            .child(text(tr("desk.prepare")).font(t.heading_sm).color(t.ink))
+            .child(
+                text(tr("desk.excerpt_title"))
+                    .font(t.heading_sm)
+                    .color(t.ink),
+            )
             .child(
                 text(tr("desk.handoff"))
                     .font(t.detail)

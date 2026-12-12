@@ -13,7 +13,7 @@ static LIST: Icon = Icon {
     view: 16.,
     body: r#"<path d="M2 4h12M2 8h9M2 12h6" stroke="currentColor" stroke-linecap="round" stroke-width="1.4"/>"#,
 };
-static COMMENT: Icon = Icon {
+pub(crate) static COMMENT: Icon = Icon {
     name: "action-comment",
     view: 16.,
     body: r#"<path d="M2 3h12v9H6l-4 2V3Z" stroke="currentColor" stroke-linejoin="round"/>"#,
@@ -158,7 +158,7 @@ pub(crate) fn toggle(s: &WorkbenchState, w: &WindowState, wk: &WinKey, t: Workbe
         )
 }
 
-fn item(
+pub(crate) fn item(
     key: impl Into<String>,
     label: String,
     glyph: &'static Icon,
@@ -187,7 +187,7 @@ fn item(
         )
         .children((!hint.is_empty()).then(|| text(hint).font(t.micro).color(t.muted).shrink_by(0.)))
 }
-fn group(label: &str, t: WorkbenchTheme) -> El {
+pub(crate) fn group(label: &str, t: WorkbenchTheme) -> El {
     row()
         .w_full()
         .pt(13.)
@@ -205,7 +205,7 @@ pub(super) fn back(wk: &WinKey, t: WorkbenchTheme) -> El {
     )
     .on_press(wk.on_tx(invoke))
 }
-fn run(s: &mut WorkbenchState, k: &str, cmd: Cmd, tx: &mut Tx) {
+pub(crate) fn run(s: &mut WorkbenchState, k: &str, cmd: Cmd, tx: &mut Tx) {
     if s.view(Some(k))
         .is_none_or(|v| commands::availability(&v, cmd).is_err())
     {
@@ -419,7 +419,7 @@ pub(super) fn panel(
         .min_h(0.)
         .scroll(ScrollSpec::default());
 
-    if selected || object.is_some() {
+    if (selected || object.is_some()) && context.is_some() {
         body = body.children(context);
     } else {
         body = body.child(group(&tr("desk.common"), t));
@@ -462,52 +462,56 @@ pub(super) fn panel(
                 .on_press(wk.on_tx(crate::workbench_host::open_local_history_dialog)),
             )
             .children(context);
-    }
-    body = body.child(group("Agent", t));
-    for (key, label, glyph, cmd) in [
-        (
-            "desk-review",
-            "desk.review",
-            &glyphs::CHECK,
-            Cmd::OpenReview,
-        ),
-        (
-            "desk-artifacts",
-            "desk.artifacts",
-            &glyphs::COPY,
-            Cmd::OpenArtifacts,
-        ),
-    ] {
-        if commands::availability(v, cmd).is_ok() {
-            let count = w.sub.review.pending_count();
-            let hint = if cmd == Cmd::OpenReview && count > 0 {
-                crate::i18n::tr_fmt!("workbench.pending", count => count)
-            } else {
-                String::new()
-            };
-            body = body.child(
-                item(key, tr(label), glyph, &hint, t)
-                    .on_press(wk.on_tx(move |s, k, tx| run(s, k, cmd, tx))),
-            );
+        // Keep document management out of the tools for a specific selection.
+        body = body.child(group("Agent", t));
+        for (key, label, glyph, cmd) in [
+            (
+                "desk-review",
+                "desk.review",
+                &glyphs::CHECK,
+                Cmd::OpenReview,
+            ),
+            (
+                "desk-artifacts",
+                "desk.artifacts",
+                &glyphs::COPY,
+                Cmd::OpenArtifacts,
+            ),
+        ] {
+            if commands::availability(v, cmd).is_ok() {
+                let count = w.sub.review.pending_count();
+                let hint = if cmd == Cmd::OpenReview && count > 0 {
+                    crate::i18n::tr_fmt!("workbench.pending", count => count)
+                } else {
+                    String::new()
+                };
+                body = body.child(
+                    item(key, tr(label), glyph, &hint, t)
+                        .on_press(wk.on_tx(move |s, k, tx| run(s, k, cmd, tx))),
+                );
+            }
         }
+        body = body
+            .child(group(&tr("desk.workspace_tools"), t))
+            .child(
+                item("desk-focus", tr("desk.focus"), &LIST, "", t).on_press(wk.on_win_tx(
+                    |w, tx| {
+                        w.focus_writing = true;
+                        w.menu_expanded = false;
+                        tx.focus(EDITOR_KEY, false);
+                    },
+                )),
+            )
+            .child(
+                item("desk-all", tr("desk.all"), &LIST, "", t).on_press(wk.on_tx(|s, k, tx| {
+                    let palette = available_commands(s, k);
+                    if let Some(w) = s.windows.get_mut(k) {
+                        w.action_filter = palette;
+                    }
+                    tx.focus(QUERY, false);
+                })),
+            );
     }
-    body = body
-        .child(
-            item("desk-focus", tr("desk.focus"), &LIST, "", t).on_press(wk.on_win_tx(|w, tx| {
-                w.focus_writing = true;
-                w.menu_expanded = false;
-                tx.focus(EDITOR_KEY, false);
-            })),
-        )
-        .child(row().w_full().pt(10.).child(
-            item("desk-all", tr("desk.all"), &LIST, "", t).on_press(wk.on_tx(|s, k, tx| {
-                let palette = available_commands(s, k);
-                if let Some(w) = s.windows.get_mut(k) {
-                    w.action_filter = palette;
-                }
-                tx.focus(QUERY, false);
-            })),
-        ));
     // Keep navigation available when the contextual tools need to scroll.
     let link = |key: &'static str, title: &str| {
         let label = tr(title);

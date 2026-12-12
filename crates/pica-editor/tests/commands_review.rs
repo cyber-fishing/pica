@@ -398,6 +398,20 @@ fn toggle_inline_refuses_wraps_that_do_not_parse_as_the_node() {
 }
 
 #[test]
+fn toggle_inline_combines_bold_and_italic_in_either_order() {
+    use InlineFormat::{Emphasis, Strong};
+    check("**«both»**", "***«both»***", toggle(Emphasis));
+    check("*«both»*", "***«both»***", toggle(Strong));
+    check("***«both»***", "**«both»**", toggle(Emphasis));
+    check("***«both»***", "*«both»*", toggle(Strong));
+    check(
+        "到**«海边。潮水退去，»**礁石",
+        "到***«海边。潮水退去，»***礁石",
+        toggle(Emphasis),
+    );
+}
+
+#[test]
 fn toggle_inline_still_wraps_what_verifies() {
     check("a «b» c", "a **«b»** c", toggle(InlineFormat::Strong));
     check("a «b» c", "a *«b»* c", toggle(InlineFormat::Emphasis));

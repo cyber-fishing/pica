@@ -2,8 +2,11 @@ _version: 2
 
 desk:
   prepare:
-    en: "Prepare for Agent"
-    zh-CN: "准备发给 Agent"
+    en: "Copy for Agent…"
+    zh-CN: "复制给 Agent…"
+  excerpt_title:
+    en: "Agent excerpt"
+    zh-CN: "Agent 摘录"
   instruction:
     en: "What should the Agent do?"
     zh-CN: "希望 Agent 做什么？"
@@ -14,8 +17,8 @@ desk:
     en: "Only the instruction and excerpt below will be copied. Paste them into your Agent to send."
     zh-CN: "只复制下方指令和摘录。粘贴到 Agent 后再发送。"
   copy_prompt:
-    en: "Copy for Agent"
-    zh-CN: "复制给 Agent"
+    en: "Copy instruction and excerpt"
+    zh-CN: "复制指令与摘录"
   return_actions:
     en: "Back to actions"
     zh-CN: "返回操作"
@@ -43,6 +46,9 @@ desk:
   search:
     en: "Search actions…"
     zh-CN: "搜索操作…"
+  workspace_tools:
+    en: "Workbench"
+    zh-CN: "工作台"
   document:
     en: "Current document"
     zh-CN: "当前文档"
@@ -92,6 +98,15 @@ desk:
     en: "Back to suggested actions"
     zh-CN: "返回常用操作"
 inspector:
+  global_style:
+    en: "Global style"
+    zh-CN: "全局样式"
+  more_format:
+    en: "More formatting"
+    zh-CN: "更多格式"
+  block_format:
+    en: "Paragraph format"
+    zh-CN: "段落格式"
   style:
     en: "Color & rendering"
     zh-CN: "颜色与渲染"

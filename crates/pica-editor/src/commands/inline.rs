@@ -302,25 +302,42 @@ fn wrap(
     } else {
         Selection::new(shifted.0, shifted.1)
     };
+    // With matching markers, Markdown parses ***text*** as emphasis around
+    // strong. Wrap the whole strong node only when its entire body is selected.
+    // Keep the selection on the text and verify both nodes after reparsing.
+    let mut inner_strong = None;
+    if format == InlineFormat::Emphasis
+        && let Some(strong) = innermost_covering(content, SyntaxKind::Strong, &range)
+        && let Some(left) = delimiter(&strong, SyntaxKind::OpenDelim)
+        && let Some(right) = delimiter(&strong, SyntaxKind::CloseDelim)
+        && left.end == range.start
+        && right.start == range.end
+        && text.slice(left) == open.repeat(2)
+    {
+        range = strong.range();
+        inner_strong = Some(range.start + open.len()..range.end + open.len());
+    }
     let wrapped = range.start..range.end + open.len() + close.len();
     let edits = vec![
         TextEdit::insert(range.start, open),
         TextEdit::insert(range.end, close),
     ];
-    is_wrapped(session, &edits, format, &wrapped)?;
+    let preview = Preview::new(session, &edits)?;
+    is_wrapped(&preview, format, &wrapped)?;
+    if let Some(inner) = inner_strong {
+        is_wrapped(&preview, InlineFormat::Strong, &inner)?;
+    }
     finish(edits, SelectionSet::single(after), UndoPolicy::Boundary)
 }
 
-/// Returns `Some` when, after `edits`, the inline content holds a node of
+/// Returns `Some` when the preview holds an inline node of
 /// `format`'s kind spanning exactly `wrapped` and delimited at both ends of
 /// it.
 fn is_wrapped(
-    session: &DocumentSession,
-    edits: &[TextEdit],
+    preview: &Preview,
     format: InlineFormat,
     wrapped: &Range<BufferOffset>,
 ) -> Option<()> {
-    let preview = Preview::new(session, edits)?;
     let node = preview.inline_node(format.node_kind(), wrapped)?;
     let open = delimiter(&node, SyntaxKind::OpenDelim)?;
     let close = delimiter(&node, SyntaxKind::CloseDelim)?;

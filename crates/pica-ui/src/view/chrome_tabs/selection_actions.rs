@@ -1,10 +1,11 @@
 //! The inspector reads the current pane and routes edits through existing commands.
 mod context;
+mod formatting;
 mod objects;
 #[cfg(test)]
 mod tests;
 
-use pica_buffer::TextSource;
+use crate::workbench_chrome::agent::{self, Excerpt};
 use pica_editor::ProjectionPolicy;
 use pica_media::MediaKind;
 use pica_workbench::{actions::WORKSPACE_SEARCH_ID, plugins::ids as plugin_ids};
@@ -20,6 +21,7 @@ use crate::style_customizer::SyntaxStyleTarget;
 use crate::syntax_studio::StudioLaunchTarget;
 use crate::theme::{WorkbenchTheme, resolve_color_spec};
 use crate::ui_kit::button_base;
+use crate::workbench_chrome::{ICON_SEARCH, actions};
 use crate::workbench_host::{dispatch_menu_command, open_syntax_studio, selection_query};
 
 pub(crate) fn object_inspector_visible(window: &WindowState) -> bool {
@@ -64,30 +66,32 @@ fn style_link(
         })
         .and_then(|c| resolve_color_spec(c, theme))
         .unwrap_or(theme.ink);
-    let label = tr("inspector.style");
+    let label = tr("inspector.global_style");
     let name = target.label();
     button_base("inspector-style", format!("{label} · {name}"), theme)
         .help(tr("inspector.global_hint"))
         .preserve_focus_on_press(true)
         .w_full()
         .min_w(0.0)
-        .px(6.0)
-        .py(6.0)
+        .px(8.0)
+        .h(34.)
         .items_center()
-        .gap(6.0)
-        .radius(5.0)
+        .gap(9.0)
+        .radius(6.0)
         .hover(theme.hover)
         .child(
-            el().size(10.0, 10.0)
-                .radius(5.0)
-                .fill(color)
-                .shrink_by(0.0)
-                .a11y_hidden(),
+            el().size(15., 15.)
+                .center()
+                .shrink_by(0.)
+                .child(el().size(10., 10.).radius(5.).fill(color).a11y_hidden()),
         )
         .child(
             text(label)
-                .font(theme.caption_strong)
+                .font(theme.ui)
                 .color(theme.ink)
+                .min_w(0.)
+                .truncate()
+                .grow(1.)
                 .a11y_hidden(),
         )
         .child(
@@ -132,16 +136,23 @@ pub(crate) fn context_controls(
         .key("inspector-actions")
         .w_full()
         .min_w(0.0)
-        .px(6.0)
-        .py(5.0)
-        .gap(3.0);
-    let action = |key: &'static str, title: &str, cmd: MenuCommand| {
-        chip(key, tr(title), theme).on_press(wk.on_tx(move |s, k, tx| {
-            dispatch_menu_command(s, k, cmd.clone(), tx);
-        }))
+        .py(6.)
+        .gap(2.);
+    let comment = || {
+        actions::item(
+            "selection-comment",
+            tr("menu.add_comment"),
+            &actions::COMMENT,
+            "",
+            theme,
+        )
+        .on_press(
+            wk.on_tx(|s, k, tx| actions::run(s, k, crate::commands::CommandId::AddComment, tx)),
+        )
     };
+    let prepare = |source| agent::prepare(&wk, id, target.revision, sel, source, theme);
     if live
-        && let Some(img) = ctx.image
+        && let Some(ref img) = ctx.image
         && state
             .window
             .settings_panel
@@ -162,30 +173,24 @@ pub(crate) fn context_controls(
             )
         )
     {
-        block = block.child(objects::image(target, &wk, &img, theme));
-        if !img.alt.trim().is_empty() {
-            block = block.child(crate::workbench_chrome::agent::prepare(
-                &wk, id, img.alt, theme,
-            ));
-        }
+        block = block.child(objects::image(target, &wk, img, theme));
         if selected && workspace {
-            block = block.child(action(
-                "selection-comment",
-                "menu.add_comment",
-                MenuCommand::AddComment,
-            ));
+            block = block.child(comment());
+        }
+        if !img.alt.trim().is_empty() {
+            block = block.child(prepare(Excerpt::Alt(img.alt.clone())));
         }
         return Some((Some("desk.image"), block));
     }
     let mut kind = None;
-    if live && let Some(node) = ctx.code {
+    if live && let Some(ref node) = ctx.code {
         kind = Some("desk.code");
         block = block.children(crate::view::leaves::code_actions::inspector(
             state.window,
             window_key,
             doc,
             id,
-            &node,
+            node,
             theme,
         ));
     }
@@ -201,155 +206,64 @@ pub(crate) fn context_controls(
         kind = Some("desk.table");
         block = block.children(objects::table(target, state, &wk, sel.start(), theme));
     }
-    let excerpt = if ctx.table {
+    if editable && !ctx.literal {
+        block = block.child(formatting::controls(state, &wk, &ctx, selected, theme));
+    }
+    if selected {
+        let mut selection = col().key("selection-actions").w_full().min_w(0.);
+        if workspace {
+            selection = selection.child(comment());
+            if selection_query(doc, pane).is_some() {
+                let hint = host
+                    .app
+                    .keybindings
+                    .borrow()
+                    .label(WORKSPACE_SEARCH_ID)
+                    .unwrap_or_default();
+                let label = tr("menu.search_selection");
+                let help = if hint.is_empty() {
+                    label.clone()
+                } else {
+                    format!("{label} ({hint})")
+                };
+                selection = selection.child(
+                    actions::item(
+                        "selection-search",
+                        label,
+                        &ICON_SEARCH,
+                        if crate::workbench_chrome::right_inspector_width(state.window) >= 238. {
+                            &hint
+                        } else {
+                            ""
+                        },
+                        theme,
+                    )
+                    .help(help)
+                    .on_press(wk.on_tx(|s, k, tx| {
+                        dispatch_menu_command(s, k, MenuCommand::Action(WORKSPACE_SEARCH_ID), tx)
+                    })),
+                );
+            }
+        }
+        block = block.child(selection);
+    }
+    let excerpt = if selected {
+        Some(sel.range())
+    } else if ctx.table {
         pica_editor::TableView::at(doc.syntax(), sel.start()).and_then(|table| {
             let (r, c) = table.cell_at(sel.start())?;
             table.cell_range(r, c)
         })
     } else {
-        selected.then(|| sel.range())
+        None
     };
     if let Some(range) = excerpt
         && !range.is_empty()
     {
-        block = block.child(crate::workbench_chrome::agent::prepare(
-            &wk,
-            id,
-            doc.text().slice(range).into_owned(),
-            theme,
-        ));
+        block = block.child(prepare(Excerpt::Range(range)));
     }
-    if selected {
-        let mut selection = col().key("selection-actions").w_full().min_w(0.0).gap(2.0);
-        if workspace && selection_query(doc, pane).is_some() {
-            let mut search = action(
-                "selection-search",
-                "menu.search_selection",
-                MenuCommand::Action(WORKSPACE_SEARCH_ID),
-            );
-            if let Some(shortcut) = host.app.keybindings.borrow().label(WORKSPACE_SEARCH_ID) {
-                search = search.help(format!("{} ({shortcut})", tr("menu.search_selection")));
-            }
-            selection = selection.child(search);
-        }
-        let mut primary = tools();
-        if editable && !ctx.literal {
-            let modifier = if cfg!(target_os = "macos") {
-                "⌘"
-            } else {
-                "Ctrl+"
-            };
-            primary = primary
-                .child(
-                    action("selection-bold", "menu.bold", MenuCommand::ToggleBold)
-                        .help(format!("{} ({modifier}B)", tr("menu.bold"))),
-                )
-                .child(
-                    action("selection-italic", "menu.italic", MenuCommand::ToggleItalic)
-                        .help(format!("{} ({modifier}I)", tr("menu.italic"))),
-                );
-        }
-        if workspace {
-            primary = primary.child(action(
-                "selection-comment",
-                "menu.add_comment",
-                MenuCommand::AddComment,
-            ));
-        }
-        block = block.child(selection.child(primary));
-    }
-
-    if editable && !ctx.literal {
-        let expanded = state.window.inspector_format_open;
-        block = block.child(
-            chip("inspector-format", tr("menu.format"), theme)
-                .expanded(expanded)
-                .child(
-                    rune::icon(
-                        if expanded {
-                            &rune_kit::glyphs::CHEVRON_DOWN
-                        } else {
-                            &rune_kit::glyphs::CHEVRON_RIGHT
-                        },
-                        12.0,
-                    )
-                    .color(theme.muted)
-                    .a11y_hidden(),
-                )
-                .on_press(wk.on_win_tx(|w, _| w.inspector_format_open = !w.inspector_format_open)),
-        );
-        if expanded {
-            let mut more = tools();
-            for (key, title, cmd) in [
-                (
-                    "selection-code",
-                    "menu.inline_code",
-                    MenuCommand::ToggleCode,
-                ),
-                (
-                    "selection-highlight",
-                    "menu.highlight",
-                    MenuCommand::ToggleHighlight,
-                ),
-                (
-                    "selection-strike",
-                    "menu.strikethrough",
-                    MenuCommand::ToggleStrikethrough,
-                ),
-                (
-                    "selection-link",
-                    "menu.insert_link",
-                    MenuCommand::InsertLink,
-                ),
-            ] {
-                more = more.child(action(key, title, cmd));
-            }
-            if !ctx.table {
-                for (key, title, cmd) in [
-                    (
-                        "format-paragraph",
-                        "menu.paragraph",
-                        MenuCommand::SetHeadingLevel(0),
-                    ),
-                    (
-                        "format-h1",
-                        "menu.heading_1",
-                        MenuCommand::SetHeadingLevel(1),
-                    ),
-                    (
-                        "format-h2",
-                        "menu.heading_2",
-                        MenuCommand::SetHeadingLevel(2),
-                    ),
-                    (
-                        "format-h3",
-                        "menu.heading_3",
-                        MenuCommand::SetHeadingLevel(3),
-                    ),
-                    (
-                        "format-ul",
-                        "menu.unordered_list",
-                        MenuCommand::ToggleUnorderedList,
-                    ),
-                    (
-                        "format-ol",
-                        "menu.ordered_list",
-                        MenuCommand::ToggleOrderedList,
-                    ),
-                    ("format-task", "menu.task_list", MenuCommand::ToggleTaskList),
-                    (
-                        "format-quote",
-                        "menu.blockquote",
-                        MenuCommand::ToggleBlockquote,
-                    ),
-                ] {
-                    more = more.child(action(key, title, cmd));
-                }
-            }
-            block = block.child(more);
-        }
-    }
-    if pane.projection().is_rendered()
+    if !selected
+        && pane.projection().is_rendered()
         && let Some(style) = ctx.style
     {
         block = block.child(style_link(state, &wk, style, theme));

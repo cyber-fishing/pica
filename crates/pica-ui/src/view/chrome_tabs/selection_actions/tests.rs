@@ -206,6 +206,11 @@ fn agent_preview_limits_the_excerpt_to_the_current_object() {
         audit_runtime(&rt).assert_clean("agent draft");
         rt.click_settle("agent-back");
     }
+    let at = md.find("123").unwrap();
+    rt.select_range(at..at + 2);
+    rt.click_settle("agent-prepare");
+    assert_eq!(rt.main_win().agent_draft.as_ref().unwrap().excerpt, "12");
+    rt.click_settle("agent-back");
     rt.select_range(2..9);
     rt.click_settle("agent-prepare");
     assert_eq!(
@@ -214,4 +219,72 @@ fn agent_preview_limits_the_excerpt_to_the_current_object() {
     );
     rt.place_caret_at("secret");
     assert!(!rt.has_key("agent-excerpt"));
+}
+
+#[test]
+fn selection_tools_are_scoped_to_text_and_return_to_the_document() {
+    let md = "探索率与奖励";
+    for width in [176., 244., 288.] {
+        let mut rt = note(md);
+        rt.main_win_mut().outline_inspector_width = width;
+        rt.select_range(0.."探索率".len());
+        rt.settle();
+        for key in [
+            "selection-bold",
+            "selection-italic",
+            "selection-comment",
+            "selection-search",
+            "agent-prepare",
+            "actions-query",
+        ] {
+            assert!(rt.has_key(key), "{key}");
+        }
+        for key in [
+            "history-open-btn",
+            "inspector-style",
+            "desk-artifacts",
+            "desk-review",
+            "desk-all",
+            "selection-code",
+        ] {
+            assert!(!rt.has_key(key), "{key}");
+        }
+        audit_runtime(&rt).assert_clean("selected text");
+        rt.click_settle("inspector-format");
+        audit_runtime(&rt).assert_clean("more formatting");
+        rt.click_settle("selection-italic");
+        assert_eq!(rt.active_text(), "*探索率*与奖励");
+        assert!(rt.element(crate::view::EDITOR_KEY).focused);
+        rt.press_cmd('z');
+        rt.place_caret_at("奖励");
+        assert_eq!(rt.active_text(), md);
+        assert!(!rt.has_key("agent-prepare"));
+        assert!(rt.has_key("inspector-style") && rt.has_key("desk-all"));
+        assert!(!rt.has_key("selection-code"));
+    }
+}
+
+#[test]
+fn selection_toolbar_keeps_text_selected_across_formatting_and_undo() {
+    let mut rt = note("到海边。潮水退去，礁石");
+    rt.select_range("到".len().."到海边。潮水退去，".len());
+    rt.click_settle("selection-bold");
+    rt.click_settle("selection-italic");
+    assert_eq!(rt.active_text(), "到***海边。潮水退去，***礁石");
+    rt.press_cmd('z');
+    assert_eq!(rt.active_text(), "到**海边。潮水退去，**礁石");
+    rt.press_cmd('z');
+    assert_eq!(rt.active_text(), "到海边。潮水退去，礁石");
+}
+
+#[test]
+fn nested_formatting_marks_both_toggles_without_changing_the_style_target() {
+    use pica_buffer::BufferOffset;
+    let md = "**bold *both* text**";
+    let rt = note(md);
+    let doc = rt.state.workspace.document(rt.active_doc()).unwrap();
+    let ctx = super::context::resolve(doc, &(BufferOffset::new(8)..BufferOffset::new(12)));
+    assert_eq!(ctx.style, Some(SyntaxStyleTarget::Emphasis));
+    assert!(ctx.inline.contains(&SyntaxStyleTarget::Strong));
+    assert!(ctx.inline.contains(&SyntaxStyleTarget::Emphasis));
 }

@@ -13,6 +13,7 @@ use pica_markdown::{RedNode, SyntaxKind as K, TokenKind, cst};
 #[derive(Default)]
 pub(super) struct Context {
     pub style: Option<Style>,
+    pub inline: Vec<Style>,
     pub image: Option<ExtractedCstEmbed>,
     pub table: bool,
     pub literal: bool,
@@ -75,8 +76,8 @@ pub(super) fn resolve(doc: &DocumentSession, selection: &Range<BufferOffset>) ->
                             }
                             _ => continue,
                         };
-                        result.style = Some(style);
-                        break;
+                        result.style.get_or_insert(style);
+                        result.inline.push(style);
                     }
                 }
             }
