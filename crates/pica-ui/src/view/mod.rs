@@ -55,7 +55,7 @@ use crate::ui_kit::{button_base, icon_button};
 use crate::workbench_chrome::{
     activity_bar_view, effective_surface, inbox_sidebar_view, main_surface_view, menubar_section,
     mount_overlays, outline_inspector_view, outline_inspector_visible, pane_tab_title,
-    right_inspector_width, sidebar_view, status_bar_section,
+    sidebar_view, status_bar_section,
 };
 use crate::workbench_host::{ActiveSurface, SidebarTab, handle_editor_file_drop};
 use crate::workspace_search::{self, OpenRequest};
@@ -68,6 +68,8 @@ mod launcher;
 mod leaves;
 #[cfg(test)]
 mod tests;
+mod titlebar;
+pub(crate) use titlebar::tab_is_title;
 
 pub(crate) use self::blocks::commit_image_width_resize;
 pub(crate) use self::blocks::{footnote_ref_node_ranges, group_footnote_ref_runs};
@@ -149,9 +151,16 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
     let active_surface = effective_surface(window_view.window);
     let is_split = window_view.window.sub.dock.pane_count() > 1;
     let active_slot = window_view.window.sub.dock.active_pane;
+    let window = window_view.window;
+    let writing = crate::workbench_chrome::actions::writing(window);
+    let single = titlebar::single_tab(&window_view);
     let tabs_sig = {
         use std::hash::{Hash as _, Hasher as _};
         let mut h = std::collections::hash_map::DefaultHasher::new();
+        single.hash(&mut h);
+        active
+            .is_some_and(|id| titlebar::tab_is_title(&window_view, id))
+            .hash(&mut h);
         window_key.hash(&mut h);
         state.app.locale.epoch().hash(&mut h);
         theme.cache_signature().hash(&mut h);
@@ -301,7 +310,7 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
                     ));
                     tab_order_idx += 1;
                 }
-                if has_any_tabs {
+                if has_any_tabs && !single {
                     row()
                         .grow(1.0)
                         .min_w(0.0)
@@ -334,13 +343,16 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
 
     let hide_ws_chrome = window_view.window.sub.session_mode.hide_workspace_chrome();
     let is_quick_note = window_view.window.sub.session_mode.is_quick_note();
-    let menubar = menubar_section(state, &window_key, theme, &mut overlays);
-    let activity = if hide_ws_chrome {
+    let menubar = (!writing || window.menu_expanded)
+        .then(|| menubar_section(state, &window_key, theme, &mut overlays));
+    let activity = if !crate::workbench_chrome::actions::activity_visible(window) {
         el().key("activity-bar-hidden")
     } else {
         activity_bar_view(state, &window_key, theme, &mut overlays)
     };
-    let sidebar = if is_quick_note {
+    let sidebar = if crate::workbench_chrome::actions::focused(window) {
+        el()
+    } else if is_quick_note {
         inbox_sidebar_view(&window_view, &window_key, theme)
     } else if hide_ws_chrome {
         el().key("sidebar-hidden")
@@ -348,15 +360,6 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
         sidebar_view(state, &window_view, cx, &window_key, theme, &mut overlays)
     };
     let inspector = outline_inspector_view(state, &window_view, cx, &window_key, theme);
-    let inspector_open = outline_inspector_visible(window_view.window);
-    let sidebar_open = if is_quick_note {
-        !window_view.window.syntax_studio.is_open()
-            && !window_view.window.sub.inbox_sidebar_collapsed
-    } else {
-        !hide_ws_chrome
-            && !window_view.window.syntax_studio.is_open()
-            && (!window_view.window.sub.sidebar_collapsed || window_view.window.search_open)
-    };
     let recovery_banner =
         crate::workbench_chrome::recovery_banner_view(state, &window_view, &window_key, theme);
     let scattered_media_banner = crate::workbench_chrome::scattered_media_banner_view(
@@ -374,100 +377,31 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
         el().key("find-bar-slot")
     };
     let surface = main_surface_view(state, &window_view, cx, &window_key, theme, &mut overlays);
-    let status_bar = status_bar_section(
-        state,
-        &window_view,
-        &window_key,
-        active,
-        theme,
-        &mut overlays,
-    );
+    let status_bar = (!crate::workbench_chrome::actions::focused(window)
+        || window.sub.tasks.is_open()
+        || window.sub.notifications.is_open())
+    .then(|| {
+        status_bar_section(
+            state,
+            &window_view,
+            &window_key,
+            active,
+            theme,
+            &mut overlays,
+        )
+    });
 
     mount_overlays(state, &window_view, cx, &window_key, theme, &mut overlays);
 
-    let kit = theme.kit();
-    let mut chrome_insets = cx.chrome_insets();
-    chrome_insets.leading = chrome_insets.leading.max(cx.titlebar_inset());
-    let titlebar = rune_kit::WindowTitlebar::from_insets(chrome_insets)
-        .key("workspace-titlebar")
-        .height(crate::window::titlebar_band_height(chrome_insets))
-        .top_padding(chrome_insets.top)
-        .leading_padding(if chrome_insets.leading > 0.0 {
-            10.0
-        } else {
-            12.0
-        })
-        .gap(8.0)
-        .fill(theme.titlebar_bg())
-        .leading({
-            let launcher_label = crate::i18n::tr("shell.open_launcher");
-            let launcher_help = crate::i18n::tr("shell.open_launcher_help");
-            if hide_ws_chrome {
-                let mut lead = row().shrink_by(0.0).items_center().gap(6.0);
-                if is_quick_note {
-                    lead = lead.child(crate::window::sidebar_toggle_button(sidebar_open, theme));
-                }
-                lead.child(
-                    button_base(
-                        crate::window::TITLEBAR_OPEN_LAUNCHER_KEY,
-                        launcher_label.clone(),
-                        theme,
-                    )
-                    .help(launcher_help)
-                    .px(8.0)
-                    .py(4.0)
-                    .radius(5.0)
-                    .on_press(window_key.on_tx(crate::workbench_host::show_workspace_launcher))
-                    .child(
-                        text(format!("← {launcher_label}"))
-                            .font(theme.detail)
-                            .color(theme.muted)
-                            .a11y_hidden(),
-                    ),
-                )
-                .child(el().w(1.0).h(15.0).fill(theme.rule.alpha(0.75)))
-            } else {
-                row()
-                    .shrink_by(0.0)
-                    .items_center()
-                    .gap(6.0)
-                    .child(crate::window::sidebar_toggle_button(sidebar_open, theme))
-                    .child(crate::window::open_launcher_button(&window_key, theme))
-                    .child(el().w(1.0).h(15.0).fill(theme.rule.alpha(0.75)))
-            }
-        })
-        .tabs(tabs)
-        .trailing({
-            let comments_open = inspector_open
-                && window_view.window.right_inspector_tab
-                    == crate::state::RightInspectorTab::Comments;
-            let open_comments_count = window_view
-                .window
-                .sub
-                .sidecar
-                .active()
-                .map_or(0, crate::sidecar_host::ActiveDocSidecar::open_comment_count);
-            let mut tr_row = row()
-                .shrink_by(0.0)
-                .gap(4.0)
-                .items_center()
-                .child(crate::window::command_palette_button(theme));
-            if window_view.window.sub.session_mode.is_workspace() {
-                tr_row = tr_row.child(crate::window::new_window_button(theme));
-            }
-            tr_row
-                .child(crate::window::comments_inspector_button(
-                    comments_open,
-                    open_comments_count,
-                    theme,
-                ))
-                .child(crate::window::outline_inspector_button(
-                    inspector_open,
-                    theme,
-                ))
-        })
-        .build(&kit);
-
+    let titlebar = titlebar::titlebar(
+        state,
+        &window_view,
+        cx,
+        &window_key,
+        tabs,
+        &mut overlays,
+        theme,
+    );
     let workbench = col()
         .key("workbench")
         .label("Pica writing workspace")
@@ -521,10 +455,11 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
         }))
         .on_key(input::key::<WorkbenchState>)
         .child(col().key("workspace-chrome").w_full().child(titlebar))
-        .child(menubar)
+        .children(menubar)
         .child(
             row()
                 .key("workspace-body")
+                .motion(rune::Spring::NONE)
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
@@ -538,41 +473,28 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
                         .h_full()
                         .min_h(0.0)
                         .motion(rune::Spring::NONE)
-                        .pl(if sidebar_open { 0.0 } else { 4.0 })
-                        .pr(if inspector_open { 0.0 } else { 4.0 })
-                        .pt(2.0)
-                        .pb(4.0)
                         .child(
                             col()
                                 .key("document-stage-card")
+                                .motion(rune::Spring::NONE)
                                 .w_full()
                                 .grow(1.0)
                                 .min_h(0.0)
-                                .radius(8.0)
-                                .clip_rounded(8.0)
+                                .clip_rounded(0.0)
                                 .fill(theme.paper)
-                                .border(
-                                    1.0,
-                                    if theme.dark {
-                                        theme.rule.alpha(0.42)
-                                    } else {
-                                        theme.rule.alpha(0.55)
-                                    },
-                                )
-                                .box_shadow(Shadow {
-                                    x: 0.0,
-                                    y: 1.0,
-                                    blur: if theme.dark { 6.0 } else { 10.0 },
-                                    spread: 0.0,
-                                    color: Color::BLACK.alpha(if theme.dark { 0.16 } else { 0.05 }),
-                                    inset: false,
-                                })
                                 .child(recovery_banner)
-                                .child(scattered_media_banner)
+                                .children(
+                                    (!writing
+                                        || window.menu_expanded
+                                        || (!window.sub.sidebar_collapsed
+                                            && !window.focus_writing))
+                                        .then_some(scattered_media_banner),
+                                )
                                 .child(find_bar)
                                 .child(
                                     col()
                                         .key("main-surface-slot")
+                                        .motion(rune::Spring::NONE)
                                         .w_full()
                                         .grow(1.0)
                                         .min_h(0.0)
@@ -582,7 +504,7 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
                 )
                 .child(inspector),
         )
-        .child(status_bar);
+        .children(status_bar);
 
     rune_kit::root(workbench, overlays).on_paste_content(input::paste_content::<WorkbenchState>)
 }
@@ -914,15 +836,7 @@ impl SharedDocMeta {
                 .wrapping_add(r.end.get() as u64);
             agent_sig = agent_sig.wrapping_mul(0x0100_0000_01b3);
         }
-        let sidebar_w = if state.window.sub.sidebar_collapsed && !state.window.search_open {
-            0.0
-        } else {
-            state.window.sub.sidebar_width
-        };
-        let inspector_w = right_inspector_width(state.window);
-        let total_main_w =
-            (state.window.sub.viewport_width - 42.0 - sidebar_w - inspector_w).max(240.0);
-        let pane_w = state.window.sub.dock.slot_width(pane_slot, total_main_w);
+        let pane_w = crate::workbench_chrome::estimated_pane_width(state.window, pane_slot);
         let (_, _, avail_width) = compute_page_column_geometry(pane_w, &typography);
         let highlight_enabled = crate::plugins::syntax_highlighting_active(plugins);
         if highlight_enabled {
@@ -987,7 +901,9 @@ impl SharedDocMeta {
             math_enabled: is_live && plugins.enabled(plugin_ids::MATH_PREVIEW),
             mermaid_enabled: is_live && plugins.enabled(plugin_ids::MERMAID),
             highlight_enabled,
-            table_ops_enabled: !is_read_only && plugins.enabled(plugin_ids::TABLE_OPERATIONS),
+            table_ops_enabled: !is_read_only
+                && !crate::workbench_chrome::actions::focused(state.window)
+                && plugins.enabled(plugin_ids::TABLE_OPERATIONS),
             avail_width,
             theme_epoch: state.window.sub.theme_epoch,
             math_epoch: host.app.islands.math.ready_epoch(),

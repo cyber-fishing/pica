@@ -48,6 +48,7 @@ impl WorkbenchState {
                 search.set_query(query);
                 ctx.window.search_host.schedule_search(ctx.workspace);
             }
+            ctx.window.focus_writing = false;
             ctx.window.search_open = true;
             ctx.window.sub.sidebar_collapsed = false;
             ctx.window.sub.sidebar_tab = SidebarTab::Search;

@@ -485,7 +485,7 @@ pub fn row_key(command: CommandId) -> String {
 #[derive(Default)]
 pub struct Palette {
     open: bool,
-    query: TextEdit,
+    pub(crate) query: TextEdit,
     visible: Vec<usize>,
     selected: usize,
 }

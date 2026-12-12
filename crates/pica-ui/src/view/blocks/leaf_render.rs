@@ -51,8 +51,9 @@ pub(super) fn render_default_leaf(
         };
     }
 
-    let inline_tools =
-        is_live && (ctx.policy.is_read_only() || !object_inspector_visible(ctx.state.window));
+    let inline_tools = is_live
+        && !crate::workbench_chrome::actions::focused(ctx.state.window)
+        && (ctx.policy.is_read_only() || !object_inspector_visible(ctx.state.window));
     let code_copy_info = if inline_tools && matches!(leaf.kind, LeafKind::CodeBlock { .. }) {
         let code_body = extract_code_body_text(ctx.document, block.index, leaf);
         let copied = ctx
@@ -317,6 +318,20 @@ pub(super) fn finalize_block_wrapper(
     } else {
         0.0
     };
+    // A live blank line already provides a full, editable line of whitespace.
+    // Count it towards the surrounding margins instead of moving the caret.
+    let absorb_blank = |index, margin: f32| {
+        if ctx.policy == pica_editor::ProjectionPolicy::LiveWysiwyg
+            && ctx.document.syntax().top_level_kind(index)
+                == Some(pica_markdown::SyntaxKind::BlankLines)
+        {
+            (margin - ctx.sheet.paragraph.font.line_px() * 0.5).max(0.)
+        } else {
+            margin
+        }
+    };
+    let mt = absorb_blank(block.index.saturating_sub(1), mt);
+    let mb = absorb_blank(block.index + 1, mb);
     if inside_expanded_details {
         block_element = col()
             .w_full()

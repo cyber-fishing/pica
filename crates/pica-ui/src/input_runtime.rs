@@ -45,6 +45,7 @@ fn boot_single(source: &str) -> (TestRuntime, DocumentId) {
 }
 
 fn open_second_window(rt: &mut TestRuntime, relative: &str) -> String {
+    rt.open_navigation();
     rt.click_frame(crate::window::NEW_WINDOW_KEY);
     let keys = rt.shared_window_keys();
     assert_eq!(keys.len(), 1, "exactly one secondary window: {keys:?}");
@@ -55,6 +56,11 @@ fn open_second_window(rt: &mut TestRuntime, relative: &str) -> String {
     );
     let row_key = crate::files_panel::row_key(&rt.state.workspace.resolve(relative).unwrap());
     rt.with_window(&key, |window| {
+        window.frame(FRAME_DT);
+        if window.find(&row_key).is_none() {
+            window.click("activity-files");
+            window.frame(FRAME_DT);
+        }
         window.click(&row_key);
     })
     .expect("secondary window stays open");

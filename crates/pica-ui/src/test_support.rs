@@ -493,6 +493,15 @@ impl DerefMut for TestRuntime {
 }
 
 impl TestRuntime {
+    /// Open the file navigator through the real title bar before exercising
+    /// controls that belong to the expanded workspace.
+    pub(crate) fn open_navigation(&mut self) {
+        if self.main_win().sub.sidebar_collapsed {
+            self.click_settle(crate::window::TITLEBAR_SIDEBAR_KEY);
+        }
+        assert!(self.has_key("navigation-column"));
+    }
+
     pub(crate) fn boot_app(
         temp: Option<TempDir>,
         state: WorkbenchState,

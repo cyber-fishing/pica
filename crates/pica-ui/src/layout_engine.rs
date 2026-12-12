@@ -580,7 +580,7 @@ impl DocumentStyleSheet {
                 padding_x: 0.0,
                 padding_y: 0.0,
                 border_left: 0.0,
-                border_bottom: 1.0,
+                border_bottom: 0.0,
                 radius: 0.0,
             },
         );

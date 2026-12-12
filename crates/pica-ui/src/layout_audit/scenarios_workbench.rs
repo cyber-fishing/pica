@@ -462,6 +462,7 @@ fn audit_backup_and_sync_in_settings_dark_and_light() {
         true,
     );
 
+    rt.open_navigation();
     rt.click_frame(ACTIVITY_SETTINGS_KEY);
     rt.click("settings-nav-backup");
     assert!(rt.settle_until(5_000, 10, |r| has_live_key(r, "sync-dashboard")));
@@ -512,6 +513,7 @@ fn audit_scattered_media_banner_settings_card_and_undoable_consolidation() {
             .refresh()
     });
 
+    rt.open_navigation();
     assert!(rt.settle_until(8_000, 10, |r| has_live_key(r, "scattered-media-banner")));
     for key in [
         "scattered-media-banner",
@@ -603,6 +605,7 @@ fn audit_empty_folder_cleanup_card_and_off_thread_prune() {
     .boot_strict((1280.0, 820.0), true);
     let ws_root = rt.root();
 
+    rt.open_navigation();
     rt.click_frame(ACTIVITY_SETTINGS_KEY);
     rt.click("settings-nav-statistics");
     assert!(rt.settle_until(8_000, 10, |r| has_live_key(r, "stats-empty-dirs-card")));
@@ -851,6 +854,7 @@ fn audit_launcher_quick_note_move_modal_drill_down_breadcrumb_and_quick_open_pre
     audit_runtime(&rt_ws).assert_clean("empty-workspace-stage-drill-down-dark");
 
     // 3. Drill into subfolder, open note, open Breadcrumb Sibling Popover & Quick Open preview.
+    rt_ws.open_navigation();
     rt_ws.click_settle("files-row-10-计算机系统导论");
     audit_runtime(&rt_ws).assert_clean("files-drill-down-subfolder-dark");
 
@@ -1012,6 +1016,7 @@ $$
     assert!(rt.active_text().contains("![架构示意图](diagram.svg)"));
 
     // 5. Independent Workbench Syntax Studio + Interactive Showcase.
+    rt.open_navigation();
     rt.click_frame(crate::workbench_chrome::ACTIVITY_STYLE_STUDIO_KEY);
     audit_runtime(&rt).assert_clean("workbench-syntax-studio-3col");
     assert!(rt.has_key(crate::syntax_studio::STUDIO_ROOT_KEY));

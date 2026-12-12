@@ -290,13 +290,13 @@ impl WorkbenchTheme {
                 dark: true,
                 // Velvety warm-neutral charcoal surfaces & glare-free pearl ink
                 // (~9.3:1 body contrast, eliminating OLED halation on long sessions).
-                canvas: oklch(0.192, 0.006, 255.0),
-                paper: oklch(0.222, 0.006, 255.0),
+                canvas: oklch(0.235, 0.010, 255.0),
+                paper: oklch(0.255, 0.010, 255.0),
                 raised: oklch(0.262, 0.007, 255.0),
                 sunken: oklch(0.196, 0.006, 255.0),
-                ink: oklch(0.812, 0.008, 250.0),
+                ink: oklch(0.891, 0.011, 250.0),
                 strong: oklch(0.812, 0.062, 72.0),
-                muted: oklch(0.642, 0.009, 255.0),
+                muted: oklch(0.740, 0.019, 255.0),
                 // Opaque low-contrast hairline: avoids linear-light sRGB alpha blowup on dark GPU surfaces.
                 rule: oklch(0.285, 0.006, 255.0),
                 hover: oklcha(0.64, 0.007, 255.0, 0.055),
@@ -330,11 +330,11 @@ impl WorkbenchTheme {
         } else {
             Self {
                 dark: false,
-                canvas: oklch(0.958, 0.003, 255.0),
-                paper: oklch(0.992, 0.002, 255.0),
+                canvas: oklch(0.970, 0.005, 255.0),
+                paper: oklch(1.000, 0.000, 255.0),
                 raised: oklch(0.998, 0.001, 255.0),
                 sunken: oklch(0.948, 0.003, 255.0),
-                ink: oklch(0.242, 0.010, 255.0),
+                ink: oklch(0.280, 0.026, 255.0),
                 strong: oklch(0.320, 0.105, 256.0),
                 muted: oklch(0.515, 0.009, 255.0),
                 rule: oklch(0.892, 0.005, 255.0),
