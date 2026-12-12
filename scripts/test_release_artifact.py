@@ -123,7 +123,13 @@ class DesktopWorkflowTests(unittest.TestCase):
                     step for step in steps if "uses: actions/upload-artifact@v4" in step
                 ]
                 self.assertEqual(len(uploads), 1, "missing platform artifact upload")
-                self.assertIn(f"name: pica-{job}-x86_64", uploads[0])
+                if job == "macos":
+                    section_text = "\n".join(section)
+                    self.assertIn("arch: arm64", section_text)
+                    self.assertIn("arch: x86_64", section_text)
+                    self.assertIn("name: pica-macos-${{ matrix.arch }}", uploads[0])
+                else:
+                    self.assertIn(f"name: pica-{job}-x86_64", uploads[0])
                 self.assertIn(".sha256", uploads[0])
                 self.assertIn("if-no-files-found: error", uploads[0])
 

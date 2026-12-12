@@ -1,0 +1,85 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  governance:
+    name: Governance & script tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Check workspace dependency boundaries (incl. zero MPL-2.0)
+        run: scripts/check-boundaries.sh
+      - name: Check plugin contract drift
+        run: python3 -I scripts/check-plugin-contract.py --check
+      - name: Check file-budget & hygiene guards
+        run: python3 -I scripts/check-file-budget.py
+      - name: Run Python script unit tests
+        run: python3 -I -m unittest discover -s scripts -p 'test_*.py' -v
+
+  check-linux:
+    name: Full check (Linux)
+    runs-on: ubuntu-latest
+    needs: governance
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libfontconfig1-dev libfreetype6-dev libx11-dev libx11-xcb-dev \
+            libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxcb-xkb-dev libxi-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libxrandr-dev libwayland-dev libdbus-1-dev pkg-config
+      - name: Run full verification gate
+        run: ./scripts/check.sh
+
+  check-cross-platform:
+    name: Cross-platform (${{ matrix.name }})
+    needs: governance
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS arm64
+            runner: macos-15
+          - name: Windows x86_64
+            runner: windows-latest
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy workspace
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Run platform-sensitive & UI tests
+        run: |
+          cargo test --locked -p pica-ipc -p pica-settings -p pica-workspace -p pica-cli
+          cargo test --locked -p pica-ui --lib
+          cargo test --locked -p pica-ui --no-default-features --lib
