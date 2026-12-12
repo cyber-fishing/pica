@@ -141,6 +141,22 @@ impl SettingsSession {
         true
     }
 
+    /// Prompt edits persist immediately. Do not commit or discard an unrelated
+    /// appearance or editor preview, including one owned by another window.
+    pub(super) fn save_prompts(
+        &mut self,
+        prompts: pica_settings::AiPromptsSettings,
+    ) -> Result<SettingsChange, SettingsError> {
+        let mut next = self.store.settings().clone();
+        next.ai_prompts = prompts;
+        let change = self.store.save(next)?;
+        if let Some(preview) = &mut self.preview {
+            preview.settings.ai_prompts = change.current.ai_prompts.clone();
+        }
+        self.revision = self.revision.wrapping_add(1);
+        Ok(change)
+    }
+
     /// Atomically persists `next` through [`SettingsStore::save`], the only
     /// validation and write path. On failure the committed value, the applied
     /// preview and the file stay untouched.
@@ -293,5 +309,53 @@ impl SettingsSession {
             preview.settings.typography.max_line_width = clamped_width;
         }
         self.revision = self.revision.wrapping_add(1);
+    }
+}
+
+impl super::panel::SettingsPanel {
+    /// Overlay only edits made here. In particular, ordinary Save must never
+    /// roll back an immediate prompt save, a sidebar drag, or another plugin.
+    pub(super) fn merge_with_committed(&self, edited: &Settings) -> Settings {
+        let mut latest = self.committed();
+        let base = &self.baseline;
+        macro_rules! apply {
+            ($($group:ident.$field:ident),+ $(,)?) => {
+                $(if edited.$group.$field != base.$group.$field {
+                    latest.$group.$field.clone_from(&edited.$group.$field);
+                })+
+            };
+        }
+        apply!(
+            general.language,
+            general.launch_behavior,
+            general.inbox_directory,
+            general.show_tray_icon,
+            general.keep_running_in_background,
+            appearance.theme,
+            appearance.accent,
+            editor.default_markdown_view,
+            editor.spell_check,
+            files.open_gesture,
+            files.open_location,
+            files.asset_directory,
+            files.auto_save,
+            files.auto_save_delay_ms,
+            feishu.cli_path,
+            mcp.write_mode,
+            typography.font_family,
+            typography.mono_font_family,
+        );
+        for field in super::forms::TypographyField::ALL {
+            let value = field.value(&edited.typography);
+            if value != field.value(&base.typography) {
+                field.set(&mut latest.typography, value);
+            }
+        }
+        for (id, &enabled) in edited.plugins.entries() {
+            if base.plugins.explicit_enabled(id) != Some(enabled) {
+                latest.plugins.set_enabled(id, enabled);
+            }
+        }
+        latest
     }
 }

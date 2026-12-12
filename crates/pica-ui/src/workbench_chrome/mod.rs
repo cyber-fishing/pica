@@ -335,10 +335,7 @@ pub(crate) fn activity_bar_view(
                 .with_window(key, |w| w.settings_panel.is_open())
                 .unwrap_or(false);
             if currently_open {
-                s.with_window_mut(key, |w| {
-                    w.settings_panel.set_open(false);
-                    w.sub.active_surface = ActiveSurface::Document;
-                });
+                crate::settings_host::close_settings(s, key, tx);
             } else {
                 crate::workbench_host::dispatch_command_effect(
                     s,

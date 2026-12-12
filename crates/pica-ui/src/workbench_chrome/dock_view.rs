@@ -894,17 +894,14 @@ pub(super) fn disk_conflict_banner_view(
 
 /// Builds the Backup & Sync Settings card dynamically when the official
 /// `backup_sync` plugin is enabled in the settings draft.
-pub(super) fn build_backup_settings_card(
+pub(crate) fn build_backup_settings_card(
     window_view: &WindowView<'_>,
     window_key: &str,
     theme: WorkbenchTheme,
 ) -> Option<El> {
     let window = window_view.window;
-    if !window
-        .settings_panel
-        .draft()
-        .plugins
-        .enabled(plugin_ids::BACKUP_SYNC)
+    if window.settings_panel.effective_section()
+        != Some(crate::settings_sections::SettingsSection::Backup)
     {
         return None;
     }

@@ -60,7 +60,8 @@ impl WorkbenchState {
 
 /// Opens Settings directly to the Usage & Workspace Statistics section and
 /// scans only a folder workspace, reusing an existing snapshot.
-pub(crate) fn open_statistics_section(state: &mut WorkbenchState, window_key: &str, _tx: &mut Tx) {
+pub(crate) fn open_statistics_section(state: &mut WorkbenchState, window_key: &str, tx: &mut Tx) {
+    tx.focus_when_shown("settings-nav-statistics", false);
     state.app.usage_tracker.tick_activity(Instant::now(), true);
     state.with_window_ctx(window_key, |ctx| {
         ctx.window.sub.notifications.set_open(false);

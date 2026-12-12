@@ -35,7 +35,7 @@
 use pica_settings::{ThemeSetting, TypographySettings};
 use rune::{Cx, El, KeyEvent, el};
 
-use crate::state::{WindowHost, WindowView, WorkbenchRead};
+use crate::state::{WindowHost, WindowView, WorkbenchRead, WorkbenchState};
 use crate::theme::WorkbenchTheme;
 
 fn read_env_theme_override() -> Option<ThemeSetting> {
@@ -150,54 +150,61 @@ pub(crate) fn applied_theme_preference(state: &impl WorkbenchRead) -> ThemeSetti
     })
 }
 
-/// Mounts the settings page for the window `window_key`.
-///
-/// Escape closes the page from anywhere inside it (the typography fields are
-/// text controls, so the key arrives through the preview walk, not `on_key`)
-/// and returns focus to the editor. The page's own Close button and the
-/// palette command use the same toggle.
-/// Mounts the settings page with an optional dynamically plugged Backup & Sync
-/// card when the official `backup_sync` plugin is enabled.
-pub(crate) fn panel_view_with_backup<S: WindowHost>(
+/// Close the singleton tab as well as the settings panel. Otherwise the dock
+/// can still target Settings after the editor has regained focus.
+pub(crate) fn close_settings(state: &mut WorkbenchState, key: &str, tx: &mut rune::Tx) {
+    let Some(window) = state.windows.get_mut(key) else {
+        return;
+    };
+    if !window.settings_panel.save_interactive(tx) {
+        return;
+    }
+    let slot = window.sub.dock.active_pane;
+    crate::workbench_host::close_pane_tab(state, key, slot, &crate::dock::PaneTab::Settings);
+    crate::window::sync_launcher_window_size(state, key, tx);
+    if state.has_workspace {
+        tx.focus(crate::view::EDITOR_KEY, false);
+    } else {
+        tx.focus("welcome-settings-btn", false);
+    }
+}
+
+pub(crate) fn panel_view_with_backup(
     state: &WindowView<'_>,
-    cx: &mut Cx<S>,
+    cx: &mut Cx<WorkbenchState>,
     key: &str,
     backup_card: Option<El>,
 ) -> El {
     let window_key = key.to_owned();
+    let close_key = key.to_owned();
     el().key("settings-section")
         .grow(1.0)
         .min_h(0.0)
         .w_full()
         .h_full()
-        .on_key_preview(|state: &mut S, event: &KeyEvent, tx| {
-            if matches!(event.key, rune::Key::Escape) {
-                let key = S::event_key(tx).to_owned();
-                let recording = state
-                    .view(Some(key.as_str()))
-                    .is_some_and(|v| v.window.settings_panel.is_recording_shortcut());
-                if recording {
-                    return false;
-                }
-                state.route(&key, |window| {
-                    window.window.settings_panel.set_open(false);
-                    if window.window.sub.active_surface
-                        == crate::workbench_host::ActiveSurface::Settings
-                    {
-                        window.window.sub.active_surface =
-                            crate::workbench_host::ActiveSurface::Document;
-                    }
-                });
-                tx.focus(crate::view::EDITOR_KEY, false);
-                true
-            } else {
-                false
+        .on_key_preview(|state: &mut WorkbenchState, event: &KeyEvent, tx| {
+            if event.key != rune::Key::Escape {
+                return false;
             }
+            let key = WorkbenchState::event_key(tx).to_owned();
+            let Some(panel) = state.settings_panel_mut(&key) else {
+                return false;
+            };
+            if panel.is_recording_shortcut() {
+                return false;
+            }
+            if !panel.search_query().is_empty() {
+                panel.clear_search_and_focus(tx);
+            } else {
+                close_settings(state, &key, tx);
+            }
+            true
         })
         .child(crate::settings::view_with_plugin_cards(
             &state.window.settings_panel,
             cx,
             backup_card,
+            move |state, tx| close_settings(state, &close_key, tx),
             move |state| {
                 state
                     .settings_panel_mut(&window_key)

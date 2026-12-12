@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use pica_export::{ExportRuntime, RuntimeStatus};
 use pica_github::release::UpdateCheck;
@@ -39,7 +40,10 @@ pub(crate) struct SettingsPanel {
     pub(crate) stats_maintenance: bool,
     pub(crate) stats_scope: bool,
     pub(crate) stats_time: bool,
-    pub(super) draft: Settings,
+    // Shared until the first edit. A save in another window is not a local edit.
+    pub(super) baseline: Rc<Settings>,
+    pub(super) draft: Rc<Settings>,
+    pub(super) seen_revision: u64,
     pub(super) typography_form: Box<TypographyForm>,
     pub(super) core_form: Box<CoreSettingsForm>,
     pub(super) prompt_form: Box<PromptEditorForm>,
@@ -52,6 +56,8 @@ pub(crate) struct SettingsPanel {
     pub(super) expanded_plugin: Option<&'static str>,
     pub(super) pack_registry: PackRegistry,
     pub(super) plugin_host: PluginHost,
+    // Runtime state can differ from the stored default, especially for sandbox workers.
+    pub(super) preview_plugins: BTreeMap<String, bool>,
     pub(super) export_health: ExportHealthState,
     pub(super) update_check: UpdateCheckState,
     pub(super) feishu_probe: FeishuProbeState,
@@ -88,7 +94,8 @@ impl SettingsPanel {
         session: SharedSettings,
         keybindings: SharedKeybindings,
     ) -> Self {
-        let committed = { session.borrow().settings().clone() };
+        let committed = Rc::new(session.borrow().settings().clone());
+        let seen_revision = session.borrow().revision();
         let typography_form = Box::new(TypographyForm::from_settings(&committed.typography));
         let core_form = Box::new(CoreSettingsForm::from_settings(&committed));
         let prompt_form = Box::new(PromptEditorForm::from_prompts(&committed.ai_prompts));
@@ -111,6 +118,8 @@ impl SettingsPanel {
             stats_maintenance: false,
             stats_scope: false,
             stats_time: true,
+            baseline: Rc::clone(&committed),
+            seen_revision,
             draft: committed,
             typography_form,
             core_form,
@@ -124,6 +133,7 @@ impl SettingsPanel {
             expanded_plugin: None,
             pack_registry,
             plugin_host,
+            preview_plugins: BTreeMap::new(),
             export_health: ExportHealthState::Unchecked,
             update_check: UpdateCheckState::Idle,
             feishu_probe: FeishuProbeState::Idle,
@@ -196,12 +206,13 @@ impl SettingsPanel {
     /// Drains background Export health, Update check, and Feishu probe replies,
     /// and keeps shortcut recorders synchronized with cross-window keybinding edits.
     pub(crate) fn poll(&mut self) -> bool {
-        let mut changed = false;
+        let mut changed = self.refresh_clean_draft();
         let kb_gen = self.keybindings.borrow().generation();
         if kb_gen != self.recorders_generation {
             let kb = self.keybindings.borrow();
             self.recorders = build_recorders(&kb);
             self.recorders_generation = kb_gen;
+            self.pending_conflict = None;
             changed = true;
         }
         if let Some(status) = self.export_health_task.poll() {
@@ -235,6 +246,26 @@ impl SettingsPanel {
         self.requests.open_syntax_studio = Some(target);
     }
 
+    /// Undo live toggles on Cancel, using newer explicit settings if another
+    /// window has committed changes in the meantime.
+    pub(super) fn restore_plugin_previews(&mut self) {
+        for (id, original) in std::mem::take(&mut self.preview_plugins) {
+            let enabled = self.draft.plugins.explicit_enabled(&id).unwrap_or(original);
+            let result = if self.plugin_host.metrics(&id).is_some() {
+                self.plugin_host
+                    .set_enabled(&id, enabled)
+                    .map_err(|e| e.to_string())
+            } else {
+                self.pack_registry
+                    .set_enabled(&id, enabled)
+                    .map_err(|e| e.to_string())
+            };
+            if let Err(message) = result {
+                self.reject(message);
+            }
+        }
+    }
+
     /// Whether this window shows the settings page instead of its document.
     pub(crate) fn is_open(&self) -> bool {
         self.open
@@ -244,16 +275,21 @@ impl SettingsPanel {
     /// so previewed choices are never silently lost on app exit, while keeping
     /// invalid drafts in memory for correction on reopen.
     pub(crate) fn set_open(&mut self, open: bool) {
+        if open && !self.open {
+            self.refresh_clean_draft();
+        }
         let was_open = self.open;
         self.open = open;
-        if !open {
+        if was_open && !open {
+            self.clear_search();
+            self.status = None;
             self.show_files = false;
             self.show_media_first = false;
             self.stats_maintenance = false;
             self.stats_scope = false;
         }
-        if was_open && !open && self.dirty() && self.error.is_none() {
-            let _ = self.save();
+        if was_open && !open && self.dirty() && self.error.is_none() && self.save() {
+            self.status = None;
         }
     }
 
@@ -276,6 +312,21 @@ impl SettingsPanel {
         &self.draft
     }
 
+    /// Filters and in-progress shortcut capture belong to the visible page.
+    pub(crate) fn clear_search(&mut self) {
+        self.cancel_recording();
+        if !self.search.text.is_empty() {
+            self.search = TextEdit::new(String::new());
+        }
+    }
+
+    fn cancel_recording(&mut self) {
+        self.clear_keybinding_conflict();
+        for recorder in self.recorders.values_mut().filter(|r| r.is_recording()) {
+            recorder.cancel();
+        }
+    }
+
     /// Live search query text.
     pub(crate) fn search_query(&self) -> &str {
         &self.search.text
@@ -296,6 +347,13 @@ impl SettingsPanel {
     /// Switches to a concrete Settings section, falling back to `General` if the
     /// requested section is hidden by plugin visibility gates.
     pub(crate) fn set_active_section(&mut self, section: SettingsSection) {
+        if self.active_section != section {
+            self.cancel_recording();
+            self.status = None;
+        }
+        if !section.matches_panel(self) {
+            self.clear_search();
+        }
         self.show_media_first = false;
         self.active_section = if section.is_visible_for(&self.draft.plugins) {
             section
@@ -324,18 +382,23 @@ impl SettingsPanel {
         } else {
             SettingsSection::General
         };
-        if query.is_empty() || active.matches_query(query) {
+        if query.is_empty() || active.matches_panel(self) {
             return Some(active);
         }
         SettingsSection::ALL
             .into_iter()
-            .find(|sec| sec.is_visible_for(plugins) && sec.matches_query(query))
+            .find(|sec| sec.is_visible_for(plugins) && sec.matches_panel(self))
     }
 
     /// Jumps `active_section` directly to the first matching visible section when
     /// a live search query no longer matches the current section.
     pub(crate) fn sync_active_section_for_search(&mut self) {
-        if let Some(sec) = self.effective_section() {
+        self.cancel_recording();
+        if let Some(sec) = self.effective_section()
+            && self.active_section != sec
+        {
+            self.status = None;
+            self.show_media_first = false;
             self.active_section = sec;
         }
     }
@@ -372,12 +435,18 @@ impl SettingsPanel {
             .map(|(a, c, b)| (a.as_str(), c, b.as_str()))
     }
 
+    pub(crate) fn shortcut_title(id: &str) -> String {
+        pica_workbench::actions::action_by_id(id)
+            .map_or_else(|| id.to_owned(), |action| action.title())
+    }
+
     /// Attempts to rebind `action_id` to `chord`.
     pub(crate) fn rebind_action(
         &mut self,
         action_id: &str,
         chord: KeyChord,
     ) -> Result<(), ShortcutError> {
+        self.pending_conflict = None;
         let res = self
             .keybindings
             .borrow_mut()
@@ -392,7 +461,7 @@ impl SettingsPanel {
                 self.error = None;
                 self.status = Some(tr_fmt!(
                     "settings.kb_updated",
-                    action => action_id;
+                    action => Self::shortcut_title(action_id);
                     "Updated shortcut."
                 ));
                 Ok(())
@@ -404,9 +473,7 @@ impl SettingsPanel {
                 Err(ShortcutError::Conflict)
             }
             Err(RebindError::BuiltinConflict { owner }) => {
-                self.reject(format!(
-                    "Shortcut is reserved by built-in command “{owner}”."
-                ));
+                self.reject(tr_fmt!("keybindings.reserved", name => owner; "Reserved shortcut"));
                 Err(ShortcutError::Conflict)
             }
             Err(RebindError::InvalidChord(err)) => {
@@ -439,7 +506,7 @@ impl SettingsPanel {
                 self.error = None;
                 self.status = Some(tr_fmt!(
                     "settings.kb_reassigned",
-                    action => action_id;
+                    action => Self::shortcut_title(&action_id);
                     "Reassigned shortcut."
                 ));
             }
@@ -449,12 +516,20 @@ impl SettingsPanel {
 
     /// Clears any pending conflict banner.
     pub(crate) fn clear_keybinding_conflict(&mut self) {
-        self.pending_conflict = None;
+        if let Some((id, _, _)) = self.pending_conflict.take()
+            && let Some(recorder) = self.recorders.get_mut(&id)
+        {
+            recorder.cancel();
+        }
     }
 
     /// Unbinds `action_id`.
     pub(crate) fn unbind_action(&mut self, action_id: &str) -> Result<(), SettingsError> {
-        self.keybindings.borrow_mut().unbind(action_id)?;
+        let result = self.keybindings.borrow_mut().unbind(action_id);
+        if let Err(error) = result {
+            self.reject(error.to_string());
+            return Err(error);
+        }
         let kb = self.keybindings.borrow();
         self.recorders = build_recorders(&kb);
         self.recorders_generation = kb.generation();
@@ -462,7 +537,7 @@ impl SettingsPanel {
         self.pending_conflict = None;
         self.status = Some(tr_fmt!(
             "settings.kb_cleared",
-            action => action_id;
+            action => Self::shortcut_title(action_id);
             "Cleared shortcut."
         ));
         Ok(())
@@ -482,7 +557,7 @@ impl SettingsPanel {
         self.pending_conflict = None;
         self.status = Some(tr_fmt!(
             "settings.kb_reset_one",
-            action => action_id;
+            action => Self::shortcut_title(action_id);
             "Reset shortcut."
         ));
     }
@@ -522,8 +597,7 @@ impl SettingsPanel {
             pica_settings::SIDEBAR_WIDTH_MIN,
             pica_settings::SIDEBAR_WIDTH_MAX,
         );
-        self.draft.layout.sidebar_width = clamped;
-        self.draft.layout.sidebar_collapsed = sidebar_collapsed;
+        // Layout belongs to the session, not the draft saved by this page.
         self.session
             .borrow_mut()
             .persist_layout(clamped, sidebar_collapsed);

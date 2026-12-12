@@ -990,15 +990,20 @@ pub(crate) fn close_pane_tab_guarded(
     tab: &PaneTab,
     tx: &mut Tx,
 ) {
-    let _ = request_dirty_guarded_action(
-        state,
-        window_key,
-        PendingDirtyAction::ClosePaneTab {
-            slot,
-            tab: tab.clone(),
-        },
-        tx,
-    );
+    if matches!(tab, PaneTab::Settings)
+        && state
+            .windows
+            .get(window_key)
+            .is_some_and(|w| w.settings_panel.is_open())
+    {
+        crate::settings_host::close_settings(state, window_key, tx);
+        return;
+    }
+    let action = PendingDirtyAction::ClosePaneTab {
+        slot,
+        tab: tab.clone(),
+    };
+    let _ = request_dirty_guarded_action(state, window_key, action, tx);
 }
 
 /// Closes multiple `tabs` inside `slot` (Close Others / Close Right / Close All) with

@@ -166,6 +166,115 @@ fn preview_ownership_transfers_and_only_the_owner_can_cancel() {
     );
 }
 
+#[test]
+fn passive_settings_do_not_revert_another_windows_changes() {
+    let shared = session();
+    let mut first = panel("first", &shared);
+    let mut other = panel("other", &shared);
+    other.set_open(true);
+    assert!(first.set_theme(ThemeSetting::Dark));
+    assert!(first.save());
+    assert!(!other.dirty());
+    assert!(other.poll());
+    assert_eq!(other.draft().appearance.theme, ThemeSetting::Dark);
+    other.set_open(false);
+    assert_eq!(
+        shared.borrow().settings().appearance.theme,
+        ThemeSetting::Dark
+    );
+
+    other.set_open(true);
+    other.set_accent(AccentPalette::Coral);
+    first.set_theme(ThemeSetting::Light);
+    assert!(first.save());
+    first.create_prompt_template();
+    assert!(other.save());
+    let session = shared.borrow();
+    assert_eq!(session.settings().appearance.theme, ThemeSetting::Light);
+    assert_eq!(session.settings().appearance.accent, AccentPalette::Coral);
+    assert!(
+        session
+            .settings()
+            .ai_prompts
+            .find("custom-template")
+            .is_some()
+    );
+}
+
+#[test]
+fn immediate_prompt_save_preserves_unsaved_preview() {
+    let shared = session();
+    let mut editor = panel("editor", &shared);
+    let mut templates = panel("templates", &shared);
+    assert!(editor.set_theme(ThemeSetting::Dark));
+    assert!(templates.create_prompt_template());
+    assert_eq!(shared.borrow().preview_owner(), Some("editor"));
+    assert_eq!(
+        shared.borrow().applied().appearance.theme,
+        ThemeSetting::Dark
+    );
+    assert!(
+        shared
+            .borrow()
+            .applied()
+            .ai_prompts
+            .find("custom-template")
+            .is_some()
+    );
+    assert!(editor.create_prompt_template());
+    assert_ne!(
+        editor.prompt_form().selected_id,
+        templates.prompt_form().selected_id
+    );
+    editor.reload();
+    assert!(editor.draft().ai_prompts.find("custom-template").is_some());
+    assert_eq!(
+        editor.draft().appearance.theme,
+        Settings::default().appearance.theme
+    );
+}
+
+#[test]
+fn cancelling_a_shortcut_conflict_keeps_the_existing_binding() {
+    use pica_workbench::actions::{FORMAT_DOCUMENT_ID, TOGGLE_PROJECTION_ID};
+    let mut p = panel("main", &session());
+    p.set_active_section(SettingsSection::Keybindings);
+    let chord = p.keybindings().chord(FORMAT_DOCUMENT_ID).unwrap().clone();
+    p.recorder_state_mut(TOGGLE_PROJECTION_ID).begin();
+    assert!(
+        p.rebind_action(TOGGLE_PROJECTION_ID, chord.clone())
+            .is_err()
+    );
+    assert_eq!(
+        p.pending_keybinding_conflict().unwrap().2,
+        FORMAT_DOCUMENT_ID
+    );
+    p.clear_keybinding_conflict();
+    assert!(!p.is_recording_shortcut());
+    assert!(p.pending_keybinding_conflict().is_none());
+    assert_eq!(p.keybindings().chord(FORMAT_DOCUMENT_ID), Some(&chord));
+}
+
+#[test]
+fn stale_recorders_and_hidden_filters_do_not_capture_navigation() {
+    let mut p = panel("main", &session());
+    p.set_open(true);
+    p.set_active_section(SettingsSection::Keybindings);
+    p.recorder_state_mut("editor.format_document").begin();
+    assert!(p.is_recording_shortcut());
+    p.search_edit().replace_text("mermaid");
+    p.sync_active_section_for_search();
+    assert!(!p.is_recording_shortcut());
+    assert_eq!(p.effective_section(), Some(SettingsSection::Plugins));
+    p.set_active_section(SettingsSection::Statistics);
+    assert_eq!(p.effective_section(), Some(SettingsSection::Statistics));
+    assert!(p.search_query().is_empty());
+    p.search_edit().replace_text("invalid-no-matches");
+    p.set_open(false);
+    p.set_open(true);
+    assert_eq!(p.effective_section(), Some(SettingsSection::Statistics));
+}
+
 struct App {
     panel: SettingsPanel,
 }
@@ -203,6 +312,65 @@ fn mounted_section_cards(runtime: &Runtime<App>) -> Vec<String> {
                 .filter(|k| k.starts_with("settings-card-"))
         })
         .collect()
+}
+
+#[test]
+fn settings_filters_apply_all_terms_to_the_same_visible_row() {
+    let mut rt = runtime(panel("main", &session()));
+    for (query, show, hide) in [
+        (
+            "插件 MERMAID",
+            "settings-plugin-card-mermaid",
+            "settings-plugin-card-formatter",
+        ),
+        (
+            "快捷键 format_document",
+            "settings-kb-row-editor.format_document",
+            "settings-kb-row-workspace.search",
+        ),
+        (
+            "plugins lark",
+            "settings-plugin-card-feishu",
+            "settings-plugins-layer0",
+        ),
+        (
+            "mermaid feishu",
+            "settings-search-empty",
+            "settings-card-plugins",
+        ),
+    ] {
+        rt.state.panel.search_edit().replace_text(query);
+        rt.state.panel.sync_active_section_for_search();
+        rt.invalidate();
+        settle(&mut rt);
+        assert!(has_live_key(&rt, show), "{query} missing {show}");
+        assert!(!has_live_key(&rt, hide), "{query} still shows {hide}");
+    }
+}
+
+#[test]
+fn invalid_delay_is_revealed_on_save_and_does_not_block_other_autosave_modes() {
+    let mut p = panel("main", &session());
+    p.set_auto_save_mode(pica_settings::AutoSaveMode::AfterDelay);
+    p.core_form_mut()
+        .auto_save_delay
+        .edit_mut()
+        .replace_text("1.5");
+    p.search_edit().replace_text("appearance");
+    let mut rt = runtime(p);
+    assert!(has_live_key(&rt, SETTINGS_SAVE_KEY));
+    rt.click(SETTINGS_SAVE_KEY);
+    settle(&mut rt);
+    assert!(has_live_key(&rt, "settings-autosave-delay-ms-error"));
+    assert!(element(&rt, "settings-autosave-delay-ms/value/input").focused);
+    rt.state
+        .panel
+        .set_auto_save_mode(pica_settings::AutoSaveMode::Off);
+    assert!(rt.state.panel.save());
+    assert_eq!(
+        rt.state.panel.committed().files.auto_save_delay_ms,
+        Settings::default().files.auto_save_delay_ms
+    );
 }
 
 #[test]
@@ -834,8 +1002,7 @@ fn plugins_section_displays_layer0_packs_layer1_metrics_and_frees_memory_on_disa
     p.set_active_section(SettingsSection::Plugins);
 
     // Load a Layer 0 declarative pack in memory and invoke both Layer 1 sample plugins.
-    let pack = pica_settings::PackManifest::parse_toml(
-        r#"
+    let raw_pack = r#"
 id = "pack.test-observability"
 name = "Test Pack"
 version = "1.0.0"
@@ -847,13 +1014,15 @@ permissions = ["snippets"]
 trigger = "hi"
 title = "Greeting"
 body = "Hello Pica"
-"#,
-    )
-    .unwrap();
+"#;
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("pica-pack.toml");
+    std::fs::write(&path, raw_pack).unwrap();
+    let pack = pica_settings::PackManifest::parse_toml(raw_pack).unwrap();
     p.pack_registry_mut().register_in_memory(
         pack,
         pica_workbench::plugin_packs::PackSource::Workspace,
-        std::path::PathBuf::from("test/pica-pack.toml"),
+        path,
         true,
     );
 
@@ -974,5 +1143,16 @@ body = "Hello Pica"
     assert_eq!(
         disabled_summary.metrics.status,
         pica_workbench::plugin_host::PluginRuntimeStatus::Disabled
+    );
+    rt.state.panel.reload();
+    assert!(rt.state.panel.pack_registry().total_memory_bytes() > 0);
+    assert_eq!(
+        rt.state
+            .panel
+            .plugin_host_mut()
+            .metrics("pica.test.fixture-card")
+            .unwrap()
+            .status,
+        pica_workbench::plugin_host::PluginRuntimeStatus::Enabled
     );
 }

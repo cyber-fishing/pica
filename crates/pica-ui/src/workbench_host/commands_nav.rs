@@ -605,6 +605,7 @@ pub(crate) fn dispatch_command_effect(
                 true,
             );
             crate::window::sync_launcher_window_size(state, window_key, tx);
+            tx.focus_when_shown("settings-search", false);
         }
         CommandEffect::OpenSyntaxStudio => {
             super::open_syntax_studio(
@@ -1064,7 +1065,15 @@ pub(crate) fn dispatch_menu_command(
         MenuCommand::ClearRecents => {
             state.with_window_mut(window_key, |w| w.sub.session_persistence.clear_recents());
         }
-        MenuCommand::Save => save_active_document_with_feedback(state, window_key, tx),
+        MenuCommand::Save => {
+            if let Some(w) = state.windows.get_mut(window_key)
+                && w.settings_panel.is_open()
+            {
+                w.settings_panel.save_interactive(tx);
+            } else {
+                save_active_document_with_feedback(state, window_key, tx);
+            }
+        }
         MenuCommand::SaveAs => open_save_as_dialog(state, window_key, None, tx),
         MenuCommand::RenameEntry => {
             state.with_window_mut(window_key, |window| {

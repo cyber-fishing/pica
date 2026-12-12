@@ -20,12 +20,64 @@ use super::{
 /// Lens into one window's [`SettingsPanel`], shared with [`crate::settings_sections`].
 pub(crate) type PanelLens<S> = Rc<dyn for<'a> Fn(&'a mut S) -> &'a mut SettingsPanel>;
 
+impl SettingsPanel {
+    pub(crate) fn clear_search_and_focus(&mut self, tx: &mut rune::Tx) {
+        self.clear_search();
+        tx.scroll_to_instant(SETTINGS_BODY_KEY, 0.0, 0.0);
+        tx.scroll_into_view(self.active_section.nav_key());
+        tx.focus("settings-search", false);
+    }
+
+    fn invalid_field(&self) -> Option<(SettingsSection, &'static str)> {
+        let delay = &self.core_form().auto_save_delay;
+        if self.draft().files.auto_save == pica_settings::AutoSaveMode::AfterDelay
+            && (delay.text().trim().parse::<u32>().is_err()
+                || super::AUTO_SAVE_DELAY_SPEC.live_error(delay).is_some())
+        {
+            return Some((SettingsSection::Files, "settings-autosave-delay-ms"));
+        }
+        TypographyField::ALL
+            .into_iter()
+            .find(|&field| {
+                let input = self.number_state(field);
+                field.parse(input.text()).is_err() || field.spec().live_error(input).is_some()
+            })
+            .map(|field| (SettingsSection::Typography, field.key()))
+    }
+
+    pub(crate) fn has_pending_changes(&self) -> bool {
+        self.dirty() || self.error().is_some() || self.invalid_field().is_some()
+    }
+
+    /// Keep the save button, menu and keyboard paths identical, including
+    /// revealing the first invalid input even when its section is filtered out.
+    pub(crate) fn save_interactive(&mut self, tx: &mut rune::Tx) -> bool {
+        if !self.has_pending_changes() {
+            return true;
+        }
+        if self.save() {
+            tx.announce(tr("settings.settings_saved"), LiveRegion::Polite);
+            return true;
+        }
+        if let Some((section, key)) = self.invalid_field() {
+            self.set_active_section(section);
+            tx.scroll_into_view(format!("{key}-item"));
+            tx.focus_when_shown_in(key, "input", true);
+        }
+        if let Some(message) = self.error() {
+            tx.announce(message.to_owned(), LiveRegion::Assertive);
+        }
+        false
+    }
+}
+
 /// Builds the Rune settings page with dynamically plugged official plugin cards
 /// (such as Backup & Sync when the `backup_sync` official plugin is enabled).
 pub(crate) fn view_with_plugin_cards<S: 'static>(
     panel: &SettingsPanel,
     cx: &mut Cx<S>,
     backup_card: Option<El>,
+    close_settings: impl Fn(&mut S, &mut rune::Tx) + 'static,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut SettingsPanel + 'static,
 ) -> El {
     let lens: PanelLens<S> = Rc::new(lens);
@@ -346,10 +398,9 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
                 .size(20.0, 20.0)
                 .radius(5.0)
                 .center()
-                .on_press(move |host: &mut S, _tx: &mut rune::Tx| {
-                    let panel = clear(host);
-                    panel.search_edit().replace_text("");
-                    panel.sync_active_section_for_search();
+                .help(tr("settings.clear_search"))
+                .on_press(move |host: &mut S, tx: &mut rune::Tx| {
+                    clear(host).clear_search_and_focus(tx)
                 })
                 .child(icon(&glyphs::CIRCLE_X, 14.0).color(theme.muted)),
         );
@@ -395,16 +446,7 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
         .variant(ButtonVariant::Submit)
         .control_size(ControlSize::Regular)
         .on_press(move |host: &mut S, tx: &mut rune::Tx| {
-            let panel = save_lens(host);
-            if panel.save() {
-                tx.announce(
-                    crate::i18n::tr("settings.settings_saved"),
-                    LiveRegion::Polite,
-                );
-            } else if let Some(error) = panel.error() {
-                let message = error.to_owned();
-                tx.announce(message, LiveRegion::Assertive);
-            }
+            save_lens(host).save_interactive(tx);
         })
         .build(&kit)
         .key(SETTINGS_SAVE_KEY)
@@ -422,7 +464,7 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
         .size(28.0, 28.0)
         .center()
         .radius(6.0)
-        .on_press(move |host: &mut S, _tx: &mut rune::Tx| lens(host).set_open(false))
+        .on_press(close_settings)
         .child(icon(&glyphs::CLOSE, 15.0).color(theme.muted));
     let sidebar = col()
         .w(if compact { 180.0 } else { 202.0 })
@@ -449,10 +491,7 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
         .child(search_box)
         .child(rail);
 
-    let invalid = TypographyField::ALL
-        .iter()
-        .any(|&f| f.spec().live_error(panel.number_state(f)).is_some());
-    let show_actions = panel.dirty() || invalid || panel.error().is_some();
+    let show_actions = panel.has_pending_changes();
     let mut page = col()
         .grow(1.0)
         .min_w(0.0)
@@ -597,5 +636,13 @@ pub(crate) fn view<S: 'static>(
     cx: &mut Cx<S>,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut SettingsPanel + 'static,
 ) -> El {
-    view_with_plugin_cards(panel, cx, None, lens)
+    let lens: PanelLens<S> = Rc::new(lens);
+    let close = Rc::clone(&lens);
+    view_with_plugin_cards(
+        panel,
+        cx,
+        None,
+        move |host, _| close(host).set_open(false),
+        move |host| lens(host),
+    )
 }

@@ -826,11 +826,7 @@ impl LauncherCtx<'_> {
                             if s.with_window(k, |w| w.settings_panel.is_open())
                                 .unwrap_or(false)
                             {
-                                s.with_window_mut(k, |w| {
-                                    w.settings_panel.set_open(false);
-                                    w.sub.active_surface = ActiveSurface::Document;
-                                });
-                                crate::window::sync_launcher_window_size(s, k, tx);
+                                crate::settings_host::close_settings(s, k, tx);
                             } else {
                                 crate::workbench_host::dispatch_command_effect(
                                     s,
@@ -1138,7 +1134,8 @@ fn launcher_settings_view(
     overlays: &mut Vec<El>,
 ) -> El {
     let menubar = menubar_section(state, wk, theme, overlays);
-    let settings_body = crate::settings_host::panel_view_with_backup(window_view, cx, wk, None);
+    let backup = crate::workbench_chrome::build_backup_settings_card(window_view, wk, theme);
+    let settings_body = crate::settings_host::panel_view_with_backup(window_view, cx, wk, backup);
     let root_el = col()
         .key("workbench")
         .label("Pica settings")

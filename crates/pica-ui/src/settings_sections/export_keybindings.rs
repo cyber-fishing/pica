@@ -3,7 +3,8 @@ use std::rc::Rc;
 use pica_export::RuntimeStatus;
 use pica_workbench::actions::rebindable_actions;
 use rune::{El, ShortcutError, col, row, text};
-use rune_kit::ShortcutRecorder;
+use rune_kit::Keybind;
+use rune_kit::headless::{ShortcutRecorder, ShortcutRejection};
 
 use crate::i18n::{tr, tr_fmt};
 use crate::keybindings::rune_shortcut_to_chord;
@@ -106,14 +107,15 @@ pub(crate) fn keybindings_section<S: 'static>(
         theme,
     );
 
-    if let Some((_action_id, chord, conflict_id)) = panel.pending_keybinding_conflict() {
+    if let Some((target_id, chord, conflict_id)) = panel.pending_keybinding_conflict() {
         let confirm_lens = Rc::clone(&lens);
         let cancel_lens = Rc::clone(&lens);
         let label = chord.label(panel.keybindings().platform());
         let conflict_msg = tr_fmt!(
             "keybindings.conflict_action",
             chord => label,
-            names => conflict_id;
+            names => SettingsPanel::shortcut_title(conflict_id),
+            target => SettingsPanel::shortcut_title(target_id);
             "Shortcut conflict"
         );
         block = block.child(
@@ -167,30 +169,51 @@ pub(crate) fn keybindings_section<S: 'static>(
         );
     }
 
+    let mut has_overrides = false;
     for action in rebindable_actions() {
         let title = tr(action.title_key);
-        if !query.is_empty()
-            && !SettingsSection::Keybindings
-                .keywords()
-                .to_ascii_lowercase()
-                .contains(&query)
-            && !action.id.to_ascii_lowercase().contains(&query)
-            && !title.to_ascii_lowercase().contains(&query)
-        {
+        if !SettingsSection::Keybindings.row_matches(&query, &[action.id, &title]) {
             continue;
         }
         let action_id = action.id;
         let rec_state = panel.recorder_state(action_id);
         let rec_lens = Rc::clone(&lens);
         let change_lens = Rc::clone(&lens);
+        // Keep Rune's native physical-key capture and localize its visible hints.
+        let keys = rec_state.keycaps();
+        let content = if keys.is_empty() {
+            let hint = if rec_state.is_recording() {
+                "keybindings.listening"
+            } else {
+                "keybindings.record"
+            };
+            text(tr(hint)).font(theme.detail).color(theme.muted)
+        } else {
+            Keybind::new(&keys).build(&kit)
+        };
+        let mut field = row()
+            .w(176.0)
+            .h(32.0)
+            .px(8.0)
+            .items_center()
+            .radius(6.0)
+            .fill(theme.sunken)
+            .hover(theme.hover)
+            .focus_ring(1.5, 1.0, theme.accent)
+            .child(content.a11y_hidden());
+        if rec_state.rejection().is_some() {
+            field = field.outline(1.0, 0.0, theme.error);
+        }
         let recorder = ShortcutRecorder::new(
             format!("settings-kb-rec-{action_id}"),
             &rec_state,
+            field,
             move |host| rec_lens(host).recorder_state_mut(action_id),
         )
         .label(title.clone())
-        .width(176.0)
-        .on_change(move |host, shortcut, _tx| {
+        .placeholders(tr("keybindings.record"), tr("keybindings.listening"))
+        .recording_description(tr("settings.kb_hint"))
+        .on_change(move |host, shortcut, tx| {
             let panel = change_lens(host);
             let platform = panel.keybindings().platform();
             match shortcut {
@@ -204,35 +227,67 @@ pub(crate) fn keybindings_section<S: 'static>(
                     let Some(chord) = rune_shortcut_to_chord(sc, platform) else {
                         return Err(ShortcutError::Unsupported);
                     };
-                    panel.rebind_action(action_id, chord)
+                    let result = panel.rebind_action(action_id, chord);
+                    if panel.pending_keybinding_conflict().is_some() {
+                        tx.scroll_into_view("settings-keybinding-conflict-banner");
+                    }
+                    result
                 }
             }
         })
-        .build(&kit);
+        .build();
+        let mut control = col().w(176.0).gap(4.0).child(recorder);
+        if let Some(rejection) = rec_state.rejection() {
+            let copy = match rejection {
+                ShortcutRejection::Error(ShortcutError::Conflict) => tr("keybindings.in_use"),
+                ShortcutRejection::Error(ShortcutError::PermissionDenied) => {
+                    tr("keybindings.save_failed")
+                }
+                ShortcutRejection::Error(_) => tr("keybindings.invalid"),
+                ShortcutRejection::Message(message) => message.clone(),
+            };
+            control = control.child(ShortcutRecorder::<S>::error_alert(
+                text(copy)
+                    .font(theme.caption)
+                    .color(theme.error)
+                    .w_full()
+                    .wrap_anywhere(),
+            ));
+        }
 
-        let reset_lens = Rc::clone(&lens);
-        let reset_btn = small_button(
-            format!("settings-kb-reset-{action_id}"),
-            tr("settings.reset"),
-            theme,
-            move |host, _tx| {
-                reset_lens(host).reset_action_binding(action_id);
-            },
-        );
-        let unbind_lens = Rc::clone(&lens);
-        let unbind_btn = small_button(
-            format!("settings-kb-unbind-{action_id}"),
-            tr("settings.kb_clear"),
-            theme,
-            move |host, _tx| {
-                let _ = unbind_lens(host).unbind_action(action_id);
-            },
-        );
-
+        let mut controls = row().items_center().gap(6.0);
+        if panel.keybindings().has_override(action_id) {
+            has_overrides = true;
+            let reset = Rc::clone(&lens);
+            controls = controls.child(small_button(
+                format!("settings-kb-reset-{action_id}"),
+                tr("settings.reset"),
+                theme,
+                move |host, _tx| reset(host).reset_action_binding(action_id),
+            ));
+        }
+        controls = controls.child(control);
+        // Keep the recorder column stationary when a binding is cleared.
+        let clear = if panel.keybindings().chord(action_id).is_some() {
+            let unbind = Rc::clone(&lens);
+            let label = tr("settings.kb_clear");
+            crate::ui_kit::icon_button(
+                format!("settings-kb-unbind-{action_id}"),
+                "×",
+                format!("{label} · {title}"),
+                28.0,
+                theme,
+                move |host| {
+                    let _ = unbind(host).unbind_action(action_id);
+                },
+            )
+            .help(label)
+        } else {
+            rune::el().w(28.0)
+        };
         block = block.child(
             row()
                 .key(format!("settings-kb-row-{action_id}"))
-                .help(action_id)
                 .flex_wrap()
                 .w_full()
                 .py(4.0)
@@ -245,23 +300,13 @@ pub(crate) fn keybindings_section<S: 'static>(
                         .min_w(0.0)
                         .child(text(title).font(theme.ui).color(theme.ink).wrap_anywhere()),
                 )
-                .child(
-                    row()
-                        .items_center()
-                        .gap(6.0)
-                        .child(recorder)
-                        .children(
-                            panel
-                                .keybindings()
-                                .label(action_id)
-                                .is_some()
-                                .then_some(unbind_btn),
-                        )
-                        .child(reset_btn),
-                ),
+                .child(controls.child(clear)),
         );
     }
 
+    if !has_overrides || !query.is_empty() {
+        return block;
+    }
     let reset_all_lens = Rc::clone(&lens);
     block.child(row().w_full().pt(6.0).child(small_button(
         "settings-kb-reset-all",

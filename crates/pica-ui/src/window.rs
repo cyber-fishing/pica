@@ -926,9 +926,7 @@ fn command_key_capture(state: &mut WorkbenchState, event: &KeyEvent, tx: &mut Tx
                     return true;
                 }
                 if state.windows.get(&key).is_some_and(|w| {
-                    !w.settings_panel.is_open()
-                        && !w.syntax_studio.is_open()
-                        && !w.palette.is_open()
+                    !w.palette.is_open()
                         && !w.sub.quick_open.is_open()
                         && !w.sub.export_panel.is_open()
                         && !w.sub.files_panel.has_active_dialog()
@@ -964,8 +962,16 @@ fn command_key_capture(state: &mut WorkbenchState, event: &KeyEvent, tx: &mut Tx
                 return true;
             }
             ('f', false) => {
-                // Only intercept `Mod+F` globally when a PDF tab is active; Markdown
-                // editor `input.rs` handles `Mod+F` directly so focus/tests stay unchanged.
+                if let Some(w) = state.windows.get_mut(&key)
+                    && w.settings_panel.is_open()
+                    && !w.palette.is_open()
+                    && !w.sub.quick_open.is_open()
+                {
+                    let search = w.settings_panel.search_edit();
+                    search.set_selection(0, search.text.len());
+                    tx.focus("settings-search", false);
+                    return true;
+                }
                 if state.windows.get(&key).is_some_and(|w| {
                     matches!(
                         w.sub.active_surface,

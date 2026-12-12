@@ -117,6 +117,10 @@ impl KeybindingsHost {
             .map(|chord| chord.label(self.platform))
     }
 
+    pub(crate) fn has_override(&self, action_id: &str) -> bool {
+        self.store.entries().contains_key(action_id)
+    }
+
     /// File-level load issues reported by `pica-settings`.
     #[must_use]
     pub(crate) fn file_issues(&self) -> &[KeybindingsIssue] {

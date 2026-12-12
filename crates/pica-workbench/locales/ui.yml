@@ -3189,9 +3189,27 @@ keybindings:
   reset_all:
     en: "Reset all shortcuts"
     zh-CN: "恢复全部默认快捷键"
+  reserved:
+    en: "This shortcut is reserved for %{name}."
+    zh-CN: "此快捷键已由「%{name}」保留。"
+  record:
+    en: "Record shortcut"
+    zh-CN: "录制快捷键"
+  listening:
+    en: "Press a shortcut…"
+    zh-CN: "请按下组合键…"
+  invalid:
+    en: "Try a different key combination."
+    zh-CN: "请尝试其他组合键。"
+  in_use:
+    en: "Shortcut already in use."
+    zh-CN: "此快捷键已被占用。"
+  save_failed:
+    en: "Couldn’t save this shortcut."
+    zh-CN: "快捷键保存失败。"
   conflict_action:
-    en: "%{chord} is already the shortcut of %{names}. Replacing it removes the shortcut from that command."
-    zh-CN: "%{chord} 已是“%{names}”的快捷键。替换后该命令将不再有快捷键。"
+    en: "Move %{chord} from %{names} to %{target}?"
+    zh-CN: "将 %{chord} 从「%{names}」改绑到「%{target}」？"
 
 git:
   keep_local:
@@ -4771,15 +4789,12 @@ media_vault:
   title:
     en: "Unified Media Vault"
     zh-CN: "统一媒体资源库"
-  subtitle:
-    en: "Images, audio, and video are stored separately by kind with SHA-256 provenance, keeping note folders clean."
-    zh-CN: "图片、音频、视频按类型分目录统一收纳并做 SHA-256 唯一溯源，让笔记目录保持纯净。"
+  empty:
+    en: "No managed files yet"
+    zh-CN: "暂无已收纳文件"
   summary:
     en: "%{total} tracked · %{referenced} linked · %{orphans} unreferenced"
     zh-CN: "共 %{total} 项 · %{referenced} 项已引用 · %{orphans} 项未引用"
-  all_clean:
-    en: "All managed media files are referenced by notes."
-    zh-CN: "所有受管媒体资源均已被笔记引用，无冗余文件。"
   orphans_reclaimable:
     en: "%{count} unreferenced media files (%{size}) can be cleaned up."
     zh-CN: "发现 %{count} 个未被笔记引用的媒体文件，可释放 %{size}。"
@@ -4844,20 +4859,23 @@ media_vault:
     en: "%{dirs} legacy folders · %{files} leftover files"
     zh-CN: "%{dirs} 个旧目录 · %{files} 个残留文件"
   collect_breakdown:
-    en: "Found scattered media outside .pica-assets/ (%{images} images · %{audio} audio · %{video} video). Consolidating imports them by kind, deduplicates by SHA-256, and rewrites Markdown links cleanly (open notes support Undo)."
-    zh-CN: "检测到位于 .pica-assets/ 之外的媒体文件（图片 %{images} · 音频 %{audio} · 视频 %{video}）。收纳后将按类型存入资源库、按内容哈希去重，并无损重写笔记链接（已打开笔记支持撤销）。"
+    en: "Import %{images} images, %{audio} audio files and %{video} videos into .pica-assets, merge duplicates and update note links. Open notes support Undo."
+    zh-CN: "将 %{images} 张图片、%{audio} 个音频和 %{video} 个视频收纳到 .pica-assets，合并重复文件并更新笔记链接。已打开的笔记可撤销链接修改。"
   collect_breakdown_legacy_dirs:
-    en: "Found leftover media-only folders (%{dirs}) containing %{files} unreferenced files. Cleaning moves any leftovers to Trash and removes the old folders."
-    zh-CN: "检测到已收纳完成但残留的旧媒体目录（%{dirs}，内含 %{files} 个未引用文件）。点击整理将安全移入回收站并清除旧目录。"
+    en: "The old folders (%{dirs}) contain %{files} unreferenced files. Cleanup moves these files to Trash and removes the empty folders."
+    zh-CN: "旧目录（%{dirs}）里有 %{files} 个未引用文件。清理会将这些文件移入回收站，再移除空目录。"
   collect_trash_originals:
-    en: "Move originals to Trash"
-    zh-CN: "原文件移入回收站"
-  collect_keep_originals:
-    en: "Keep original copies"
-    zh-CN: "保留原文件副本"
+    en: "Move originals to Trash after import"
+    zh-CN: "收纳后将原文件移入回收站"
+  collect_trash_leftovers:
+    en: "Move leftover files to Trash"
+    zh-CN: "将残留文件移入回收站"
+  collect_cleanup:
+    en: "Clean up old folders"
+    zh-CN: "清理旧目录"
   collect_button:
-    en: "Consolidate & Rewrite Links"
-    zh-CN: "一键收纳并重写链接"
+    en: "Import and update links"
+    zh-CN: "收纳并更新链接"
   collect_running:
     en: "Consolidating…"
     zh-CN: "正在收纳…"
@@ -4930,14 +4948,11 @@ workspace_clean:
     en: "Cleaning…"
     zh-CN: "正在清理…"
   status_clean:
-    en: "Clean"
-    zh-CN: "整洁"
+    en: "No empty folders"
+    zh-CN: "没有空文件夹"
   count_badge:
     en: "%{count} empty folders"
     zh-CN: "%{count} 个空文件夹"
-  all_clean:
-    en: "No empty folders found — your workspace tree is tidy."
-    zh-CN: "工作区没有空文件夹，目录结构很整洁。"
   found_summary:
     en: "Found %{count} empty folders (e.g. %{sample}), including folders containing only OS metadata (.DS_Store)."
     zh-CN: "发现 %{count} 个空文件夹（如 %{sample}），含仅剩 .DS_Store 等系统元文件的目录。"

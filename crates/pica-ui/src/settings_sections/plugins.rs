@@ -30,17 +30,7 @@ pub(crate) fn plugins_section<S: 'static>(
     for category in PluginCategory::ALL {
         let plugins: Vec<_> = OFFICIAL_PLUGINS
             .iter()
-            .filter(|p| {
-                p.category == category
-                    && (query.is_empty()
-                        || SettingsSection::Plugins
-                            .keywords()
-                            .to_ascii_lowercase()
-                            .contains(&query)
-                        || p.id.to_ascii_lowercase().contains(&query)
-                        || tr(p.title_key).to_ascii_lowercase().contains(&query)
-                        || tr(p.description_key).to_ascii_lowercase().contains(&query))
-            })
+            .filter(|p| p.category == category && SettingsSection::matches_plugin(&query, p))
             .collect();
         if plugins.is_empty() {
             continue;
@@ -67,8 +57,11 @@ pub(crate) fn plugins_section<S: 'static>(
                     "settings-plugin-open-backup".to_owned(),
                     tr("settings.plugin_open_backup_settings"),
                     theme,
-                    move |host, _tx| {
-                        open_backup_lens(host).set_active_section(SettingsSection::Backup);
+                    move |host, tx| {
+                        let panel = open_backup_lens(host);
+                        panel.clear_search();
+                        panel.set_active_section(SettingsSection::Backup);
+                        tx.scroll_to_instant(crate::settings::SETTINGS_BODY_KEY, 0.0, 0.0);
                     },
                 ));
             }
@@ -213,17 +206,16 @@ fn layer0_packs_subsection<S: 'static>(
         .packs()
         .iter()
         .filter(|pack| {
-            query.is_empty()
-                || SettingsSection::Plugins
-                    .keywords()
-                    .to_ascii_lowercase()
-                    .contains(query)
-                || pack.id.to_ascii_lowercase().contains(query)
-                || pack.name.to_ascii_lowercase().contains(query)
-                || pack.description.to_ascii_lowercase().contains(query)
+            SettingsSection::Plugins.row_matches(
+                query,
+                &[super::PACK_TERMS, &pack.id, &pack.name, &pack.description],
+            )
         })
         .collect();
 
+    if packs.is_empty() && !SettingsSection::Plugins.row_matches(query, &[super::PACK_TERMS]) {
+        return el();
+    }
     if packs.is_empty() {
         return section.child(
             text(tr("settings.plugins_layer0_empty"))
@@ -363,21 +355,18 @@ fn layer1_sandbox_subsection<S: 'static>(
         .sandbox_plugin_summaries()
         .into_iter()
         .filter(|summary| {
-            query.is_empty()
-                || SettingsSection::Plugins
-                    .keywords()
-                    .to_ascii_lowercase()
-                    .contains(query)
-                || summary.manifest.id.to_ascii_lowercase().contains(query)
-                || summary.manifest.name.to_ascii_lowercase().contains(query)
-                || summary
-                    .manifest
-                    .description
-                    .to_ascii_lowercase()
-                    .contains(query)
+            let m = &summary.manifest;
+            SettingsSection::Plugins.row_matches(
+                query,
+                &[super::SANDBOX_TERMS, &m.id, &m.name, &m.description],
+            )
         })
         .collect();
 
+    if summaries.is_empty() && !SettingsSection::Plugins.row_matches(query, &[super::SANDBOX_TERMS])
+    {
+        return el();
+    }
     for summary in summaries {
         let id = summary.manifest.id.clone();
         let name = summary.manifest.name.clone();

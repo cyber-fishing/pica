@@ -388,6 +388,19 @@ fn local_history_timeline_three_view_diff_and_hunk_restore_pass_audit() {
 }
 
 #[test]
+fn launcher_settings_reach_backup_and_return_to_welcome() {
+    let state = WorkbenchState::open_welcome_for_tests().unwrap();
+    let mut rt = TestRuntime::from_state_strict(state, (960.0, 740.0), false);
+    rt.click_settle("welcome-settings-btn");
+    rt.click_settle("settings-nav-backup");
+    assert!(has_live_key(&rt, "settings-card-backup"));
+    audit_runtime(&rt).assert_clean("launcher-settings-backup");
+    rt.click_settle("settings-close");
+    assert!(!rt.main_win().settings_panel.is_open());
+    assert!(has_live_key(&rt, "welcome-settings-btn"));
+}
+
+#[test]
 fn status_word_count_and_statistics_dashboard_pass_audit() {
     let md = "# 数据统计验收\n\n这是一段用于验证底部状态栏字数统计和阅读时间估算的中文与 English 混排正文。\n\n第二段包含更多内容，让工作区统计与当前文档统计都清晰可见。\n";
     let mut rt = audit_wb(&[("notes.md", md)], "notes.md")
@@ -444,6 +457,15 @@ fn status_word_count_and_statistics_dashboard_pass_audit() {
         (1, 1, 1, 1, 1)
     );
     assert!(ws.total_bytes > 20_000);
+    std::fs::write(rt.root().join("second.md"), "# Second").unwrap();
+    rt.click("stats-refresh-btn");
+    assert!(rt.settle_until(5_000, 10, |r| {
+        r.state.windows[MAIN_WINDOW_KEY]
+            .sub
+            .workspace_stats
+            .latest()
+            .is_some_and(|ws| ws.markdown_files == 2)
+    }));
     audit_runtime(&rt).assert_clean("statistics-dashboard-dark");
 
     rt.set_theme(ThemeSetting::Light);
@@ -542,7 +564,9 @@ fn audit_scattered_media_banner_settings_card_and_undoable_consolidation() {
     rt.set_theme(ThemeSetting::Light);
     audit_runtime(&rt).assert_clean("media-vault-collect-card-light");
 
+    assert!(!rt.main_win().settings_panel.media_collect_keep_originals());
     rt.click_frame("stats-media-keep-originals-toggle");
+    assert!(rt.main_win().settings_panel.media_collect_keep_originals());
     rt.click("stats-media-collect-btn");
     assert!(
         rt.settle_until(10_000, 10, |r| {
@@ -568,6 +592,7 @@ fn audit_scattered_media_banner_settings_card_and_undoable_consolidation() {
             .unwrap()
             .contains("![同图](../.pica-assets/images/pica-")
     );
+    assert!(ws_root.join("images/hero.png").is_file());
     let ledger = pica_workspace::AssetLedger::load(&ws_root.join(".pica-assets"));
     assert_eq!(ledger.entries.len(), 1);
     assert_eq!(
@@ -626,14 +651,10 @@ fn audit_empty_folder_cleanup_card_and_off_thread_prune() {
     rt.set_theme(ThemeSetting::Light);
     audit_runtime(&rt).assert_clean("stats-empty-dirs-light");
 
-    rt.with_tx(|s, _| {
-        s.windows
-            .get_mut(MAIN_WINDOW_KEY)
-            .unwrap()
-            .settings_panel
-            .requests_mut()
-            .clean_empty_dirs = true;
-    });
+    rt.click_settle("stats-maintenance");
+    assert!(!has_live_key(&rt, "stats-empty-dirs-card"));
+    rt.click_settle("stats-maintenance");
+    rt.click_settle("stats-clean-empty-dirs-btn");
     assert!(rt.settle_until(8_000, 10, |r| {
         !ws_root.join("archive").exists()
             && !ws_root.join("notes/empty-drafts").exists()
@@ -644,6 +665,9 @@ fn audit_empty_folder_cleanup_card_and_off_thread_prune() {
                 .and_then(|s| s.empty_dirs.as_ref())
                 .is_some_and(pica_workspace::EmptyDirsPlan::is_empty)
     }));
+    rt.settle();
+    assert!(!has_live_key(&rt, "stats-clean-empty-dirs-btn"));
+    assert!(!has_live_key(&rt, "stats-media-vault-gc-btn"));
     assert!(!ws_root.join("archive").exists());
     assert!(!ws_root.join("notes/empty-drafts").exists());
     assert!(ws_root.join("notes/keep.md").is_file());

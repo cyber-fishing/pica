@@ -13,7 +13,7 @@ mod plugins;
 use std::rc::Rc;
 
 use pica_workbench::actions::rebindable_actions;
-use pica_workbench::plugins::{OFFICIAL_PLUGINS, ids as plugin_ids};
+use pica_workbench::plugins::{OFFICIAL_PLUGINS, PluginDescriptor, ids as plugin_ids};
 use rune::{Color, El, Icon, Tx, col, icon, text};
 use rune_kit::{Button, ButtonVariant, ControlSize};
 
@@ -199,9 +199,7 @@ impl SettingsSection {
                 "ai prompt template artifact publish markdown daily brief research paper meeting 提示词 模板 发布 日报 调研 论文 纪要"
             }
             Self::Keybindings => "keybindings shortcut hotkey rebind 快捷键 绑定",
-            Self::Plugins => {
-                "plugins extensions feishu lark mermaid math pdf media github publish review pack toml sandbox layer 插件 扩展 飞书 审阅 沙箱 配置包"
-            }
+            Self::Plugins => "plugins extensions 插件 扩展",
             Self::Statistics => {
                 "statistics stats usage words lines reading time frequency media images videos audio pdf size workspace repository 统计 字数 行数 阅读时间 使用时长 频率 媒体 图片 视频 音频 仓库大小 工作区大小 存储 磁盘 空间 清理 空目录 统计数据 笔记数量 收纳 storage disk clean empty folders vault"
             }
@@ -209,39 +207,78 @@ impl SettingsSection {
         }
     }
 
-    /// Returns whether `query` matches this section (empty query matches all).
+    // Match all terms on one row. A category prefix such as "快捷键" only
+    // selects the section and must not exclude the individual action rows.
+    fn row_matches(self, query: &str, fields: &[&str]) -> bool {
+        query.split_whitespace().all(|term| {
+            let term = term.to_ascii_lowercase();
+            self.keywords().contains(&term)
+                || self.label().to_ascii_lowercase().contains(&term)
+                || fields
+                    .iter()
+                    .any(|s| s.to_ascii_lowercase().contains(&term))
+        })
+    }
+
+    fn matches_plugin(query: &str, plugin: &PluginDescriptor) -> bool {
+        let aliases = match plugin.id {
+            plugin_ids::FEISHU => "lark 飞书",
+            plugin_ids::AGENT_REVIEW => "审阅",
+            plugin_ids::MERMAID => "图表",
+            plugin_ids::MATH_PREVIEW => "公式",
+            plugin_ids::NOTE_MEDIA | plugin_ids::MEDIA_PREVIEW => "媒体",
+            plugin_ids::BACKUP_SYNC => "备份 同步",
+            _ => "",
+        };
+        Self::Plugins.row_matches(
+            query,
+            &[
+                plugin.id,
+                &tr(plugin.title_key),
+                &tr(plugin.description_key),
+                aliases,
+            ],
+        )
+    }
+
     #[must_use]
     pub(crate) fn matches_query(self, query: &str) -> bool {
-        let needle = query.trim().to_ascii_lowercase();
-        if needle.is_empty() {
-            return true;
-        }
-        if query.split_whitespace().nth(1).is_some() {
-            return query
-                .split_whitespace()
-                .all(|part| self.matches_query(part));
-        }
-        if self.keywords().to_ascii_lowercase().contains(&needle)
-            || self.label().to_ascii_lowercase().contains(&needle)
-        {
+        if self.row_matches(query, &[]) {
             return true;
         }
         match self {
-            Self::Plugins => OFFICIAL_PLUGINS.iter().any(|plugin| {
-                plugin.id.to_ascii_lowercase().contains(&needle)
-                    || tr(plugin.title_key).to_ascii_lowercase().contains(&needle)
-                    || tr(plugin.description_key)
-                        .to_ascii_lowercase()
-                        .contains(&needle)
-            }),
-            Self::Keybindings => rebindable_actions().iter().any(|action| {
-                action.id.to_ascii_lowercase().contains(&needle)
-                    || tr(action.title_key).to_ascii_lowercase().contains(&needle)
-            }),
+            Self::Plugins => {
+                self.row_matches(query, &[PACK_TERMS])
+                    || self.row_matches(query, &[SANDBOX_TERMS])
+                    || OFFICIAL_PLUGINS
+                        .iter()
+                        .any(|p| Self::matches_plugin(query, p))
+            }
+            Self::Keybindings => rebindable_actions()
+                .iter()
+                .any(|action| self.row_matches(query, &[action.id, &tr(action.title_key)])),
             _ => false,
         }
     }
+
+    pub(crate) fn matches_panel(self, panel: &SettingsPanel) -> bool {
+        let query = panel.search_query();
+        self.matches_query(query)
+            || (self == Self::Plugins
+                && (panel.pack_registry().packs().iter().any(|pack| {
+                    self.row_matches(
+                        query,
+                        &[PACK_TERMS, &pack.id, &pack.name, &pack.description],
+                    )
+                }) || panel.sandbox_plugin_summaries().iter().any(|summary| {
+                    let m = &summary.manifest;
+                    self.row_matches(query, &[SANDBOX_TERMS, &m.id, &m.name, &m.description])
+                })))
+    }
 }
+
+const PACK_TERMS: &str = "pack toml layer0 配置包";
+const SANDBOX_TERMS: &str = "sandbox layer1 沙箱";
 
 /// Builds the left navigation rail (visible concrete sections matching the live query).
 pub(crate) fn navigation_rail<S: 'static>(
@@ -267,7 +304,7 @@ pub(crate) fn navigation_rail<S: 'static>(
 
     let plugins = &panel.draft().plugins;
     for section in SettingsSection::ALL {
-        if !section.is_visible_for(plugins) || !section.matches_query(query) {
+        if !section.is_visible_for(plugins) || !section.matches_panel(panel) {
             continue;
         }
         if query.trim().is_empty() && group != Some(section.group()) {
@@ -326,10 +363,9 @@ fn nav_item<S: 'static>(
                 .a11y_hidden(),
         )
         .child(
-            text(label.clone())
+            text(label)
                 .min_w(0.0)
                 .truncate()
-                .help(label)
                 .font(if selected { theme.heading_sm } else { theme.ui })
                 .color(if selected { theme.accent } else { theme.ink })
                 .a11y_hidden(),

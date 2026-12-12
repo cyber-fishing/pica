@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use pica_settings::{
     AccentPalette, AiPromptsSettings, AutoSaveMode, FileOpenGesture, FileOpenLocation, Language,
@@ -18,11 +19,12 @@ use super::forms::{PromptEditorForm, TypographyField, sync_number_state};
 use super::panel::SettingsPanel;
 
 impl SettingsPanel {
-    /// Whether the draft differs from the committed settings on any section this
-    /// page edits, including values another window saved since this panel last
-    /// refreshed.
+    /// Only compare values edited in this panel with their starting values.
     pub(crate) fn dirty(&self) -> bool {
-        let committed = self.committed();
+        if Rc::ptr_eq(&self.draft, &self.baseline) {
+            return false;
+        }
+        let committed = &self.baseline;
         self.draft.general != committed.general
             || self.draft.appearance != committed.appearance
             || self.draft.typography != committed.typography
@@ -33,7 +35,6 @@ impl SettingsPanel {
             || self.draft.git != committed.git
             || self.draft.mcp != committed.mcp
             || self.draft.feishu != committed.feishu
-            || self.draft.ai_prompts != committed.ai_prompts
             || self.draft.plugins != committed.plugins
     }
 
@@ -94,13 +95,13 @@ impl SettingsPanel {
 
     /// Selects an interface language and previews the draft.
     pub(crate) fn set_language(&mut self, language: Language) -> bool {
-        self.draft.general.language = language;
+        Rc::make_mut(&mut self.draft).general.language = language;
         self.preview_draft()
     }
 
     /// Selects the startup / wake behavior when launched without an explicit path.
     pub(crate) fn set_launch_behavior(&mut self, behavior: LaunchBehavior) -> bool {
-        self.draft.general.launch_behavior = behavior;
+        Rc::make_mut(&mut self.draft).general.launch_behavior = behavior;
         self.preview_draft()
     }
 
@@ -108,38 +109,40 @@ impl SettingsPanel {
     pub(crate) fn set_inbox_directory(&mut self, path: Option<String>) -> bool {
         let value = path.unwrap_or_default();
         self.core_form.inbox_directory = TextEdit::new(value.clone());
-        self.draft.general.inbox_directory = value;
+        Rc::make_mut(&mut self.draft).general.inbox_directory = value;
         self.preview_draft()
     }
 
     /// Toggles the OS menu bar / system tray quick-summon icon.
     pub(crate) fn set_show_tray_icon(&mut self, enabled: bool) -> bool {
-        self.draft.general.show_tray_icon = enabled;
+        Rc::make_mut(&mut self.draft).general.show_tray_icon = enabled;
         self.preview_draft()
     }
 
     /// Toggles keeping the single desktop host alive in the background after closing the last window.
     pub(crate) fn set_keep_running_in_background(&mut self, enabled: bool) -> bool {
-        self.draft.general.keep_running_in_background = enabled;
+        Rc::make_mut(&mut self.draft)
+            .general
+            .keep_running_in_background = enabled;
         self.preview_draft()
     }
 
     /// Selects a theme choice and validates the whole draft as a preview.
     pub(crate) fn set_theme(&mut self, theme: ThemeSetting) -> bool {
-        self.draft.appearance.theme = theme;
+        Rc::make_mut(&mut self.draft).appearance.theme = theme;
         self.preview_draft()
     }
 
     /// Selects a workbench accent palette and previews the draft live.
     pub(crate) fn set_accent(&mut self, accent: AccentPalette) -> bool {
-        self.draft.appearance.accent = accent;
+        Rc::make_mut(&mut self.draft).appearance.accent = accent;
         self.preview_draft()
     }
 
     /// Sets the MCP write policy (`read_only`, `inline_review`, `review_required`, `auto_apply`)
     /// and previews the draft live.
     pub(crate) fn set_mcp_write_mode(&mut self, mode: pica_settings::McpWriteMode) -> bool {
-        self.draft.mcp.write_mode = mode;
+        Rc::make_mut(&mut self.draft).mcp.write_mode = mode;
         self.preview_draft()
     }
 
@@ -180,7 +183,7 @@ impl SettingsPanel {
         &mut self,
         mutate: impl FnOnce(&mut pica_settings::TypographySettings),
     ) -> bool {
-        mutate(&mut self.draft.typography);
+        mutate(&mut Rc::make_mut(&mut self.draft).typography);
         self.typography_form.sync(&self.draft.typography);
         self.preview_draft()
     }
@@ -201,8 +204,8 @@ impl SettingsPanel {
             pica_settings::MAX_LINE_WIDTH_MIN,
             pica_settings::MAX_LINE_WIDTH_MAX,
         );
-        self.draft.typography.page_margin = pm;
-        self.draft.typography.max_line_width = mw;
+        Rc::make_mut(&mut self.draft).typography.page_margin = pm;
+        Rc::make_mut(&mut self.draft).typography.max_line_width = mw;
         sync_number_state(
             &mut self.typography_form.numbers[TypographyField::PageMargin.index()],
             TypographyField::PageMargin.spec(),
@@ -216,18 +219,21 @@ impl SettingsPanel {
         let _ = self.preview_draft();
         if commit {
             self.session.borrow_mut().persist_page_geometry(pm, mw);
+            let baseline = Rc::make_mut(&mut self.baseline);
+            baseline.typography.page_margin = pm;
+            baseline.typography.max_line_width = mw;
         }
     }
 
     /// Selects the default Markdown projection mode and previews the draft.
     pub(crate) fn set_default_markdown_view(&mut self, mode: MarkdownViewMode) -> bool {
-        self.draft.editor.default_markdown_view = mode;
+        Rc::make_mut(&mut self.draft).editor.default_markdown_view = mode;
         self.preview_draft()
     }
 
     /// Selects the document spellcheck & offline grammar tier and previews the draft.
     pub(crate) fn set_spell_check_level(&mut self, level: SpellCheckLevel) -> bool {
-        self.draft.editor.spell_check = level;
+        Rc::make_mut(&mut self.draft).editor.spell_check = level;
         self.preview_draft()
     }
 
@@ -257,19 +263,27 @@ impl SettingsPanel {
 
     /// Selects the file-tree open gesture and previews the draft.
     pub(crate) fn set_file_open_gesture(&mut self, gesture: FileOpenGesture) -> bool {
-        self.draft.files.open_gesture = gesture;
+        Rc::make_mut(&mut self.draft).files.open_gesture = gesture;
         self.preview_draft()
     }
 
     /// Selects the file-tree open location and previews the draft.
     pub(crate) fn set_file_open_location(&mut self, location: FileOpenLocation) -> bool {
-        self.draft.files.open_location = location;
+        Rc::make_mut(&mut self.draft).files.open_location = location;
         self.preview_draft()
     }
 
     /// Selects the auto-save mode and previews the draft.
     pub(crate) fn set_auto_save_mode(&mut self, mode: AutoSaveMode) -> bool {
-        self.draft.files.auto_save = mode;
+        if mode != AutoSaveMode::AfterDelay {
+            // A disabled field must never block saving unrelated preferences.
+            sync_number_state(
+                &mut self.core_form.auto_save_delay,
+                super::AUTO_SAVE_DELAY_SPEC,
+                f64::from(self.draft.files.auto_save_delay_ms),
+            );
+        }
+        Rc::make_mut(&mut self.draft).files.auto_save = mode;
         self.preview_draft()
     }
 
@@ -293,7 +307,7 @@ impl SettingsPanel {
 
     /// Creates a new custom AI publish template and saves immediately to `settings.toml`.
     pub(crate) fn create_prompt_template(&mut self) -> bool {
-        let mut next = self.draft.ai_prompts.clone();
+        let mut next = self.session.borrow().settings().ai_prompts.clone();
         let new_id = next.next_unique_id("custom-template");
         next.templates.push(PromptTemplate {
             id: new_id.clone(),
@@ -313,7 +327,7 @@ impl SettingsPanel {
         let Some(selected) = self.prompt_form.selected_id.clone() else {
             return false;
         };
-        let mut next = self.draft.ai_prompts.clone();
+        let mut next = self.session.borrow().settings().ai_prompts.clone();
         let Some(new_id) = next.duplicate(&selected) else {
             return false;
         };
@@ -331,7 +345,7 @@ impl SettingsPanel {
         let Some(selected) = self.prompt_form.selected_id.clone() else {
             return false;
         };
-        let mut next = self.draft.ai_prompts.clone();
+        let mut next = self.session.borrow().settings().ai_prompts.clone();
         if !next.remove(&selected) {
             return false;
         }
@@ -371,7 +385,7 @@ impl SettingsPanel {
             return false;
         };
         let edited = self.prompt_form.to_template();
-        let mut next = self.draft.ai_prompts.clone();
+        let mut next = self.session.borrow().settings().ai_prompts.clone();
         let Some(slot) = next.find_mut(&selected) else {
             return false;
         };
@@ -386,11 +400,15 @@ impl SettingsPanel {
     }
 
     fn commit_ai_prompts_immediately(&mut self, next_prompts: AiPromptsSettings) -> bool {
-        let mut next_settings = self.committed();
-        next_settings.ai_prompts = next_prompts;
-        match self.session.borrow_mut().save(next_settings) {
+        let result = self.session.borrow_mut().save_prompts(next_prompts);
+        match result {
             Ok(change) => {
-                self.draft.ai_prompts = change.current.ai_prompts;
+                self.seen_revision = self.applied_revision();
+                if self.dirty() {
+                    Rc::make_mut(&mut self.draft).ai_prompts = change.current.ai_prompts;
+                } else {
+                    self.accept_baseline(change.current);
+                }
                 self.prompt_form.error = None;
                 self.error = None;
                 self.status = Some(crate::i18n::tr("settings.ai_prompts_saved"));
@@ -405,7 +423,9 @@ impl SettingsPanel {
 
     /// Toggles an official plugin in the draft and previews it.
     pub(crate) fn set_plugin_enabled(&mut self, id: &str, enabled: bool) -> bool {
-        self.draft.plugins.set_enabled(id, enabled);
+        Rc::make_mut(&mut self.draft)
+            .plugins
+            .set_enabled(id, enabled);
         self.ensure_visible_section();
         self.preview_draft()
     }
@@ -436,12 +456,23 @@ impl SettingsPanel {
     /// Toggles a Layer 0 declarative pack immediately (freeing memory on
     /// disable or hot-reloading on enable) and records the toggle in `[plugins]`.
     pub(crate) fn set_pack_enabled(&mut self, id: &str, enabled: bool) -> bool {
+        let Some(previous) = self
+            .pack_registry
+            .packs()
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| p.enabled)
+        else {
+            return false;
+        };
         if let Err(err) = self.pack_registry.set_enabled(id, enabled) {
             self.reject(err.to_string());
             return false;
         }
-        self.draft.plugins.set_enabled(id, enabled);
-        self.preview_draft()
+        self.preview_plugins
+            .entry(id.to_owned())
+            .or_insert(previous);
+        self.set_plugin_enabled(id, enabled)
     }
 
     /// Snapshots of all registered Layer 1 sandboxed plugins with live metrics.
@@ -469,12 +500,22 @@ impl SettingsPanel {
     /// freeing memory to `0 B` when disabled, or resetting pause state when
     /// re-enabled) and records the toggle in `[plugins]`.
     pub(crate) fn set_sandbox_plugin_enabled(&mut self, id: &str, enabled: bool) -> bool {
+        let Some(previous) = self.plugin_host.metrics(id).map(|m| {
+            matches!(
+                m.status,
+                pica_workbench::plugin_host::PluginRuntimeStatus::Enabled
+            )
+        }) else {
+            return false;
+        };
         if let Err(err) = self.plugin_host.set_enabled(id, enabled) {
             self.reject(err.to_string());
             return false;
         }
-        self.draft.plugins.set_enabled(id, enabled);
-        self.preview_draft()
+        self.preview_plugins
+            .entry(id.to_owned())
+            .or_insert(previous);
+        self.set_plugin_enabled(id, enabled)
     }
 
     /// Parses the short-text fields, sets them on the draft and validates and
@@ -492,10 +533,11 @@ impl SettingsPanel {
             }
         };
         let owner = self.owner.clone();
-        let result = self.session.borrow_mut().preview(owner, next.clone());
+        let merged = self.merge_with_committed(&next);
+        let result = self.session.borrow_mut().preview(owner, merged);
         match result {
             Ok(()) => {
-                self.draft = next;
+                self.draft = Rc::new(next);
                 self.error = None;
                 self.status = None;
                 true
@@ -519,7 +561,8 @@ impl SettingsPanel {
                 return false;
             }
         };
-        let previous_plugins = self.committed().plugins;
+        let next = self.merge_with_committed(&next);
+        let previous_plugins = self.session.borrow().settings().plugins.clone();
         // A save is a new baseline: rebuild the short-text models from the
         // persisted values rather than from stale intermediate text.
         let result = self.session.borrow_mut().save(next);
@@ -530,7 +573,8 @@ impl SettingsPanel {
                 if transition.any_changed() {
                     self.last_plugin_transition = Some(transition);
                 }
-                self.draft = change.current;
+                self.preview_plugins.clear();
+                self.accept_baseline(change.current);
                 self.ensure_visible_section();
                 self.refresh_fields();
                 self.error = None;
@@ -547,53 +591,60 @@ impl SettingsPanel {
     /// Restores this panel's draft from the committed settings and releases
     /// only this panel's preview.
     pub(crate) fn reload(&mut self) {
-        let committed = self.committed();
         self.session.borrow_mut().cancel_preview(&self.owner);
-        self.draft = committed;
-        self.ensure_visible_section();
-        self.refresh_fields();
-        self.error = None;
-        self.status = None;
+        self.sync_from_session();
     }
 
     /// Synchronizes this panel's draft and chrome fields with externally reloaded
     /// committed settings without altering session state.
     pub(crate) fn sync_from_session(&mut self) {
-        self.draft = self.committed();
+        self.accept_baseline(self.committed());
         self.ensure_visible_section();
         self.refresh_fields();
         self.error = None;
         self.status = None;
+        self.restore_plugin_previews();
     }
 
-    /// Validates the page's owned values on top of the settings committed
-    /// right now, so a save from another window is never reverted on the
-    /// sections this page does not edit (such as `layout`).
+    fn accept_baseline(&mut self, settings: Settings) {
+        self.baseline = Rc::new(settings);
+        self.draft = Rc::clone(&self.baseline);
+        self.seen_revision = self.applied_revision();
+    }
+
+    pub(super) fn refresh_clean_draft(&mut self) -> bool {
+        let revision = self.applied_revision();
+        if revision == self.seen_revision {
+            return false;
+        }
+        self.seen_revision = revision;
+        if self.has_pending_changes()
+            || self.prompt_form.error.is_some()
+            || *self.baseline == *self.session.borrow().settings()
+        {
+            return false;
+        }
+        self.sync_from_session();
+        true
+    }
+
+    /// Keep the original local values for untouched fields so later edits can
+    /// still be distinguished from other windows’ commits.
     fn draft_from_fields(&self) -> Result<Settings, String> {
-        let mut next = self.committed();
-        next.general = self.draft.general.clone();
+        let mut next = (*self.draft).clone();
         next.general.inbox_directory = self.core_form.inbox_directory.text.trim().to_owned();
-        next.appearance = self.draft.appearance;
-        next.styles = self.draft.styles.clone();
-        next.custom_syntax = self.draft.custom_syntax.clone();
         if !next.custom_syntax.is_empty() {
             let check = pica_markdown::check_syntax_rules(&next.custom_syntax);
             if let Some(first_err) = check.errors().next() {
                 return Err(first_err.reason.clone());
             }
         }
-        next.editor = self.draft.editor;
-        next.files = self.draft.files.clone();
         let delay_raw = self.core_form.auto_save_delay.text().trim();
         next.files.auto_save_delay_ms = delay_raw.parse::<u32>().map_err(|_| {
             format!("files.auto_save_delay_ms must be an integer, got “{delay_raw}”")
         })?;
         next.files.asset_directory = pica_workspace::MANAGED_MEDIA_DIR.to_owned();
-        next.git = self.draft.git;
-        next.mcp = self.draft.mcp.clone();
         next.feishu.cli_path = self.core_form.feishu_cli_path.text.trim().to_owned();
-        next.ai_prompts = self.draft.ai_prompts.clone();
-        next.plugins = self.draft.plugins.clone();
         for field in TypographyField::ALL {
             let value = field.parse(self.typography_form.numbers[field.index()].text())?;
             field.set(&mut next.typography, value);

@@ -491,6 +491,87 @@ fn palette_settings_opens_the_page_and_escape_closes_it() {
 }
 
 #[test]
+fn settings_commands_and_escape_stay_in_the_active_tab() {
+    use crate::test_support::platform_primary_mods;
+    let mut rt = TestWorkbench::new()
+        .with_file("note.md", "# Original")
+        .open_markdown("note.md")
+        .boot_strict((960.0, 720.0), false);
+    let id = rt.active_doc();
+    let command = |c| KeyEvent {
+        key: Key::Command(c),
+        mods: platform_primary_mods(),
+    };
+    rt.press(command(','));
+    rt.settle();
+    assert!(rt.element("settings-search").focused);
+    rt.press_key(Key::Text("mermaid".into()));
+    rt.settle();
+    assert!(rt.has_key("settings-plugin-card-mermaid"));
+    rt.press_key(Key::Escape);
+    rt.settle();
+    assert!(rt.has_key("settings-nav-appearance"));
+    assert!(rt.element("settings-search").focused);
+    rt.click_settle("settings-nav-appearance");
+    rt.click_settle(crate::settings::THEME_DARK_KEY);
+    rt.press(command('s'));
+    rt.settle();
+    assert!(!rt.has_key("settings-save"));
+    assert_eq!(
+        rt.state
+            .settings_session()
+            .borrow()
+            .settings()
+            .appearance
+            .theme,
+        pica_settings::ThemeSetting::Dark
+    );
+    rt.press(command('f'));
+    rt.settle();
+    assert!(rt.element("settings-search").focused);
+    rt.press_key(Key::Text("statistics".into()));
+    rt.settle();
+    assert!(rt.has_key("stats-active-doc-card"));
+    rt.click_settle("settings-clear-search");
+    assert!(rt.element("settings-search").focused);
+    rt.click_settle("settings-nav-keybindings");
+    assert!(!rt.has_key("settings-kb-reset-editor.format_document"));
+    rt.click_settle("settings-kb-unbind-editor.format_document");
+    assert!(rt.has_key("settings-kb-reset-editor.format_document"));
+    rt.click_settle("settings-kb-reset-editor.format_document");
+    assert!(rt.has_key("settings-kb-unbind-editor.format_document"));
+    rt.click_settle("settings-kb-rec-editor.format_document");
+    assert!(rt.main_win().settings_panel.is_recording_shortcut());
+    rt.click_settle("settings-nav-files");
+    assert!(!rt.main_win().settings_panel.is_recording_shortcut());
+    rt.click_settle("settings-close");
+    assert!(rt.element(EDITOR_KEY).focused);
+    assert_eq!(
+        rt.main_win().sub.dock.active_tab(),
+        Some(&crate::dock::PaneTab::Document(id))
+    );
+    rt.press(command(','));
+    rt.settle();
+    rt.with_tx(|s, _| {
+        let panel = &mut s.windows.get_mut(MAIN_WINDOW_KEY).unwrap().settings_panel;
+        panel.set_auto_save_mode(pica_settings::AutoSaveMode::AfterDelay);
+        panel
+            .core_form_mut()
+            .auto_save_delay
+            .edit_mut()
+            .replace_text("1.5");
+    });
+    rt.press(command('w'));
+    rt.settle();
+    assert!(rt.element("settings-autosave-delay-ms/value/input").focused);
+    rt.click_settle("settings-cancel");
+    rt.press(command('w'));
+    rt.settle();
+    assert!(rt.element(EDITOR_KEY).focused);
+    assert_eq!(rt.doc_text(id), "# Original");
+}
+
+#[test]
 fn settings_preview_repaints_every_surface_and_save_persists() {
     let wb = TestWorkbench::new().with_file("note.md", "# Note\n\nbody\n");
     let settings_path = wb.root().parent().unwrap().join("settings.json");
