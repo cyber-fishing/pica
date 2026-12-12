@@ -997,7 +997,8 @@ fn visual_goal_is_scoped_by_document_pane_projection_and_layout() {
 /// matching pointer hit-testing and never landing inside omitted TeX.
 #[test]
 fn visual_motion_maps_inline_math_rendered_bytes_to_exact_source_offsets() {
-    let source = "# 顶部第一行用于垂直下落对齐到后缀正文位置\n前缀 $x$ 后缀正文\n# 分隔标题\n前 $x$ 中 $y+z$ 尾🙂\n";
+    let source =
+        "### 顶部对齐到后缀正文位置\n前缀 $x$ 后缀正文\n# 分隔标题\n前 $x$ 中 $y+z$ 尾🙂\n";
     let (_temp, mut state, id) = workspace(source);
     {
         let w = state.windows.get_mut(MAIN_WINDOW_KEY).unwrap();

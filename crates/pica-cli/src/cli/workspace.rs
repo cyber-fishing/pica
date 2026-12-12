@@ -105,45 +105,49 @@ pub enum ConflictPolicyArg {
     TakeRemote,
 }
 
+/// Arguments of `pica backup init`.
+#[derive(Debug, Args)]
+pub struct BackupInitArgs {
+    /// Storage backend type (`local`, `s3`, or `webdav`).
+    #[arg(long)]
+    pub backend: String,
+    /// Target folder path (when `--backend local`).
+    #[arg(long)]
+    pub path: Option<PathBuf>,
+    /// S3 endpoint URL (e.g. `https://<acct>.r2.cloudflarestorage.com`).
+    #[arg(long)]
+    pub endpoint: Option<String>,
+    /// S3 region (e.g. `auto`, `cn-hangzhou`, `us-east-1`).
+    #[arg(long, default_value = "auto")]
+    pub region: String,
+    /// S3 bucket name.
+    #[arg(long)]
+    pub bucket: Option<String>,
+    /// Optional S3 key prefix inside bucket.
+    #[arg(long, default_value = "")]
+    pub prefix: String,
+    /// S3 Access Key ID (Secret Access Key comes from `PICA_SYNC_SECRET_KEY` or OS Keychain).
+    #[arg(long)]
+    pub access_key: Option<String>,
+    /// WebDAV server base URL (e.g. `https://dav.jianguoyun.com/dav/`).
+    #[arg(long)]
+    pub url: Option<String>,
+    /// WebDAV username (password comes from `PICA_SYNC_WEBDAV_PASSWORD` or OS Keychain).
+    #[arg(long)]
+    pub username: Option<String>,
+    /// WebDAV folder path under `--url`.
+    #[arg(long, default_value = "PicaBackup")]
+    pub root_path: String,
+    /// Enable client-side ChaCha20-Poly1305 end-to-end encryption.
+    #[arg(long)]
+    pub encrypted: bool,
+}
+
 /// Subcommands under `pica backup`.
 #[derive(Debug, Subcommand)]
 pub enum BackupAction {
     /// Initialize `.pica-sync.toml` for Local, S3/R2/OSS, or WebDAV storage.
-    Init {
-        /// Storage backend type (`local`, `s3`, or `webdav`).
-        #[arg(long)]
-        backend: String,
-        /// Target folder path (when `--backend local`).
-        #[arg(long)]
-        path: Option<PathBuf>,
-        /// S3 endpoint URL (e.g. `https://<acct>.r2.cloudflarestorage.com`).
-        #[arg(long)]
-        endpoint: Option<String>,
-        /// S3 region (e.g. `auto`, `cn-hangzhou`, `us-east-1`).
-        #[arg(long, default_value = "auto")]
-        region: String,
-        /// S3 bucket name.
-        #[arg(long)]
-        bucket: Option<String>,
-        /// Optional S3 key prefix inside bucket.
-        #[arg(long, default_value = "")]
-        prefix: String,
-        /// S3 Access Key ID (Secret Access Key comes from `PICA_SYNC_SECRET_KEY` or OS Keychain).
-        #[arg(long)]
-        access_key: Option<String>,
-        /// WebDAV server base URL (e.g. `https://dav.jianguoyun.com/dav/`).
-        #[arg(long)]
-        url: Option<String>,
-        /// WebDAV username (password comes from `PICA_SYNC_WEBDAV_PASSWORD` or OS Keychain).
-        #[arg(long)]
-        username: Option<String>,
-        /// WebDAV folder path under `--url`.
-        #[arg(long, default_value = "PicaBackup")]
-        root_path: String,
-        /// Enable client-side ChaCha20-Poly1305 end-to-end encryption.
-        #[arg(long)]
-        encrypted: bool,
-    },
+    Init(Box<BackupInitArgs>),
     /// Show pending local and remote changes without mutating anything.
     Status,
     /// Run a deduplicated incremental backup snapshot.

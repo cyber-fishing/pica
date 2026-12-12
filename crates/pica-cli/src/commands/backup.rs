@@ -28,34 +28,22 @@ pub fn run(args: &BackupArgs, output: &mut dyn Write) -> Result<Outcome, CliErro
     };
     let dry_run = args.dry_run;
     match &args.action {
-        BackupAction::Init {
-            backend,
-            path,
-            endpoint,
-            region,
-            bucket,
-            prefix,
-            access_key,
-            url,
-            username,
-            root_path,
-            encrypted,
-        } => {
+        BackupAction::Init(init) => {
             let backend_cfg = build_backend_config(
                 workspace,
-                backend,
-                path.as_deref(),
-                endpoint.as_deref(),
-                region,
-                bucket.as_deref(),
-                prefix,
-                access_key.as_deref(),
-                url.as_deref(),
-                username.as_deref(),
-                root_path,
+                &init.backend,
+                init.path.as_deref(),
+                init.endpoint.as_deref(),
+                &init.region,
+                init.bucket.as_deref(),
+                &init.prefix,
+                init.access_key.as_deref(),
+                init.url.as_deref(),
+                init.username.as_deref(),
+                &init.root_path,
             )?;
             let repo_id = generate_repo_id(workspace, &backend_cfg);
-            let cfg = SyncRepoConfig::new(repo_id.clone(), backend_cfg, *encrypted);
+            let cfg = SyncRepoConfig::new(repo_id.clone(), backend_cfg, init.encrypted);
             let secrets = load_secrets_env_or_keyring(&repo_id)?;
             let config_path = workspace.join(CONFIG_FILE_NAME);
             let config_exists = config_path.exists();
