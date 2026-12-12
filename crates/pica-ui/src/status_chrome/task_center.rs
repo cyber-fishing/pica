@@ -35,13 +35,13 @@ pub(crate) struct TaskCenterHost {
     registry: TaskRegistry,
     cancellations: BTreeMap<u64, Box<dyn FnOnce()>>,
     results: BTreeMap<u64, Vec<TaskActionPayload>>,
-    /// Whether the floating Task Center popover is currently visible.
-    pub open: bool,
+    /// Whether the Task Center tab is currently visible.
+    open: bool,
     attention: bool,
-    /// Completed task IDs not yet seen by the user (popover was closed on finish).
+    /// Completed task IDs not yet seen by the user (tab was closed on finish).
     unread: BTreeSet<u64>,
     /// Completed task IDs displayed during the currently-open review session,
-    /// queued for automatic cleanup as soon as the popover closes.
+    /// queued for automatic cleanup as soon as the tab closes.
     reviewed_in_session: BTreeSet<u64>,
     /// Snapshot of IDs that were unread when the current open session started,
     /// used to highlight newly completed rows while reviewing.
@@ -103,7 +103,7 @@ impl TaskCenterHost {
     }
 
     /// Records an already-finished task with explicit [`TaskActor`] provenance into
-    /// Task Center history. When `notable` is `true` and the popover is closed, marks
+    /// Task Center history. When `notable` is `true` and the tab is closed, marks
     /// it unread and lights the attention dot; when `false`, records quiet provenance
     /// without nagging the status bar.
     #[allow(clippy::too_many_arguments)]
@@ -168,7 +168,7 @@ impl TaskCenterHost {
     /// Moves `token` into bounded completion history and updates the attention dot.
     ///
     /// The attention dot lights when `Export`, `SiteExport`, `Publish`, `Import`,
-    /// or any [`Completion::Failed`] task completes while the popup is closed.
+    /// or any [`Completion::Failed`] task completes while the tab is closed.
     pub(crate) fn finish(
         &mut self,
         token: TaskToken,
@@ -361,33 +361,16 @@ impl TaskCenterHost {
         removed
     }
 
-    /// Whether the floating Task Center popover is open.
+    /// Whether the Task Center tab is open.
     #[must_use]
     pub(crate) fn is_open(&self) -> bool {
         self.open
     }
 
-    /// Sets popover visibility:
-    /// - Opening clears the attention/unread indicator and marks every visible
-    ///   completed task as being reviewed in this session.
-    /// - Closing automatically cleans up every completed task reviewed during
-    ///   that session, leaving only running tasks (if any).
+    /// Only explicit tab closure retires results the user has already seen.
     pub(crate) fn set_open(&mut self, open: bool) {
-        if open == self.open {
-            if open {
-                self.attention = false;
-            }
-            return;
-        }
-        self.open = open;
-        if open {
-            self.attention = false;
-            self.session_unread_badges = std::mem::take(&mut self.unread);
-            self.reviewed_in_session.clear();
-            for task in self.registry.history() {
-                self.reviewed_in_session.insert(task.token.id.0);
-            }
-        } else {
+        self.set_page_visible(open);
+        if !open {
             let reviewed = std::mem::take(&mut self.reviewed_in_session);
             self.session_unread_badges.clear();
             if !reviewed.is_empty() {
@@ -398,7 +381,21 @@ impl TaskCenterHost {
         }
     }
 
-    /// Toggles popover visibility and returns the new open state.
+    /// Switching away keeps the tab's results and expanded rows. Only closing
+    /// the tab ends the review session and retires completed entries.
+    pub(crate) fn set_page_visible(&mut self, visible: bool) {
+        if !visible {
+            self.open = false;
+        } else if !self.open {
+            self.open = true;
+            self.attention = false;
+            self.session_unread_badges.append(&mut self.unread);
+            self.reviewed_in_session
+                .extend(self.registry.history().iter().map(|t| t.token.id.0));
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn toggle_open(&mut self) -> bool {
         self.set_open(!self.open);
         self.open

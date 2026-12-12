@@ -685,8 +685,8 @@ fn universal_box_text_containment_blocks_overflow_across_toasts_popovers_dialogs
     rt.settle();
     audit_runtime(&rt).assert_clean("status-notice-pill-long-path");
 
-    // 3. Task Center popover with long path.
-    rt.with_tx(|s, _| {
+    // 3. Task Center tab with long path.
+    rt.with_tx(|s, tx| {
         let w = s.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
         w.notice = None;
         let tok = w.sub.tasks.begin(
@@ -702,15 +702,21 @@ fn universal_box_text_containment_blocks_overflow_across_toasts_popovers_dialogs
             [],
         );
         w.sub.tasks.toggle_expanded(tok.id);
-        w.sub.tasks.set_open(true);
+        crate::workbench_host::dispatch_status_action(
+            s,
+            MAIN_WINDOW_KEY,
+            crate::status_chrome::StatusAction::ToggleTaskCenter,
+            tx,
+        );
     });
     rt.settle();
-    audit_runtime(&rt).assert_clean("task-center-popover-long-path");
+    assert!(rt.has_key("task-center-page"));
+    audit_runtime(&rt).assert_clean("task-center-page-long-path");
+    rt.click_settle("task-center-close");
 
     // 4. Notification Center popover with long summary, path, and detail.
     rt.with_tx(|s, _| {
         let w = s.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
-        w.sub.tasks.set_open(false);
         w.sub.notifications.upsert(pica_workbench::NoticeDraft {
             document: None,
             kind: pica_workbench::NoticeKind::Save,
@@ -1195,16 +1201,10 @@ fn audit_notification_granularity_top_center_bottom_right_and_compact_task_cente
     let live_rect = rt.element_rect(&format!("live-task-card-{}", media_id.0));
     assert!(live_rect[1] > 500.0 && live_rect[0] > 800.0);
 
-    // 3. Task Center open hides bottom-right live cards & displays tight compact actor rows.
-    rt.with_tx(|s, _| {
-        s.windows
-            .get_mut(MAIN_WINDOW_KEY)
-            .unwrap()
-            .sub
-            .tasks
-            .set_open(true)
-    });
-    rt.settle();
+    // 3. Use the actual document shortcut, including when unread tasks exist.
+    assert!(!rt.has_key("status-tasks"));
+    rt.click_settle("desk-tasks");
+    assert!(rt.has_key("task-center-page"));
     audit_runtime(&rt).assert_clean("compact-actor-task-center-dark");
     assert!(!rt.has_key_prefix("live-task-card-"));
     for id in [media_id, export_id, agent_id, fmt_id, core_id] {
@@ -1213,10 +1213,16 @@ fn audit_notification_granularity_top_center_bottom_right_and_compact_task_cente
     }
     assert!(rt.element_rect(&format!("task-row-{}", fmt_id.0))[3] <= 42.0);
 
+    rt.click_settle(&format!("task-details-toggle-{}", agent_id.0));
+    assert!(rt.has_key(&format!("task-actor-{}", agent_id.0)));
+    rt.click_settle(&format!("task-details-toggle-{}", agent_id.0));
+    assert!(!rt.has_key(&format!("task-actor-{}", agent_id.0)));
+    rt.click_settle("task-center-close");
+    assert!(!rt.has_key("task-center-page"));
+
     // 4. Bottom-right error alert stays at bottom-right.
     rt.with_tx(|s, tx| {
         let w = s.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
-        w.sub.tasks.set_open(false);
         w.sub
             .toasts
             .push_error("导出失败：未检测到 Typst", tx.clock(), Some(tx));

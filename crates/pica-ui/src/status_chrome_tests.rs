@@ -411,48 +411,58 @@ fn status_bar_renders_compact_wide_popovers_and_clipboard_details_in_headless_ru
     fn view(s: &App, _: &mut Cx<App>) -> El {
         let theme = WorkbenchTheme::new(false);
         let mut overlays = Vec::new();
+        let dispatch = |app: &mut App, action: StatusAction, _tx: &mut rune::Tx| {
+            match &action {
+                StatusAction::ToggleTaskCenter => {
+                    app.tasks.toggle_open();
+                }
+                StatusAction::CloseTaskCenter => {
+                    app.tasks.set_open(false);
+                }
+                StatusAction::ToggleNotificationCenter => {
+                    app.notices.toggle();
+                }
+                StatusAction::CloseNotificationCenter => {
+                    app.notices.set_open(false);
+                }
+                StatusAction::ToggleTaskDetails(id) => {
+                    app.tasks.toggle_expanded(*id);
+                }
+                StatusAction::DismissTask(id) => {
+                    app.tasks.dismiss_task(*id);
+                }
+                StatusAction::ClearCompletedTasks => {
+                    app.tasks.clear_completed();
+                }
+                StatusAction::DismissNotice(gen_id) => {
+                    app.notices.dismiss(*gen_id);
+                }
+                StatusAction::ClearAllNotices => {
+                    app.notices.clear_all();
+                }
+                _ => {}
+            }
+            app.actions.push(action);
+        };
         let bar = status_bar_view(
             &s.props,
             &s.tasks,
             &s.notices,
             theme,
             &mut overlays,
-            |app: &mut App, action, _tx| {
-                match &action {
-                    StatusAction::ToggleTaskCenter => {
-                        app.tasks.toggle_open();
-                    }
-                    StatusAction::CloseTaskCenter => {
-                        app.tasks.set_open(false);
-                    }
-                    StatusAction::ToggleNotificationCenter => {
-                        app.notices.toggle();
-                    }
-                    StatusAction::CloseNotificationCenter => {
-                        app.notices.set_open(false);
-                    }
-                    StatusAction::ToggleTaskDetails(id) => {
-                        app.tasks.toggle_expanded(*id);
-                    }
-                    StatusAction::DismissTask(id) => {
-                        app.tasks.dismiss_task(*id);
-                    }
-                    StatusAction::ClearCompletedTasks => {
-                        app.tasks.clear_completed();
-                    }
-                    StatusAction::DismissNotice(gen_id) => {
-                        app.notices.dismiss(*gen_id);
-                    }
-                    StatusAction::ClearAllNotices => {
-                        app.notices.clear_all();
-                    }
-                    _ => {}
-                }
-                app.actions.push(action);
-            },
+            dispatch,
         );
+        let content = if s.tasks.is_open() {
+            task_center_view(&s.tasks, theme, dispatch)
+        } else {
+            el()
+        };
         root(
-            col().w_full().h_full().child(el().grow(1.0)).child(bar),
+            col()
+                .w_full()
+                .h_full()
+                .child(el().grow(1.0).min_h(0.).child(content))
+                .child(bar),
             overlays,
         )
     }
@@ -492,6 +502,7 @@ fn status_bar_renders_compact_wide_popovers_and_clipboard_details_in_headless_ru
                 viewport_width: 1024.0,
                 document_status: None,
                 actions_visible: false,
+                tasks_reachable: false,
                 plugins,
                 problem_count: 150,
                 review_pending_count: 120,
@@ -530,12 +541,12 @@ fn status_bar_renders_compact_wide_popovers_and_clipboard_details_in_headless_ru
             .any(|t| t == &tr("status.review_short"))
     );
 
-    // Open Task Center popover, expand details, copy details, then dismiss with Escape.
+    // Open Task Center page, expand details, copy details, then dismiss with Escape.
     rt.click(STATUS_TASKS_KEY);
     settle(&mut rt);
     assert!(rt.state.tasks.is_open());
     assert!(!rt.state.tasks.attention());
-    assert!(rt.find(TASK_POPOVER_KEY).is_some());
+    assert!(rt.find(TASK_PAGE_KEY).is_some());
     rt.click(&format!("task-details-toggle-{}", fail_tok.id.0));
     settle(&mut rt);
     rt.click(&format!("task-copy-details-{}", fail_tok.id.0));
@@ -676,7 +687,7 @@ fn task_center_three_state_lifecycle_dismiss_clear_and_auto_clean_on_close() {
 }
 
 #[test]
-fn task_center_popover_dismiss_and_clear_buttons_work_in_headless_runtime() {
+fn task_center_page_dismiss_and_clear_buttons_work_in_headless_runtime() {
     struct App {
         props: StatusBarProps,
         tasks: TaskCenterHost,
@@ -686,30 +697,40 @@ fn task_center_popover_dismiss_and_clear_buttons_work_in_headless_runtime() {
     fn view(s: &App, _: &mut Cx<App>) -> El {
         let theme = WorkbenchTheme::new(true);
         let mut overlays = Vec::new();
+        let dispatch = |app: &mut App, action: StatusAction, _tx: &mut rune::Tx| match action {
+            StatusAction::ToggleTaskCenter => {
+                app.tasks.toggle_open();
+            }
+            StatusAction::CloseTaskCenter => {
+                app.tasks.set_open(false);
+            }
+            StatusAction::DismissTask(id) => {
+                app.tasks.dismiss_task(id);
+            }
+            StatusAction::ClearCompletedTasks => {
+                app.tasks.clear_completed();
+            }
+            _ => {}
+        };
         let bar = status_bar_view(
             &s.props,
             &s.tasks,
             &s.notices,
             theme,
             &mut overlays,
-            |app: &mut App, action, _tx| match action {
-                StatusAction::ToggleTaskCenter => {
-                    app.tasks.toggle_open();
-                }
-                StatusAction::CloseTaskCenter => {
-                    app.tasks.set_open(false);
-                }
-                StatusAction::DismissTask(id) => {
-                    app.tasks.dismiss_task(id);
-                }
-                StatusAction::ClearCompletedTasks => {
-                    app.tasks.clear_completed();
-                }
-                _ => {}
-            },
+            dispatch,
         );
+        let content = if s.tasks.is_open() {
+            task_center_view(&s.tasks, theme, dispatch)
+        } else {
+            el()
+        };
         root(
-            col().w_full().h_full().child(el().grow(1.0)).child(bar),
+            col()
+                .w_full()
+                .h_full()
+                .child(el().grow(1.0).min_h(0.).child(content))
+                .child(bar),
             overlays,
         )
     }
@@ -750,7 +771,7 @@ fn task_center_popover_dismiss_and_clear_buttons_work_in_headless_runtime() {
     assert!(rt.find(&format!("task-dismiss-{}", t1.id.0)).is_none());
     assert!(rt.find(&format!("task-dismiss-{}", t2.id.0)).is_some());
 
-    // Close popover via Close button -> remaining reviewed task auto-cleans.
+    // Close tab via Close button -> remaining reviewed task auto-cleans.
     rt.click("task-center-close");
     settle(&mut rt);
     assert!(!rt.state.tasks.is_open());

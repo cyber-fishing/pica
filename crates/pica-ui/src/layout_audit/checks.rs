@@ -1101,7 +1101,6 @@ pub(super) fn audit_universal_text_box_containment(
             || k == "status-notice-pill"
             || k == "doc-action-toast"
             || k == crate::export_panel::EXPORT_PANEL_KEY
-            || k == crate::status_chrome::TASK_POPOVER_KEY
             || k == crate::status_chrome::NOTICE_POPOVER_KEY
             || k.contains("-popover")
             || k.contains("-dialog")

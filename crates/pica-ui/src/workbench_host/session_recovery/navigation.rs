@@ -258,6 +258,7 @@ pub(crate) fn sync_active_surface_from_dock(window: &mut crate::state::WindowSta
         PaneTab::Resource(path) => ActiveSurface::Resource(path),
         PaneTab::Folders => ActiveSurface::FolderBrowser,
         PaneTab::Problems => ActiveSurface::Problems,
+        PaneTab::Tasks => ActiveSurface::Tasks,
         PaneTab::Review => ActiveSurface::Review,
         PaneTab::Artifacts => ActiveSurface::Artifacts,
         PaneTab::Settings => ActiveSurface::Settings,
@@ -474,6 +475,7 @@ pub(crate) fn close_pane_tab(
         PaneTab::Settings
         | PaneTab::SyntaxStudio
         | PaneTab::Problems
+        | PaneTab::Tasks
         | PaneTab::Review
         | PaneTab::Artifacts
         | PaneTab::Folders => {
@@ -488,6 +490,9 @@ pub(crate) fn close_pane_tab(
                 state.with_window_mut(window_key, |w| {
                     if matches!(tab, PaneTab::Settings) {
                         w.settings_panel.set_open(false);
+                    }
+                    if matches!(tab, PaneTab::Tasks) {
+                        w.sub.tasks.set_open(false);
                     }
                     w.sub.dock.close_singleton(tab);
                     if w.sub.dock.active_tab().is_none() {

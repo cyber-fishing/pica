@@ -835,6 +835,7 @@ pub(crate) fn sync_window_title(state: &mut WorkbenchState, window_key: &str, tx
                     }
                     ActiveSurface::FolderBrowser => Some(crate::i18n::tr("folders.title")),
                     ActiveSurface::Problems => Some(crate::i18n::tr("panels.problems")),
+                    ActiveSurface::Tasks => Some(crate::i18n::tr("tasks.title")),
                     ActiveSurface::Review => Some(crate::i18n::tr("status.agent_review")),
                     ActiveSurface::Artifacts => Some(crate::i18n::tr("artifacts.title")),
                     ActiveSurface::Settings => Some(crate::i18n::tr("settings.title")),
@@ -1120,14 +1121,7 @@ pub(super) fn close_tab_in_slot_unchecked(
 ) {
     match tab {
         PaneTab::Document(id) => close_document_in_slot(state, window_key, slot, *id, force),
-        PaneTab::Pdf(_)
-        | PaneTab::Resource(_)
-        | PaneTab::Settings
-        | PaneTab::SyntaxStudio
-        | PaneTab::Problems
-        | PaneTab::Review
-        | PaneTab::Artifacts
-        | PaneTab::Folders => {
+        _ => {
             close_pane_tab(state, window_key, slot, tab);
             state.with_window_ctx(window_key, |ctx| {
                 ctx.window.sub.sync_visibility(ctx.workspace);

@@ -361,6 +361,7 @@ pub(crate) enum ActiveSurface {
     Problems,
     /// Agent Review Center page (`review`).
     Review,
+    Tasks,
     /// `#425` Artifact revision history, diff & restore viewer (`artifact_panel`).
     Artifacts,
     /// 10-section Settings page (`settings`).
@@ -1528,8 +1529,12 @@ impl WindowSubsystems {
         self.folder_browser.set_visible(folder_visible);
         let problems_visible = self.active_surface == ActiveSurface::Problems;
         self.problems.set_visible(problems_visible, workspace);
-        let review_visible = self.active_surface == ActiveSurface::Review;
-        self.review.set_visible(review_visible, workspace.mcp_mut());
+        self.review.set_visible(
+            self.active_surface == ActiveSurface::Review,
+            workspace.mcp_mut(),
+        );
+        self.tasks
+            .set_page_visible(self.active_surface == ActiveSurface::Tasks);
         let artifacts_visible = self.active_surface == ActiveSurface::Artifacts;
         let artifact_live = artifacts_visible
             .then(|| {

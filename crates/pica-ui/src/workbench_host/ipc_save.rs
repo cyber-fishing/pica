@@ -50,6 +50,7 @@ fn active_surface_slug(surface: &ActiveSurface) -> String {
         ActiveSurface::Pdf(p) => format!("pdf:{p}"),
         ActiveSurface::Resource(p) => format!("resource:{p}"),
         ActiveSurface::Problems => "problems".to_owned(),
+        ActiveSurface::Tasks => "tasks".to_owned(),
         ActiveSurface::Review => "review".to_owned(),
         ActiveSurface::Artifacts => "artifacts".to_owned(),
         ActiveSurface::Settings => "settings".to_owned(),
@@ -1589,7 +1590,7 @@ pub(crate) fn inline_review_set_mode_and_center(
 pub(crate) fn open_backup_section(state: &mut WorkbenchState, window_key: &str, _tx: &mut Tx) {
     state.with_window_mut(window_key, |window| {
         window.sub.notifications.set_open(false);
-        window.sub.tasks.set_open(false);
+        window.sub.tasks.set_page_visible(false);
         let enabled = window
             .settings_panel
             .draft()

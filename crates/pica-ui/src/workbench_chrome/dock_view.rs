@@ -270,6 +270,7 @@ pub(super) fn render_dock_pane(
                 crate::dock::PaneTab::Resource(path) => (ActiveSurface::Resource(path), None),
                 crate::dock::PaneTab::Folders => (ActiveSurface::FolderBrowser, None),
                 crate::dock::PaneTab::Problems => (ActiveSurface::Problems, None),
+                crate::dock::PaneTab::Tasks => (ActiveSurface::Tasks, None),
                 crate::dock::PaneTab::Review => (ActiveSurface::Review, None),
                 crate::dock::PaneTab::Artifacts => (ActiveSurface::Artifacts, None),
                 crate::dock::PaneTab::Settings | crate::dock::PaneTab::SyntaxStudio => {
@@ -352,6 +353,7 @@ pub(crate) fn pane_tab_title(window_view: &WindowView<'_>, tab: &crate::dock::Pa
         }
         crate::dock::PaneTab::Folders => tr("folders.title"),
         crate::dock::PaneTab::Problems => tr("panels.problems"),
+        crate::dock::PaneTab::Tasks => tr("tasks.title"),
         crate::dock::PaneTab::Review => tr("review.title"),
         crate::dock::PaneTab::Artifacts => tr("artifacts.title"),
         crate::dock::PaneTab::Settings => tr("settings.title"),
@@ -528,6 +530,11 @@ pub(super) fn render_surface(
             theme,
             wk.read(|w| &w.sub.problems),
             wk.on_action_tx(dispatch_problems_command),
+        ),
+        ActiveSurface::Tasks => crate::status_chrome::task_center_view(
+            &window.sub.tasks,
+            theme,
+            wk.on_action_tx(dispatch_status_action),
         ),
         ActiveSurface::Review => crate::review::view::<WorkbenchState>(
             state,

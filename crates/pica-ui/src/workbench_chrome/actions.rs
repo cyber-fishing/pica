@@ -35,7 +35,10 @@ pub(crate) fn activity_visible(w: &WindowState) -> bool {
         && !w.syntax_studio.is_open()
         && (!w.settings_panel.is_open() || w.settings_panel.show_files)
         && !focused(w)
-        && (!writing(w) || w.menu_expanded || !w.sub.sidebar_collapsed || w.search_open)
+        && ((!writing(w) && !matches!(effective_surface(w), ActiveSurface::Tasks))
+            || w.menu_expanded
+            || !w.sub.sidebar_collapsed
+            || w.search_open)
 }
 pub(crate) fn leading(w: &WindowState, wk: &WinKey, sidebar_open: bool, t: WorkbenchTheme) -> El {
     let mut lead = row().items_center().gap(5.).shrink_by(0.);
@@ -194,16 +197,6 @@ pub(crate) fn group(label: &str, t: WorkbenchTheme) -> El {
         .pb(5.)
         .px(8.)
         .child(text(label).font(t.caption_strong).color(t.muted))
-}
-pub(super) fn back(wk: &WinKey, t: WorkbenchTheme) -> El {
-    item(
-        "inspector-back",
-        tr("desk.actions"),
-        &glyphs::CHEVRON_LEFT,
-        "",
-        t,
-    )
-    .on_press(wk.on_tx(invoke))
 }
 pub(crate) fn run(s: &mut WorkbenchState, k: &str, cmd: Cmd, tx: &mut Tx) {
     if s.view(Some(k))
@@ -512,40 +505,6 @@ pub(super) fn panel(
                 })),
             );
     }
-    // Keep navigation available when the contextual tools need to scroll.
-    let link = |key: &'static str, title: &str| {
-        let label = tr(title);
-        button_base(key, label.clone(), t)
-            .h(27.)
-            .px(7.)
-            .center()
-            .radius(5.)
-            .hover(t.hover)
-            .preserve_focus_on_press(true)
-            .child(text(label).font(t.caption).color(t.muted).a11y_hidden())
-    };
-    let nav = row()
-        .key("desk-navigation")
-        .w_full()
-        .flex_wrap()
-        .items_center()
-        .child(
-            link("desk-outline", "panels.outline").on_press(wk.on_win(|w| show(w, Tab::Outline))),
-        )
-        .child(
-            link(crate::window::COMMENTS_TOGGLE_KEY, "panels.comments")
-                .on_press(wk.on_tx(|s, k, tx| run(s, k, Cmd::ToggleComments, tx))),
-        )
-        .child(
-            link("desk-tasks", "desk.tasks").on_press(wk.on_tx(|s, k, tx| {
-                dispatch_status_action(
-                    s,
-                    k,
-                    crate::status_chrome::StatusAction::ToggleTaskCenter,
-                    tx,
-                )
-            })),
-        );
     use pica_settings::McpWriteMode;
     let mode = w.settings_panel.applied_settings().mcp.write_mode;
     let access = match mode {
@@ -554,7 +513,7 @@ pub(super) fn panel(
         McpWriteMode::ReviewRequired => "desk.required",
         McpWriteMode::AutoApply => "desk.auto",
     };
-    panel.child(body).child(nav).child(
+    panel.child(body).child(
         item(
             crate::status_chrome::STATUS_AGENT_LOCK_KEY,
             tr("desk.permission"),
@@ -590,18 +549,15 @@ mod tests {
         let mut rt = note(1380.);
         let id = rt.active_doc();
         let before = rt.doc_text(id);
-        for key in [
-            "navigation-column",
-            "activity-bar",
-            "workbench-menubar",
-            "inspector-tab-bar",
-        ] {
+        for key in ["navigation-column", "activity-bar", "workbench-menubar"] {
             assert!(!rt.has_key(key), "{key}");
         }
         for key in [
             "actions-panel",
             "desk-comment",
             "desk-outline",
+            "inspector-tab-bar",
+            "desk-tasks",
             "projection-control",
             "document-title",
         ] {
@@ -626,12 +582,45 @@ mod tests {
             assert!(!rt.has_key("workbench-menubar"));
         }
         rt.click_settle("desk-outline");
-        rt.click_settle("inspector-back");
+        rt.click_settle("inspector-tab-actions");
         rt.click_settle("desk-close");
         assert!(!rt.has_key("actions-panel"));
         rt.press(cmd_shift_key('p'));
         assert!(rt.element(QUERY).focused);
         assert_eq!(rt.doc_text(id), before);
+    }
+
+    #[test]
+    fn task_page_has_one_entry_and_keeps_disclosure_state_across_tabs() {
+        use pica_workbench::tasks::{Completion, Scope, TaskKind};
+        let mut rt = note(1380.);
+        let id = rt.active_doc();
+        let tasks = &mut rt
+            .state
+            .windows
+            .get_mut(crate::state::MAIN_WINDOW_KEY)
+            .unwrap()
+            .sub
+            .tasks;
+        let token = tasks.begin(TaskKind::Export, Scope::Workspace, "Export");
+        tasks.finish(token, Completion::Succeeded, "done", vec![], []);
+        let toggle = format!("task-details-toggle-{}", token.id.0);
+        let actor = format!("task-actor-{}", token.id.0);
+        rt.click_settle("desk-tasks");
+        assert!(rt.has_key("task-center-page"));
+        rt.click_settle(&toggle);
+        assert!(rt.has_key(&actor));
+        rt.click_settle(&format!("tab-{id:?}"));
+        assert!(rt.has_key("actions-panel"));
+        assert!(!rt.has_key("desk-tasks") && !rt.has_key("status-tasks"));
+        rt.click_settle("surface-tab-page:tasks");
+        assert!(rt.has_key(&actor));
+        rt.click_settle("close-surface-tab-page:tasks");
+        assert!(rt.has_key("desk-tasks") && !rt.has_key("status-tasks"));
+        rt.click_settle("desk-close");
+        assert!(rt.has_key("status-tasks"));
+        rt.click_settle("status-tasks");
+        assert!(rt.has_key("task-center-empty"));
     }
 
     #[test]

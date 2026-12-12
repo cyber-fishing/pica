@@ -16,7 +16,6 @@ use super::notifications::{
     NotificationCenterHost, notice_severity_style, notification_center_popover_view,
 };
 use super::task_center::{TaskCenterHost, task_activity_summary};
-use super::task_center_view::task_center_popover_view;
 use super::{
     BADGE_COUNT_CAP, ICON_BOT, ICON_INBOX, ICON_PENCIL, ICON_REFRESH, ResultAction,
     STATUS_AGENT_LOCK_KEY, STATUS_BAR_HEIGHT, STATUS_BAR_KEY, STATUS_COMPACT_WIDTH,
@@ -124,6 +123,7 @@ pub(crate) struct StatusBarProps {
     /// Compact saved/dirty status in document-first layout.
     pub document_status: Option<String>,
     pub actions_visible: bool,
+    pub tasks_reachable: bool,
     /// Active official plugin settings (`markdown_checks`, `agent_review`, `feishu`).
     pub plugins: PluginSettings,
     /// Workspace diagnostic count (`markdown_checks`).
@@ -144,6 +144,7 @@ impl Default for StatusBarProps {
             viewport_width: 1200.0,
             document_status: None,
             actions_visible: false,
+            tasks_reachable: false,
             plugins: PluginSettings::new(),
             problem_count: 0,
             review_pending_count: 0,
@@ -183,9 +184,9 @@ pub(crate) enum StatusAction {
     DismissNotice(u64),
     /// Clear all notice entries.
     ClearAllNotices,
-    /// Toggle the floating Task Center popover.
+    /// Open or focus the Task Center tab.
     ToggleTaskCenter,
-    /// Close the floating Task Center popover.
+    /// Close the Task Center tab.
     CloseTaskCenter,
     /// Request cancellation of an active task.
     CancelTask(TaskId),
@@ -323,12 +324,7 @@ pub(crate) fn status_bar_view<S: 'static>(
             on_action.clone(),
         ));
     }
-    if !writing
-        || !props.actions_visible
-        || tasks.is_open()
-        || !tasks.active().is_empty()
-        || tasks.unread_count() > 0
-    {
+    if !props.tasks_reachable && !tasks.is_open() {
         bar = bar.child(task_center_trigger(tasks, theme, &kit, on_action.clone()));
     }
 
@@ -345,22 +341,6 @@ pub(crate) fn status_bar_view<S: 'static>(
             STATUS_NOTICE_KEY,
             theme,
             on_action.clone(),
-        ));
-    }
-
-    if tasks.is_open() {
-        let close_cb = on_action.clone();
-        overlays.push(
-            scrim_tx("task-center-scrim", move |s: &mut S, tx| {
-                close_cb(s, StatusAction::CloseTaskCenter, tx);
-            })
-            .anchored_backdrop(STATUS_TASKS_KEY),
-        );
-        overlays.push(task_center_popover_view(
-            tasks,
-            STATUS_TASKS_KEY,
-            theme,
-            on_action,
         ));
     }
 

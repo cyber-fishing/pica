@@ -1,9 +1,8 @@
-//! Floating Task Center popover, task rows, and live bottom-right progress cards.
+//! Task Center page, task rows, and live bottom-right progress cards.
 
 use pica_workbench::tasks::{Completion, Phase, Progress as CoreProgress, TaskActor};
 use rune::{
-    Align, Color, Edge, El, Icon, LiveRegion, ScrollSpec, Side, Spring, Transition, Tx, col, el,
-    icon, row, text,
+    Color, Edge, El, Icon, LiveRegion, ScrollSpec, Spring, Transition, Tx, col, el, icon, row, text,
 };
 use rune_kit::glyphs;
 
@@ -13,9 +12,7 @@ use super::task_center::{
     task_activity_summary, task_actor_label, task_kind_icon, task_phase_style,
     task_progress_fraction,
 };
-use super::{
-    ICON_INBOX, TASK_POPOVER_KEY, TaskActionPayload, popover_transition, small_icon_button,
-};
+use super::{ICON_INBOX, TASK_PAGE_KEY, TaskActionPayload, small_icon_button};
 use crate::i18n::{tr, tr_fmt};
 use crate::text_bounds::BoundedElExt;
 use crate::theme::{WorkbenchTheme, frosted_surface};
@@ -119,11 +116,9 @@ fn task_actor_badge(actor: &TaskActor, theme: WorkbenchTheme, key: Option<String
     badge
 }
 
-/// Renders the compact, actor-attributed floating Task Center popover anchored above
-/// `anchor_key` via [`El::anchored_fit`].
-pub(crate) fn task_center_popover_view<S: 'static>(
+/// Full pane shared by task shortcuts, progress cards, and dock navigation.
+pub(crate) fn task_center_view<S: 'static>(
     tasks: &TaskCenterHost,
-    anchor_key: &str,
     theme: WorkbenchTheme,
     on_action: impl Fn(&mut S, StatusAction, &mut Tx) + Clone + 'static,
 ) -> El {
@@ -165,7 +160,7 @@ pub(crate) fn task_center_popover_view<S: 'static>(
         .gap(8.0)
         .child(
             text(tr("tasks.title"))
-                .font(theme.ui_strong)
+                .font(theme.heading_md)
                 .color(theme.ink)
                 .truncate()
                 .min_w(0.0)
@@ -177,29 +172,24 @@ pub(crate) fn task_center_popover_view<S: 'static>(
         .key("task-center-entries")
         .w_full()
         .min_w(0.0)
-        .shrink()
+        .grow(1.0)
         .min_h(0.0)
-        .max_h(360.0)
         .pr(10.0)
-        .gap(6.0)
+        .gap(18.0)
         .scroll(ScrollSpec {
             stick_bottom: false,
         });
 
     if active.is_empty() && history.is_empty() {
         list = list.child(
-            row()
+            col()
                 .key("task-center-empty")
                 .w_full()
-                .py(14.0)
+                .py(68.0)
                 .center()
-                .gap(6.0)
-                .child(icon(&ICON_INBOX, 13.5).color(theme.muted))
-                .child(
-                    text(tr("tasks.empty"))
-                        .font(theme.caption)
-                        .color(theme.muted),
-                ),
+                .gap(12.0)
+                .child(icon(&ICON_INBOX, 28.).color(theme.muted))
+                .child(text(tr("tasks.empty")).font(theme.ui).color(theme.muted)),
         );
     } else {
         for (key, label, group) in [
@@ -235,23 +225,29 @@ pub(crate) fn task_center_popover_view<S: 'static>(
         }
     }
 
-    let panel = col()
-        .key(TASK_POPOVER_KEY)
-        .role("dialog")
+    col()
+        .key(TASK_PAGE_KEY)
+        .role("tabpanel")
         .label(tr("tasks.title"))
-        .w(360.0)
-        .min_h(0.0)
-        .padding(9.0)
-        .gap(6.0)
-        .focus_return(anchor_key)
+        .w_full()
+        .h_full()
+        .min_w(0.)
+        .min_h(0.)
+        .fill(theme.paper)
+        .items_center()
+        .padding(18.)
         .on_escape(move |s: &mut S, tx| esc_cb(s, StatusAction::CloseTaskCenter, tx))
-        .child(header)
-        .child(list);
-
-    frosted_surface(panel, theme, 10.0)
-        .transition(popover_transition())
-        .anchored_fit(anchor_key, Side::Top, Align::End, 6.0)
-        .anchored_margin(8.0)
+        .child(
+            col()
+                .w_full()
+                .max_w(880.)
+                .min_w(0.)
+                .h_full()
+                .min_h(0.)
+                .gap(18.)
+                .child(header)
+                .child(list),
+        )
 }
 
 fn task_section(
@@ -287,8 +283,8 @@ fn compact_task_chip_button<S: 'static>(
 ) -> El {
     let mut btn = button_base(key, label.clone(), theme)
         .shrink_by(0.0)
-        .h(20.0)
-        .px(6.0)
+        .h(26.0)
+        .px(8.0)
         .gap(4.0)
         .items_center()
         .radius(4.0)
@@ -298,7 +294,12 @@ fn compact_task_chip_button<S: 'static>(
     if let Some(g) = glyph {
         btn = btn.child(icon(g, 10.5).color(tone).shrink_by(0.0).a11y_hidden());
     }
-    btn.child(text(label).font(theme.micro).color(tone).a11y_hidden())
+    btn.child(
+        text(label)
+            .font(theme.caption_strong)
+            .color(tone)
+            .a11y_hidden(),
+    )
 }
 
 fn task_row_view<S: 'static>(
@@ -314,7 +315,7 @@ fn task_row_view<S: 'static>(
     let is_finished = matches!(task.phase, Phase::Finished(_));
     let is_unread = is_finished && host.is_unread_in_view(id);
     let failed = task.phase == Phase::Finished(Completion::Failed);
-    let can_expand = (failed && !task.message.is_empty()) || !task.warnings.is_empty();
+    let can_copy = !task.message.trim().is_empty() || !task.warnings.is_empty();
     let (phase_key, tone) = task_phase_style(task.phase, theme);
 
     let mut right_meta = row().items_center().gap(4.0).shrink_by(0.0);
@@ -358,22 +359,58 @@ fn task_row_view<S: 'static>(
         );
     }
 
+    let title = text(task.title.as_str())
+        .help(task_actor_label(&task.actor))
+        .key(format!("task-title-{}", id.0))
+        .font(theme.ui_strong)
+        .color(theme.ink)
+        .grow(1.0)
+        .min_w(0.0);
+    let cb = on_action.clone();
+    let disclosure = button_base(
+        format!("task-details-toggle-{}", id.0),
+        format!(
+            "{} · {}",
+            task.title,
+            tr(if expanded {
+                "tasks.hide_details"
+            } else {
+                "tasks.show_details"
+            })
+        ),
+        theme,
+    )
+    .expanded(expanded)
+    .grow(1.)
+    .min_w(0.)
+    .min_h(30.)
+    .items_center()
+    .gap(6.)
+    .radius(5.)
+    .hover(theme.hover)
+    .on_press(move |s: &mut S, tx: &mut Tx| cb(s, StatusAction::ToggleTaskDetails(id), tx))
+    .child(
+        icon(
+            if expanded {
+                &glyphs::CHEVRON_DOWN
+            } else {
+                &glyphs::CHEVRON_RIGHT
+            },
+            13.,
+        )
+        .color(theme.muted),
+    )
+    .child(if expanded {
+        title.wrap_in_box()
+    } else {
+        title.truncate()
+    });
     let headline = row()
         .w_full()
-        .min_w(0.0)
+        .min_w(0.)
         .items_center()
-        .justify_between()
-        .gap(6.0)
-        .child(
-            text(task.title.as_str())
-                .help(task_actor_label(&task.actor))
-                .key(format!("task-title-{}", id.0))
-                .font(theme.label_sm)
-                .color(theme.ink)
-                .truncate()
-                .grow(1.0)
-                .min_w(0.0),
-        )
+        .gap(8.)
+        .child(disclosure)
         .child(right_meta);
 
     let mut body = col()
@@ -382,10 +419,17 @@ fn task_row_view<S: 'static>(
         .shrink()
         .gap(1.0)
         .child(headline)
+        .children(expanded.then(|| {
+            row().w_full().child(task_actor_badge(
+                &task.actor,
+                theme,
+                Some(format!("task-actor-{}", id.0)),
+            ))
+        }))
         .children(task_progress_view(task, theme))
         .children(task_details_view(task, expanded, failed, theme));
 
-    if !actions.is_empty() || can_expand {
+    if !actions.is_empty() || (expanded && can_copy) {
         let mut bar = row().w_full().flex_wrap().items_center().gap(4.0).pt(1.0);
         for (idx, payload) in actions.iter().enumerate() {
             let cb = on_action.clone();
@@ -407,28 +451,7 @@ fn task_row_view<S: 'static>(
                 },
             ));
         }
-        if can_expand {
-            let cb = on_action.clone();
-            bar = bar.child(compact_task_chip_button(
-                format!("task-details-toggle-{}", id.0),
-                tr(if expanded {
-                    "tasks.hide_details"
-                } else {
-                    "tasks.show_details"
-                }),
-                Some(if expanded {
-                    &glyphs::CHEVRON_DOWN
-                } else {
-                    &glyphs::CHEVRON_RIGHT
-                }),
-                theme.muted,
-                Color::TRANSPARENT,
-                theme.hover,
-                theme,
-                move |s: &mut S, tx| cb(s, StatusAction::ToggleTaskDetails(id), tx),
-            ));
-        }
-        if can_expand && expanded {
+        if can_copy && expanded {
             let copied = TaskCenterHost::details_clipboard_text(task);
             bar = bar.child(compact_task_chip_button(
                 format!("task-copy-details-{}", id.0),
@@ -451,11 +474,7 @@ fn task_row_view<S: 'static>(
         .items_start()
         .gap(7.0)
         .px(7.0)
-        .py(if is_finished && actions.is_empty() && !can_expand {
-            3.0
-        } else {
-            5.0
-        });
+        .py(if expanded { 10. } else { 5. });
     if divider {
         item = item.border_sides([1.0, 0.0, 0.0, 0.0], theme.rule.alpha(0.28));
     }
@@ -627,7 +646,7 @@ fn task_details_view(
     if show_message {
         let mut msg = text(trimmed_msg)
             .key(format!("task-message-{}", task.token.id.0))
-            .font(theme.micro)
+            .font(theme.ui)
             .color(if failed { theme.ink } else { theme.muted })
             .wrap_in_box();
         if !expanded {

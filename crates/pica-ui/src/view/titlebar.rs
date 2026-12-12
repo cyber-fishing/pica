@@ -12,6 +12,7 @@ pub(super) fn titlebar(
     let window = window_view.window;
     let studio = window.syntax_studio.is_open();
     let prefs = window.settings_panel.is_open();
+    let tasks = matches!(effective_surface(window), ActiveSurface::Tasks);
     let active = window_view.active_document();
     let writing = crate::workbench_chrome::actions::writing(window);
     let single = single_tab(window_view);
@@ -38,17 +39,19 @@ pub(super) fn titlebar(
             12.0
         })
         .gap(8.0)
-        .fill(if writing || studio || prefs || window.search_open {
-            theme.canvas
-        } else {
-            theme.titlebar_bg()
-        })
+        .fill(
+            if writing || studio || prefs || tasks || window.search_open {
+                theme.canvas
+            } else {
+                theme.titlebar_bg()
+            },
+        )
         .leading({
             let launcher_label = crate::i18n::tr("shell.open_launcher");
             let launcher_help = crate::i18n::tr("shell.open_launcher_help");
             if studio {
                 row()
-            } else if writing || window.search_open || (prefs && !hide_ws_chrome) {
+            } else if writing || tasks || window.search_open || (prefs && !hide_ws_chrome) {
                 crate::workbench_chrome::actions::leading(window, window_key, sidebar_open, theme)
             } else if hide_ws_chrome {
                 let mut lead = row().shrink_by(0.0).items_center().gap(6.0);
@@ -124,7 +127,7 @@ pub(super) fn titlebar(
         })
         .trailing(if studio {
             row()
-        } else if prefs || window.search_open {
+        } else if prefs || tasks || window.search_open {
             crate::window::command_palette_button(theme)
         } else if writing {
             crate::workbench_chrome::actions::toggle(state, window, window_key, theme)

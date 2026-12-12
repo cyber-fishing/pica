@@ -49,6 +49,7 @@ pub(crate) enum PaneTab {
     SyntaxStudio,
     /// Window-level singleton Agent Review Center (`agent_review` plugin).
     Review,
+    Tasks,
     /// Window-level singleton `#425` Artifact history & diff viewer.
     Artifacts,
     /// Window-level singleton Workspace Problems page (`markdown_checks` plugin).
@@ -61,15 +62,7 @@ impl PaneTab {
     /// Whether only one tab of this kind may exist across all panes of a window.
     #[must_use]
     pub(crate) fn is_singleton(&self) -> bool {
-        matches!(
-            self,
-            Self::Settings
-                | Self::SyntaxStudio
-                | Self::Review
-                | Self::Artifacts
-                | Self::Problems
-                | Self::Folders
-        )
+        !matches!(self, Self::Document(_) | Self::Pdf(_) | Self::Resource(_))
     }
 
     /// Stable string ID for `rune_kit::TabStrip` identity.
@@ -81,6 +74,7 @@ impl PaneTab {
             Self::Resource(path) => format!("res:{}", path.as_str()),
             Self::Settings => "page:settings".to_owned(),
             Self::SyntaxStudio => "page:syntax-studio".to_owned(),
+            Self::Tasks => "page:tasks".to_owned(),
             Self::Review => "page:review".to_owned(),
             Self::Artifacts => "page:artifacts".to_owned(),
             Self::Problems => "page:problems".to_owned(),

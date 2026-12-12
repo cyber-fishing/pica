@@ -64,7 +64,7 @@ pub(crate) fn open_statistics_section(state: &mut WorkbenchState, window_key: &s
     state.app.usage_tracker.tick_activity(Instant::now(), true);
     state.with_window_ctx(window_key, |ctx| {
         ctx.window.sub.notifications.set_open(false);
-        ctx.window.sub.tasks.set_open(false);
+        ctx.window.sub.tasks.set_page_visible(false);
         if ctx.window.sub.session_mode.is_workspace() {
             ctx.window.sub.workspace_stats.ensure_scanned();
         }

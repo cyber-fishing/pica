@@ -105,7 +105,7 @@ pub(crate) struct HistoryHunk {
     pub after: String,
 }
 
-type CachedHistoryHunks = (u64, u64, usize, Vec<HistoryHunk>);
+type CachedHistoryHunks = (u64, u64, usize, Rc<[HistoryHunk]>);
 
 /// Transient modal state for the Local History Timeline drawer.
 #[derive(Clone, Debug, Default)]
@@ -134,7 +134,7 @@ impl LocalHistoryUiState {
         self.cached_hunks.get_mut().take();
     }
 
-    fn hunks_for(&self, snap: &HistorySnapshot, live_text: &str) -> Vec<HistoryHunk> {
+    fn hunks_for(&self, snap: &HistorySnapshot, live_text: &str) -> Rc<[HistoryHunk]> {
         let live_hash = fnv1a_u64(live_text.as_bytes());
         let live_len = live_text.len();
         if let Some((sid, lhash, llen, ref hunks)) = *self.cached_hunks.borrow()
@@ -144,7 +144,7 @@ impl LocalHistoryUiState {
         {
             return hunks.clone();
         }
-        let computed = compute_history_hunks(&snap.content, live_text);
+        let computed: Rc<[HistoryHunk]> = compute_history_hunks(&snap.content, live_text).into();
         *self.cached_hunks.borrow_mut() = Some((snap.id, live_hash, live_len, computed.clone()));
         computed
     }
@@ -968,7 +968,6 @@ pub(crate) fn local_history_overlay_view<S: 'static>(
                 )),
             HistoryDiffMode::Inline | HistoryDiffMode::Split => {
                 let count = hunks.len();
-                let hunks_rc = Rc::new(hunks);
                 let version = snap
                     .id
                     .wrapping_mul(31)
@@ -987,7 +986,7 @@ pub(crate) fn local_history_overlay_view<S: 'static>(
                     &kit,
                     move |_s: &S, idx: usize| Cow::Owned(format!("history-hunk-row-{idx}")),
                     move |_s: &S, idx: usize| {
-                        let Some(hunk) = hunks_rc.get(idx) else {
+                        let Some(hunk) = hunks.get(idx) else {
                             return empty_virtual_row(148.0);
                         };
                         col()

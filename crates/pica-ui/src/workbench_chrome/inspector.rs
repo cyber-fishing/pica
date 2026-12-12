@@ -1,6 +1,7 @@
 //! Resizable inspector and its secondary views.
 use super::*;
-/// Renders the collapsible, drag-resizable right inspector rail (`Outline | Comments`).
+use crate::state::RightInspectorTab as Tab;
+/// Persistent right-rail navigation shared by all document tools.
 pub(crate) fn outline_inspector_view(
     host: &WorkbenchState,
     window_view: &WindowView<'_>,
@@ -50,39 +51,41 @@ pub(crate) fn outline_inspector_view(
         .sidecar
         .active()
         .map_or(0, crate::sidecar_host::ActiveDocSidecar::open_comment_count);
-    let comments_tab_label = if open_comments > 0 {
-        format!("{} ({open_comments})", tr("panels.comments"))
-    } else {
-        tr("panels.comments")
-    };
-    let make_tab = |key: &'static str, label: String, tab: crate::state::RightInspectorTab| {
+    let make_tab = |key: &'static str, label: String, tab: Tab| {
         let selected = active_tab == tab;
         let k_tab = wk.clone();
+        let accessible = if tab == Tab::Comments && open_comments > 0 {
+            format!("{label} ({open_comments})")
+        } else {
+            label.clone()
+        };
         row()
             .key(key)
             .role("tab")
-            .label(label.clone())
+            .label(accessible)
             .a11y_selected(selected)
             .focusable(true)
-            .grow(1.0)
-            .min_w(0.0)
-            .h(26.0)
-            .px(6.0)
+            .preserve_focus_on_press(true)
+            .grow(1.)
+            .h(32.)
+            .px(6.)
+            .gap(3.)
             .center()
-            .radius(5.0)
+            .radius(7.)
             .cursor(Cursor::Pointer)
             .fill(if selected {
-                theme.paper
+                theme.accent.alpha(0.12)
             } else {
                 Color::TRANSPARENT
             })
             .hover(theme.hover)
-            .focus_ring(1.5, 1.0, crate::theme::focus_color(theme))
+            .focus_ring(1.5, 1., crate::theme::focus_color(theme))
             .on_press(move |s: &mut WorkbenchState| {
                 s.with_window_mut(&k_tab, |w| {
-                    w.right_inspector_tab = tab;
-                    w.outline_inspector_open = true;
-                    if tab == crate::state::RightInspectorTab::PluginPanel
+                    if w.right_inspector_tab != tab {
+                        actions::show(w, tab);
+                    }
+                    if tab == Tab::PluginPanel
                         && let Some(id) =
                             w.sub.external_plugins.active_panel_id().map(str::to_owned)
                     {
@@ -92,47 +95,82 @@ pub(crate) fn outline_inspector_view(
             })
             .child(
                 text(label)
-                    .font(if selected {
-                        theme.caption_strong
-                    } else {
-                        theme.caption
-                    })
-                    .color(if selected { theme.ink } else { theme.muted })
-                    .truncate()
-                    .shrink()
+                    .font(if selected { theme.ui_strong } else { theme.ui })
+                    .color(if selected { theme.accent } else { theme.ink })
                     .a11y_hidden(),
             )
+            .children(
+                (tab == Tab::Comments && open_comments > 0)
+                    .then(|| el().size(5., 5.).radius(3.).fill(theme.accent)),
+            )
     };
-    let show_plugins_tab = window.sub.external_plugins.has_panel_plugins()
-        || active_tab == crate::state::RightInspectorTab::PluginPanel;
-    let mut tab_bar = row()
+    let show_plugins_tab =
+        window.sub.external_plugins.has_panel_plugins() || active_tab == Tab::PluginPanel;
+    let tasks = &window.sub.tasks;
+    let pending = tasks.active().len() + tasks.unread_count();
+    let page_open = window
+        .sub
+        .dock
+        .panes
+        .values()
+        .any(|p| p.contains(&crate::dock::PaneTab::Tasks));
+    let tab_bar = row()
         .key("inspector-tab-bar")
         .role("tablist")
         .w_full()
-        .min_w(0.0)
-        .px(4.0)
-        .py(4.0)
-        .gap(4.0)
+        .min_w(0.)
+        .flex_wrap()
+        .px(10.)
+        .pt(10.)
+        .gap(3.)
         .items_center()
-        .fill(theme.sunken)
-        .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.6))
         .child(make_tab(
-            "inspector-tab-outline",
-            tr("panels.outline"),
-            crate::state::RightInspectorTab::Outline,
+            "inspector-tab-actions",
+            tr("desk.actions"),
+            Tab::Actions,
         ))
+        .child(make_tab("desk-outline", tr("panels.outline"), Tab::Outline))
         .child(make_tab(
-            "inspector-tab-comments",
-            comments_tab_label,
-            crate::state::RightInspectorTab::Comments,
-        ));
-    if show_plugins_tab {
-        tab_bar = tab_bar.child(make_tab(
-            "inspector-tab-plugins",
-            tr("plugins_runtime.panel_tab"),
-            crate::state::RightInspectorTab::PluginPanel,
-        ));
-    }
+            crate::window::COMMENTS_TOGGLE_KEY,
+            tr("panels.comments"),
+            Tab::Comments,
+        ))
+        .children(show_plugins_tab.then(|| {
+            make_tab(
+                "inspector-tab-plugins",
+                tr("plugins_runtime.panel_tab"),
+                Tab::PluginPanel,
+            )
+        }))
+        .children((!page_open).then(|| {
+            let label = tr("desk.tasks");
+            button_base("desk-tasks", label.clone(), theme)
+                .h(32.)
+                .grow(1.)
+                .px(6.)
+                .center()
+                .gap(4.)
+                .radius(7.)
+                .hover(theme.hover)
+                .on_press(wk.on_tx(|s, k, tx| {
+                    dispatch_status_action(
+                        s,
+                        k,
+                        crate::status_chrome::StatusAction::ToggleTaskCenter,
+                        tx,
+                    )
+                }))
+                .child(text(label).font(theme.ui).color(theme.ink).a11y_hidden())
+                .children((pending > 0).then(|| {
+                    text(pending.to_string()).font(theme.caption_strong).color(
+                        if tasks.has_unread_failed() {
+                            theme.error
+                        } else {
+                            theme.accent
+                        },
+                    )
+                }))
+        }));
 
     let body = match active_tab {
         crate::state::RightInspectorTab::Actions => actions::panel(host, window_view, &wk, theme),
@@ -240,15 +278,7 @@ pub(crate) fn outline_inspector_view(
             .h_full()
             .min_h(0.0)
             .clip_rounded(0.0)
-            .children(
-                (active_tab != crate::state::RightInspectorTab::Actions).then(|| {
-                    col()
-                        .key("inspector-navigation")
-                        .w_full()
-                        .child(actions::back(&wk, theme))
-                        .children(show_plugins_tab.then_some(tab_bar))
-                }),
-            )
+            .child(tab_bar)
             .child(
                 col()
                     .key("inspector-content")

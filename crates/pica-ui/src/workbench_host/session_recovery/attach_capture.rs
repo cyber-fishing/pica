@@ -350,6 +350,7 @@ pub(crate) fn capture_session_state(state: &WorkbenchState, window_key: &str) ->
                 }),
                 PaneTab::Folders
                 | PaneTab::Problems
+                | PaneTab::Tasks
                 | PaneTab::Review
                 | PaneTab::Artifacts
                 | PaneTab::Settings

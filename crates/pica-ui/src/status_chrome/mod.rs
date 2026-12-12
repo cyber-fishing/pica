@@ -35,7 +35,7 @@ pub(crate) use task_center::{
     TaskCenterHost, TaskEntry, TaskProgress, TaskRegistry, task_actor_label,
 };
 #[allow(unused_imports)]
-pub(crate) use task_center_view::task_center_popover_view;
+pub(crate) use task_center_view::task_center_view;
 #[allow(unused_imports)]
 pub(crate) use toasts::{ToastHost, ToastItem, ToastPlacement, ToastSeverity};
 
@@ -59,14 +59,14 @@ pub(crate) const STATUS_PDF_KEY: &str = "status-pdf";
 pub(crate) const STATUS_PDF_ZOOM_KEY: &str = "status-pdf-zoom";
 /// Element key of the standalone media kind label.
 pub(crate) const STATUS_MEDIA_KEY: &str = "status-media";
-/// Element key of the Notification Center summary trigger (and popover anchor).
+/// Element key of the Notification Center summary trigger in the collapsed workspace.
 pub(crate) const STATUS_NOTICE_KEY: &str = "status-notice";
 /// Element key of the Task Center trigger button (and popover anchor).
 pub(crate) const STATUS_TASKS_KEY: &str = "status-tasks";
 /// Element key of the Task Center attention indicator dot.
 pub(crate) const STATUS_TASKS_ATTENTION_KEY: &str = "status-tasks-attention";
-/// Element key of the floating Task Center popover dialog.
-pub(crate) const TASK_POPOVER_KEY: &str = "task-center-popover";
+/// Element key of the Task Center page.
+pub(crate) const TASK_PAGE_KEY: &str = "task-center-page";
 /// Element key of the floating Notification Center popover dialog.
 pub(crate) const NOTICE_POPOVER_KEY: &str = "notice-center-popover";
 
@@ -152,7 +152,7 @@ impl ResultAction {
         }
     }
 
-    /// Whether invoking this action from the Task Center should close the popover.
+    /// Whether invoking this action from the Task Center should close its tab.
     #[must_use]
     pub(crate) const fn closes_task_center(&self) -> bool {
         !matches!(self, Self::RevealPath(_))
@@ -235,7 +235,7 @@ impl TaskActionPayload {
 
 /// Renders the unified bottom-right region:
 /// 1. Live progress cards for currently active long-running tasks (hidden whenever
-///    the Task Center popover is open to maintain Single Source of Truth), and
+///    the Task Center tab is visible to maintain Single Source of Truth), and
 /// 2. Actionable Warning / Error alerts from [`ToastHost`].
 pub(crate) fn bottom_right_status_stack_view<S: 'static>(
     toasts: &ToastHost,

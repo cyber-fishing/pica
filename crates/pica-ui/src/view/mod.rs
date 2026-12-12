@@ -278,6 +278,7 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
                             }
                             (crate::dock::PaneTab::Folders, ActiveSurface::FolderBrowser)
                             | (crate::dock::PaneTab::Problems, ActiveSurface::Problems)
+                            | (crate::dock::PaneTab::Tasks, ActiveSurface::Tasks)
                             | (crate::dock::PaneTab::Review, ActiveSurface::Review)
                             | (crate::dock::PaneTab::Artifacts, ActiveSurface::Artifacts)
                             | (crate::dock::PaneTab::Settings, ActiveSurface::Settings) => true,
@@ -349,7 +350,9 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
 
     let hide_ws_chrome = window_view.window.sub.session_mode.hide_workspace_chrome();
     let is_quick_note = window_view.window.sub.session_mode.is_quick_note();
-    let tool_page = window.syntax_studio.is_open() || window.settings_panel.is_open();
+    let tool_page = window.syntax_studio.is_open()
+        || window.settings_panel.is_open()
+        || matches!(active_surface, ActiveSurface::Tasks);
     let paper_radius = if !tool_page && matches!(active_surface, ActiveSurface::Document) {
         12.
     } else {
@@ -391,7 +394,6 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
     };
     let surface = main_surface_view(state, &window_view, cx, &window_key, theme, &mut overlays);
     let status_bar = ((!tool_page && !crate::workbench_chrome::actions::focused(window))
-        || window.sub.tasks.is_open()
         || window.sub.notifications.is_open())
     .then(|| {
         status_bar_section(

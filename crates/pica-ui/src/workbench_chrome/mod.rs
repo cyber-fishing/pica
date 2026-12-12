@@ -826,6 +826,13 @@ pub(crate) fn status_bar_section(
     let props = StatusBarProps {
         viewport_width: window.sub.viewport_width,
         actions_visible: crate::view::object_inspector_visible(window),
+        tasks_reachable: outline_inspector_visible(window)
+            || window
+                .sub
+                .dock
+                .panes
+                .values()
+                .any(|p| p.contains(&crate::dock::PaneTab::Tasks)),
         document_status: active
             .filter(|&id| crate::view::tab_is_title(window_view, id))
             .map(|_| save_state.clone()),
@@ -839,9 +846,7 @@ pub(crate) fn status_bar_section(
 
     let wk = WinKey::new(window_key);
     let perf_pill = crate::perf_monitor::perf_hud_pill(&state.app.perf_monitor, theme);
-    let popovers_open = window.sub.tasks.is_open()
-        || window.sub.notifications.is_open()
-        || !window.sub.tasks.active().is_empty();
+    let popovers_open = window.sub.notifications.is_open() || !window.sub.tasks.active().is_empty();
     let rich_bar = if !popovers_open && perf_pill.is_none() {
         let status_sig = {
             use std::hash::{Hash as _, Hasher as _};
@@ -851,7 +856,7 @@ pub(crate) fn status_bar_section(
             theme.cache_signature().hash(&mut h);
             props.viewport_width.to_bits().hash(&mut h);
             props.document_status.hash(&mut h);
-            props.actions_visible.hash(&mut h);
+            (props.actions_visible, props.tasks_reachable).hash(&mut h);
             props
                 .plugins
                 .enabled(pica_workbench::plugins::ids::FEISHU)
