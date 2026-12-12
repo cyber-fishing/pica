@@ -655,17 +655,13 @@ pub(crate) fn scan_html_details_blocks(syntax: &SyntaxTree, text: &Rope) -> Vec<
     if !syntax.dialect().safe_inline_html {
         return Vec::new();
     }
-    let count = syntax.top_level_count();
     let mut out = Vec::new();
     let mut open_stack: Vec<(usize, Range<usize>, bool, String, String)> = Vec::new();
 
-    for idx in 0..count {
-        if syntax.top_level_kind(idx) != Some(SyntaxKind::HtmlBlock) {
+    for (idx, (kind, range)) in syntax.top_level_spans_from(0).enumerate() {
+        if kind != SyntaxKind::HtmlBlock {
             continue;
         }
-        let Some(range) = syntax.top_level_range(idx) else {
-            continue;
-        };
         let raw = text.slice(range.clone());
         let trimmed = raw.trim();
         let lower = trimmed.to_ascii_lowercase();

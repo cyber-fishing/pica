@@ -67,5 +67,59 @@ fn workspace(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, workspace);
+fn presentation(c: &mut Criterion) {
+    use pica_buffer::{BufferOffset, InputEdit, Rope};
+    use pica_markdown::{DialectFlags, SyntaxTree};
+    use pica_workspace::{
+        DocumentPresentationRecord, PresentationIndex, compute_document_fingerprints_from_tree,
+        resolve_presentation,
+    };
+
+    let unit = "中文段落 🙂\n\n| Name | Value |\n| --- | ---: |\n| 中文 | 42 |\n\n~~~rust\nfn main() {}\n~~~\n\n";
+    let mut text = Rope::from(unit.repeat(8192).as_str());
+    let tree = SyntaxTree::parse(&text, DialectFlags::pica());
+    let mut initial = PresentationIndex::default();
+    initial.update(&tree, &text.reader());
+    text.replace(BufferOffset::ZERO..BufferOffset::ZERO, "改")
+        .unwrap();
+    let edited = tree.reparse(
+        &text,
+        InputEdit {
+            start: BufferOffset::ZERO,
+            old_end: BufferOffset::ZERO,
+            new_end: BufferOffset::new("改".len()),
+        },
+    );
+    let record = DocumentPresentationRecord::default();
+    let mut group = c.benchmark_group("presentation_8192_repetitions");
+    group.sample_size(10);
+    group.bench_function("full_fingerprints", |b| {
+        b.iter(|| {
+            let fps = compute_document_fingerprints_from_tree(&edited, &text.to_string());
+            let presentation = resolve_presentation(&record, &fps);
+            (fps, presentation)
+        });
+    });
+    group.bench_function("initial_index", |b| {
+        b.iter(|| {
+            let mut index = PresentationIndex::default();
+            index.update(&edited, &text.reader());
+            (index.resolve(&record), index)
+        });
+    });
+    group.bench_function("paragraph_edit", |b| {
+        b.iter_batched_ref(
+            || initial.clone(),
+            |index| {
+                index.update(&edited, &text.reader());
+                std::hint::black_box(&*index);
+                index.resolve(&record)
+            },
+            BatchSize::LargeInput,
+        );
+    });
+    group.finish();
+}
+
+criterion_group!(benches, workspace, presentation);
 criterion_main!(benches);

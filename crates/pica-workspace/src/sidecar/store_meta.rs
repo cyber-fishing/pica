@@ -4,11 +4,11 @@
 use pica_markdown::{DialectFlags, SyntaxTree};
 
 use crate::sidecar::SidecarError;
-use crate::sidecar::fingerprint::compute_document_fingerprints_from_tree;
+use crate::sidecar::fingerprint::PresentationIndex;
 use crate::sidecar::hlc::{HlcStamp, LwwEntry, shard_file_name, write_sidecar_atomic};
 use crate::sidecar::presentation::{
     BlockPresentation, DocumentPresentationRecord, MetaShardFile, PruneStalePresentationReport,
-    TablePresentation, resolve_presentation,
+    TablePresentation,
 };
 use crate::sidecar::store::SidecarStore;
 
@@ -181,11 +181,32 @@ impl SidecarStore {
         doc_rel_path: &str,
         doc_text: &str,
     ) -> Result<PruneStalePresentationReport, SidecarError> {
-        let norm = self.normalize_doc_path(doc_rel_path)?;
         let tree = SyntaxTree::parse(doc_text, DialectFlags::pica());
-        let fingerprints = compute_document_fingerprints_from_tree(&tree, doc_text);
+        self.prune_stale_presentation_in_tree(doc_rel_path, &tree, doc_text)
+    }
+
+    /// Prunes stale overlays against an existing immutable syntax snapshot.
+    /// Callers must supply the exact source used to parse the tree.
+    ///
+    /// # Errors
+    ///
+    /// Returns path validation, serialization, or atomic I/O errors.
+    pub fn prune_stale_presentation_in_tree(
+        &mut self,
+        doc_rel_path: &str,
+        tree: &SyntaxTree,
+        source: &(impl pica_buffer::TextSource + ?Sized),
+    ) -> Result<PruneStalePresentationReport, SidecarError> {
+        let norm = self.normalize_doc_path(doc_rel_path)?;
         let merged = self.get_document_presentation(&norm)?;
-        let resolved = resolve_presentation(&merged, &fingerprints);
+        if merged.tables.values().all(LwwEntry::is_deleted)
+            && merged.blocks.values().all(LwwEntry::is_deleted)
+        {
+            return Ok(PruneStalePresentationReport::default());
+        }
+        let mut index = PresentationIndex::default();
+        index.update(tree, source);
+        let resolved = index.resolve(&merged);
         if !resolved.has_stale_keys() {
             return Ok(PruneStalePresentationReport::default());
         }

@@ -16,10 +16,10 @@ use pica_editor::DocumentSession;
 use pica_markdown::SyntaxKind;
 use pica_workspace::{
     AnchorMatch, BlockPresentation, CellMerge, CommentStatus, CommentThread, DocumentId,
-    DocumentPresentationRecord, FoldBlockKind, NewCommentInput, NewReplyInput,
-    PruneStalePresentationReport, ResolvedCommentThread, ResolvedDocumentSidecar, SidecarError,
-    SidecarStore, SidecarWorkspaceMode, TablePresentation, compute_document_fingerprints_from_tree,
-    relocate_selector, resolve_presentation, sha1_hex,
+    DocumentPresentationRecord, FoldBlockKind, NewCommentInput, NewReplyInput, PresentationIndex,
+    PruneStalePresentationReport, ResolvedCommentThread, ResolvedDocumentPresentation,
+    SidecarError, SidecarStore, SidecarWorkspaceMode, TablePresentation, relocate_selector,
+    sha1_hex,
 };
 use rune::Waker;
 
@@ -65,14 +65,20 @@ pub(crate) struct FoldOverlayLookup<'a> {
     pub presentation: Option<&'a BlockPresentation>,
 }
 
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ResolvedOverlays {
+    pub presentation: ResolvedDocumentPresentation,
+    pub comments: Vec<ResolvedCommentThread>,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct ActiveDocSidecar {
     pub doc_id: DocumentId,
     pub doc_rel: String,
     pub revision: Revision,
     raw_presentation: DocumentPresentationRecord,
-    raw_threads: Vec<CommentThread>,
-    pub resolved: ResolvedDocumentSidecar,
+    index: PresentationIndex,
+    pub resolved: ResolvedOverlays,
     pub tables_sig: u64,
     pub blocks_sig: u64,
     pub comments_sig: u64,
@@ -84,22 +90,13 @@ impl ActiveDocSidecar {
         &self,
         r: &Range<BufferOffset>,
     ) -> Option<TableOverlayLookup<'_>> {
-        let (s, e) = (r.start.get(), r.end.get());
-        let tables = &self.resolved.fingerprints.tables;
-        let fp = tables
-            .iter()
-            .find(|t| t.byte_range.start == s)
-            .or_else(|| {
-                tables
-                    .iter()
-                    .find(|t| t.byte_range.start < e && t.byte_range.end > s)
-            })?;
+        let table_key = self.index.table_key(r.start.get()..r.end.get())?;
         Some(TableOverlayLookup {
-            table_key: &fp.table_key,
+            table_key,
             presentation: self
                 .resolved
                 .presentation
-                .table(&fp.table_key)
+                .table(table_key)
                 .map(|x| &x.presentation),
         })
     }
@@ -110,33 +107,29 @@ impl ActiveDocSidecar {
         r: &Range<BufferOffset>,
         kinds: &[FoldBlockKind],
     ) -> Option<FoldOverlayLookup<'_>> {
-        let (s, e) = (r.start.get(), r.end.get());
-        let matches = |f: &&pica_workspace::FoldFingerprint| kinds.contains(&f.kind);
-        let folds = &self.resolved.fingerprints.folds;
-        let fp = folds
-            .iter()
-            .filter(matches)
-            .find(|f| f.byte_range.start == s)
-            .or_else(|| {
-                folds
-                    .iter()
-                    .filter(matches)
-                    .find(|f| f.byte_range.start <= s && f.byte_range.end >= e)
-            })
-            .or_else(|| {
-                folds
-                    .iter()
-                    .filter(matches)
-                    .find(|f| f.byte_range.start < e && f.byte_range.end > s)
-            })?;
+        let fold_key = self.index.fold_key(r.start.get()..r.end.get(), kinds)?;
         Some(FoldOverlayLookup {
-            fold_key: &fp.fold_key,
+            fold_key,
             presentation: self
                 .resolved
                 .presentation
-                .block(&fp.fold_key)
+                .block(fold_key)
                 .map(|x| &x.presentation),
         })
+    }
+
+    fn refresh(&mut self, doc: &DocumentSession) {
+        self.index.update(doc.syntax(), &doc.text().reader());
+        self.resolved.presentation = self.index.resolve(&self.raw_presentation);
+        if !self.resolved.comments.is_empty() {
+            let text = doc.text().to_string();
+            for item in &mut self.resolved.comments {
+                item.anchor = relocate_selector(&text, &item.thread.selector);
+            }
+        }
+        (self.tables_sig, self.blocks_sig, self.comments_sig) =
+            hash_sidecar_sigs(&self.resolved.presentation, &self.resolved.comments);
+        self.revision = doc.revision();
     }
 
     #[must_use]
@@ -277,13 +270,10 @@ impl SidecarHost {
             }
         }
 
-        if self
-            .active
-            .as_ref()
-            .is_some_and(|c| c.revision != t.doc.revision())
-            && let Some(prev) = self.active.take()
+        if let Some(active) = &mut self.active
+            && active.revision != t.doc.revision()
         {
-            self.install_resolved(t, prev.raw_presentation, prev.raw_threads);
+            active.refresh(t.doc);
             changed = true;
         }
         changed
@@ -307,9 +297,12 @@ impl SidecarHost {
         target: SidecarDocRef<'_>,
     ) -> Option<PruneStalePresentationReport> {
         let store = self.store.as_mut()?;
-        let doc_text = target.doc.text().to_string();
         let report = store
-            .prune_stale_presentation(target.doc_rel, &doc_text)
+            .prune_stale_presentation_in_tree(
+                target.doc_rel,
+                target.doc.syntax(),
+                &target.doc.text().reader(),
+            )
             .ok();
         let _ = self.reload_now(target);
         report
@@ -353,8 +346,12 @@ impl SidecarHost {
                     if m.row_span > 0
                         && m.col_span > 0
                         && (m.row_span > 1 || m.col_span > 1)
-                        && m.row + m.row_span <= row_count
-                        && m.col + m.col_span <= column_count =>
+                        && m.row
+                            .checked_add(m.row_span)
+                            .is_some_and(|end| end <= row_count)
+                        && m.col
+                            .checked_add(m.col_span)
+                            .is_some_and(|end| end <= column_count) =>
                 {
                     p.merges.retain(|e| !merges_overlap(e, &m));
                     p.merges.push(m);
@@ -463,34 +460,34 @@ impl SidecarHost {
         raw_presentation: DocumentPresentationRecord,
         raw_threads: Vec<CommentThread>,
     ) {
-        let doc_text = target.doc.text().to_string();
-        let fingerprints = compute_document_fingerprints_from_tree(target.doc.syntax(), &doc_text);
-        let presentation = resolve_presentation(&raw_presentation, &fingerprints);
-        let comments: Vec<ResolvedCommentThread> = raw_threads
-            .iter()
-            .map(|thread| ResolvedCommentThread {
-                anchor: relocate_selector(&doc_text, &thread.selector),
-                thread: thread.clone(),
-            })
-            .collect();
-        let (tables_sig, blocks_sig, comments_sig) = hash_sidecar_sigs(&presentation, &comments);
-        let resolved = ResolvedDocumentSidecar {
-            doc_rel_path: target.doc_rel.to_owned(),
-            fingerprints,
-            presentation,
-            comments,
-        };
-        self.active = Some(ActiveDocSidecar {
+        let index = self
+            .active
+            .take()
+            .filter(|prev| prev.doc_id == target.doc_id && prev.doc_rel == target.doc_rel)
+            .map(|prev| prev.index)
+            .unwrap_or_default();
+        let mut current = ActiveDocSidecar {
             doc_id: target.doc_id,
             doc_rel: target.doc_rel.to_owned(),
             revision: target.doc.revision(),
             raw_presentation,
-            raw_threads,
-            resolved,
-            tables_sig,
-            blocks_sig,
-            comments_sig,
-        });
+            index,
+            resolved: ResolvedOverlays {
+                presentation: ResolvedDocumentPresentation::default(),
+                comments: raw_threads
+                    .into_iter()
+                    .map(|thread| ResolvedCommentThread {
+                        thread,
+                        anchor: AnchorMatch::Orphaned,
+                    })
+                    .collect(),
+            },
+            tables_sig: 0,
+            blocks_sig: 0,
+            comments_sig: 0,
+        };
+        current.refresh(target.doc);
+        self.active = Some(current);
     }
 }
 
@@ -512,11 +509,8 @@ pub(crate) fn compute_block_path(doc: &DocumentSession, offset: BufferOffset) ->
         _ => "block",
     };
     let (mut heading, mut ord) = (None, 0_usize);
-    for i in 0..idx {
-        let cur = syntax.top_level_kind(i);
-        if cur == Some(SyntaxKind::Heading)
-            && let Some(r) = syntax.top_level_range(i)
-        {
+    for (cur, r) in syntax.top_level_spans_from(0).take(idx) {
+        if cur == SyntaxKind::Heading {
             let title: String = doc
                 .text()
                 .slice(r)
@@ -531,7 +525,7 @@ pub(crate) fn compute_block_path(doc: &DocumentSession, offset: BufferOffset) ->
                 ord = 0;
             }
         }
-        if cur == Some(kind) {
+        if cur == kind {
             ord += 1;
         }
     }

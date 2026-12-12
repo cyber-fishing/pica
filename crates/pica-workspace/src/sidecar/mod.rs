@@ -40,7 +40,7 @@ pub use comments::{
     document_comments_hash, relocate_selector,
 };
 pub use fingerprint::{
-    DocumentFingerprints, FoldBlockKind, FoldFingerprint, TableFingerprint,
+    DocumentFingerprints, FoldBlockKind, FoldFingerprint, PresentationIndex, TableFingerprint,
     compute_document_fingerprints, compute_document_fingerprints_from_tree,
     compute_document_fingerprints_with_rules,
 };

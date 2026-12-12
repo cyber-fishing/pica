@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
+use pica_buffer::TextSource;
 use pica_markdown::cst::{
     child_of_kind, code_block_text, fenced_code_language, normalize_newlines, table_delimiters,
     text_without_prefixes,
@@ -15,6 +16,22 @@ use pica_markdown::{
 use serde::{Deserialize, Serialize};
 
 use crate::sidecar::hlc::{fnv1a_64_hex, sha1_hex};
+
+mod index;
+pub use index::PresentationIndex;
+
+#[derive(Debug)]
+enum Block {
+    Table(String, usize, Vec<String>),
+    Fold(FoldBlockKind, String),
+}
+impl Block {
+    fn base(&self) -> &str {
+        match self {
+            Self::Table(hash, ..) | Self::Fold(_, hash) => hash,
+        }
+    }
+}
 
 /// Deterministic fingerprint for one GFM pipe table in a Markdown document.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -136,33 +153,12 @@ pub fn compute_document_fingerprints_with_rules(
     let mut raw_tables: Vec<(String, usize, Vec<String>, Range<usize>)> = Vec::new();
     let mut raw_folds: Vec<(FoldBlockKind, String, Range<usize>)> = Vec::new();
 
-    walk_cst_blocks(&tree.root(), source, &mut raw_tables, &mut raw_folds);
-
-    if let Some(rules) = custom_rules {
-        for matched in rules.scan_blocks(tree, source) {
-            let fence_lower = matched
-                .effective_rule
-                .fence_type
-                .trim()
-                .to_ascii_lowercase();
-            let kind = match fence_lower.as_str() {
-                "fold" => FoldBlockKind::CustomFold,
-                "card" => FoldBlockKind::CustomCard,
-                _ => FoldBlockKind::CustomBlock,
-            };
-            let normalized_body = normalize_newlines(&matched.body);
-            let mut payload = String::new();
-            payload.push_str(kind.as_tag());
-            payload.push('\0');
-            payload.push_str(&fence_lower);
-            payload.push('\0');
-            payload.push_str(matched.title.trim());
-            payload.push('\0');
-            payload.push_str(normalized_body.trim());
-            let base_hash = format!("fold:{}:{}", kind.as_tag(), sha1_hex(payload.as_bytes()));
-            raw_folds.push((kind, base_hash, matched.byte_range));
-        }
-    }
+    let mut collect = |block, range| match block {
+        Block::Table(base, count, headers) => raw_tables.push((base, count, headers, range)),
+        Block::Fold(kind, base) => raw_folds.push((kind, base, range)),
+    };
+    walk_cst_blocks(tree.root().child_nodes(), source, &mut collect);
+    visit_custom(tree, source, custom_rules, &mut collect);
 
     // Sort in deterministic document order before assigning `#n` occurrence indices.
     raw_tables.sort_by(|a, b| {
@@ -228,20 +224,52 @@ fn default_fold_custom_rules() -> CompiledSyntaxRules {
     CompiledSyntaxRules::compile(&ruleset)
 }
 
-fn walk_cst_blocks(
-    root: &RedNode,
-    source: &str,
-    tables: &mut Vec<(String, usize, Vec<String>, Range<usize>)>,
-    folds: &mut Vec<(FoldBlockKind, String, Range<usize>)>,
+fn visit_custom(
+    tree: &SyntaxTree,
+    source: &(impl TextSource + ?Sized),
+    custom_rules: Option<&CompiledSyntaxRules>,
+    visit: &mut impl FnMut(Block, Range<usize>),
 ) {
-    let mut stack = vec![root.clone()];
-    while let Some(node) = stack.pop() {
+    if let Some(rules) = custom_rules {
+        for matched in rules.scan_blocks(tree, source) {
+            let fence_lower = matched
+                .effective_rule
+                .fence_type
+                .trim()
+                .to_ascii_lowercase();
+            let kind = match fence_lower.as_str() {
+                "fold" => FoldBlockKind::CustomFold,
+                "card" => FoldBlockKind::CustomCard,
+                _ => FoldBlockKind::CustomBlock,
+            };
+            let normalized_body = normalize_newlines(&matched.body);
+            let mut payload = String::new();
+            payload.push_str(kind.as_tag());
+            payload.push('\0');
+            payload.push_str(&fence_lower);
+            payload.push('\0');
+            payload.push_str(matched.title.trim());
+            payload.push('\0');
+            payload.push_str(normalized_body.trim());
+            let base_hash = format!("fold:{}:{}", kind.as_tag(), sha1_hex(payload.as_bytes()));
+            visit(Block::Fold(kind, base_hash), matched.byte_range);
+        }
+    }
+}
+
+fn walk_cst_blocks(
+    mut roots: impl Iterator<Item = RedNode>,
+    source: &(impl TextSource + ?Sized),
+    visit: &mut impl FnMut(Block, Range<usize>),
+) {
+    let mut stack = Vec::new();
+    while let Some(node) = stack.pop().or_else(|| roots.next()) {
         let range = node.range();
         let byte_range = range.start.get()..range.end.get();
         match node.kind() {
             SyntaxKind::Table => {
                 let (base_hash, column_count, headers) = fingerprint_table_node(&node, source);
-                tables.push((base_hash, column_count, headers, byte_range));
+                visit(Block::Table(base_hash, column_count, headers), byte_range);
                 continue;
             }
             SyntaxKind::FencedCodeBlock => {
@@ -250,33 +278,44 @@ fn walk_cst_blocks(
                     .to_ascii_lowercase();
                 let body = code_block_text(source, &node);
                 let base_hash = fold_hash(FoldBlockKind::FencedCode, &lang, &body);
-                folds.push((FoldBlockKind::FencedCode, base_hash, byte_range));
+                visit(
+                    Block::Fold(FoldBlockKind::FencedCode, base_hash),
+                    byte_range,
+                );
                 continue;
             }
             SyntaxKind::IndentedCodeBlock => {
                 let body = code_block_text(source, &node);
                 let base_hash = fold_hash(FoldBlockKind::IndentedCode, "", &body);
-                folds.push((FoldBlockKind::IndentedCode, base_hash, byte_range));
+                visit(
+                    Block::Fold(FoldBlockKind::IndentedCode, base_hash),
+                    byte_range,
+                );
                 continue;
             }
             SyntaxKind::Callout => {
                 let raw = normalize_newlines(&text_without_prefixes(source, &node));
                 let trimmed = raw.trim_end_matches('\n');
                 let base_hash = fold_hash(FoldBlockKind::Callout, "", trimmed);
-                folds.push((FoldBlockKind::Callout, base_hash, byte_range));
+                visit(Block::Fold(FoldBlockKind::Callout, base_hash), byte_range);
                 // Continue descending so nested code blocks/tables inside a callout also get fingerprinted.
             }
-            _ => {}
+            SyntaxKind::BlockQuote
+            | SyntaxKind::List
+            | SyntaxKind::ListItem
+            | SyntaxKind::FootnoteDefinition => {}
+            _ => continue,
         }
-
-        let children: Vec<RedNode> = node.child_nodes().collect();
-        for child in children.into_iter().rev() {
-            stack.push(child);
-        }
+        // Only containers can contain other addressable blocks. In particular,
+        // do not expand a paragraph just to traverse its inline content.
+        stack.extend(node.child_nodes());
     }
 }
 
-fn fingerprint_table_node(node: &RedNode, source: &str) -> (String, usize, Vec<String>) {
+fn fingerprint_table_node(
+    node: &RedNode,
+    source: &(impl TextSource + ?Sized),
+) -> (String, usize, Vec<String>) {
     let headers: Vec<String> = child_of_kind(node, SyntaxKind::TableHeaderRow)
         .map(|row| {
             row.child_nodes()

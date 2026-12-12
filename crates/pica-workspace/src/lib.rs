@@ -120,7 +120,7 @@ pub use sidecar::{
     AnchorMatch, BlockPresentation, COMMENTS_FILE_VERSION, CellMerge, CommentReply, CommentStatus,
     CommentThread, DocumentCommentsFile, DocumentFingerprints, DocumentPresentationRecord,
     FoldBlockKind, FoldFingerprint, HlcClock, HlcStamp, LwwEntry, LwwValue, META_SHARD_VERSION,
-    MetaShardFile, NewCommentInput, NewReplyInput, PruneStalePresentationReport,
+    MetaShardFile, NewCommentInput, NewReplyInput, PresentationIndex, PruneStalePresentationReport,
     ResolvedBlockPresentation, ResolvedCommentThread, ResolvedDocumentPresentation,
     ResolvedDocumentSidecar, ResolvedTablePresentation, SELECTOR_CONTEXT_CHARS, SHARD_COUNT,
     SIDECAR_COMMENTS_DIR, SIDECAR_META_DIR, SidecarError, SidecarStore, SidecarWorkspaceMode,
