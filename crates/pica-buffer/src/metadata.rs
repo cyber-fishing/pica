@@ -84,6 +84,19 @@ pub struct BufferMetadata {
 }
 
 impl BufferMetadata {
+    /// Validates the complete file and borrows its UTF-8 content without a leading
+    /// BOM. Searches can use the editor's exact byte coordinates without building a rope.
+    ///
+    /// # Errors
+    ///
+    /// Invalid UTF-8 is reported at the original file offset, including any BOM.
+    pub fn utf8_content(bytes: &[u8]) -> Result<&str, DecodeError> {
+        let body = bytes.strip_prefix(UTF8_BOM).unwrap_or(bytes);
+        std::str::from_utf8(body).map_err(|error| DecodeError::InvalidUtf8 {
+            position: bytes.len() - body.len() + error.valid_up_to(),
+        })
+    }
+
     /// Decodes raw file bytes into buffer text and metadata.
     ///
     /// A leading UTF-8 BOM is stripped and remembered; everything else
@@ -95,13 +108,8 @@ impl BufferMetadata {
     /// invalid byte (counted from the start of `bytes`, BOM included). The
     /// input is never decoded lossily.
     pub fn decode(bytes: &[u8]) -> Result<(Rope, Self), DecodeError> {
-        let (has_bom, body) = match bytes.strip_prefix(UTF8_BOM) {
-            Some(body) => (true, body),
-            None => (false, bytes),
-        };
-        let text = std::str::from_utf8(body).map_err(|error| DecodeError::InvalidUtf8 {
-            position: bytes.len() - body.len() + error.valid_up_to(),
-        })?;
+        let text = Self::utf8_content(bytes)?;
+        let has_bom = text.len() != bytes.len();
         let rope = Rope::from(text);
         let line_ending = LineEnding::detect(&rope);
         Ok((

@@ -419,3 +419,46 @@ fn stale_matches_are_never_replaced_after_a_slow_publish() {
     assert!(state.replace_all(&edited, "dog").is_none());
     assert!(state.replace_active(&edited, "dog").is_none());
 }
+
+#[test]
+fn streaming_matches_preserve_offsets_across_all_utf8_and_crlf_splits() {
+    let text = "α行\r\n\n🙂café 猫\r句\r\nabc\r";
+    let job = FindState::new()
+        .begin_query(r"^.+$", opts(true, false, true))
+        .unwrap();
+    for split in text.char_indices().map(|(i, _)| i).chain([text.len()]) {
+        let (a, b) = text.split_at(split);
+        let mut seen = Vec::new();
+        assert!(job.visit_line_matches(
+            [a, "", b],
+            || false,
+            |hit| {
+                let range = hit.range();
+                assert_eq!(&text[range.start.get()..range.end.get()], hit.line());
+                assert_eq!(hit.local_range(), 0..hit.line().len());
+                seen.push((hit.row, hit.line().to_owned()));
+                true
+            }
+        ));
+        assert_eq!(
+            seen,
+            [
+                (0, "α行".into()),
+                (2, "🙂café 猫\r句".into()),
+                (3, "abc\r".into())
+            ]
+        );
+    }
+}
+
+#[test]
+fn long_fragmented_lines_can_be_cancelled_before_they_are_joined() {
+    use std::cell::Cell;
+    let reads = Cell::new(0);
+    let chunks = std::iter::repeat_n("abc", 10000).inspect(|_| reads.set(reads.get() + 1));
+    let job = FindState::new()
+        .begin_query("abc", FindOptions::default())
+        .unwrap();
+    assert!(!job.visit_line_matches(chunks, || reads.get() > 4, |_| panic!("no complete row")));
+    assert!(reads.get() < 10);
+}

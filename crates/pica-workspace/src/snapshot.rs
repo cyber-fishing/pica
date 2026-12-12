@@ -21,14 +21,50 @@ use crate::session::{DocumentId, WorkspaceConfig, WorkspaceSession};
 use crate::tree;
 
 #[derive(Clone, Debug)]
-struct OpenSnapshot {
-    id: DocumentId,
+pub(crate) struct OpenSnapshot {
+    pub(crate) id: DocumentId,
     canonical: PathBuf,
     file_id: Option<FileId>,
-    text: Rope,
+    pub(crate) text: Rope,
     metadata: BufferMetadata,
     syntax: SyntaxTree,
-    revision: Revision,
+    pub(crate) revision: Revision,
+}
+
+/// Open files take precedence over disk, including hard-link aliases. A plain
+/// text scan can borrow the disk bytes without creating an editor document.
+pub(crate) enum SnapshotSource<'a> {
+    Open(&'a OpenSnapshot),
+    Disk(Vec<u8>),
+}
+
+impl SnapshotSource<'_> {
+    fn into_document(self, path: WorkspacePath) -> Option<SnapshotDocument> {
+        let bytes = match self {
+            Self::Open(open) => {
+                return Some(SnapshotDocument {
+                    id: Some(open.id),
+                    path,
+                    text: open.text.clone(),
+                    metadata: open.metadata,
+                    syntax: Some(open.syntax.clone()),
+                    revision: Some(open.revision),
+                    original_bytes: None,
+                });
+            }
+            Self::Disk(bytes) => bytes,
+        };
+        let (text, metadata) = BufferMetadata::decode(&bytes).ok()?;
+        Some(SnapshotDocument {
+            id: None,
+            path,
+            text,
+            metadata,
+            syntax: None,
+            revision: None,
+            original_bytes: Some(bytes),
+        })
+    }
 }
 
 /// One file loaded by a [`WorkspaceSnapshot`] scan.
@@ -110,6 +146,16 @@ impl WorkspaceSnapshot {
         WorkspaceIndex::build(self)
     }
 
+    /// Loads one visible Markdown file using the same open-document and file
+    /// identity rules as workspace search. The syntax tree and text always
+    /// come from the same version, with any UTF-8 BOM removed.
+    #[must_use]
+    pub fn parsed_document(&self, path: &WorkspacePath) -> Option<(Rope, SyntaxTree)> {
+        let doc = self.document_at(path)?;
+        let syntax = doc.syntax(self.config);
+        Some((doc.text, syntax))
+    }
+
     /// Builds the index on a worker, returning `None` when stopped. A partial
     /// result is never returned as the new index.
     #[must_use]
@@ -123,39 +169,20 @@ impl WorkspaceSnapshot {
 
     /// Loads one file: from memory when a document for it is open, otherwise
     /// decoded from disk. `None` when it cannot be read as text.
-    fn load(
+    fn source(
         &self,
-        path: WorkspacePath,
         real: &Path,
         identity: Option<FileId>,
         cancel: &ScanCancel,
-    ) -> Option<SnapshotDocument> {
+    ) -> Option<SnapshotSource<'_>> {
         let open = self.open.iter().find(|document| {
             document.canonical == real
                 || identity.is_some_and(|identity| document.file_id == Some(identity))
         });
-        if let Some(open) = open {
-            return Some(SnapshotDocument {
-                id: Some(open.id),
-                path,
-                text: open.text.clone(),
-                metadata: open.metadata,
-                syntax: Some(open.syntax.clone()),
-                revision: Some(open.revision),
-                original_bytes: None,
-            });
+        match open {
+            Some(open) => Some(SnapshotSource::Open(open)),
+            None => read_file(real, cancel).map(SnapshotSource::Disk),
         }
-        let bytes = read_file(real, cancel)?;
-        let (text, metadata) = BufferMetadata::decode(&bytes).ok()?;
-        Some(SnapshotDocument {
-            id: None,
-            path,
-            text,
-            metadata,
-            syntax: None,
-            revision: None,
-            original_bytes: Some(bytes),
-        })
     }
 
     /// Loads the one file at `path` the way a scan would, or `None` when the
@@ -178,14 +205,27 @@ impl WorkspaceSnapshot {
         let shown = PathBuf::from(path.as_str());
         let real = sandbox::check_real(&self.root, path, &shown).ok()?;
         let metadata = std::fs::metadata(&real).ok()?;
-        self.load(path.clone(), &real, file_id(&metadata), cancel)
+        self.source(&real, file_id(&metadata), cancel)?
+            .into_document(path.clone())
     }
 
     pub(crate) fn scan_with_progress(
         &self,
         cancel: &ScanCancel,
-        mut progress: impl FnMut(ScanProgress),
+        progress: impl FnMut(ScanProgress),
         mut visit: impl FnMut(SnapshotDocument) -> bool,
+    ) -> Vec<WorkspacePath> {
+        self.scan_sources(cancel, progress, |path, source| {
+            source.into_document(path.clone()).map(&mut visit)
+        })
+    }
+
+    /// The callback returns None for an undecodable file, or Some(continue_scan).
+    pub(crate) fn scan_sources(
+        &self,
+        cancel: &ScanCancel,
+        mut progress: impl FnMut(ScanProgress),
+        mut visit: impl FnMut(&WorkspacePath, SnapshotSource<'_>) -> Option<bool>,
     ) -> Vec<WorkspacePath> {
         let mut skipped = Vec::new();
         let mut seen_paths = HashSet::new();
@@ -218,12 +258,12 @@ impl WorkspaceSnapshot {
             if !seen_paths.insert(real.clone()) || identity.is_some_and(|id| !seen_ids.insert(id)) {
                 return true;
             }
-            let document = self.load(path.clone(), &real, identity, cancel);
+            let source = self.source(&real, identity, cancel);
             if cancel.is_cancelled() {
                 return false;
             }
-            if let Some(document) = document {
-                visit(document)
+            if let Some(more) = source.and_then(|source| visit(&path, source)) {
+                more
             } else {
                 skipped.push(path);
                 true

@@ -3,13 +3,12 @@
 //! section images for every match.
 
 use std::collections::HashMap;
-use std::ops::Range;
 use std::path::Path;
 
-use pica_buffer::{BufferOffset, Rope, TextSource};
+use pica_buffer::{BufferOffset, Rope};
 use pica_editor::{FindOptions, FindState};
-use pica_markdown::{DialectFlags, OutlineItem, SyntaxTree, outline};
-use pica_workspace::{SearchQuery, WorkspacePath};
+use pica_markdown::{OutlineItem, SyntaxTree, outline};
+use pica_workspace::{SearchHit, SearchQuery, WorkspacePath};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -20,10 +19,6 @@ use crate::sections::{Section, range_json, sections};
 
 const DEFAULT_LIMIT: u64 = 30;
 const MAX_LIMIT: u64 = 200;
-/// Matches `pica-workspace`'s preview window so warm-memory and snapshot
-/// structured search emit identical previews.
-const PREVIEW_CHARS: usize = 200;
-const PREVIEW_LEAD: usize = 40;
 
 pub(super) struct WorkspaceSearchStructured;
 
@@ -108,28 +103,23 @@ pub fn search_structured_in_memory<'a>(
 
     let mut hits = Vec::new();
     let mut truncated = false;
-    let mut section_img_cache: HashMap<(String, usize, usize), Vec<Value>> = HashMap::new();
-
     'docs: for (path, doc) in docs {
+        let mut section_img_cache = HashMap::new();
         let mut stop = false;
-        job.visit_matches(
-            &doc.rope,
+        job.visit_line_matches(
+            doc.rope.chunks(),
             || false,
-            |range| {
+            |matched| {
                 if hits.len() >= limit_usize {
                     truncated = true;
                     stop = true;
                     return false;
                 }
-                let line_row = doc.rope.offset_to_point(range.start).row;
-                let preview = match_preview(&doc.rope, line_row, &range);
+                let hit = SearchHit::from_match(path, None, matched);
                 hits.push(enrich_structured_hit(
                     workspace_root,
-                    path,
                     Some(doc),
-                    line_row,
-                    &range,
-                    &preview,
+                    &hit,
                     &mut section_img_cache,
                 ));
                 true
@@ -179,25 +169,22 @@ impl Tool for WorkspaceSearchStructured {
         let workspace_root = ctx.gate.workspace.root().to_path_buf();
         let results = snapshot.search(&query)?;
 
-        let mut parsed_cache: HashMap<String, Option<ParsedSearchDoc>> = HashMap::new();
-        let mut section_img_cache: HashMap<(String, usize, usize), Vec<Value>> = HashMap::new();
-
+        // Hits are in document order. Keep one enriched document at a time
+        // even if the query matches hundreds of large notes.
         let mut enriched_hits = Vec::with_capacity(results.hits.len());
-        for hit in &results.hits {
-            let key = hit.path.as_str().to_owned();
-            let parsed = parsed_cache
-                .entry(key)
-                .or_insert_with(|| load_parsed_doc(ctx, &workspace_root, &hit.path));
-
-            enriched_hits.push(enrich_structured_hit(
-                &workspace_root,
-                &hit.path,
-                parsed.as_ref(),
-                hit.line,
-                &hit.range,
-                &hit.preview,
-                &mut section_img_cache,
-            ));
+        for group in results.hits.chunk_by(|a, b| a.path == b.path) {
+            let parsed = snapshot
+                .parsed_document(&group[0].path)
+                .map(|(text, syntax)| ParsedSearchDoc::from_parts(text, syntax));
+            let mut section_img_cache = HashMap::new();
+            for hit in group {
+                enriched_hits.push(enrich_structured_hit(
+                    &workspace_root,
+                    parsed.as_ref(),
+                    hit,
+                    &mut section_img_cache,
+                ));
+            }
         }
 
         let skipped: Vec<&str> = results.skipped.iter().map(|p| p.as_str()).collect();
@@ -211,13 +198,12 @@ impl Tool for WorkspaceSearchStructured {
 
 fn enrich_structured_hit(
     workspace_root: &Path,
-    path: &WorkspacePath,
     parsed: Option<&ParsedSearchDoc>,
-    line_row: u32,
-    range: &Range<BufferOffset>,
-    preview: &str,
-    section_img_cache: &mut HashMap<(String, usize, usize), Vec<Value>>,
+    hit: &SearchHit,
+    section_img_cache: &mut HashMap<(usize, usize), Vec<Value>>,
 ) -> Value {
+    let path = &hit.path;
+    let range = &hit.range;
     let (heading_path, section_slug, block_kind, section_images) = if let Some(doc) = parsed {
         let chain = heading_chain_at(&doc.headings, &doc.sections, range.start);
         let hp: Vec<String> = chain.iter().map(|h| h.title.clone()).collect();
@@ -235,11 +221,7 @@ fn enrich_structured_hit(
             .top_level_index_at(range.start)
             .and_then(|idx| doc.syntax.top_level_block(idx))
             .map_or("block", |b| block_kind_label(b.kind()));
-        let img_key = (
-            path.as_str().to_owned(),
-            sec_range.start.get(),
-            sec_range.end.get(),
-        );
+        let img_key = (sec_range.start.get(), sec_range.end.get());
         let imgs = section_img_cache
             .entry(img_key)
             .or_insert_with(|| {
@@ -253,62 +235,12 @@ fn enrich_structured_hit(
 
     json!({
         "path": path.as_str(),
-        "line": u64::from(line_row) + 1,
+        "line": u64::from(hit.line) + 1,
         "range": range_json(range),
-        "preview": preview,
+        "preview": hit.preview,
         "heading_path": heading_path,
         "section_slug": section_slug,
         "block_kind": block_kind,
         "section_images": section_images,
     })
-}
-
-fn match_preview(rope: &Rope, line_row: u32, range: &Range<BufferOffset>) -> String {
-    let Some(row) = rope.line_range(line_row) else {
-        return String::new();
-    };
-    let line = rope.slice(row.clone());
-    let matched_start = range.start.bytes_since(row.start);
-    let total = line.chars().count();
-    let (start, end) = if total <= PREVIEW_CHARS {
-        (0, line.len())
-    } else {
-        let match_char = line
-            .get(..matched_start)
-            .map_or(0, |before| before.chars().count());
-        let first = match_char
-            .saturating_sub(PREVIEW_LEAD)
-            .min(total.saturating_sub(PREVIEW_CHARS));
-        let byte_of = |char_index: usize| {
-            line.char_indices()
-                .nth(char_index)
-                .map_or(line.len(), |(byte, _)| byte)
-        };
-        (byte_of(first), byte_of(first + PREVIEW_CHARS))
-    };
-    line.get(start..end).unwrap_or_default().to_owned()
-}
-
-fn load_parsed_doc(
-    ctx: &ToolContext<'_>,
-    workspace_root: &Path,
-    path: &WorkspacePath,
-) -> Option<ParsedSearchDoc> {
-    if let Some(id) = ctx
-        .gate
-        .workspace
-        .open_documents()
-        .find_map(|(id, p)| (p == path).then_some(id))
-        && let Some(session) = ctx.gate.workspace.document(id)
-    {
-        return Some(ParsedSearchDoc::from_parts(
-            session.text().clone(),
-            session.syntax().clone(),
-        ));
-    }
-    let full = workspace_root.join(path.as_str());
-    let raw = std::fs::read_to_string(full).ok()?;
-    let rope = Rope::from(raw.as_str());
-    let syntax = SyntaxTree::parse(&rope, DialectFlags::pica());
-    Some(ParsedSearchDoc::from_parts(rope, syntax))
 }

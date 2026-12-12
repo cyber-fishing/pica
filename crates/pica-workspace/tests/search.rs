@@ -255,3 +255,60 @@ fn cancelling_during_file_progress_never_reads_later_files() {
     assert_eq!(results.hits.len(), 1);
     assert_eq!(results.hits[0].path.as_str(), "a.md");
 }
+
+#[test]
+fn long_previews_are_identical_on_disk_and_in_the_editor_at_both_ends() {
+    let (_dir, mut ws) = workspace();
+    let line = format!(
+        "needle{}needle{}needle",
+        "题🙂a".repeat(1400),
+        "𝄞α字".repeat(920)
+    );
+    let text = format!("\u{feff}# 说明\r\n{line}\r\n");
+    write(ws.root(), "notes.md", &text);
+    let query = query("needle", FindOptions::default());
+    let disk = ws.search(&query).unwrap();
+    assert_eq!(disk.hits.len(), 3);
+    let id = ws.open_document(&path(&ws, "notes.md")).unwrap();
+    let open = ws.search(&query).unwrap();
+    let revision = ws.document(id).unwrap().revision();
+    let chars: Vec<char> = line.chars().collect();
+    for (index, (a, b)) in disk.hits.iter().zip(&open.hits).enumerate() {
+        assert_eq!(b.revision, Some(revision));
+        let mut expected = a.clone();
+        expected.revision = Some(revision);
+        assert_eq!(&expected, b);
+        assert_eq!(a.line, 1);
+        assert_eq!(
+            a.range.start.get(),
+            "# 说明\r\n".len() + line.match_indices("needle").nth(index).unwrap().0
+        );
+        let first = [0, 6 + 4200 - 40, chars.len() - 200][index];
+        assert_eq!(
+            a.preview,
+            chars[first..first + 200].iter().collect::<String>()
+        );
+        assert_eq!(&a.preview[a.preview_match.clone()], "needle");
+        assert_eq!(a.preview_cut_end, index != 2);
+    }
+}
+
+#[test]
+fn invalid_utf8_after_a_match_never_publishes_a_partial_file() {
+    let (_dir, ws) = workspace();
+    std::fs::write(ws.root().join("bad.md"), b"\xef\xbb\xbfmatch\n\xff").unwrap();
+    let result = ws.search(&query("match", FindOptions::default())).unwrap();
+    assert!(result.hits.is_empty());
+    assert_eq!(result.skipped.len(), 1);
+}
+
+#[test]
+fn preview_clips_a_match_larger_than_the_window_at_a_character_boundary() {
+    let (_dir, ws) = workspace();
+    let needle = "😀".repeat(240);
+    write(ws.root(), "wide.md", format!("前{needle}后"));
+    let result = ws.search(&query(&needle, FindOptions::default())).unwrap();
+    let hit = &result.hits[0];
+    assert_eq!(&hit.preview[hit.preview_match.clone()], "😀".repeat(199));
+    assert_eq!(hit.range.end.get(), "前".len() + needle.len());
+}

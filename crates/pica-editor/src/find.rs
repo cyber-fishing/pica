@@ -82,10 +82,39 @@ pub struct FindJob {
     pattern: Option<Regex>,
 }
 
+/// A nonempty match in a single logical line, borrowing the text already scanned.
+pub struct LineMatch<'a> {
+    /// Zero-based row.
+    pub row: u32,
+    line_start: BufferOffset,
+    line: &'a str,
+    matched: Range<usize>,
+}
+
+impl LineMatch<'_> {
+    /// The entire row without its LF or CRLF terminator.
+    #[must_use]
+    pub fn line(&self) -> &str {
+        self.line
+    }
+
+    /// UTF-8 byte range relative to the row.
+    #[must_use]
+    pub fn local_range(&self) -> Range<usize> {
+        self.matched.clone()
+    }
+
+    /// Absolute UTF-8 byte range in the document.
+    #[must_use]
+    pub fn range(&self) -> Range<BufferOffset> {
+        self.line_start + self.matched.start..self.line_start + self.matched.end
+    }
+}
+
 impl FindJob {
     /// Returns the matches in `text` in document order, skipping empty ones,
     /// or `None` when `cancelled` turned true before the scan finished (it is
-    /// checked once per row).
+    /// checked between chunks, rows and matches).
     #[must_use]
     pub fn scan(
         &self,
@@ -108,28 +137,76 @@ impl FindJob {
         cancelled: impl Fn() -> bool,
         mut visit: impl FnMut(Range<BufferOffset>) -> bool,
     ) -> bool {
+        // Do not even seek the first rope chunk for a superseded request.
+        !cancelled() && self.visit_line_matches(text.chunks(), cancelled, |hit| visit(hit.range()))
+    }
+
+    /// Searches a stream of UTF-8 chunks in order. Complete rows are borrowed.
+    /// A row crossing a chunk boundary uses a single reusable scratch buffer.
+    /// Returns false if cancelled or if the visitor stops early.
+    pub fn visit_line_matches<'a>(
+        &self,
+        chunks: impl IntoIterator<Item = &'a str>,
+        cancelled: impl Fn() -> bool,
+        mut visit: impl FnMut(LineMatch<'_>) -> bool,
+    ) -> bool {
         let Some(pattern) = &self.pattern else {
             return !cancelled();
         };
-        let rows = u32::try_from(text.line_count()).unwrap_or(u32::MAX);
-        for row in 0..rows {
+        let mut line_start = BufferOffset::ZERO;
+        let mut row = 0u32;
+        let mut scan = |raw: &str, terminated: bool| {
             if cancelled() {
                 return false;
             }
-            let Some(line) = text.line_range(row) else {
-                break;
+            let line = if terminated {
+                raw.strip_suffix('\r').unwrap_or(raw)
+            } else {
+                raw
             };
-            let content = text.slice(line.clone());
-            for found in pattern
-                .find_iter(&content)
-                .filter(|found| !found.is_empty())
-            {
-                if cancelled() || !visit(line.start + found.start()..line.start + found.end()) {
+            for found in pattern.find_iter(line) {
+                if cancelled()
+                    || (!found.is_empty()
+                        && !visit(LineMatch {
+                            row,
+                            line_start,
+                            line,
+                            matched: found.range(),
+                        }))
+                {
                     return false;
                 }
             }
+            line_start += raw.len() + usize::from(terminated);
+            row = row.saturating_add(1);
+            true
+        };
+
+        let mut partial = String::new();
+        let mut chunks = chunks.into_iter().peekable();
+        while let Some(mut chunk) = chunks.next() {
+            if cancelled() {
+                return false;
+            }
+            while let Some((fragment, rest)) = chunk.split_once('\n') {
+                let raw = if partial.is_empty() {
+                    fragment
+                } else {
+                    partial.push_str(fragment);
+                    partial.as_str()
+                };
+                if !scan(raw, true) {
+                    return false;
+                }
+                partial.clear();
+                chunk = rest;
+            }
+            if partial.is_empty() && chunks.peek().is_none() {
+                return scan(chunk, false) && !cancelled();
+            }
+            partial.push_str(chunk);
         }
-        !cancelled()
+        (partial.is_empty() || scan(&partial, false)) && !cancelled()
     }
 }
 

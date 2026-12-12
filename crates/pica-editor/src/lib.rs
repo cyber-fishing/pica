@@ -20,7 +20,7 @@ mod syntax_query;
 mod table;
 
 pub use display_map::{Direction, Fold, FoldKind, FoldSource, ViewportProjection, caret_step};
-pub use find::{FindError, FindJob, FindOptions, FindState};
+pub use find::{FindError, FindJob, FindOptions, FindState, LineMatch};
 pub use frontmatter::{
     FRONTMATTER_SUMMARY_LIMIT, FrontmatterDraft, FrontmatterError, FrontmatterField,
     FrontmatterPublication, FrontmatterSummary, frontmatter_draft, frontmatter_metadata,

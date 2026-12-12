@@ -7,14 +7,14 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use pica_buffer::{BufferOffset, Revision, Rope, TextSource};
-use pica_editor::{FindOptions, FindState};
+use pica_buffer::{BufferMetadata, BufferOffset, Revision};
+use pica_editor::{FindOptions, FindState, LineMatch};
 
 use crate::error::WorkspaceError;
 use crate::path::WorkspacePath;
 use crate::scan::ScanProgress;
 use crate::session::{DocumentId, WorkspaceSession};
-use crate::snapshot::WorkspaceSnapshot;
+use crate::snapshot::{SnapshotSource, WorkspaceSnapshot};
 
 /// Longest preview, in characters.
 const PREVIEW_CHARS: usize = 200;
@@ -141,94 +141,78 @@ fn run(
 
     let job = finder.job();
     let mut results = SearchResults::default();
-    results.skipped = snapshot.scan_with_progress(cancel, progress, |document| {
-        if let (Some(id), Some(revision)) = (document.id, document.revision) {
-            results.open_revisions.insert(id, revision);
-        }
-        job.visit_matches(
-            &document.text,
-            || cancel.is_cancelled(),
-            |range| {
-                if results.hits.len() >= query.limit {
-                    results.truncated = true;
-                    return false;
-                }
-                results.hits.push(make_hit(
-                    &document.path,
-                    &document.text,
-                    document.revision,
-                    &range,
-                ));
-                true
-            },
-        )
+    results.skipped = snapshot.scan_sources(cancel, progress, |path, source| {
+        let mut push = |hit: LineMatch<'_>, revision| {
+            if results.hits.len() >= query.limit {
+                results.truncated = true;
+                return false;
+            }
+            results
+                .hits
+                .push(SearchHit::from_match(path, revision, hit));
+            true
+        };
+        let cancelled = || cancel.is_cancelled();
+        Some(match source {
+            SnapshotSource::Open(doc) => {
+                results.open_revisions.insert(doc.id, doc.revision);
+                job.visit_line_matches(doc.text.chunks(), cancelled, |hit| {
+                    push(hit, Some(doc.revision))
+                })
+            }
+            SnapshotSource::Disk(bytes) => {
+                let text = BufferMetadata::utf8_content(&bytes).ok()?;
+                job.visit_line_matches([text], cancelled, |hit| push(hit, None))
+            }
+        })
     });
     results.cancelled = cancel.is_cancelled();
     Ok(results)
 }
 
-/// Builds the hit for one match.
-fn make_hit(
-    path: &WorkspacePath,
-    text: &Rope,
-    revision: Option<Revision>,
-    range: &Range<BufferOffset>,
-) -> SearchHit {
-    let line = text.offset_to_point(range.start).row;
-    let preview = text.line_range(line).map_or_else(Preview::default, |row| {
-        let start = range.start.bytes_since(row.start);
-        let end = range.end.bytes_since(row.start);
-        Preview::cut(&text.slice(row), start..end)
-    });
-    SearchHit {
-        path: path.clone(),
-        range: range.clone(),
-        line,
-        preview: preview.text,
-        preview_start: preview.start,
-        preview_cut_end: preview.cut_end,
-        preview_match: preview.matched,
-        revision,
-    }
-}
-
-/// A row cut to at most [`PREVIEW_CHARS`] characters around a match.
-#[derive(Default)]
-struct Preview {
-    text: String,
-    start: usize,
-    cut_end: bool,
-    matched: Range<usize>,
-}
-
-impl Preview {
-    /// Cuts `line` around `matched`, the byte range of the match in `line`
-    /// (matches never span rows, so it lies inside the line).
-    fn cut(line: &str, matched: Range<usize>) -> Self {
-        let total = line.chars().count();
-        let (start, end) = if total <= PREVIEW_CHARS {
-            (0, line.len())
-        } else {
-            let match_char = line
-                .get(..matched.start)
-                .map_or(0, |before| before.chars().count());
-            let first = match_char
-                .saturating_sub(PREVIEW_LEAD)
-                .min(total.saturating_sub(PREVIEW_CHARS));
-            let byte_of = |char_index: usize| {
-                line.char_indices()
-                    .nth(char_index)
-                    .map_or(line.len(), |(byte, _)| byte)
-            };
-            (byte_of(first), byte_of(first + PREVIEW_CHARS))
-        };
-        let from = matched.start.clamp(start, end) - start;
-        let to = matched.end.clamp(start, end) - start;
+impl SearchHit {
+    /// Creates the same preview for editor, workspace, and warm Agent searches.
+    #[must_use]
+    pub fn from_match(
+        path: &WorkspacePath,
+        revision: Option<Revision>,
+        hit: LineMatch<'_>,
+    ) -> Self {
+        let matched = hit.local_range();
+        let window = preview_window(hit.line(), matched.start);
+        let start = matched.start - window.start;
+        let end = matched.end.min(window.end) - window.start;
         Self {
-            text: line.get(start..end).unwrap_or_default().to_owned(),
-            start,
-            cut_end: end < line.len(),
-            matched: from..to,
+            path: path.clone(),
+            range: hit.range(),
+            line: hit.row,
+            preview: hit.line()[window.clone()].to_owned(),
+            preview_start: window.start,
+            preview_cut_end: window.end < hit.line().len(),
+            preview_match: start..end,
+            revision,
         }
     }
+}
+
+/// Walk only the context surrounding the match, even on a multi-megabyte line.
+/// At the end of a row, backfill from the left to keep the full preview width.
+fn preview_window(line: &str, at: usize) -> Range<usize> {
+    if line.len() <= PREVIEW_CHARS {
+        return 0..line.len();
+    }
+    let start = line[..at]
+        .char_indices()
+        .rev()
+        .nth(PREVIEW_LEAD - 1)
+        .map_or(0, |(offset, _)| offset);
+    if let Some((len, _)) = line[start..].char_indices().nth(PREVIEW_CHARS) {
+        return start..start + len;
+    }
+    let start = line
+        .char_indices()
+        .rev()
+        .nth(PREVIEW_CHARS - 1)
+        .map_or(0, |(offset, _)| offset);
+    start..line.len()
 }

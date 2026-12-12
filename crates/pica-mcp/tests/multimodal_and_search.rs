@@ -206,3 +206,32 @@ fn workspace_search_structured_returns_heading_path_slug_block_kind_and_section_
         "structured search hit must attach section_images: {imgs:#?}"
     );
 }
+
+#[test]
+fn warm_and_disk_search_share_bom_offsets_previews_and_heading_paths() {
+    let (dir, mut server) = setup_server();
+    let root = dir.path().join("ws");
+    let raw = format!("# 课程记录\r\n\r\n{}search-token\r\n", "图📖".repeat(3072));
+    fs::write(root.join("notes/large.md"), format!("\u{feff}{raw}")).unwrap();
+    let args = json!({"query":"search-token"});
+    let cold = server
+        .execute_command(
+            "test-agent",
+            "workspace_search_structured",
+            args.clone(),
+            None,
+        )
+        .unwrap();
+    let ws = server.workspace();
+    let path = ws.resolve("notes/large.md").unwrap();
+    let (rope, tree) = ws.snapshot().parsed_document(&path).unwrap();
+    let doc = pica_mcp::ParsedSearchDoc::from_parts(rope, tree);
+    let warm = pica_mcp::search_structured_in_memory(&root, [(&path, &doc)], &[], &args).unwrap();
+    assert_eq!(cold, warm);
+    assert_eq!(warm["hits"][0]["heading_path"], json!(["课程记录"]));
+    assert_eq!(warm["hits"][0]["line"], 3);
+    assert_eq!(
+        warm["hits"][0]["preview"].as_str().unwrap().chars().count(),
+        200
+    );
+}
