@@ -254,6 +254,11 @@ fn md_sha256_zero_mutation_across_table_block_and_comment_ui_actions() {
     assert!(rt.has_key(COMMENTS_COMPOSER_INPUT_KEY));
 
     type_into_focused(&mut rt, "Verify zero markdown mutation here.");
+    dispatch_effect(&mut rt, CommandEffect::AddComment);
+    assert_eq!(
+        rt.main_win().sub.comments_panel.composer_body.text,
+        "Verify zero markdown mutation here."
+    );
     rt.click_frame(COMMENTS_COMPOSER_SUBMIT_KEY);
 
     let thread_id = rt
@@ -279,6 +284,12 @@ fn md_sha256_zero_mutation_across_table_block_and_comment_ui_actions() {
             .any(|h| h.thread_id == thread_id)
     );
 
+    rt.click_settle(&format!("comment-delete-btn-{thread_id}"));
+    assert!(rt.has_key("comment-delete-confirm"));
+    rt.press_key(rune::Key::Escape);
+    rt.settle();
+    assert!(!rt.has_key("comment-delete-confirm"));
+    assert!(rt.has_key(&format!("comment-thread-{thread_id}")));
     rt.click_frame(&format!("comment-reply-btn-{thread_id}"));
     type_into_focused(&mut rt, "Confirmed lossless sidecar write.");
     rt.click_frame("comments-reply-submit");

@@ -29,24 +29,20 @@ pub(crate) fn view<S: 'static>(
     let kit = Rc::new(theme.kit());
     let panel = get(state);
     let pending = panel.pending_count();
-    let title = tr_fmt!("review.title", count => pending);
+    let title = tr("status.agent_review");
 
     let mut header_row = row()
         .w_full()
         .items_center()
         .gap(8.0)
         .child(text(title).font(theme.heading_md).color(theme.ink))
-        .child(
+        .children((pending > 0).then(|| {
             Badge::new(pending.to_string())
-                .variant(if pending > 0 {
-                    BadgeVariant::Accent
-                } else {
-                    BadgeVariant::Neutral
-                })
+                .variant(BadgeVariant::Accent)
                 .mono()
                 .build(&kit)
-                .key("agent-review-pending-badge"),
-        )
+                .key("agent-review-pending-badge")
+        }))
         .child(spacer());
     if pending > 0 {
         let on_reject_all = on_command.clone();
@@ -81,14 +77,13 @@ pub(crate) fn view<S: 'static>(
         .py(14.0)
         .gap(6.0)
         .fill(theme.paper)
-        .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule)
         .child(header_row)
-        .child(
+        .children((!panel.manifests.is_empty()).then(|| {
             text(tr("review.page_description"))
                 .font(theme.detail)
                 .color(theme.muted)
-                .wrap_anywhere(),
-        );
+                .wrap_anywhere()
+        }));
 
     let mut page = col()
         .key(REVIEW_PAGE_KEY)
@@ -96,7 +91,11 @@ pub(crate) fn view<S: 'static>(
         .h_full()
         .min_w(0.0)
         .min_h(0.0)
-        .fill(theme.canvas)
+        .fill(if panel.manifests.is_empty() {
+            theme.paper
+        } else {
+            theme.canvas
+        })
         .child(header);
 
     if let Some(error) = panel.error() {

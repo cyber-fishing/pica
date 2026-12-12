@@ -640,6 +640,10 @@ fn command_key_capture(state: &mut WorkbenchState, event: &KeyEvent, tx: &mut Tx
         }
     }
 
+    if let Some(handled) = shortcuts::overlay_key(state, &key, event, tx) {
+        return handled;
+    }
+
     // 0. Keyboard navigation & Escape dismissal for lightweight popovers / modals.
     if !event.mods.cmd && !event.mods.ctrl && !event.mods.alt && !event.mods.logo {
         if matches!(event.key, Key::Escape)
@@ -650,9 +654,7 @@ fn command_key_capture(state: &mut WorkbenchState, event: &KeyEvent, tx: &mut Tx
                 || w.sub.quickfix_popover.take().is_some()
                 || w.sub.spell.close_popover()
                 || w.sub.definition_popover.take().is_some()
-                || w.sub.code_lang_popover.take().is_some()
-                || std::mem::take(&mut w.sub.glossary_browser.open)
-                || w.sub.move_to_workspace_modal.take().is_some())
+                || w.sub.code_lang_popover.take().is_some())
         {
             return true;
         }
@@ -747,7 +749,11 @@ fn command_key_capture(state: &mut WorkbenchState, event: &KeyEvent, tx: &mut Tx
     }
 
     if let Some(w) = state.windows.get_mut(&key)
-        && crate::workbench_chrome::actions::writing(w)
+        && (crate::workbench_chrome::actions::writing(w)
+            || crate::workbench_chrome::actions::tool_tab(
+                &crate::workbench_chrome::effective_surface(w),
+            )
+            || w.settings_panel.is_open())
     {
         if !cfg!(target_os = "macos")
             && event.key == Key::Function(10)
@@ -761,7 +767,9 @@ fn command_key_capture(state: &mut WorkbenchState, event: &KeyEvent, tx: &mut Tx
             return true;
         }
         if event.key == Key::Escape
-            && (w.focus_writing || w.menu_expanded && w.sub.open_menu.is_none())
+            && !w.find.is_open()
+            && w.sub.open_menu.is_none()
+            && (crate::workbench_chrome::actions::focused(w) || w.menu_expanded)
         {
             w.focus_writing = false;
             w.menu_expanded = false;
@@ -868,26 +876,12 @@ fn command_key_capture(state: &mut WorkbenchState, event: &KeyEvent, tx: &mut Tx
                 if tx.key_repeat() {
                     return true;
                 }
-                let Some(palette) = state.palette_mut(&key) else {
-                    return false;
-                };
-                if palette.is_open() {
-                    palette.close();
-                } else {
-                    palette.open();
-                    tx.focus(crate::commands::QUERY_KEY, false);
-                }
+                open_command_palette(state, &key, tx);
                 return true;
             }
             ('p', false) => {
                 if !tx.key_repeat() {
                     dispatch_command_effect(state, &key, CommandEffect::QuickOpen, tx);
-                }
-                return true;
-            }
-            (',', false) => {
-                if !tx.key_repeat() {
-                    dispatch_command_effect(state, &key, CommandEffect::Settings, tx);
                 }
                 return true;
             }
@@ -972,12 +966,7 @@ fn command_key_capture(state: &mut WorkbenchState, event: &KeyEvent, tx: &mut Tx
                     tx.focus("settings-search", false);
                     return true;
                 }
-                if state.windows.get(&key).is_some_and(|w| {
-                    matches!(
-                        w.sub.active_surface,
-                        crate::workbench_host::ActiveSurface::Pdf(_)
-                    )
-                }) {
+                if shortcuts::action_available(state, &key, crate::commands::CommandId::Find.id()) {
                     if !tx.key_repeat() {
                         dispatch_command_effect(state, &key, CommandEffect::Find, tx);
                     }
@@ -1315,7 +1304,9 @@ fn titlebar_icon_btn(
         .key(key)
 }
 
+pub(crate) mod shortcuts;
 mod titlebar;
+pub(crate) use shortcuts::open_command_palette;
 pub(crate) use titlebar::*;
 #[cfg(test)]
 #[path = "window_tests.rs"]

@@ -30,12 +30,24 @@ pub(crate) fn writing(w: &WindowState) -> bool {
 pub(crate) fn focused(w: &WindowState) -> bool {
     writing(w) && w.focus_writing
 }
+/// These workbench tabs own their commands and share the compact task-page chrome.
+pub(crate) fn tool_tab(surface: &ActiveSurface) -> bool {
+    matches!(
+        surface,
+        ActiveSurface::Tasks
+            | ActiveSurface::Review
+            | ActiveSurface::Artifacts
+            | ActiveSurface::Problems
+            | ActiveSurface::FolderBrowser
+    )
+}
+
 pub(crate) fn activity_visible(w: &WindowState) -> bool {
     w.sub.session_mode.is_workspace()
         && !w.syntax_studio.is_open()
         && (!w.settings_panel.is_open() || w.settings_panel.show_files)
         && !focused(w)
-        && ((!writing(w) && !matches!(effective_surface(w), ActiveSurface::Tasks))
+        && ((!writing(w) && !tool_tab(&effective_surface(w)))
             || w.menu_expanded
             || !w.sub.sidebar_collapsed
             || w.search_open)
@@ -89,7 +101,7 @@ pub(crate) fn show(w: &mut WindowState, tab: Tab) {
     w.agent_draft = None;
     w.action_filter = commands::Palette::default();
 }
-fn available_commands(s: &WorkbenchState, k: &str) -> commands::Palette {
+pub(crate) fn available_commands(s: &WorkbenchState, k: &str) -> commands::Palette {
     let mut palette = commands::Palette::default();
     if let Some(view) = s.view(Some(k)) {
         palette.open();
@@ -223,12 +235,19 @@ fn search(w: &WindowState, wk: &WinKey, t: WorkbenchTheme) -> El {
         .min_w(0.)
         .grow(1.)
         .on_edit(wk.lens(|w| w.action_filter.query_edit()))
-        .on_input_change(wk.on_win_tx(|w, _| {
-            if w.action_filter.query.text.trim().is_empty() {
-                w.action_filter = commands::Palette::default();
-            } else {
-                w.action_filter.refilter()
+        .on_input_change(wk.on_tx(|s, k, tx| {
+            let Some(w) = s.windows.get_mut(k) else {
+                return;
+            };
+            let mut filter = std::mem::take(&mut w.action_filter);
+            if !filter.query.text.trim().is_empty() {
+                filter.refilter();
+                if let Some(view) = s.view(Some(k)) {
+                    filter.prioritize(|id| commands::availability(&view, id).is_ok());
+                }
+                s.with_window_mut(k, |w| w.action_filter = filter);
             }
+            tx.scroll_to_instant("desk-results", 0., 0.);
         }))
         .on_submit(wk.on_tx(|s, k, tx| {
             if let Some(cmd) = s.windows.get(k).and_then(|w| w.action_filter.selected_id()) {
@@ -309,13 +328,7 @@ fn results(w: &WindowView<'_>, wk: &WinKey, t: WorkbenchTheme) -> El {
                 format!("desk-result-{}", cmd.id()),
                 spec.display_title(),
                 &glyphs::CHEVRON_RIGHT,
-                w.window
-                    .settings_panel
-                    .keybindings()
-                    .label(cmd.id())
-                    .as_deref()
-                    .or_else(|| spec.shortcut())
-                    .unwrap_or(""),
+                &spec.shortcut_label(&w.window.settings_panel.keybindings()),
                 t,
             )
             .disabled(!enabled)

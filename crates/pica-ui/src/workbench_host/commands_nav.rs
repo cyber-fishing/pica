@@ -38,6 +38,7 @@ pub(crate) fn build_menu_snapshot(
             can_redo: false,
             can_go_back: false,
             can_go_forward: false,
+            has_active_tab: false,
             has_closed_tab: false,
             can_split: true,
             can_close_pane: false,
@@ -59,6 +60,7 @@ pub(crate) fn build_menu_snapshot(
         can_redo,
         can_go_back: window.sub.dock.history.has_previous(),
         can_go_forward: window.sub.dock.history.has_next(),
+        has_active_tab: window.sub.dock.active_tab().is_some(),
         has_closed_tab: !window.sub.dock.closed.is_empty(),
         can_split: window.sub.dock.can_split(),
         can_close_pane: window.sub.dock.pane_count() > 1,
@@ -100,7 +102,7 @@ fn hash_menu_signature_fields(
     plugins: &pica_settings::PluginSettings,
     target: &pica_workbench::actions::ActionTarget,
     recents: &[pica_settings::RecentEntry],
-    flags: [bool; 11],
+    flags: [bool; 12],
 ) -> u64 {
     use std::hash::{Hash as _, Hasher as _};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -141,7 +143,7 @@ fn live_menu_signature(state: &WorkbenchState, window_key: &str) -> u64 {
             &target,
             &[],
             [
-                false, false, false, false, false, false, true, false, true, false, false,
+                false, false, false, false, false, false, false, true, false, true, false, false,
             ],
         );
     };
@@ -156,6 +158,7 @@ fn live_menu_signature(state: &WorkbenchState, window_key: &str) -> u64 {
             can_redo,
             window.sub.dock.history.has_previous(),
             window.sub.dock.history.has_next(),
+            window.sub.dock.active_tab().is_some(),
             !window.sub.dock.closed.is_empty(),
             window.sub.dock.can_split(),
             window.sub.dock.pane_count() > 1,
@@ -186,6 +189,7 @@ pub(crate) fn menu_snapshot_signature(
         snapshot.can_redo,
         snapshot.can_go_back,
         snapshot.can_go_forward,
+        snapshot.has_active_tab,
         snapshot.has_closed_tab,
         snapshot.can_split,
         snapshot.can_close_pane,
@@ -615,11 +619,15 @@ pub(crate) fn dispatch_command_effect(
                 Some(tx),
             );
         }
+        CommandEffect::CloseTab => {
+            dispatch_menu_command(state, window_key, MenuCommand::CloseTab, tx)
+        }
         CommandEffect::QuickOpen => {
             if !state.is_workspace_session(window_key) {
                 return;
             }
             state.with_window_ctx(window_key, |ctx| {
+                ctx.window.palette.close();
                 let recents = ctx
                     .window
                     .sub
@@ -723,7 +731,12 @@ pub(crate) fn dispatch_command_effect(
             }
         }
         CommandEffect::ToggleNotifications => {
-            state.with_window_mut(window_key, |w| w.sub.notifications.toggle());
+            dispatch_status_action(
+                state,
+                window_key,
+                StatusAction::ToggleNotificationCenter,
+                tx,
+            );
         }
         CommandEffect::ToggleComments => {
             toggle_comments_inspector(state, window_key, tx);
@@ -931,93 +944,40 @@ const fn menu_to_command_effect(command: &MenuCommand) -> Option<CommandEffect> 
     }
 }
 
-/// Dispatches Markdown inline/block formatting menu commands (`#492`), returning
-/// `true` when `command` was handled (always re-focusing the editor afterward).
-fn dispatch_editor_format_menu(
-    state: &mut WorkbenchState,
-    window_key: &str,
-    command: &MenuCommand,
-    tx: &mut Tx,
-) -> bool {
-    use pica_editor::commands::InlineFormat;
-
-    let inline = match command {
-        MenuCommand::ToggleBold => Some(InlineFormat::Strong),
-        MenuCommand::ToggleItalic => Some(InlineFormat::Emphasis),
-        MenuCommand::ToggleCode => Some(InlineFormat::Code),
-        MenuCommand::ToggleStrikethrough => Some(InlineFormat::Strikethrough),
-        MenuCommand::ToggleHighlight => Some(InlineFormat::Highlight),
-        _ => None,
-    };
-    if let Some(fmt) = inline {
-        state.route(window_key, |w| {
-            let _ = w.toggle_inline(fmt);
-        });
-        tx.focus(crate::view::EDITOR_KEY, false);
-        return true;
-    }
-
-    match command {
-        MenuCommand::InsertLink => {
-            state.route(window_key, |w| {
-                let _ = w.insert_link_template();
-            });
-        }
-        MenuCommand::SetHeadingLevel(level) => {
-            let level = *level;
-            state.route(window_key, |w| {
-                let _ = w.set_heading_level(level);
-            });
-        }
-        MenuCommand::ToggleUnorderedList => {
-            state.route(window_key, |w| {
-                let _ = w.toggle_unordered_list();
-            });
-        }
-        MenuCommand::ToggleOrderedList => {
-            state.route(window_key, |w| {
-                let _ = w.toggle_ordered_list();
-            });
-        }
-        MenuCommand::ToggleTaskList => {
-            state.route(window_key, |w| {
-                let _ = w.toggle_task_list();
-            });
-        }
-        MenuCommand::ToggleTaskCheckbox => {
-            state.route(window_key, |w| {
-                let _ = w.toggle_task_at_caret();
-            });
-        }
-        MenuCommand::ToggleBlockquote => {
-            state.route(window_key, |w| {
-                let _ = w.toggle_blockquote();
-            });
-        }
-        MenuCommand::InsertTable => {
-            state.route(window_key, |w| {
-                let _ = w.insert_table(2, 3);
-            });
-        }
-        MenuCommand::InsertCodeBlock => {
-            state.route(window_key, |w| {
-                let _ = w.insert_code_block("");
-            });
-        }
-        MenuCommand::InsertMathBlock => {
-            state.route(window_key, |w| {
-                let _ = w.insert_math_block();
-            });
-        }
-        MenuCommand::InsertHorizontalRule => {
-            state.route(window_key, |w| {
-                let _ = w.insert_horizontal_rule();
-            });
-        }
-        _ => return false,
-    }
-    tx.focus(crate::view::EDITOR_KEY, false);
-    true
+/// Reuse the same availability checks and mutations as the command palette.
+fn editor_command(command: &MenuCommand) -> Option<crate::commands::CommandId> {
+    use crate::commands::CommandId as Cmd;
+    Some(match command {
+        MenuCommand::ToggleBold => Cmd::ToggleBold,
+        MenuCommand::ToggleItalic => Cmd::ToggleItalic,
+        MenuCommand::ToggleCode => Cmd::ToggleCode,
+        MenuCommand::ToggleStrikethrough => Cmd::ToggleStrikethrough,
+        MenuCommand::ToggleHighlight => Cmd::ToggleHighlight,
+        MenuCommand::InsertLink => Cmd::InsertLink,
+        MenuCommand::ToggleUnorderedList => Cmd::ToggleUnorderedList,
+        MenuCommand::ToggleOrderedList => Cmd::ToggleOrderedList,
+        MenuCommand::ToggleTaskList => Cmd::ToggleTaskList,
+        MenuCommand::ToggleTaskCheckbox => Cmd::ToggleTaskCheckbox,
+        MenuCommand::ToggleBlockquote => Cmd::ToggleBlockquote,
+        MenuCommand::InsertTable => Cmd::InsertTable,
+        MenuCommand::InsertCodeBlock => Cmd::InsertCodeBlock,
+        MenuCommand::InsertMathBlock => Cmd::InsertMathBlock,
+        MenuCommand::InsertHorizontalRule => Cmd::InsertHorizontalRule,
+        MenuCommand::Undo => Cmd::Undo,
+        MenuCommand::Redo => Cmd::Redo,
+        MenuCommand::SelectAll => Cmd::SelectAll,
+        MenuCommand::SetHeadingLevel(level) => *[
+            Cmd::SetParagraph,
+            Cmd::SetHeading1,
+            Cmd::SetHeading2,
+            Cmd::SetHeading3,
+            Cmd::SetHeading4,
+            Cmd::SetHeading5,
+            Cmd::SetHeading6,
+        ]
+        .get(*level as usize)?,
+        _ => return None,
+    })
 }
 
 /// Dispatches native macOS / in-window [`MenuCommand`]s into the active window.
@@ -1027,11 +987,45 @@ pub(crate) fn dispatch_menu_command(
     command: MenuCommand,
     tx: &mut Tx,
 ) {
-    if let Some(effect) = menu_to_command_effect(&command) {
-        dispatch_command_effect(state, window_key, effect, tx);
+    use crate::commands::CommandId as Cmd;
+    if let Some(cmd) = editor_command(&command) {
+        if crate::window::shortcuts::action_available(state, window_key, cmd.id()) {
+            crate::commands::execute_in(state, window_key, tx, cmd);
+            tx.focus(crate::view::EDITOR_KEY, false);
+        }
         return;
     }
-    if dispatch_editor_format_menu(state, window_key, &command, tx) {
+    let required = match command {
+        MenuCommand::Save
+            if state
+                .windows
+                .get(window_key)
+                .is_some_and(|w| w.settings_panel.is_open()) =>
+        {
+            None
+        }
+        MenuCommand::Save | MenuCommand::SaveAs => Some(Cmd::Save),
+        MenuCommand::Find => Some(Cmd::Find),
+        MenuCommand::AddComment => Some(Cmd::AddComment),
+        MenuCommand::PrintDocument => Some(Cmd::PrintDocument),
+        MenuCommand::Copy => Some(Cmd::SelectAll),
+        _ => None,
+    };
+    if required
+        .is_some_and(|cmd| !crate::window::shortcuts::action_available(state, window_key, cmd.id()))
+    {
+        return;
+    }
+    if matches!(command, MenuCommand::Cut | MenuCommand::Paste)
+        && !state.view(Some(window_key)).is_some_and(|v| {
+            crate::commands::availability(&v, Cmd::SelectAll).is_ok()
+                && !v.projection().is_some_and(|p| p.is_read_only())
+        })
+    {
+        return;
+    }
+    if let Some(effect) = menu_to_command_effect(&command) {
+        dispatch_command_effect(state, window_key, effect, tx);
         return;
     }
 
@@ -1100,16 +1094,6 @@ pub(crate) fn dispatch_menu_command(
                 close_pane_tab_guarded(state, window_key, slot, &tab, tx);
             }
         }
-        MenuCommand::Undo => {
-            state.route(window_key, |w| {
-                let _ = w.undo();
-            });
-        }
-        MenuCommand::Redo => {
-            state.route(window_key, |w| {
-                let _ = w.redo();
-            });
-        }
         MenuCommand::Cut => {
             state.route(window_key, |w| {
                 let _ = w.cut_clipboard(tx);
@@ -1121,11 +1105,6 @@ pub(crate) fn dispatch_menu_command(
             });
         }
         MenuCommand::Paste => tx.request_paste(),
-        MenuCommand::SelectAll => {
-            state.route(window_key, |w| {
-                let _ = w.select_all();
-            });
-        }
         MenuCommand::ToggleTheme => {
             state.with_window_mut(window_key, |window| {
                 let next = match window.settings_panel.draft().appearance.theme {
@@ -1204,7 +1183,7 @@ pub(crate) fn dispatch_menu_command(
         }
         MenuCommand::PrevTab => cycle_active_pane_tab(state, window_key, -1, tx),
         MenuCommand::NextTab => cycle_active_pane_tab(state, window_key, 1, tx),
-        // Already handled by `menu_to_command_effect` or `dispatch_editor_format_menu`.
+        // Already handled by `menu_to_command_effect` or `editor_command`.
         _ => {}
     }
 }
@@ -1277,6 +1256,9 @@ pub(crate) fn dispatch_action_id(
     tx: &mut Tx,
 ) {
     use pica_workbench::actions;
+    if !crate::window::shortcuts::action_available(state, window_key, action_id) {
+        return;
+    }
     if let Some(&(_, effect)) = ACTION_EFFECT_TABLE.iter().find(|&&(id, _)| id == action_id) {
         dispatch_command_effect(state, window_key, effect, tx);
         return;
@@ -1542,15 +1524,7 @@ pub(crate) fn dispatch_quick_open_action(
             let _ = open_workspace_path_interactive(state, window_key, &path, false, tx);
         }
         QuickOpenAction::SearchWorkspace(query) => {
-            state.with_window_ctx(window_key, |ctx| {
-                ctx.window.focus_writing = false;
-                ctx.window.search_open = true;
-                ctx.window.sub.sidebar_collapsed = false;
-                ctx.window.sub.sidebar_tab = SidebarTab::Search;
-                ctx.window.search_host.search_mut().set_query(query);
-                ctx.window.search_host.schedule_search(ctx.workspace);
-            });
-            tx.focus(crate::workspace_search::SEARCH_FIELD_KEY, false);
+            state.show_workspace_search(window_key, Some(query), tx);
         }
     }
 }

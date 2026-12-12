@@ -159,12 +159,7 @@ pub(crate) fn command_palette_button(theme: WorkbenchTheme) -> El {
         .press(theme.active_tab)
         .on_press(|state: &mut WorkbenchState, tx: &mut Tx| {
             let key = WorkbenchState::event_key(tx).to_owned();
-            if state.palette_mut(&key).is_some_and(|palette| {
-                palette.open();
-                true
-            }) {
-                tx.focus(crate::commands::QUERY_KEY, false);
-            }
+            open_command_palette(state, &key, tx);
         })
         .child(icon(&glyphs::SEARCH, 12.0).color(theme.muted).a11y_hidden())
         .child(

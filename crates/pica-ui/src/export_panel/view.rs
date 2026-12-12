@@ -188,7 +188,14 @@ pub(crate) fn view<S: 'static>(
                         true
                     }
                     Key::Enter if primary => {
-                        start_key(state, tx);
+                        let panel = key_lens(state);
+                        if !tx.key_repeat()
+                            && panel.blocker().is_none()
+                            && !panel.format_picker.is_open()
+                            && panel.pending_overwrite().is_none()
+                        {
+                            start_key(state, tx);
+                        }
                         true
                     }
                     _ => false,

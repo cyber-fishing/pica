@@ -529,6 +529,7 @@ fn app_view(app: &FindApp, cx: &mut Cx<FindApp>) -> El {
     let theme = WorkbenchTheme::new(cx.system_dark());
     view(
         &app.panel,
+        false,
         theme,
         |app: &mut FindApp| &mut app.panel,
         FindActions::new(
@@ -585,9 +586,11 @@ fn view_renders_native_query_counts_and_status() {
     let (_temp, mut runtime) = runtime("旅程 🙂 和 🙂\r\n");
     assert_eq!(element(&runtime, FIND_PANEL_KEY).role, "search");
     assert_eq!(element(&runtime, QUERY_KEY).role, "textbox");
-    assert_eq!(
-        element(&runtime, STATUS_KEY).text.as_deref(),
-        Some("Type to find in the document")
+    assert!(
+        !runtime
+            .elements()
+            .iter()
+            .any(|el| el.key.as_deref() == Some(STATUS_KEY))
     );
 
     runtime.click(QUERY_KEY);

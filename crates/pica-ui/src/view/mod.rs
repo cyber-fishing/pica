@@ -352,8 +352,8 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
     let is_quick_note = window_view.window.sub.session_mode.is_quick_note();
     let tool_page = window.syntax_studio.is_open()
         || window.settings_panel.is_open()
-        || matches!(active_surface, ActiveSurface::Tasks);
-    let paper_radius = if !tool_page && matches!(active_surface, ActiveSurface::Document) {
+        || crate::workbench_chrome::actions::tool_tab(&active_surface);
+    let paper_radius = if !window.settings_panel.is_open() && !window.syntax_studio.is_open() {
         12.
     } else {
         0.
@@ -378,13 +378,20 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
     let inspector = outline_inspector_view(state, &window_view, cx, &window_key, theme);
     let recovery_banner =
         crate::workbench_chrome::recovery_banner_view(state, &window_view, &window_key, theme);
-    let scattered_media_banner = crate::workbench_chrome::scattered_media_banner_view(
-        &window_view,
-        &window_key,
-        &active_surface,
-        theme,
-    );
     let show_find = active_surface == ActiveSurface::Document;
+    let scattered_media_banner = (show_find
+        && !window.search_open
+        && !window.sub.sidebar_collapsed
+        && window.sub.sidebar_tab == SidebarTab::Files
+        && !crate::workbench_chrome::actions::focused(window))
+    .then(|| {
+        crate::workbench_chrome::scattered_media_banner_view(
+            &window_view,
+            &window_key,
+            &active_surface,
+            theme,
+        )
+    });
     let find_bar = if show_find {
         el().key("find-bar-slot")
             .w_full()
@@ -394,6 +401,8 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
     };
     let surface = main_surface_view(state, &window_view, cx, &window_key, theme, &mut overlays);
     let status_bar = ((!tool_page && !crate::workbench_chrome::actions::focused(window))
+        || (crate::workbench_chrome::actions::tool_tab(&active_surface)
+            && crate::workbench_chrome::actions::activity_visible(window))
         || window.sub.notifications.is_open())
     .then(|| {
         status_bar_section(
@@ -499,15 +508,7 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
                                 .clip_rounded(paper_radius)
                                 .fill(theme.paper)
                                 .child(recovery_banner)
-                                .children(
-                                    (!tool_page
-                                        && !window.search_open
-                                        && (!writing
-                                            || window.menu_expanded
-                                            || (!window.sub.sidebar_collapsed
-                                                && !window.focus_writing)))
-                                        .then_some(scattered_media_banner),
-                                )
+                                .children(scattered_media_banner)
                                 .child(find_bar)
                                 .child(
                                     col()

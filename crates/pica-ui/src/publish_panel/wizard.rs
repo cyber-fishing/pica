@@ -162,7 +162,6 @@ impl PublishWizardState {
         self.waker.install(waker);
     }
 
-    #[cfg(test)]
     #[must_use]
     pub(crate) fn is_open(&self) -> bool {
         self.open

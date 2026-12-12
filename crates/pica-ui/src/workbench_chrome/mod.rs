@@ -130,6 +130,7 @@ pub(crate) fn menubar_section(
             can_redo,
             can_go_back: window.sub.dock.history.has_previous(),
             can_go_forward: window.sub.dock.history.has_next(),
+            has_active_tab: window.sub.dock.active_tab().is_some(),
             has_closed_tab: !window.sub.dock.closed.is_empty(),
             can_split: window.sub.dock.can_split(),
             can_close_pane: window.sub.dock.pane_count() > 1,

@@ -297,7 +297,12 @@ pub(super) fn poll_active_doc_and_channels(
     }
     let next_sidecar_doc = ctx.window.sub.sidecar.active().map(|a| a.doc_id);
     if prev_sidecar_doc != next_sidecar_doc {
-        ctx.window.sub.comments_panel.clear_for_doc_switch();
+        ctx.window
+            .sub
+            .comments_panel
+            .switch_document(prev_sidecar_doc, next_sidecar_doc, |id| {
+                ctx.workspace.document(id).is_some()
+            });
         ctx.window.sub.table_resize_preview = None;
     }
 

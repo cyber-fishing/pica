@@ -170,7 +170,9 @@ pub(crate) fn glossary_browser_overlay_view<S: 'static>(
                         .color(theme.ink)
                         .truncate(),
                 )
-                .child(status_badge(count_label, Tone::Subtle, theme)),
+                .children(
+                    (!records.is_empty()).then(|| status_badge(count_label, Tone::Subtle, theme)),
+                ),
         )
         .child(icon_button_tx(
             "glossary-browser-close",
@@ -186,7 +188,7 @@ pub(crate) fn glossary_browser_overlay_view<S: 'static>(
         &browser.query,
         InputMode::Search,
         tr("glossary_browser.search_placeholder"),
-        false,
+        true,
         theme,
         move |s: &mut S| (edit_query)(s),
     )
@@ -252,8 +254,8 @@ pub(crate) fn glossary_browser_overlay_view<S: 'static>(
         .py(15.0)
         .gap(10.0)
         .child(header)
-        .child(search_input)
-        .child(filter_row);
+        .children((!records.is_empty()).then_some(search_input))
+        .children((!records.is_empty()).then_some(filter_row));
 
     if !tags.is_empty() {
         let l_tag_clear = Rc::clone(&actions.mutate);
@@ -309,8 +311,14 @@ pub(crate) fn glossary_browser_overlay_view<S: 'static>(
     if filtered.is_empty() {
         list = list.child(empty_state(
             "glossary-browser-empty",
-            tr("glossary_browser.empty"),
-            None,
+            if records.is_empty() {
+                tr("glossary_browser.first_term")
+            } else {
+                tr("glossary_browser.empty")
+            },
+            records
+                .is_empty()
+                .then(|| tr("glossary_browser.collect_hint")),
             theme,
         ));
     } else {
@@ -445,7 +453,7 @@ pub(crate) fn glossary_browser_overlay_view<S: 'static>(
     )
     .w_full()
     .min_w(0.0)
-    .h(340.0);
+    .h(if records.is_empty() { 104.0 } else { 340.0 });
 
     let panel = frosted_surface(card.child(scroll_list), theme, 10.0).on_press(|_: &mut S| {});
 

@@ -354,7 +354,7 @@ pub(crate) fn pane_tab_title(window_view: &WindowView<'_>, tab: &crate::dock::Pa
         crate::dock::PaneTab::Folders => tr("folders.title"),
         crate::dock::PaneTab::Problems => tr("panels.problems"),
         crate::dock::PaneTab::Tasks => tr("tasks.title"),
-        crate::dock::PaneTab::Review => tr("review.title"),
+        crate::dock::PaneTab::Review => tr("status.agent_review"),
         crate::dock::PaneTab::Artifacts => tr("artifacts.title"),
         crate::dock::PaneTab::Settings => tr("settings.title"),
         crate::dock::PaneTab::SyntaxStudio => tr("syntax_studio.title"),

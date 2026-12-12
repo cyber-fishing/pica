@@ -13,27 +13,8 @@
 //!
 //! # Host integration
 //!
-//! The host owns registration (`mod find;` in `lib.rs`, which this module does
-//! not edit), one `FindPanel` per window, and the callbacks that reach the
-//! active document:
-//!
-//! 1. Add `find: FindPanel` to the per-window state (`WindowState`) and
-//!    return it from a lens such as
-//!    `|state: &mut WorkbenchState| &mut state.window_mut(key).find`.
-//! 2. Render, only while `panel.is_open()`, near the document header:
-//!
-//!    ```ignore
-//!    find::view(
-//!        panel,
-//!        crate::settings_host::applied_theme(&view, cx.system_dark()),
-//!        lens,
-//!        find::FindActions::new(next, previous, replace, replace_all, search, close),
-//!    );
-//!    ```
-//!
-//! 3. Route open/close from keys: `Cmd/Ctrl+F` calls `panel.open()` then
-//!    `tx.focus(find::QUERY_KEY, false)`; closing calls `panel.close()` then
-//!    `tx.focus(crate::view::EDITOR_KEY, false)`.
+//! The document header mounts the panel while open. Reading mode keeps
+//! search and navigation available and hides the replacement controls.
 //!
 //! The host callbacks must:
 //!
@@ -459,6 +440,7 @@ impl<S: 'static> FindActions<S> {
 /// input method's own Escape and Enter are delivered to the IME first.
 pub fn view<S: 'static>(
     panel: &FindPanel,
+    read_only: bool,
     theme: WorkbenchTheme,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut FindPanel + 'static,
     actions: FindActions<S>,
@@ -590,16 +572,18 @@ pub fn view<S: 'static>(
         .items_center()
         .gap(5.0)
         .child(query)
-        .child(
+        .children((!panel.query.text.is_empty()).then(|| {
             text(status.clone())
                 .key(STATUS_KEY)
                 .role("status")
+                .help(status.clone())
                 .label(status)
                 .font(theme.detail)
                 .color(status_color)
                 .px(4.0)
-                .a11y_hidden(),
-        )
+                .max_w(148.)
+                .truncate()
+        }))
         .child(
             IconButton::new(&glyphs::CHEVRON_UP)
                 .variant(IconButtonVariant::GhostMuted)
@@ -686,7 +670,7 @@ pub fn view<S: 'static>(
     row()
         .key(FIND_PANEL_KEY)
         .role("search")
-        .label("Find and replace in the active document")
+        .label(crate::i18n::tr("find.placeholder_find_doc"))
         .w_full()
         .px(20.0)
         .py(8.0)
@@ -699,7 +683,7 @@ pub fn view<S: 'static>(
                 .max_w(720.0)
                 .gap(6.0)
                 .child(find_row)
-                .child(replace_row),
+                .children((!read_only).then_some(replace_row)),
         )
 }
 

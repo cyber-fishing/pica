@@ -84,13 +84,8 @@ pub(crate) fn view<S: 'static>(
     let kit = Rc::new(theme.kit());
     let panel = get(state);
     let refresh_cmd = on_command.clone();
-    let count_var = if panel.summaries.is_empty() {
-        BadgeVariant::Neutral
-    } else {
-        BadgeVariant::Accent
-    };
     let count_badge = Badge::new(panel.summaries.len().to_string())
-        .variant(count_var)
+        .variant(BadgeVariant::Accent)
         .mono()
         .build(&kit)
         .key("artifact-count-badge");
@@ -101,7 +96,7 @@ pub(crate) fn view<S: 'static>(
         &kit,
         move |s: &mut S, tx| refresh_cmd(s, ArtifactCommand::Refresh, tx),
     );
-    let header = bar_box("artifact-header", [0.0, 0.0, 1.0, 0.0], theme)
+    let header = bar_box("artifact-header", [0.0; 4], theme)
         .child(
             row()
                 .w_full()
@@ -113,16 +108,16 @@ pub(crate) fn view<S: 'static>(
                         .font(theme.heading_md)
                         .color(theme.ink),
                 )
-                .child(count_badge)
+                .children((!panel.summaries.is_empty()).then_some(count_badge))
                 .child(spacer())
                 .child(refresh_btn),
         )
-        .child(
+        .children((!panel.summaries.is_empty()).then(|| {
             text(tr("artifacts.subtitle"))
                 .font(theme.detail)
                 .color(theme.muted)
-                .wrap_anywhere(),
-        );
+                .wrap_anywhere()
+        }));
 
     let mut page = col()
         .key(ARTIFACT_PAGE_KEY)
@@ -130,7 +125,11 @@ pub(crate) fn view<S: 'static>(
         .h_full()
         .min_w(0.0)
         .min_h(0.0)
-        .fill(theme.canvas)
+        .fill(if panel.summaries.is_empty() {
+            theme.paper
+        } else {
+            theme.canvas
+        })
         .child(header);
     if let Some(error) = panel.error.as_deref() {
         let err_bg = theme.error.alpha(if theme.dark { 0.16 } else { 0.10 });

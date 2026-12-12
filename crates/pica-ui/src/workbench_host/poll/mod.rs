@@ -184,6 +184,14 @@ pub(crate) fn poll_all(
         );
     }
 
+    if let Some(action) = state
+        .with_window_mut(window_key, |w| w.sub.quick_open.take_ready_action())
+        .flatten()
+    {
+        crate::workbench_host::dispatch_quick_open_action(state, window_key, action, tx);
+        changed = true;
+    }
+
     for doc_id in &deferred.mutated_docs {
         state.notify_document_mutated(window_key, *doc_id);
     }

@@ -260,6 +260,12 @@ impl GitHubHostState {
         self.events.install_waker(waker);
     }
 
+    pub(crate) fn has_dialog(&self) -> bool {
+        self.sign_in_dialog.is_some()
+            || self.create_repo_dialog.is_some()
+            || self.docs_dialog.is_some()
+    }
+
     /// Controls whether "Publish GitHub docs site…" appears in the account menu.
     pub(crate) fn set_site_publishing_enabled(&mut self, enabled: bool) {
         self.site_publishing_enabled = enabled;

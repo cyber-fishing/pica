@@ -52,40 +52,12 @@ pub(crate) struct CommentsPanelState {
     pub composer_body: TextEdit,
     pub replying_thread: Option<String>,
     pub reply_body: TextEdit,
+    pub confirming_delete: Option<String>,
+    drafts: std::collections::HashMap<DocumentId, Draft>,
 }
 
-impl CommentsPanelState {
-    pub(crate) fn open_composer(&mut self, anchor: CapturedCommentAnchor) {
-        self.composer_open = true;
-        self.composer_anchor = Some(anchor);
-        self.composer_body = TextEdit::default();
-        self.replying_thread = None;
-    }
-
-    pub(crate) fn close_composer(&mut self) {
-        self.composer_open = false;
-        self.composer_anchor = None;
-        self.composer_body = TextEdit::default();
-    }
-
-    pub(crate) fn start_reply(&mut self, thread_id: String) {
-        self.replying_thread = Some(thread_id.clone());
-        self.selected_thread = Some(thread_id);
-        self.reply_body = TextEdit::default();
-        self.composer_open = false;
-    }
-
-    pub(crate) fn close_reply(&mut self) {
-        self.replying_thread = None;
-        self.reply_body = TextEdit::default();
-    }
-
-    pub(crate) fn clear_for_doc_switch(&mut self) {
-        self.selected_thread = None;
-        self.close_composer();
-        self.close_reply();
-    }
-}
+mod drafts;
+use drafts::Draft;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum CommentPanelAction {
@@ -96,6 +68,8 @@ pub(crate) enum CommentPanelAction {
     CancelReply,
     SubmitReply(String),
     ToggleStatus { thread_id: String, resolved: bool },
+    AskDelete(String),
+    CancelDelete,
     DeleteThread(String),
     JumpToThread(String),
     SelectThread(String),
@@ -326,6 +300,7 @@ fn render_input_footer<S: 'static>(
     let [submit_action, cancel_action] = actions;
     let (submit_enter, submit_click) = (Rc::clone(on_action), Rc::clone(on_action));
     let sa_enter = submit_action.clone();
+    let can_post = !value.text.trim().is_empty();
     let input = single_line_input(
         input_key,
         value,
@@ -336,14 +311,18 @@ fn render_input_footer<S: 'static>(
         move |s| edit_fn(s),
     )
     .label(label)
-    .on_submit(move |s, tx| submit_enter(s, sa_enter.clone(), tx));
+    .on_submit(move |s, tx| {
+        if can_post && !tx.key_repeat() {
+            submit_enter(s, sa_enter.clone(), tx);
+        }
+    });
     let footer = wrap_row(5.0)
         .child(action_chip_tx(
             submit_key,
             tr("comments.post"),
             Tone::Primary,
             true,
-            value.text.trim().is_empty(),
+            !can_post,
             theme,
             move |s, tx| submit_click(s, submit_action.clone(), tx),
         ))
@@ -552,16 +531,53 @@ fn render_thread_card<S: 'static>(
                 resolved: !resolved,
             },
         ),
-        (
-            format!("comment-delete-btn-{id}"),
-            tr("comments.delete"),
-            Tone::Danger,
-            CommentPanelAction::DeleteThread(id.clone()),
-        ),
     ] {
         actions = actions.child(chip_btn(k, lbl, tone, false, theme, &hooks.on_action, act));
     }
 
+    if panel.confirming_delete.as_deref() == Some(id.as_str()) {
+        let cancel = Rc::clone(&hooks.on_action);
+        actions = full_col()
+            .gap(6.)
+            .on_escape(move |s: &mut S, tx| cancel(s, CommentPanelAction::CancelDelete, tx))
+            .child(
+                text(tr("comments.confirm_delete"))
+                    .font(theme.detail)
+                    .color(theme.ink)
+                    .wrap_anywhere(),
+            )
+            .child(
+                wrap_row(5.)
+                    .child(chip_btn(
+                        "comment-delete-cancel",
+                        tr("comments.cancel"),
+                        Tone::Neutral,
+                        false,
+                        theme,
+                        &hooks.on_action,
+                        CommentPanelAction::CancelDelete,
+                    ))
+                    .child(chip_btn(
+                        "comment-delete-confirm",
+                        tr("comments.delete"),
+                        Tone::Danger,
+                        false,
+                        theme,
+                        &hooks.on_action,
+                        CommentPanelAction::DeleteThread(id.clone()),
+                    )),
+            );
+    } else {
+        actions = actions.child(chip_btn(
+            format!("comment-delete-btn-{id}"),
+            tr("comments.delete"),
+            Tone::Subtle,
+            false,
+            theme,
+            &hooks.on_action,
+            CommentPanelAction::AskDelete(id.clone()),
+        ));
+    }
     let act_sel = Rc::clone(&hooks.on_action);
     let sel_id = id.clone();
     box_el

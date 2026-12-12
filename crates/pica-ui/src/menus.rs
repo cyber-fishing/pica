@@ -158,6 +158,8 @@ pub(crate) struct MenuSnapshot {
     pub can_go_back: bool,
     /// Whether forward navigation is available.
     pub can_go_forward: bool,
+    /// A visible utility tab may have no document target.
+    pub has_active_tab: bool,
     /// Whether a closed tab can be reopened.
     pub has_closed_tab: bool,
     /// Whether another pane split is allowed (< 4 panes).
@@ -384,7 +386,8 @@ macro_rules! menu_entries {
 /// Single authoritative menu tree shared by both [`menubar_view`] and [`native_menu_items`].
 fn build_menu_specs(snapshot: &MenuSnapshot) -> Vec<MenuSpec> {
     let has_doc = snapshot.target.document().is_some();
-    let has_tab = snapshot.target != ActionTarget::NoDocument;
+    let has_tab = snapshot.has_active_tab || snapshot.target != ActionTarget::NoDocument;
+    let editable = has_doc && !snapshot.is_read_only;
     let is_pdf = matches!(snapshot.target, ActionTarget::Pdf);
     let can_edit_md = snapshot.target.is_markdown() && !snapshot.is_read_only;
 
@@ -419,12 +422,12 @@ fn build_menu_specs(snapshot: &MenuSnapshot) -> Vec<MenuSpec> {
             native_top: "Edit",
             title: tr("menu.edit"),
             entries: menu_entries![
-                item "native-edit-undo", tr("menu.undo"), S::Mod("Z"), snapshot.can_undo => C::Undo;
-                item "native-edit-redo", tr("menu.redo"), S::ModShift("Z"), snapshot.can_redo => C::Redo;
+                item "native-edit-undo", tr("menu.undo"), S::Mod("Z"), editable && snapshot.can_undo => C::Undo;
+                item "native-edit-redo", tr("menu.redo"), S::ModShift("Z"), editable && snapshot.can_redo => C::Redo;
                 sep;
-                item "native-edit-cut", tr("menu.cut"), S::Mod("X"), has_doc => C::Cut;
+                item "native-edit-cut", tr("menu.cut"), S::Mod("X"), editable => C::Cut;
                 item "native-edit-copy", tr("menu.copy"), S::Mod("C"), has_doc => C::Copy;
-                item "native-edit-paste", tr("menu.paste"), S::Mod("V"), has_doc => C::Paste;
+                item "native-edit-paste", tr("menu.paste"), S::Mod("V"), editable => C::Paste;
                 item "native-edit-select-all", tr("menu.select_all"), S::Mod("A"), has_doc => C::SelectAll;
                 sep;
                 sub "native-edit-format", tr("menu.format") => [
@@ -874,119 +877,4 @@ pub(crate) fn native_menu_items<S: 'static>(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn single_spec_builds_all_five_menus_and_native_items() {
-        let snapshot = MenuSnapshot {
-            open_menu: None,
-            open_submenu: None,
-            plugins: PluginSettings::default(),
-            target: ActionTarget::NoDocument,
-            is_read_only: false,
-            recents: Vec::new(),
-            can_undo: false,
-            can_redo: false,
-            can_go_back: false,
-            can_go_forward: false,
-            has_closed_tab: false,
-            can_split: true,
-            can_close_pane: false,
-            sidebar_visible: true,
-            comments_visible: false,
-            agent_read_only: false,
-        };
-        let specs = build_menu_specs(&snapshot);
-        let tops: Vec<&str> = specs.iter().map(|s| s.native_top).collect();
-        assert_eq!(tops, ["File", "Edit", "View", "Go", "Window"]);
-
-        let kb = KeybindingsHost::default();
-        let native = native_menu_items::<()>(&snapshot, &kb, |_, _, _| {});
-        assert!(native.len() >= 30);
-    }
-
-    #[test]
-    fn edit_menu_exposes_markdown_formatting_submenus_and_respects_read_only() {
-        let (_temp, state, ids) = crate::test_support::TestWorkbench::new()
-            .with_file("note.md", "hi")
-            .open_markdown("note.md")
-            .into_state_and_ids();
-        let md_target = ActionTarget::OpenMarkdown {
-            document: ids[0],
-            revision: state.workspace.document(ids[0]).unwrap().revision(),
-        };
-        let editable = MenuSnapshot {
-            open_menu: Some("menu-edit".to_owned()),
-            open_submenu: Some("native-edit-heading".to_owned()),
-            plugins: PluginSettings::default(),
-            target: md_target.clone(),
-            is_read_only: false,
-            recents: Vec::new(),
-            can_undo: true,
-            can_redo: false,
-            can_go_back: false,
-            can_go_forward: false,
-            has_closed_tab: false,
-            can_split: true,
-            can_close_pane: false,
-            sidebar_visible: true,
-            comments_visible: false,
-            agent_read_only: false,
-        };
-        let specs = build_menu_specs(&editable);
-        let edit_spec = specs.iter().find(|s| s.native_top == "Edit").unwrap();
-        let submenu_ids: Vec<&str> = edit_spec
-            .entries
-            .iter()
-            .filter_map(|e| match e {
-                MenuEntrySpec::Submenu { id, .. } => Some(*id),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            submenu_ids,
-            [
-                "native-edit-format",
-                "native-edit-heading",
-                "native-edit-lists",
-                "native-edit-insert"
-            ]
-        );
-        // All formatting/insert submenu items are enabled when Markdown is editable.
-        for e in &edit_spec.entries {
-            if let MenuEntrySpec::Submenu { entries, .. } = e {
-                for sub in entries {
-                    if let MenuEntrySpec::Item(it) = sub {
-                        assert!(
-                            it.enabled,
-                            "{} should be enabled in editable MD",
-                            it.native_id
-                        );
-                    }
-                }
-            }
-        }
-
-        // In Reading mode (`is_read_only: true`), all mutating Markdown submenu items disable.
-        let readonly = MenuSnapshot {
-            is_read_only: true,
-            ..editable
-        };
-        let ro_specs = build_menu_specs(&readonly);
-        let ro_edit = ro_specs.iter().find(|s| s.native_top == "Edit").unwrap();
-        for e in &ro_edit.entries {
-            if let MenuEntrySpec::Submenu { entries, .. } = e {
-                for sub in entries {
-                    if let MenuEntrySpec::Item(it) = sub {
-                        assert!(
-                            !it.enabled,
-                            "{} must be disabled in read-only mode",
-                            it.native_id
-                        );
-                    }
-                }
-            }
-        }
-    }
-}
+mod tests;

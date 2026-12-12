@@ -52,7 +52,14 @@ pub(crate) fn dispatch_status_action(
             }
         }
         StatusAction::ToggleNotificationCenter => {
-            state.with_window_mut(window_key, |w| w.sub.notifications.toggle());
+            if state
+                .with_window(window_key, |w| w.sub.notifications.is_empty())
+                .unwrap_or(false)
+            {
+                state.toast_info(window_key, crate::i18n::tr("status.notice_empty"), tx);
+            } else {
+                state.with_window_mut(window_key, |w| w.sub.notifications.toggle());
+            }
         }
         StatusAction::CloseNotificationCenter => {
             state.with_window_mut(window_key, |w| w.sub.notifications.set_open(false));

@@ -536,7 +536,7 @@ pub(super) fn footer_section<S: 'static>(
         Button::new(i18n::tr("export.export"))
             .variant(ButtonVariant::Submit)
             .control_size(ControlSize::Regular)
-            .disabled(panel.blocker().is_some())
+            .disabled(panel.blocker().is_some() || panel.pending_overwrite().is_some())
             .on_press(move |state: &mut S, tx: &mut Tx| start(state, tx))
             .build(kit)
             .key(EXPORT_START_BUTTON_KEY),

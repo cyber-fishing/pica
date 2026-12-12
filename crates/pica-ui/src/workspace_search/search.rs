@@ -187,7 +187,6 @@ impl WorkspaceSearch {
     }
 
     /// Replaces the matching options for the next [`Self::begin`].
-    #[cfg(test)]
     pub fn set_options(&mut self, options: FindOptions) {
         self.options = options;
     }

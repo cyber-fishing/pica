@@ -152,9 +152,9 @@ impl PublishWizardState {
                         let kind = target.kind();
                         let title = i18n::tr(target.name());
                         let subtitle = if kind == GITHUB_PAGES_KIND {
-                            "Guided repository setup & GitHub Pages deployment"
+                            i18n::tr("publish_center.github_hint")
                         } else {
-                            "Push generated static site to any Git remote branch"
+                            i18n::tr("publish_center.remote_hint")
                         };
                         let a_choice = access.clone();
                         list = list.child(

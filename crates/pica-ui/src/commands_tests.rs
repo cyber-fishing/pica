@@ -53,7 +53,9 @@ fn exact_ids_and_cjk_queries_select_the_expected_commands() {
 
 #[test]
 fn availability_and_dirty_close_use_the_real_session() {
-    let (temp, mut state) = workspace();
+    let (temp, mut state) = TestWorkbench::new()
+        .auto_save(pica_settings::AutoSaveMode::Off)
+        .into_state();
     note(&temp, "saved");
     let mut tx = Tx::default();
     assert_eq!(
@@ -84,8 +86,24 @@ fn availability_and_dirty_close_use_the_real_session() {
 
     // A dirty close is refused by the workbench itself: the tab survives,
     // its shared session is intact, and the usual status explains why.
-    assert_eq!(execute(&mut state, &mut tx, CommandId::CloseTab), None);
+    assert_eq!(
+        execute(&mut state, &mut tx, CommandId::CloseTab),
+        Some(CommandEffect::CloseTab)
+    );
+    state.command_effect(CommandEffect::CloseTab, &mut tx);
     assert_eq!(state.tabs().tabs(), &[id]);
+    assert!(
+        state.windows[crate::state::MAIN_WINDOW_KEY]
+            .sub
+            .unsaved_prompt
+            .is_some()
+    );
+    crate::workbench_host::resolve_unsaved_prompt(
+        &mut state,
+        crate::state::MAIN_WINDOW_KEY,
+        crate::workbench_host::UnsavedPromptChoice::Cancel,
+        &mut tx,
+    );
     assert!(
         state
             .status()
@@ -127,7 +145,11 @@ fn availability_and_dirty_close_use_the_real_session() {
     }
     crate::workbench_host::poll_all(&mut state, crate::state::MAIN_WINDOW_KEY, 0.0, &mut tx);
     assert_eq!(state.status(), Some("Saved note.md"));
-    assert_eq!(execute(&mut state, &mut tx, CommandId::CloseTab), None);
+    assert_eq!(
+        execute(&mut state, &mut tx, CommandId::CloseTab),
+        Some(CommandEffect::CloseTab)
+    );
+    state.command_effect(CommandEffect::CloseTab, &mut tx);
     assert!(state.tabs().is_empty());
     assert!(state.workspace().document(id).is_none());
 }
@@ -219,14 +241,8 @@ fn runtime_filters_cjk_submits_and_dirty_close_stays_refused() {
     runtime.frame(1.0 / 60.0);
     assert!(!runtime.state.palette.is_open());
     assert_eq!(runtime.state.workbench.tabs().tabs(), &[id]);
-    assert!(
-        runtime
-            .state
-            .workbench
-            .status()
-            .is_some_and(|status| status.starts_with("save changes before closing: note.md"))
-    );
-    assert!(runtime.state.effects.is_empty());
+    assert_eq!(runtime.state.effects, [CommandEffect::CloseTab]);
+    runtime.state.effects.clear();
 
     runtime.state.palette.open();
     runtime.invalidate();

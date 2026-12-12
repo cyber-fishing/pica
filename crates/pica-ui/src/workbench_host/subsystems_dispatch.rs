@@ -1280,6 +1280,26 @@ pub(crate) fn toggle_comments_inspector(
     });
 }
 
+fn resume_comment_draft(state: &mut WorkbenchState, key: &str, tx: &mut Tx) -> bool {
+    let Some(input) = state
+        .with_window_mut(key, |w| {
+            let comments = &mut w.sub.comments_panel;
+            let input = comments.writing()?;
+            if comments.replying_thread.is_some() {
+                comments.filter = crate::comments_panel::CommentFilter::All;
+            }
+            Some(input)
+        })
+        .flatten()
+    else {
+        return false;
+    };
+    tx.focus_when_shown(input, false);
+    tx.scroll_into_view(input);
+    state.toast_info(key, crate::i18n::tr("comments.draft_pending"), tx);
+    true
+}
+
 /// Opens the Comments sidebar and captures a W3C `TextQuoteSelector` from the current
 /// editor selection (or current line when the caret is collapsed), strictly without
 /// touching disk or creating sidecar directories outside Workspace mode.
@@ -1295,6 +1315,9 @@ pub(crate) fn start_new_comment_from_selection(
         return;
     }
 
+    if resume_comment_draft(state, window_key, tx) {
+        return;
+    }
     let captured = state
         .with_window(window_key, |w| {
             let doc_id = w.active_document_id()?;
@@ -1341,6 +1364,7 @@ pub(crate) fn start_new_comment_from_selection(
         state.with_window_mut(window_key, |w| {
             w.sub.comments_panel.open_composer(anchor);
         });
+        tx.scroll_to_instant("comments-scroll-list", 0., 0.);
         tx.focus_when_shown(crate::comments_panel::COMMENTS_COMPOSER_INPUT_KEY, false);
     } else {
         state.toast_info(
@@ -1367,9 +1391,14 @@ pub(crate) fn dispatch_comment_action(
         }
         CommentPanelAction::CancelComposer => {
             state.with_window_mut(window_key, |w| w.sub.comments_panel.close_composer());
+            tx.focus(crate::view::EDITOR_KEY, false);
         }
         CommentPanelAction::SetFilter(filter) => {
-            state.with_window_mut(window_key, |w| w.sub.comments_panel.filter = filter);
+            state.with_window_mut(window_key, |w| {
+                w.sub.comments_panel.filter = filter;
+                w.sub.comments_panel.confirming_delete = None;
+            });
+            tx.scroll_to_instant("comments-scroll-list", 0., 0.);
         }
         CommentPanelAction::SelectThread(tid) => {
             state.with_window_mut(window_key, |w| {
@@ -1377,11 +1406,16 @@ pub(crate) fn dispatch_comment_action(
             });
         }
         CommentPanelAction::StartReply(tid) => {
+            if resume_comment_draft(state, window_key, tx) {
+                return;
+            }
+            tx.scroll_into_view("comments-reply-input");
             state.with_window_mut(window_key, |w| w.sub.comments_panel.start_reply(tid));
             tx.focus_when_shown("comments-reply-input", false);
         }
         CommentPanelAction::CancelReply => {
             state.with_window_mut(window_key, |w| w.sub.comments_panel.close_reply());
+            tx.focus(crate::view::EDITOR_KEY, false);
         }
         CommentPanelAction::JumpToThread(tid) => {
             let jump_range = state
@@ -1479,6 +1513,7 @@ pub(crate) fn dispatch_comment_action(
                 .flatten();
             match outcome {
                 Some(Ok(())) => {
+                    tx.focus(crate::view::EDITOR_KEY, false);
                     state.toast_success(window_key, crate::i18n::tr("comments.added_toast"), tx);
                 }
                 Some(Err(err)) => state.toast_error(window_key, err, tx),
@@ -1521,6 +1556,7 @@ pub(crate) fn dispatch_comment_action(
                     ) {
                         Ok(_) => {
                             ctx.window.sub.comments_panel.close_reply();
+                            tx.focus(crate::view::EDITOR_KEY, false);
                             None
                         }
                         Err(e) => Some(e.to_string()),
@@ -1568,7 +1604,30 @@ pub(crate) fn dispatch_comment_action(
                 state.toast_error(window_key, err, tx);
             }
         }
+        CommentPanelAction::AskDelete(tid) => {
+            state.with_window_mut(window_key, |w| {
+                w.sub.comments_panel.confirming_delete = Some(tid)
+            });
+            tx.focus_when_shown("comment-delete-cancel", false);
+            tx.scroll_into_view("comment-delete-cancel");
+        }
+        CommentPanelAction::CancelDelete => {
+            if let Some(Some(tid)) = state.with_window_mut(window_key, |w| {
+                w.sub.comments_panel.confirming_delete.take()
+            }) {
+                tx.focus_when_shown(format!("comment-delete-btn-{tid}"), false);
+            }
+        }
         CommentPanelAction::DeleteThread(tid) => {
+            let confirmed = state
+                .with_window_mut(window_key, |w| {
+                    w.sub.comments_panel.confirming_delete.take()
+                })
+                .flatten();
+            if confirmed.as_ref() != Some(&tid) {
+                return;
+            }
+            tx.focus(crate::view::EDITOR_KEY, false);
             if !state.is_workspace_session(window_key) {
                 return;
             }

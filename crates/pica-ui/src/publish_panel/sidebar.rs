@@ -108,6 +108,9 @@ impl PublishSidebarState {
     pub(crate) fn set_visible(&mut self, visible: bool) {
         let became_visible = visible && !self.visible;
         self.visible = visible;
+        if !visible {
+            self.cancel_remove();
+        }
         if became_visible {
             self.refresh();
         }
@@ -152,6 +155,10 @@ impl PublishSidebarState {
     /// Requests removal confirmation for `row`.
     pub(crate) fn request_remove(&mut self, row: TargetRow) {
         self.confirm_remove = Some(row);
+    }
+
+    pub(crate) fn confirming_remove(&self) -> bool {
+        self.confirm_remove.is_some()
     }
 
     pub(crate) fn cancel_remove(&mut self) {
@@ -253,17 +260,19 @@ impl PublishSidebarState {
                     .color(theme.ink),
             )
             .child(spacer())
-            .child(
-                Button::new(i18n::tr("publish_center.new"))
-                    .variant(ButtonVariant::Ghost)
-                    .control_size(ControlSize::Small)
-                    .on_press(move |s: &mut S| {
-                        a_new_header(s)
-                            .actions
-                            .push(PublishHostAction::OpenNewTargetWizard);
-                    })
-                    .build(&kit)
-                    .key("publish-panel-new"),
+            .children(
+                matches!(&self.load, SidebarLoad::Ready(rows) if !rows.is_empty()).then(|| {
+                    Button::new(i18n::tr("publish_center.new"))
+                        .variant(ButtonVariant::Ghost)
+                        .control_size(ControlSize::Small)
+                        .on_press(move |s: &mut S| {
+                            a_new_header(s)
+                                .actions
+                                .push(PublishHostAction::OpenNewTargetWizard);
+                        })
+                        .build(&kit)
+                        .key("publish-panel-new")
+                }),
             );
 
         let body = match &self.load {

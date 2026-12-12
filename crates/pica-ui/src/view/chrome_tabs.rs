@@ -49,6 +49,7 @@ pub(super) fn find_view<S: WindowHost>(state: &WindowView<'_>, cx: &mut Cx<S>) -
     }
     crate::find::view(
         &state.window.find,
+        state.projection().is_some_and(|mode| mode.is_read_only()),
         crate::settings_host::applied_theme(state, cx.system_dark()),
         move |state| {
             state
@@ -288,19 +289,22 @@ pub(crate) fn search_section<S: WindowHost>(
         .min_h(0.0)
         .w_full()
         .on_key_preview(|state: &mut S, event: &rune::KeyEvent, tx| {
-            if matches!(event.key, rune::Key::Escape) {
-                let key = S::event_key(tx).to_owned();
-                state.route(&key, |window| {
-                    window.window.search_open = false;
-                    if window.window.sub.sidebar_tab == SidebarTab::Search {
-                        window.window.sub.sidebar_tab = SidebarTab::Files;
-                    }
-                });
-                tx.focus(EDITOR_KEY, false);
-                true
-            } else {
-                false
+            if event.key != rune::Key::Escape {
+                return false;
             }
+            let key = S::event_key(tx).to_owned();
+            state.route(&key, |view| {
+                let w = &mut view.window;
+                w.search_open = false;
+                w.sub.sidebar_tab = SidebarTab::Files;
+                if w.settings_panel.is_open() {
+                    w.settings_panel.show_files = false;
+                    tx.focus("settings-search", false);
+                } else {
+                    tx.focus(EDITOR_KEY, false);
+                }
+            });
+            true
         })
         .child(workspace_search::search_view_with_palette(
             state.window.search_host.search(),

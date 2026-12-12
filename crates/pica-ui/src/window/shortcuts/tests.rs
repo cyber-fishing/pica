@@ -1,0 +1,192 @@
+#![allow(clippy::unwrap_used)]
+use super::*;
+use crate::commands::{CommandId, READ_ONLY_REASON, availability};
+use crate::test_support::{TestRuntime, TestWorkbench, cmd_key, has_live_key};
+use crate::view::EDITOR_KEY;
+
+fn note() -> TestRuntime {
+    TestWorkbench::new()
+        .enable_all_plugins()
+        .with_files(&[("first.md", "# First"), ("second.md", "# Second")])
+        .auto_save(pica_settings::AutoSaveMode::Off)
+        .open_markdown("first.md")
+        .boot_strict((1200., 760.), false)
+}
+
+fn palette_command(rt: &mut TestRuntime, id: CommandId) {
+    rt.press(cmd_key('k'));
+    rt.settle();
+    assert!(rt.element(crate::commands::QUERY_KEY).focused);
+    rt.press_key(Key::Text(id.id().to_owned()));
+    rt.press_key(Key::Enter);
+    rt.settle();
+}
+
+#[test]
+fn quick_open_owns_navigation_and_returns_to_its_origin() {
+    let mut rt = note();
+    rt.click_settle("desk-focus");
+    rt.press(cmd_key('p'));
+    assert!(rt.settle_until(3000, 10, |r| has_live_key(r, "quick-open-row-1")));
+    for key in ['n', 'p'] {
+        rt.press(KeyEvent {
+            key: Key::Command(key),
+            mods: rune::Mods {
+                ctrl: true,
+                ..Default::default()
+            },
+        });
+        rt.settle();
+        assert!(rt.main_win().sub.quick_open.is_open());
+        assert_eq!(rt.main_win().pane.tabs().tabs().len(), 1);
+        assert_eq!(
+            std::fs::read_dir(rt.root())
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|e| e.path().extension().is_some_and(|x| x == "md"))
+                .count(),
+            2
+        );
+    }
+    rt.press(cmd_key('k'));
+    rt.settle();
+    assert!(rt.main_win().palette.is_open());
+    assert!(!rt.main_win().sub.quick_open.is_open());
+    rt.press(cmd_key('p'));
+    rt.settle();
+    assert!(!rt.main_win().palette.is_open());
+    assert!(rt.main_win().sub.quick_open.is_open());
+    rt.press_key(Key::Escape);
+    rt.settle();
+    assert!(rt.main_win().focus_writing);
+    assert!(rt.element(EDITOR_KEY).focused);
+    rt.press_key(Key::Escape);
+    rt.settle();
+    assert!(!rt.main_win().focus_writing);
+    rt.press(cmd_key(','));
+    rt.settle();
+    rt.press(cmd_key('k'));
+    rt.settle();
+    rt.press_key(Key::Escape);
+    rt.settle();
+    assert!(rt.element("settings-search").focused);
+}
+
+#[test]
+fn utility_tabs_and_reading_mode_never_edit_a_background_note() {
+    let mut rt = note();
+    let id = rt.active_doc();
+    rt.state.insert_text("draft ");
+    let before = rt.doc_text(id);
+    rt.click_settle("desk-tasks");
+    for cmd in [
+        CommandId::Undo,
+        CommandId::ToggleDraft,
+        CommandId::FormatDocument,
+        CommandId::InsertMedia,
+    ] {
+        assert!(availability(&rt.state, cmd).is_err());
+    }
+    rt.with_tx(|state, tx| {
+        crate::workbench_host::dispatch_menu_command(
+            state,
+            crate::state::MAIN_WINDOW_KEY,
+            crate::menus::MenuCommand::Undo,
+            tx,
+        );
+    });
+    assert_eq!(rt.doc_text(id), before);
+    palette_command(&mut rt, CommandId::CloseTab);
+    assert_eq!(rt.active_doc(), id);
+    assert_eq!(rt.doc_text(id), before);
+    palette_command(&mut rt, CommandId::ReadingProjection);
+    assert!(rt.element(EDITOR_KEY).focused);
+    rt.press(cmd_key('f'));
+    rt.settle();
+    assert!(rt.element(crate::find::QUERY_KEY).focused);
+    assert!(!rt.has_key(crate::find::REPLACEMENT_KEY));
+    rt.press_key(Key::Escape);
+    rt.settle();
+    for cmd in [
+        CommandId::Undo,
+        CommandId::ToggleDraft,
+        CommandId::FormatDocument,
+        CommandId::ToggleBold,
+    ] {
+        assert_eq!(availability(&rt.state, cmd), Err(READ_ONLY_REASON));
+    }
+    palette_command(&mut rt, CommandId::Find);
+    assert!(rt.has_key(crate::find::QUERY_KEY));
+    assert!(!rt.has_key(crate::find::REPLACEMENT_KEY));
+    rt.press_key(Key::Escape);
+    rt.settle();
+    palette_command(&mut rt, CommandId::CloseTab);
+    assert!(rt.has_key("unsaved-prompt-cancel"));
+    rt.press(cmd_key('k'));
+    rt.settle();
+    assert!(!rt.main_win().palette.is_open());
+    rt.click_settle("unsaved-prompt-cancel");
+    assert_eq!(rt.doc_text(id), before);
+    assert_eq!(
+        std::fs::read_to_string(rt.root().join("first.md")).unwrap(),
+        "# First"
+    );
+}
+
+#[test]
+fn comment_draft_follows_its_document_across_quick_open() {
+    let mut rt = note();
+    let first = rt.active_doc();
+    rt.click_settle("desk-comment");
+    rt.press_key(Key::Text("Check source".into()));
+    rt.settle();
+    assert_eq!(
+        rt.main_win().sub.comments_panel.composer_body.text,
+        "Check source"
+    );
+    for (path, returning) in [("second.md", false), ("first.md", true)] {
+        rt.press(cmd_key('p'));
+        rt.settle();
+        rt.press_key(Key::Text(path.into()));
+        rt.press_key(Key::Enter);
+        assert!(rt.settle_until(5000, 10, |r| {
+            r.state
+                .active_doc_id(crate::state::MAIN_WINDOW_KEY)
+                .is_some_and(|id| (id == first) == returning)
+        }));
+        rt.settle();
+        let panel = &rt.main_win().sub.comments_panel;
+        assert_eq!(
+            panel.composer_body.text,
+            if returning { "Check source" } else { "" }
+        );
+        assert_eq!(panel.composer_anchor.is_some(), returning);
+    }
+}
+
+#[test]
+fn settings_search_can_be_reached_and_dismissed() {
+    let mut rt = note();
+    rt.press(cmd_key(','));
+    rt.settle();
+    palette_command(&mut rt, CommandId::WorkspaceSearch);
+    assert!(
+        rt.element(crate::workspace_search::SEARCH_FIELD_KEY)
+            .focused
+    );
+    rt.press_key(Key::Escape);
+    rt.settle();
+    assert!(rt.element("settings-search").focused);
+    assert!(!rt.main_win().settings_panel.show_files);
+}
+
+#[test]
+fn empty_glossary_has_no_dead_filters_and_escape_returns_to_writing() {
+    let mut rt = note();
+    palette_command(&mut rt, CommandId::OpenGlossaryBrowser);
+    assert!(rt.has_key("glossary-browser-empty"));
+    assert!(!rt.has_key("glossary-browser-search"));
+    rt.press_key(Key::Escape);
+    rt.settle();
+    assert!(rt.element(EDITOR_KEY).focused);
+}

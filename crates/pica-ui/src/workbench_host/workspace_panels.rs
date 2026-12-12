@@ -30,11 +30,36 @@ impl WorkbenchState {
     }
 
     pub(super) fn open_workspace_search(&mut self, window_key: &str, tx: &mut Tx) {
+        self.show_workspace_search(window_key, None, tx);
+    }
+
+    pub(super) fn show_workspace_search(
+        &mut self,
+        window_key: &str,
+        literal: Option<String>,
+        tx: &mut Tx,
+    ) {
         if !self.is_workspace_session(window_key) {
             return;
         }
+        if self
+            .with_window(window_key, |w| w.syntax_studio.is_open())
+            .unwrap_or(false)
+        {
+            self.toast_info(
+                window_key,
+                crate::i18n::tr("status.search_outside_studio"),
+                tx,
+            );
+            return;
+        }
         self.with_window_ctx(window_key, |ctx| {
-            if ctx.window.sub.active_surface == ActiveSurface::Document
+            if let Some(query) = literal {
+                let search = ctx.window.search_host.search_mut();
+                search.set_options(Default::default());
+                search.set_query(query);
+                ctx.window.search_host.schedule_search(ctx.workspace);
+            } else if ctx.window.sub.active_surface == ActiveSurface::Document
                 && let Some(id) = ctx.active_doc_id()
                 && let Some(pid) = ctx.window.active_pane_id(id)
                 && let Some(doc) = ctx.workspace.document(id)
@@ -47,6 +72,9 @@ impl WorkbenchState {
                 }
                 search.set_query(query);
                 ctx.window.search_host.schedule_search(ctx.workspace);
+            }
+            if ctx.window.settings_panel.is_open() {
+                ctx.window.settings_panel.show_files = true;
             }
             ctx.window.focus_writing = false;
             ctx.window.search_open = true;

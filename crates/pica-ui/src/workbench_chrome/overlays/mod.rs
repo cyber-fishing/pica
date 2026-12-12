@@ -186,6 +186,12 @@ pub(crate) fn mount_overlays(
                 });
             }),
             open_settings: wk.rc_on_tx(|s, k, tx| {
+                s.with_window_mut(k, |w| {
+                    w.sub.export_panel.close();
+                    w.settings_panel.clear_search();
+                    w.settings_panel
+                        .set_active_section(crate::settings_sections::SettingsSection::Export);
+                });
                 crate::workbench_host::dispatch_command_effect(
                     s,
                     k,

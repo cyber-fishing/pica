@@ -222,7 +222,7 @@ menu:
     zh-CN: "添加批注"
   artifacts:
     en: "Artifacts & History"
-    zh-CN: "制品历史与对比"
+    zh-CN: "产物历史与对比"
   agent_read_only:
     en: "Agent Read-Only Safety Lock"
     zh-CN: "Agent 只读安全锁"
@@ -1135,9 +1135,6 @@ review:
   inline_after_label:
     en: "After"
     zh-CN: "修改后"
-  title:
-    en: "Agent review · %{count} pending"
-    zh-CN: "Agent 审阅 · %{count} 个待处理"
   empty:
     en: "No Agent changes are waiting for review."
     zh-CN: "没有等待审阅的 Agent 更改。"
@@ -1285,8 +1282,14 @@ status:
     en: "Source"
     zh-CN: "源码"
   toggle_sidebar:
-    en: "Toggle Sidebar (%{mod}+Shift+B)"
-    zh-CN: "切换侧栏 (%{mod}+Shift+B)"
+    en: "Toggle Sidebar"
+    zh-CN: "切换侧栏"
+  search_outside_studio:
+    en: "Switch to a document tab to search the workspace."
+    zh-CN: "请切回文档标签页，再搜索工作区。"
+  notice_empty:
+    en: "No new notifications"
+    zh-CN: "暂无新通知"
   notice_center:
     en: "Notifications (%{count})"
     zh-CN: "通知（%{count}）"
@@ -3820,6 +3823,12 @@ publish_center:
   empty_description:
     en: "Add a target to publish this workspace as a website."
     zh-CN: "添加一个目标，把这个工作区发布为网站。"
+  remote_hint:
+    en: "Push the generated site to a branch on your Git remote."
+    zh-CN: "将生成的网站推送到指定的 Git 远端分支。"
+  github_hint:
+    en: "Set up a repository and deploy with GitHub Pages."
+    zh-CN: "按引导配置仓库，通过 GitHub Pages 部署网站。"
   target_git_remote:
     en: "Git remote (any host)"
     zh-CN: "Git 远端（任意托管）"
@@ -4456,6 +4465,12 @@ glossary_browser:
   all_tags:
     en: "All tags"
     zh-CN: "全部标签"
+  first_term:
+    en: "No saved terms yet"
+    zh-CN: "词库还没有词条"
+  collect_hint:
+    en: "Open a term in a note and choose “Save to my vault”."
+    zh-CN: "在笔记中打开术语卡片，选择「一键收录到我的词库」。"
   empty:
     en: "No glossary terms match the current filter."
     zh-CN: "当前筛选条件下没有匹配的词条。"
@@ -5368,8 +5383,8 @@ comments:
     en: "Workspace required"
     zh-CN: "需要打开工作区"
   workspace_only_body:
-    en: "Zero-intrusion Sidecar comments are saved per workspace and stay disabled in Single-File or Quick Note mode so external folders are never modified."
-    zh-CN: "无侵入式侧车批注按工作区保存，在单文件或便签模式下自动停用，绝不污染外部目录。"
+    en: "Move the note into a workspace to add comments. Comments are saved separately from the note."
+    zh-CN: "将笔记移入工作区后即可添加批注。批注单独保存，正文保持不变。"
   no_document:
     en: "Open a Markdown note to view or add comments."
     zh-CN: "打开一篇 Markdown 笔记以查看或添加批注。"
@@ -5385,6 +5400,12 @@ comments:
   empty_hint:
     en: "Select text in the note to add a comment."
     zh-CN: "选择一段文字，添加批注。"
+  confirm_delete:
+    en: "Delete this comment and its replies? This can’t be undone."
+    zh-CN: "删除这条批注及全部回复？删除后无法恢复。"
+  draft_pending:
+    en: "Post or cancel the current draft before starting another comment."
+    zh-CN: "还有草稿，发布或取消后可以开始下一条批注。"
   composer_placeholder:
     en: "Write a comment…"
     zh-CN: "输入批注内容…"
@@ -5434,19 +5455,19 @@ comments:
 artifacts:
   title:
     en: "Artifacts"
-    zh-CN: "制品历史"
+    zh-CN: "产物历史"
   subtitle:
     en: "Inspect published artifact revisions, compare changes against earlier versions or live files, restore safely, or queue re-review."
-    zh-CN: "查看已发布制品的修订历史，与上一版本或当前文件对比差异，一键安全回滚或指派重审。"
+    zh-CN: "选中一个版本，与上一版或当前文件对比。确认差异后可恢复版本或提交重审。"
   refresh:
     en: "Refresh"
     zh-CN: "刷新"
   empty:
     en: "No published artifacts found in this workspace yet."
-    zh-CN: "当前工作区尚未发布任何制品。"
+    zh-CN: "当前工作区还没有发布过的产物。"
   loading:
     en: "Loading artifacts…"
-    zh-CN: "正在加载制品…"
+    zh-CN: "正在加载产物…"
   drift_modified:
     en: "Modified locally"
     zh-CN: "本地已修改"
