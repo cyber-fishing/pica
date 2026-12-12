@@ -83,10 +83,13 @@ fn incremental_v2_storage_migrates_legacy_json_and_only_writes_new_snapshot() {
     store.flush_for_test();
 
     let snaps = store.snapshots(rel);
-    assert_eq!(snaps.len(), 3);
+    assert_eq!(store.rows(rel).len(), 3);
+    assert_eq!(snaps.len(), 2);
     assert_eq!(snaps[0].content, "v3 incremental 中文🙂\n");
     assert_eq!(snaps[1].content, "v2 legacy 中文🙂\n");
-    assert_eq!(snaps[2].content, "v1 legacy\n");
+    store.preview(1);
+    store.flush_for_test();
+    assert_eq!(store.find(rel, 1).unwrap().content, "v1 legacy\n");
 
     // Next incremental write must write ONLY 1 snapshot file (not rewrite all 3).
     let files_before = store
@@ -115,11 +118,15 @@ fn incremental_v2_storage_migrates_legacy_json_and_only_writes_new_snapshot() {
     reloaded.request_load_async(rel);
     reloaded.flush_for_test();
     let reloaded_snaps = reloaded.snapshots(rel);
-    assert_eq!(reloaded_snaps.len(), 4);
+    assert_eq!(reloaded.rows(rel).len(), 4);
+    assert_eq!(reloaded_snaps.len(), 2);
     assert_eq!(reloaded_snaps[0].content, "v4 incremental\n");
     assert_eq!(reloaded_snaps[1].content, "v3 incremental 中文🙂\n");
-    assert_eq!(reloaded_snaps[2].content, "v2 legacy 中文🙂\n");
-    assert_eq!(reloaded_snaps[3].content, "v1 legacy\n");
+    for (id, expected) in [(2, "v2 legacy 中文🙂\n"), (1, "v1 legacy\n")] {
+        reloaded.preview(id);
+        reloaded.flush_for_test();
+        assert_eq!(reloaded.find(rel, id).unwrap().content, expected);
+    }
 }
 
 #[test]
@@ -166,13 +173,31 @@ fn large_doc_40_snapshot_history_keeps_ui_enqueue_sub_millisecond_and_ordered() 
     store.request_load_async(rel);
     store.flush_for_test();
     let snaps = store.snapshots(rel);
-    assert_eq!(snaps.len(), MAX_SNAPSHOTS_PER_DOC);
+    assert_eq!(store.rows(rel).len(), MAX_SNAPSHOTS_PER_DOC);
+    assert_eq!(snaps.len(), 2);
     assert!(snaps[0].content.starts_with("rev-42\n"));
+    let oldest = store.rows(rel).last().unwrap().id;
+    let previous = snaps[1].id;
+    store.preview(oldest);
+    store.preview(previous);
+    store.flush_for_test();
     assert!(
-        snaps[MAX_SNAPSHOTS_PER_DOC - 1]
+        store
+            .find(rel, previous)
+            .unwrap()
+            .content
+            .starts_with("rev-41\n")
+    );
+    store.preview(oldest);
+    store.flush_for_test();
+    assert!(
+        store
+            .find(rel, oldest)
+            .unwrap()
             .content
             .starts_with("rev-03\n")
     );
+    assert_eq!(store.snapshots(rel).len(), 2);
 
     // Verify compact index size & evicted files removed on disk.
     let doc_dir = cache_dir.join(fnv1a_hex(rel.as_bytes()));
@@ -210,11 +235,17 @@ fn large_doc_40_snapshot_history_keeps_ui_enqueue_sub_millisecond_and_ordered() 
         "saving 1 new snapshot over 40 existing snapshots must write ONLY 1 snapshot file"
     );
     assert!(store.snapshots(rel)[0].content.starts_with("rev-43\n"));
+    let oldest = store.rows(rel).last().unwrap().id;
+    store.preview(oldest);
+    store.flush_for_test();
     assert!(
-        store.snapshots(rel)[MAX_SNAPSHOTS_PER_DOC - 1]
+        store
+            .find(rel, oldest)
+            .unwrap()
             .content
             .starts_with("rev-04\n")
     );
+    assert_eq!(store.snapshots(rel).len(), 2);
 }
 
 #[test]
@@ -272,4 +303,66 @@ fn failed_history_write_remains_recoverable_and_retries_on_duplicate_save() {
     reopened.flush_for_test();
     assert_eq!(reopened.snapshots(rel).len(), 1);
     assert_eq!(reopened.snapshots(rel)[0].content, "draft");
+}
+
+#[test]
+fn timeline_reads_an_older_body_on_click_and_restores_it_with_undo() {
+    use crate::{
+        state::MAIN_WINDOW_KEY,
+        test_support::{TestRuntime, TestWorkbench},
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let mut store = LocalHistoryStore::new_with_cache_dir(tmp.path().join("history"), None);
+    let path = "paper.md";
+    for body in ["# 版本一", "# 版本二", "# 版本三", "# 版本四"] {
+        store.record_rope_async(path, Rope::from(body), HistoryReason::Saved, false);
+    }
+    store.flush_for_test();
+    let mut rt = TestWorkbench::new()
+        .with_file(path, "# 当前版本")
+        .open_markdown(path)
+        .live()
+        .boot((1280., 860.), true);
+    rt.state
+        .windows
+        .get_mut(MAIN_WINDOW_KEY)
+        .unwrap()
+        .sub
+        .local_history = store;
+    let sync_history = |rt: &mut TestRuntime| {
+        rt.state
+            .windows
+            .get_mut(MAIN_WINDOW_KEY)
+            .unwrap()
+            .sub
+            .local_history
+            .flush_for_test();
+        rt.invalidate();
+        rt.settle();
+    };
+    let doc = rt.active_doc();
+    rt.click_frame("history-open-btn");
+    sync_history(&mut rt);
+    assert!(rt.has_key("history-snap-1"));
+    assert!(
+        rt.state.windows[MAIN_WINDOW_KEY]
+            .sub
+            .local_history
+            .find(path, 1)
+            .is_none()
+    );
+    rt.click_frame("history-snap-1");
+    sync_history(&mut rt);
+    rt.click_settle("history-restore-full-btn");
+    assert_eq!(rt.doc_text(doc), "# 版本一");
+    assert!(rt.state.undo());
+    assert_eq!(rt.doc_text(doc), "# 当前版本");
+    sync_history(&mut rt);
+    assert_eq!(
+        rt.state.windows[MAIN_WINDOW_KEY]
+            .sub
+            .local_history
+            .cached_body_bytes(),
+        0
+    );
 }

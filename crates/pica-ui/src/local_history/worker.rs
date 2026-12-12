@@ -15,14 +15,7 @@ struct Entry {
 impl From<HistorySnapshot> for Entry {
     fn from(snap: HistorySnapshot) -> Self {
         Self {
-            meta: HistoryEntryMeta {
-                id: snap.id,
-                created_at_secs: snap.created_at_secs,
-                reason: snap.reason,
-                char_count: snap.char_count,
-                byte_len: snap.content.len(),
-                content_hash: fnv1a_u64(snap.content.as_bytes()),
-            },
+            meta: HistoryEntryMeta::from_snapshot(&snap),
             body: Some(snap.content),
         }
     }
@@ -91,7 +84,7 @@ impl HistoryWorkerState {
 
     pub(super) fn run(mut self, cmd_rx: mpsc::Receiver<HistoryCommand>) {
         for cmd in cmd_rx {
-            let (path, record, publish, select) = match cmd {
+            let (path, record, select, preview) = match cmd {
                 HistoryCommand::EnsureBaseline {
                     rel_path,
                     rope,
@@ -100,7 +93,7 @@ impl HistoryWorkerState {
                     rel_path,
                     Some((rope, HistoryReason::Opened, created_at_secs)),
                     false,
-                    false,
+                    None,
                 ),
                 HistoryCommand::Record {
                     rel_path,
@@ -108,14 +101,19 @@ impl HistoryWorkerState {
                     reason,
                     created_at_secs,
                     select_on_ui,
-                    publish,
+                    preview,
                 } => (
                     rel_path,
                     Some((rope, reason, created_at_secs)),
-                    publish,
                     select_on_ui,
+                    preview,
                 ),
-                HistoryCommand::Load { rel_path } => (rel_path, None, true, false),
+                HistoryCommand::Load { rel_path, preview } => {
+                    if preview.cancelled() {
+                        continue;
+                    }
+                    (rel_path, None, false, Some(preview))
+                }
                 #[cfg(test)]
                 HistoryCommand::Flush(done) => {
                     let _ = done.send(());
@@ -169,12 +167,13 @@ impl HistoryWorkerState {
                 && dir
                     .as_deref()
                     .is_none_or(|d| self.persist(d, &timeline).is_err());
-            if publish || dir.is_none() {
+            if preview.as_ref().is_some_and(|p| !p.cancelled()) || dir.is_none() {
                 self.publish(
                     &path,
                     dir.as_deref(),
                     &timeline,
                     recorded.filter(|_| select),
+                    preview,
                 );
             }
             if keep {
@@ -214,11 +213,36 @@ impl HistoryWorkerState {
         timeline
     }
 
-    fn publish(&self, path: &str, dir: Option<&Path>, timeline: &Timeline, select_id: Option<u64>) {
+    fn publish(
+        &self,
+        path: &str,
+        dir: Option<&Path>,
+        timeline: &Timeline,
+        select_id: Option<u64>,
+        preview: Option<Preview>,
+    ) {
+        // Initially load the latest pair to compare against the editor. Later
+        // loads keep the latest and the chosen revision even after another save.
+        let index = timeline
+            .entries
+            .iter()
+            .map(|entry| entry.meta.clone())
+            .collect();
+        let preferred = select_id.or_else(|| preview.as_ref().and_then(|p| p.preferred));
+        let evicted = preferred.is_some_and(|id| !timeline.entries.iter().any(|e| e.meta.id == id));
+        let select_id = if evicted {
+            timeline.entries.first().map(|e| e.meta.id)
+        } else {
+            select_id
+        };
         let snapshots = timeline
             .entries
             .iter()
-            .filter_map(|e| {
+            .enumerate()
+            .filter(|(pos, e)| {
+                dir.is_none() || *pos == 0 || preferred.map_or(*pos == 1, |id| e.meta.id == id)
+            })
+            .filter_map(|(_, e)| {
                 Some(HistorySnapshot {
                     id: e.meta.id,
                     created_at_secs: e.meta.created_at_secs,
@@ -228,8 +252,13 @@ impl HistoryWorkerState {
                 })
             })
             .collect();
+        if preview.as_ref().is_some_and(Preview::cancelled) {
+            return;
+        }
         let _ = self.update_tx.send(HistoryUpdate {
+            preview,
             rel_path: path.to_owned(),
+            index,
             snapshots,
             select_id,
         });

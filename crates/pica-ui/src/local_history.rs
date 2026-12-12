@@ -134,8 +134,12 @@ impl LocalHistoryUiState {
         self.cached_hunks.get_mut().take();
     }
 
-    fn hunks_for(&self, snap: &HistorySnapshot, live_text: &str) -> Rc<[HistoryHunk]> {
-        let live_hash = fnv1a_u64(live_text.as_bytes());
+    fn hunks_for(
+        &self,
+        snap: &HistorySnapshot,
+        live_text: &str,
+        live_hash: u64,
+    ) -> Rc<[HistoryHunk]> {
         let live_len = live_text.len();
         if let Some((sid, lhash, llen, ref hunks)) = *self.cached_hunks.borrow()
             && sid == snap.id
@@ -162,6 +166,31 @@ struct HistoryEntryMeta {
     content_hash: u64,
 }
 
+impl HistoryEntryMeta {
+    fn from_snapshot(snap: &HistorySnapshot) -> Self {
+        Self {
+            id: snap.id,
+            created_at_secs: snap.created_at_secs,
+            reason: snap.reason,
+            char_count: snap.char_count,
+            byte_len: snap.content.len(),
+            content_hash: fnv1a_u64(snap.content.as_bytes()),
+        }
+    }
+}
+
+/// Replacing the UI ticket cancels superseded previews without cancelling saves.
+struct Preview {
+    ticket: std::sync::Weak<()>,
+    preferred: Option<u64>,
+}
+
+impl Preview {
+    fn cancelled(&self) -> bool {
+        self.ticket.strong_count() == 0
+    }
+}
+
 /// FIFO command sent from the UI thread to the dedicated local-history worker.
 enum HistoryCommand {
     EnsureBaseline {
@@ -175,10 +204,11 @@ enum HistoryCommand {
         reason: HistoryReason,
         created_at_secs: u64,
         select_on_ui: bool,
-        publish: bool,
+        preview: Option<Preview>,
     },
     Load {
         rel_path: String,
+        preview: Preview,
     },
     #[cfg(test)]
     Flush(std::sync::mpsc::Sender<()>),
@@ -186,7 +216,9 @@ enum HistoryCommand {
 
 /// Snapshot list update sent from the background worker back to the UI cache.
 struct HistoryUpdate {
+    preview: Option<Preview>,
     rel_path: String,
+    index: Vec<HistoryEntryMeta>,
     snapshots: Vec<HistorySnapshot>,
     select_id: Option<u64>,
 }
@@ -212,6 +244,10 @@ pub(crate) struct LocalHistoryStore {
     next_id: u64,
     by_path: BTreeMap<String, Vec<HistorySnapshot>>,
     viewing: Option<String>,
+    ticket: std::sync::Arc<()>,
+    loading: bool,
+    index: Vec<HistoryEntryMeta>,
+    preferred: Option<u64>,
     waker: std::sync::Arc<std::sync::Mutex<Option<rune::Waker>>>,
     worker_tx: Option<std::sync::mpsc::Sender<HistoryCommand>>,
     update_rx: Option<std::sync::mpsc::Receiver<HistoryUpdate>>,
@@ -227,6 +263,10 @@ impl Default for LocalHistoryStore {
             next_id: 1,
             by_path: BTreeMap::new(),
             viewing: None,
+            ticket: std::sync::Arc::default(),
+            loading: false,
+            index: Vec::new(),
+            preferred: None,
             waker: std::sync::Arc::new(std::sync::Mutex::new(None)),
             worker_tx: None,
             update_rx: None,
@@ -258,6 +298,10 @@ impl LocalHistoryStore {
             next_id: 1,
             by_path: BTreeMap::new(),
             viewing: None,
+            ticket: std::sync::Arc::default(),
+            loading: false,
+            index: Vec::new(),
+            preferred: None,
             waker: std::sync::Arc::new(std::sync::Mutex::new(None)),
             worker_tx: None,
             update_rx: None,
@@ -340,10 +384,13 @@ impl LocalHistoryStore {
         if rope.len() > MAX_SNAPSHOT_BYTES {
             return false;
         }
-        let publish = !self.is_disk_backed() || self.viewing.as_deref() == Some(rel_path);
+        let preview = (self.viewing.as_deref() == Some(rel_path)).then(|| Preview {
+            ticket: std::sync::Arc::downgrade(&self.ticket),
+            preferred: self.preferred,
+        });
         if let Some(tx) = self.ensure_worker() {
             tx.send(HistoryCommand::Record {
-                publish,
+                preview,
                 rel_path: rel_path.to_owned(),
                 rope,
                 reason,
@@ -362,10 +409,49 @@ impl LocalHistoryStore {
             self.dismiss_timeline();
             self.viewing = Some(rel_path.to_owned());
         }
-        if let Some(tx) = self.ensure_worker() {
-            let _ = tx.send(HistoryCommand::Load {
-                rel_path: rel_path.to_owned(),
-            });
+        self.enqueue_preview(rel_path, None);
+    }
+
+    fn enqueue_preview(&mut self, path: &str, preferred: Option<u64>) {
+        self.preferred = preferred;
+        self.ticket = std::sync::Arc::default();
+        let preview = Preview {
+            ticket: std::sync::Arc::downgrade(&self.ticket),
+            preferred,
+        };
+        self.loading = self.ensure_worker().is_some_and(|tx| {
+            tx.send(HistoryCommand::Load {
+                rel_path: path.to_owned(),
+                preview,
+            })
+            .is_ok()
+        });
+    }
+
+    /// The list needs metadata for every revision, the diff only needs the selected body.
+    pub(crate) fn preview(&mut self, id: u64) {
+        let Some(path) = self.viewing.clone() else {
+            return;
+        };
+        if self.preferred != Some(id) || self.find(&path, id).is_none() {
+            self.enqueue_preview(&path, Some(id));
+        }
+    }
+
+    fn rows(&self, path: &str) -> Cow<'_, [HistoryEntryMeta]> {
+        if self.is_disk_backed() {
+            if self.viewing.as_deref() == Some(path) {
+                Cow::Borrowed(&self.index)
+            } else {
+                Cow::Borrowed(&[])
+            }
+        } else {
+            Cow::Owned(
+                self.snapshots(path)
+                    .iter()
+                    .map(HistoryEntryMeta::from_snapshot)
+                    .collect(),
+            )
         }
     }
 
@@ -382,6 +468,10 @@ impl LocalHistoryStore {
     pub(crate) fn dismiss_timeline(&mut self) {
         if let Some(path) = self.viewing.take() {
             self.by_path.remove(&path);
+            self.index.clear();
+            self.ticket = std::sync::Arc::default();
+            self.loading = false;
+            self.preferred = None;
         }
     }
 
@@ -393,8 +483,17 @@ impl LocalHistoryStore {
             return applied;
         };
         while let Ok(update) = rx.try_recv() {
-            if self.is_disk_backed() && self.viewing.as_ref() != Some(&update.rel_path) {
+            if update.preview.as_ref().is_some_and(Preview::cancelled)
+                || (self.is_disk_backed() && self.viewing.as_ref() != Some(&update.rel_path))
+            {
                 continue;
+            }
+            self.loading = false;
+            if self.is_disk_backed() {
+                self.index = update.index;
+                if let Some(id) = update.select_id {
+                    self.preferred = Some(id);
+                }
             }
             if let Some(max_id) = update.snapshots.iter().map(|s| s.id).max() {
                 self.next_id = self.next_id.max(max_id.saturating_add(1));
@@ -470,19 +569,26 @@ impl LocalHistoryStore {
     }
 
     /// Prefer the previous version when the most recent save matches the editor.
-    pub(crate) fn initial_selection(&self, path: &str, live: &pica_buffer::Rope) -> Option<u64> {
+    pub(crate) fn initial_selection(
+        &mut self,
+        path: &str,
+        live: &pica_buffer::Rope,
+    ) -> Option<u64> {
         let snaps = self.snapshots(path);
         let first = snaps.first()?;
-        if let Some(previous) = snaps.get(1)
+        let id = if let Some(previous) = snaps.get(1)
             && first.content.len() == live.len()
             && first.content == live.to_string()
         {
-            return Some(previous.id);
-        }
-        Some(first.id)
+            previous.id
+        } else {
+            first.id
+        };
+        self.preferred = Some(id);
+        Some(id)
     }
 
-    /// Returns cached snapshots for `rel_path`, newest first.
+    /// Loaded bodies only. The complete disk timeline is available through `rows`.
     #[must_use]
     pub(crate) fn snapshots(&self, rel_path: &str) -> &[HistorySnapshot] {
         self.by_path.get(rel_path).map_or(&[], Vec::as_slice)
@@ -695,7 +801,7 @@ pub(crate) enum HistoryAction {
 pub(crate) fn local_history_overlay_view<S: 'static>(
     doc_title: &str,
     live_text: &str,
-    snapshots: &[HistorySnapshot],
+    timeline: (&LocalHistoryStore, &str),
     ui: &LocalHistoryUiState,
     read_only: bool,
     theme: WorkbenchTheme,
@@ -704,10 +810,11 @@ pub(crate) fn local_history_overlay_view<S: 'static>(
 ) -> El {
     let kit = theme.kit();
     let now_secs = now_unix_secs();
-    let selected = ui
-        .selected_id
-        .and_then(|id| snapshots.iter().find(|s| s.id == id))
-        .or_else(|| snapshots.first());
+    let (store, path) = timeline;
+    let rows = store.rows(path);
+    let selected_id = ui.selected_id.or_else(|| rows.first().map(|s| s.id));
+    let selected = selected_id.and_then(|id| store.find(path, id));
+    let live_hash = fnv1a_u64(live_text.as_bytes());
 
     let act_close_btn = on_action.clone();
     let act_esc = on_action.clone();
@@ -792,9 +899,10 @@ pub(crate) fn local_history_overlay_view<S: 'static>(
     // Left rail: chronological snapshot list.
     let live_chars = live_text.chars().count();
     let mut rail_rows = col().w_full().gap(4.0).padding(8.0);
-    for snap in snapshots {
-        let is_selected = selected.is_some_and(|s| s.id == snap.id);
-        let delta_label = if snap.content == live_text {
+    for snap in rows.iter() {
+        let is_selected = selected_id == Some(snap.id);
+        let unchanged = snap.byte_len == live_text.len() && snap.content_hash == live_hash;
+        let delta_label = if unchanged {
             tr("history.same_as_current")
         } else if live_chars > snap.char_count {
             format!("+{}", live_chars - snap.char_count)
@@ -869,13 +977,11 @@ pub(crate) fn local_history_overlay_view<S: 'static>(
                                 .font(theme.mono_xs)
                                 .color(theme.muted),
                         )
-                        .child(text(delta_label).font(theme.mono_xs).color(
-                            if snap.content == live_text {
-                                theme.muted
-                            } else {
-                                theme.accent
-                            },
-                        )),
+                        .child(text(delta_label).font(theme.mono_xs).color(if unchanged {
+                            theme.muted
+                        } else {
+                            theme.accent
+                        })),
                 ),
         );
     }
@@ -905,7 +1011,7 @@ pub(crate) fn local_history_overlay_view<S: 'static>(
     // Right main stage: virtualized diff hunks (`El::virtual_rows`) or full snapshot view.
     let mut restore_footer = el();
     let stage_scroll = if let Some(snap) = selected {
-        let hunks = ui.hunks_for(snap, live_text);
+        let hunks = ui.hunks_for(snap, live_text, live_hash);
         if !read_only && snap.content != live_text {
             let snap_id = snap.id;
             let act_restore = on_action.clone();
@@ -971,7 +1077,7 @@ pub(crate) fn local_history_overlay_view<S: 'static>(
                 let version = snap
                     .id
                     .wrapping_mul(31)
-                    .wrapping_add(fnv1a_u64(live_text.as_bytes()))
+                    .wrapping_add(live_hash)
                     .wrapping_add((ui.diff_mode as u64) << 56)
                     .wrapping_add(u64::from(read_only) << 60)
                     ^ theme.cache_signature();
@@ -1011,6 +1117,16 @@ pub(crate) fn local_history_overlay_view<S: 'static>(
             .w_full()
             .grow(1.0)
             .min_h(0.0)
+            .center()
+            .child(
+                text(tr(if store.loading {
+                    "history.loading"
+                } else {
+                    "history.unavailable"
+                }))
+                .font(theme.ui)
+                .color(theme.muted),
+            )
     };
 
     let right_stage = col()

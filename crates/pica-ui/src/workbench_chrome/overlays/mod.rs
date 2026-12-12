@@ -495,7 +495,6 @@ pub(crate) fn mount_overlays(
     {
         let doc_title = rel_path.file_name().to_owned();
         let live_text = doc.text().to_string();
-        let snapshots = window.sub.local_history.snapshots(rel_path.as_str());
         let read_only = window
             .active_pane_id(doc_id)
             .and_then(|pid| doc.pane(pid))
@@ -505,7 +504,7 @@ pub(crate) fn mount_overlays(
         >(
             &doc_title,
             &live_text,
-            snapshots,
+            (&window.sub.local_history, rel_path.as_str()),
             &window.sub.history_ui,
             read_only,
             theme,

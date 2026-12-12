@@ -471,6 +471,12 @@ code:
     zh-CN: "已折叠 %{count} 行 — 点击展开"
 
 history:
+  loading:
+    en: "Loading version…"
+    zh-CN: "正在读取版本…"
+  unavailable:
+    en: "No version available to preview"
+    zh-CN: "暂无可预览的版本"
   button:
     en: "History"
     zh-CN: "历史"

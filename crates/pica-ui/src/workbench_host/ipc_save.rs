@@ -1772,7 +1772,10 @@ pub(crate) fn handle_history_action(
             tx.focus(crate::view::EDITOR_KEY, false);
         }
         HistoryAction::Select(id) => {
-            state.with_window_mut(window_key, |w| w.sub.history_ui.selected_id = Some(id));
+            state.with_window_mut(window_key, |w| {
+                w.sub.local_history.preview(id);
+                w.sub.history_ui.selected_id = Some(id);
+            });
         }
         HistoryAction::SetMode(mode) => {
             state.with_window_mut(window_key, |w| w.sub.history_ui.diff_mode = mode);
