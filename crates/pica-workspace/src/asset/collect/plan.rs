@@ -5,15 +5,17 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
-use pica_buffer::{BufferMetadata, Rope};
+use pica_buffer::BufferMetadata;
 use pica_markdown::{DialectFlags, SyntaxTree};
 use pica_media::{MediaProbe, probe_reader};
+use sha2::{Digest, Sha256};
 
 use super::{
-    AnalyzedNote, AnalyzedWorkspace, CollectProgress, MediaCollectPlan, ScatteredMediaItem,
+    AnalyzedNote, AnalyzedWorkspace, CollectProgress, MediaCollectPlan, NoteSource,
+    ScatteredMediaItem,
 };
 use crate::asset::kind::{AssetKind, stored_extension};
-use crate::asset::vault::collect_workspace_media_references;
+use crate::asset::references::collect_workspace_media_references;
 use crate::cleanup::{is_os_junk_name, is_skipped_dir_name, rel_forward_slash};
 use crate::error::WorkspaceError;
 use crate::link_scan::{collect_destination_spans, resolve_local_wp, split_local_destination};
@@ -37,8 +39,14 @@ pub fn plan_media_collection(
     vault_dir: &str,
     open_documents: &[(WorkspacePath, String)],
 ) -> Result<MediaCollectPlan, WorkspaceError> {
-    let analyzed =
-        analyze_scattered_media(workspace_root, config, vault_dir, open_documents, &|_| {})?;
+    let analyzed = analyze_scattered_media(
+        workspace_root,
+        config,
+        vault_dir,
+        open_documents,
+        false,
+        &|_| {},
+    )?;
     Ok(analyzed.plan)
 }
 
@@ -47,6 +55,7 @@ pub(super) fn analyze_scattered_media(
     config: &WorkspaceConfig,
     vault_dir: &str,
     open_documents: &[(WorkspacePath, String)],
+    retain_rewrites: bool,
     on_progress: &dyn Fn(CollectProgress),
 ) -> Result<AnalyzedWorkspace, WorkspaceError> {
     let root = std::fs::canonicalize(workspace_root)
@@ -86,20 +95,22 @@ pub(super) fn analyze_scattered_media(
                 total_notes,
             });
         }
-        let is_open = open_map.contains_key(note.as_str());
-        let (source_text, metadata) = if let Some(open_text) = open_map.get(note.as_str()) {
-            ((*open_text).to_owned(), None)
+        let bytes;
+        let source_text = if let Some(open_text) = open_map.get(note.as_str()) {
+            bytes = None;
+            *open_text
         } else {
             let Ok(real) = sandbox::check_real(&root, &note, Path::new(note.as_str())) else {
                 continue;
             };
-            let Ok(bytes) = std::fs::read(&real) else {
+            bytes = std::fs::read(real).ok();
+            let Some(text) = bytes
+                .as_deref()
+                .and_then(|b| BufferMetadata::utf8_content(b).ok())
+            else {
                 continue;
             };
-            let Ok((decoded, meta)) = BufferMetadata::decode(&bytes) else {
-                continue;
-            };
-            (decoded.to_string(), Some(meta))
+            text
         };
 
         // Fast skip: if the document contains neither `[` nor `<`, it cannot contain any
@@ -108,11 +119,10 @@ pub(super) fn analyze_scattered_media(
             continue;
         }
 
-        let rope = Rope::from(source_text.as_str());
-        let tree = SyntaxTree::parse(&rope, DialectFlags::pica());
-
+        let tree = SyntaxTree::parse(source_text, DialectFlags::pica());
         let mut spans = Vec::new();
-        collect_destination_spans(&tree, &rope, &source_text, &mut spans);
+        collect_destination_spans(&tree, source_text, source_text, &mut spans);
+        drop(tree);
 
         let mut hits = Vec::new();
         for span in spans {
@@ -150,32 +160,45 @@ pub(super) fn analyze_scattered_media(
                 .or_default()
                 .insert(note.as_str().to_owned());
             affected_notes.insert(note.as_str().to_owned());
-            hits.push((span.byte_range, canonical_rel, suffix_part.to_owned()));
+            if retain_rewrites {
+                hits.push((span.byte_range, canonical_rel, suffix_part.to_owned()));
+            }
         }
 
         if !hits.is_empty() {
             notes.push(AnalyzedNote {
                 path: note,
-                is_open,
-                metadata,
-                source_text,
+                source: match bytes.as_deref() {
+                    Some(data) => NoteSource::Disk(Sha256::digest(data).into()),
+                    None => NoteSource::Open(source_text.to_owned()),
+                },
                 hits,
             });
         }
     }
 
-    let (all_refs, _unreadable) = collect_workspace_media_references(&root, open_documents);
-    let protected_hidden_set: BTreeSet<String> = sources
-        .keys()
-        .filter(|src_rel| {
-            all_refs.get(*src_rel).is_some_and(|referrers| {
-                referrers
-                    .iter()
-                    .any(|note_rel| !scanned_note_set.contains(note_rel))
+    let protected_hidden_set = if sources.is_empty() {
+        BTreeSet::new()
+    } else {
+        // A hidden note or an unsaved reference outside the rewrite set
+        // (such as a cover or srcset) must keep the original file alive.
+        let (refs, _) = collect_workspace_media_references(&root, open_documents, |p| {
+            !scanned_note_set.contains(p.as_str())
+        });
+        sources
+            .keys()
+            .filter(|src| {
+                refs.get(*src).is_some_and(|notes| {
+                    notes.iter().any(|note| {
+                        !refs_by_source
+                            .get(*src)
+                            .is_some_and(|updated| updated.contains(note))
+                    })
+                })
             })
-        })
-        .cloned()
-        .collect();
+            .cloned()
+            .collect()
+    };
 
     let (legacy_asset_dirs, unreferenced_asset_files) =
         discover_legacy_asset_dirs(&root, &vault_prefix, &sources, &protected_hidden_set);

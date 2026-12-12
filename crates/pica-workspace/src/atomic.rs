@@ -25,6 +25,16 @@ const NEW_FILE_MODE: u32 = 0o644;
 /// not a power-loss guarantee: directory syncing is best-effort and the disk's
 /// own write cache is outside this function's control.
 pub(crate) fn write_atomic(real: &Path, bytes: &[u8]) -> Result<(), WorkspaceError> {
+    write_atomic_checked(real, bytes, || Ok(()))
+}
+
+/// Stage the complete replacement first, then recheck the input immediately
+/// before committing it. A failed check drops the temporary file.
+pub(crate) fn write_atomic_checked(
+    real: &Path,
+    bytes: &[u8],
+    check: impl FnOnce() -> Result<(), WorkspaceError>,
+) -> Result<(), WorkspaceError> {
     let io = |source: std::io::Error| WorkspaceError::from_io(real, source);
     let directory = real.parent().ok_or_else(|| WorkspaceError::InvalidPath {
         path: real.to_path_buf(),
@@ -59,6 +69,7 @@ pub(crate) fn write_atomic(real: &Path, bytes: &[u8]) -> Result<(), WorkspaceErr
             .map_err(io)?;
     }
     temp.as_file().sync_all().map_err(io)?;
+    check()?;
     persist_atomic(temp, real).map_err(io)?;
     sync_directory(directory);
     Ok(())

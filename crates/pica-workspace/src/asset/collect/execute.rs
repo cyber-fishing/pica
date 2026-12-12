@@ -6,16 +6,17 @@ use std::fs::File;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use pica_buffer::Rope;
+use pica_buffer::BufferMetadata;
 use pica_media::copy_hashed;
+use sha2::{Digest, Sha256};
 
 use super::finalize::{clean_collected_originals, clean_leftover_legacy_dirs};
 use super::plan::analyze_scattered_media;
 use super::{
     AnalyzedNote, AnalyzedWorkspace, CollectDisposition, CollectProgress, MediaCollectReport,
-    RewrittenOpenNote,
+    NoteSource, RewrittenOpenNote,
 };
 use crate::asset::kind::AssetKind;
 use crate::asset::vault::{AssetLedger, AssetOrigin, AssetProvenance, ledger_lock, now_unix_secs};
@@ -28,7 +29,7 @@ use crate::{atomic, sandbox};
 
 struct ImportedSources {
     by_source: HashMap<String, WorkspacePath>,
-    ordered: Vec<(String, PathBuf)>,
+    ordered: Vec<String>,
 }
 
 struct HashedMediaJob {
@@ -96,6 +97,7 @@ where
         config,
         vault_dir,
         open_documents,
+        true,
         &on_progress,
     )?;
     let mut report = MediaCollectReport {
@@ -148,6 +150,8 @@ where
         );
     }
 
+    let pending: BTreeSet<_> = report.pending_open_originals.iter().collect();
+    report.copies.retain(|path, _| pending.contains(path));
     Ok(report)
 }
 
@@ -190,9 +194,9 @@ where
     // Materialize unique blobs into `.pica-assets/{images,audio,video}/` and batch
     // ONE single locked `ledger.json` load + save instead of N atomic writes.
     let mut imported_map: HashMap<String, WorkspacePath> = HashMap::new();
-    let mut imported_sources: Vec<(String, PathBuf)> = Vec::new();
+    let mut imported_sources = Vec::new();
     let mut pending_provenance: Vec<AssetProvenance> = Vec::new();
-    let mut seen_digests: BTreeSet<String> = BTreeSet::new();
+    let mut verified_targets = BTreeSet::new();
     let import_ts = now_unix_secs();
 
     for (idx, item) in hashed.into_iter().enumerate() {
@@ -216,17 +220,17 @@ where
                 let target_real =
                     sandbox::check_real(&analyzed.root, &target_wp, Path::new(target_wp.as_str()));
                 let copy_res = target_real.and_then(|dest| {
-                    let already_in_batch = !seen_digests.insert(digest.clone());
-                    if already_in_batch {
+                    if verified_targets.contains(&target_wp) {
                         return Ok(true);
                     }
-                    if let Ok(meta) = std::fs::metadata(&dest)
-                        && meta.is_file()
-                        && meta.len() == bytes
-                    {
-                        return Ok(true);
+                    if dest.exists() {
+                        // A same-sized file at a content address can be corrupt.
+                        if dest.is_file() && hash_file_streaming(&dest, kind)? == digest {
+                            return Ok(true);
+                        }
+                        return Err(WorkspaceError::DiskChanged { path: dest });
                     }
-                    stream_copy_atomic(&real_path, &dest).map(|()| false)
+                    stream_copy_atomic(&real_path, &dest, bytes, &digest).map(|()| false)
                 });
                 match copy_res {
                     Ok(reused) => {
@@ -255,8 +259,14 @@ where
                                 public_urls: BTreeMap::new(),
                             });
                         }
+                        verified_targets.insert(target_wp.clone());
+                        if report.disposition != CollectDisposition::KeepOriginals {
+                            report
+                                .copies
+                                .insert(source_rel.clone(), (target_wp.clone(), digest));
+                        }
                         imported_map.insert(source_rel.clone(), target_wp);
-                        imported_sources.push((source_rel.clone(), real_path));
+                        imported_sources.push(source_rel.clone());
                     }
                     Err(err) => {
                         report.warnings.push(format!("{source_rel}: {err}"));
@@ -308,8 +318,9 @@ where
             let first_doc = analyzed
                 .plan
                 .items
-                .iter()
-                .find(|i| i.source_path == *source_rel)
+                .binary_search_by(|item| item.source_path.cmp(source_rel))
+                .ok()
+                .and_then(|idx| analyzed.plan.items.get(idx))
                 .and_then(|i| i.referenced_by.first())
                 .cloned()
                 .unwrap_or_else(|| "README.md".to_owned());
@@ -432,50 +443,71 @@ where
         if replacements.is_empty() {
             continue;
         }
-        let link_count = replacements.len();
-        let (updated, _) = apply_span_replacements(&note.source_text, &mut replacements);
-        if updated == note.source_text {
-            continue;
-        }
-
-        if note.is_open {
-            for src in &note_sources {
-                open_referenced_sources.insert(src.clone());
-            }
-            report.updated_open_notes.push(RewrittenOpenNote {
-                path: note.path,
-                expected_original: note.source_text,
-                updated_text: updated,
-                rewritten_links: link_count,
-                source_paths: note_sources.into_iter().collect(),
-            });
-            report.rewritten_notes += 1;
-            report.rewritten_links += link_count;
-        } else {
-            let encoded_bytes = match &note.metadata {
-                Some(meta) => meta.encode(&Rope::from(updated.as_str())),
-                None => updated.into_bytes(),
-            };
-            let real_note = sandbox::check_real(root, &note.path, Path::new(note.path.as_str()));
-            match real_note.and_then(|dest| atomic::write_atomic(&dest, &encoded_bytes)) {
-                Ok(()) => {
-                    report.rewritten_notes += 1;
-                    report.rewritten_links += link_count;
+        match note.source {
+            NoteSource::Open(original) => {
+                let (updated, count) = apply_span_replacements(&original, &mut replacements);
+                if count != replacements.len() || updated == original {
+                    failed_sources.extend(note_sources);
+                    continue;
                 }
-                Err(err) => {
-                    for src in note_sources {
-                        failed_sources.insert(src);
-                    }
+                open_referenced_sources.extend(note_sources.iter().cloned());
+                report.updated_open_notes.push(RewrittenOpenNote {
+                    path: note.path,
+                    expected_original: original,
+                    updated_text: updated,
+                    rewritten_links: count,
+                    source_paths: note_sources.into_iter().collect(),
+                });
+            }
+            NoteSource::Disk(digest) => {
+                if let Err(err) = rewrite_closed_note(root, &note.path, digest, &mut replacements) {
+                    failed_sources.extend(note_sources);
                     report.warnings.push(format!("{}: {err}", note.path));
+                    continue;
                 }
             }
         }
+        report.rewritten_notes += 1;
+        report.rewritten_links += replacements.len();
     }
     on_progress(CollectProgress::Rewriting {
         done_notes: total_rewrite_notes,
         total_notes: total_rewrite_notes,
     });
     (failed_sources, open_referenced_sources)
+}
+
+fn rewrite_closed_note(
+    root: &Path,
+    note: &WorkspacePath,
+    digest: [u8; 32],
+    replacements: &mut [(Range<usize>, String)],
+) -> Result<(), WorkspaceError> {
+    let shown = Path::new(note.as_str());
+    let dest = sandbox::check_real(root, note, shown)?;
+    let changed = || WorkspaceError::DiskChanged {
+        path: shown.to_owned(),
+    };
+    let (bytes, _) = crate::disk::read_regular(&dest, shown)?;
+    if <[u8; 32]>::from(Sha256::digest(&bytes)) != digest {
+        return Err(changed());
+    }
+    let source = BufferMetadata::utf8_content(&bytes).map_err(|_| changed())?;
+    let (mut updated, count) = apply_span_replacements(source, replacements);
+    if count != replacements.len() || updated == source {
+        return Err(changed());
+    }
+    if source.len() < bytes.len() {
+        updated.insert(0, '\u{feff}');
+    }
+    atomic::write_atomic_checked(&dest, updated.as_bytes(), || {
+        if sandbox::check_real(root, note, shown)? != dest
+            || crate::disk::read_regular(&dest, shown)?.0 != bytes
+        {
+            return Err(changed());
+        }
+        Ok(())
+    })
 }
 
 fn hash_file_streaming(real_path: &Path, kind: AssetKind) -> Result<String, WorkspaceError> {
@@ -491,34 +523,41 @@ fn hash_file_streaming(real_path: &Path, kind: AssetKind) -> Result<String, Work
     Ok(outcome.digest)
 }
 
-fn stream_copy_atomic(src: &Path, dest: &Path) -> Result<(), WorkspaceError> {
-    static NEXT_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+fn stream_copy_atomic(
+    src: &Path,
+    dest: &Path,
+    bytes: u64,
+    digest: &str,
+) -> Result<(), WorkspaceError> {
     let Some(parent) = dest.parent() else {
         return Err(WorkspaceError::from_io(
             dest,
             std::io::Error::other("destination has no parent"),
         ));
     };
-    let name = dest.file_name().and_then(|n| n.to_str()).unwrap_or("asset");
-    let seq = NEXT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = parent.join(format!(
-        ".pica-collect-{}-{seq}-{name}.tmp",
-        std::process::id()
-    ));
-    let mut reader = File::open(src).map_err(|e| WorkspaceError::from_io(src, e))?;
-    let mut writer = File::create(&tmp).map_err(|e| WorkspaceError::from_io(&tmp, e))?;
-    if let Err(err) = std::io::copy(&mut reader, &mut writer) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(WorkspaceError::from_io(&tmp, err));
+    let io = |err| WorkspaceError::from_io(dest, err);
+    let (mut reader, _) = crate::disk::open_regular(src, src)?;
+    let mut staged = tempfile::Builder::new()
+        .prefix(".pica-collect-")
+        .suffix(".tmp")
+        .tempfile_in(parent)
+        .map_err(io)?;
+    let copied = copy_hashed(
+        &mut reader,
+        staged.as_file_mut(),
+        bytes,
+        &|| false,
+        &mut |_| {},
+    )
+    .map_err(|err| WorkspaceError::from_io(src, std::io::Error::other(err.to_string())))?;
+    if copied.bytes != bytes || copied.digest != digest {
+        return Err(WorkspaceError::DiskChanged {
+            path: src.to_owned(),
+        });
     }
-    if let Err(err) = writer.sync_all() {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(WorkspaceError::from_io(&tmp, err));
-    }
-    drop(writer);
-    if let Err(err) = std::fs::rename(&tmp, dest) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(WorkspaceError::from_io(dest, err));
-    }
+    staged.as_file().sync_all().map_err(io)?;
+    staged
+        .persist_noclobber(dest)
+        .map_err(|err| io(err.error))?;
     Ok(())
 }

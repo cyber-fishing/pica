@@ -122,13 +122,13 @@ pub(crate) fn markdown_files(root: &Path, config: &WorkspaceConfig) -> Vec<Works
 /// dot-prefixed notes, while pruning `.git`, `.pica-*`, `node_modules`, and
 /// `target` directories. Used by Media Vault reference auditing so ignored or
 /// hidden notes always protect their media assets from orphan GC.
-pub(crate) fn all_user_markdown_files(root: &Path) -> Vec<WorkspacePath> {
+pub(crate) fn all_user_markdown_files(root: &Path) -> Result<Vec<WorkspacePath>, WorkspaceError> {
     let mut builder = WalkBuilder::new(root);
     builder
         .standard_filters(false)
         .follow_links(false)
         .filter_entry(|entry| {
-            if entry.depth() == 0 {
+            if entry.depth() == 0 || !entry.file_type().is_some_and(|ft| ft.is_dir()) {
                 return true;
             }
             let Some(name) = entry.file_name().to_str() else {
@@ -140,28 +140,47 @@ pub(crate) fn all_user_markdown_files(root: &Path) -> Vec<WorkspacePath> {
                 || lower == "node_modules"
                 || lower == "target")
         });
-    let mut files: Vec<WorkspacePath> = builder
-        .build()
-        .flatten()
-        .filter(|entry| entry.depth() > 0)
-        .filter_map(|entry| {
-            let name = entry.file_name().to_str()?;
-            if !is_markdown_name(name) {
-                return None;
-            }
-            if classify(root, entry.path(), entry.file_type()?, name)? != EntryKind::Markdown {
-                return None;
-            }
-            let relative = entry.path().strip_prefix(root).ok()?;
-            let parts: Option<Vec<&str>> = relative
-                .components()
-                .map(|c| c.as_os_str().to_str())
-                .collect();
-            Some(WorkspacePath::from_normalized(parts?.join("/")))
-        })
-        .collect();
+    let mut files = Vec::new();
+    for result in builder.build() {
+        // Silently flattening a failed walk makes inaccessible notes look
+        // unreferenced. Cleanup may only proceed after a complete audit.
+        let entry =
+            result.map_err(|error| WorkspaceError::from_io(root, std::io::Error::other(error)))?;
+        if entry.depth() == 0 {
+            continue;
+        }
+        let Some(name) = entry
+            .file_name()
+            .to_str()
+            .filter(|name| is_markdown_name(name))
+        else {
+            continue;
+        };
+        if entry
+            .file_type()
+            .and_then(|ft| classify(root, entry.path(), ft, name))
+            != Some(EntryKind::Markdown)
+        {
+            continue;
+        }
+        let relative =
+            entry
+                .path()
+                .strip_prefix(root)
+                .map_err(|_| WorkspaceError::InvalidPath {
+                    path: entry.path().to_owned(),
+                    reason: "entry outside root",
+                })?;
+        let parts: Option<Vec<&str>> = relative
+            .components()
+            .map(|c| c.as_os_str().to_str())
+            .collect();
+        if let Some(parts) = parts {
+            files.push(WorkspacePath::from_normalized(parts.join("/")));
+        }
+    }
     files.sort();
-    files
+    Ok(files)
 }
 
 pub(crate) fn markdown_files_cancellable(

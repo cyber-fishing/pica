@@ -1,7 +1,10 @@
 //! Safe disposal of already-imported scattered originals and bottom-up pruning
 //! of newly emptied media directories.
 
-use std::collections::BTreeSet;
+use crate::WorkspacePath;
+use crate::asset::references::collect_workspace_media_references;
+use crate::asset::vault::hash_file_sha256;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use super::plan::{inspect_legacy_asset_dir, is_legacy_asset_dir_name};
@@ -29,6 +32,46 @@ pub fn finalize_collected_originals_with_protected(
     extra_legacy_dirs: &[String],
     disposition: CollectDisposition,
 ) -> (usize, usize, Vec<String>) {
+    finalize(
+        workspace_root,
+        source_rel_paths,
+        protected_rel_paths,
+        extra_legacy_dirs,
+        disposition,
+        None,
+    )
+}
+
+type Copies = BTreeMap<String, (WorkspacePath, String)>;
+
+impl MediaCollectReport {
+    /// Finalize deferred imports after applying and saving open-note edits.
+    /// Both the original and its managed copy must still match the import.
+    pub fn finalize_pending(&mut self, root: &Path, protected: &[String]) {
+        let pending = std::mem::take(&mut self.pending_open_originals);
+        let (cleaned, dirs, warnings) = finalize(
+            root,
+            &pending,
+            protected,
+            &[],
+            self.disposition,
+            Some(&self.copies),
+        );
+        self.copies.clear();
+        self.cleaned_originals = self.cleaned_originals.saturating_add(cleaned);
+        self.removed_empty_dirs = self.removed_empty_dirs.saturating_add(dirs);
+        self.warnings.extend(warnings);
+    }
+}
+
+fn finalize(
+    workspace_root: &Path,
+    source_rel_paths: &[String],
+    protected_rel_paths: &[String],
+    extra_legacy_dirs: &[String],
+    disposition: CollectDisposition,
+    copies: Option<&Copies>,
+) -> (usize, usize, Vec<String>) {
     if disposition == CollectDisposition::KeepOriginals
         || (source_rel_paths.is_empty() && extra_legacy_dirs.is_empty())
     {
@@ -51,6 +94,26 @@ pub fn finalize_collected_originals_with_protected(
         }
     }
 
+    // Links can appear during hashing or remain in frontmatter, HTML srcset,
+    // private notes, or a dirty document's saved version. Fail closed on I/O errors.
+    if !source_rel_paths.is_empty() {
+        let (refs, unreadable) = collect_workspace_media_references(&root, &[], |_| true);
+        if !unreadable.is_empty() {
+            return (
+                0,
+                0,
+                vec![format!("kept originals: could not read {}", unreadable[0])],
+            );
+        }
+        for rel in refs.keys() {
+            if let Ok(wp) = sandbox::resolve(&root, rel)
+                && let Ok(real) = sandbox::check_real(&root, &wp, Path::new(rel))
+            {
+                protected_real.insert(real);
+            }
+        }
+    }
+
     let mut cleaned = 0usize;
     let mut removed_empty_dirs = 0usize;
     let mut warnings = Vec::new();
@@ -68,6 +131,26 @@ pub fn finalize_collected_originals_with_protected(
         };
         if !real_path.is_file() || protected_real.contains(&real_path) {
             continue;
+        }
+        if let Some(copies) = copies {
+            let matches = copies.get(source_rel).is_some_and(|(target, digest)| {
+                let Ok(dest) = sandbox::check_real(&root, target, Path::new(target.as_str()))
+                else {
+                    return false;
+                };
+                real_path == root.join(source_rel)
+                    && dest == root.join(target.as_str())
+                    && dest != real_path
+                    && dest.is_file()
+                    && hash_file_sha256(&dest).as_ref().ok() == Some(digest)
+                    && hash_file_sha256(&real_path).as_ref().ok() == Some(digest)
+            });
+            if !matches {
+                warnings.push(format!(
+                    "kept {source_rel}: original or imported copy changed"
+                ));
+                continue;
+            }
         }
         to_dispose.push((source_rel.clone(), real_path));
     }
@@ -208,7 +291,7 @@ pub(super) fn clean_collected_originals<F>(
     legacy_asset_dirs: &[String],
     unreferenced_asset_files: usize,
     mut protected: Vec<String>,
-    imported_sources: Vec<(String, PathBuf)>,
+    imported_sources: Vec<String>,
     failed_sources: &BTreeSet<String>,
     open_referenced_sources: &BTreeSet<String>,
     disposition: CollectDisposition,
@@ -218,7 +301,7 @@ pub(super) fn clean_collected_originals<F>(
     F: Fn(CollectProgress) + Sync,
 {
     let mut ready_now: Vec<String> = Vec::new();
-    for (source_rel, _) in imported_sources {
+    for source_rel in imported_sources {
         if failed_sources.contains(&source_rel) || protected.contains(&source_rel) {
             if !protected.contains(&source_rel) {
                 protected.push(source_rel);
@@ -237,12 +320,13 @@ pub(super) fn clean_collected_originals<F>(
         done_files: 0,
         total_files: ready_total,
     });
-    let (cleaned, removed_dirs, warnings) = finalize_collected_originals_with_protected(
+    let (cleaned, removed_dirs, warnings) = finalize(
         root,
         &ready_now,
         &protected,
         legacy_asset_dirs,
         disposition,
+        Some(&report.copies),
     );
     report.cleaned_originals = cleaned;
     report.removed_empty_dirs = removed_dirs;

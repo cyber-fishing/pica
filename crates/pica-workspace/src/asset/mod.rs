@@ -10,6 +10,7 @@
 
 pub(crate) mod collect;
 mod kind;
+mod references;
 mod stream;
 #[cfg(test)]
 mod tests;
@@ -36,7 +37,7 @@ pub(crate) use self::kind::{sanitize_generic_extension, stored_extension};
 pub use self::vault::{
     AssetImportMeta, AssetLedger, AssetOrigin, AssetProvenance, DEFAULT_AUTO_GC_GRACE_SECS,
     MEDIA_LEDGER_FILE, MediaGcReport, MediaVaultReport, VaultAssetStatus, VaultKindStats,
-    gc_media_vault, scan_media_vault,
+    gc_media_vault, media_gc_due, scan_media_vault,
 };
 pub(crate) use self::vault::{ledger_lock, now_unix_secs};
 use crate::error::WorkspaceError;

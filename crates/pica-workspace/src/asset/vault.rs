@@ -20,21 +20,16 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use pica_buffer::{BufferMetadata, Rope};
-use pica_markdown::frontmatter::Frontmatter;
-use pica_markdown::{DialectFlags, SyntaxKind, SyntaxTree};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::kind::AssetKind;
+use super::references::collect_workspace_media_references;
 use crate::cleanup::rel_forward_slash;
 use crate::error::WorkspaceError;
-use crate::link_scan::{collect_html_media_destinations, resolve_local_destination};
 use crate::path::WorkspacePath;
-use crate::resources::{collect_targets_cancellable, resolve_target};
-use crate::scan::ScanCancel;
 use crate::session::WorkspaceConfig;
-use crate::{atomic, sandbox, tree};
+use crate::{atomic, sandbox};
 
 /// Filename of the unique media provenance ledger inside the managed vault.
 pub const MEDIA_LEDGER_FILE: &str = "ledger.json";
@@ -307,7 +302,7 @@ pub fn scan_media_vault(
     open_documents: &[(WorkspacePath, String)],
 ) -> Result<MediaVaultReport, WorkspaceError> {
     let (report, _unreadable) =
-        scan_media_vault_internal(workspace_root, config, vault_dir, open_documents)?;
+        scan_media_vault_internal(workspace_root, config, vault_dir, open_documents, true)?;
     Ok(report)
 }
 
@@ -316,35 +311,67 @@ fn scan_media_vault_internal(
     _config: &WorkspaceConfig,
     vault_dir: &str,
     open_documents: &[(WorkspacePath, String)],
+    update_ledger: bool,
 ) -> Result<(MediaVaultReport, Vec<String>), WorkspaceError> {
     let root = std::fs::canonicalize(workspace_root)
         .map_err(|error| WorkspaceError::from_io(workspace_root, error))?;
     let vault_path = sandbox::resolve(&root, vault_dir)?;
     let vault_abs = sandbox::check_real(&root, &vault_path, Path::new(vault_path.as_str()))?;
+    if vault_abs != root.join(vault_path.as_str()) {
+        return Err(WorkspaceError::InvalidPath {
+            path: vault_dir.into(),
+            reason: "media vault must not redirect to another directory",
+        });
+    }
     let vault_prefix = vault_path.as_str().trim_end_matches('/').to_owned();
 
-    // 1. Collect all referenced vault paths across EVERY user Markdown note (including
-    //    `.gitignore`-ignored and dot-prefixed notes) using lossless CST + Frontmatter.
-    let (referenced, unreadable_notes) = collect_workspace_media_references(&root, open_documents);
-
-    // 2. Walk every media file under `vault_abs` (categorized `images/`, `audio/`, `video/`
-    //    as well as any legacy flat files directly inside `vault_abs`).
+    // A workspace without managed files needs no Markdown parsing. Enumerate
+    // candidates before the reference scan, and never hold the ledger lock during it.
     let mut report = MediaVaultReport {
         vault_dir: vault_prefix.clone(),
         ..MediaVaultReport::default()
     };
     if !vault_abs.is_dir() {
-        return Ok((report, unreadable_notes));
+        return Ok((report, Vec::new()));
     }
-
+    let mut disk_files = Vec::new();
+    visit_vault_files(&root, &vault_abs, &mut |rel, path, size, modified| {
+        disk_files.push((rel, path, size, modified));
+        false
+    });
+    if disk_files.is_empty() {
+        return Ok((report, Vec::new()));
+    }
+    let (mut referenced, unreadable_notes) =
+        collect_workspace_media_references(&root, open_documents, |_| true);
+    // Resolve aliases once per unique destination rather than per occurrence.
+    let aliases: Vec<_> = referenced
+        .keys()
+        .filter_map(|rel| {
+            if rel.starts_with(&vault_prefix)
+                && rel.as_bytes().get(vault_prefix.len()) == Some(&b'/')
+            {
+                return None;
+            }
+            let path = WorkspacePath::from_normalized(rel.clone());
+            let real = sandbox::check_real(&root, &path, Path::new(rel)).ok()?;
+            if !real.starts_with(&vault_abs) {
+                return None;
+            }
+            Some((rel.clone(), rel_forward_slash(&root, &real)?))
+        })
+        .collect();
+    for (alias, real) in aliases {
+        if let Some(notes) = referenced.remove(&alias) {
+            referenced.entry(real).or_default().extend(notes);
+        }
+    }
     let _guard = ledger_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut ledger = AssetLedger::load(&vault_abs);
     let mut ledger_dirty = false;
 
-    let mut disk_files = Vec::new();
-    collect_vault_files(&root, &vault_abs, &mut disk_files);
     disk_files.sort_by(|a, b| a.0.cmp(&b.0));
 
     let by_path: BTreeMap<String, AssetProvenance> = ledger
@@ -421,7 +448,7 @@ fn scan_media_vault_internal(
         });
     }
 
-    if ledger_dirty {
+    if ledger_dirty && update_ledger {
         let _ = ledger.save(&vault_abs);
     }
 
@@ -446,8 +473,28 @@ pub fn gc_media_vault(
     min_age_secs: u64,
     dry_run: bool,
 ) -> Result<MediaGcReport, WorkspaceError> {
+    gc_with_trash(
+        workspace_root,
+        config,
+        vault_dir,
+        open_documents,
+        min_age_secs,
+        dry_run,
+        |path| trash::delete(path).map_err(std::io::Error::other),
+    )
+}
+
+pub(super) fn gc_with_trash(
+    workspace_root: &Path,
+    config: &WorkspaceConfig,
+    vault_dir: &str,
+    open_documents: &[(WorkspacePath, String)],
+    min_age_secs: u64,
+    dry_run: bool,
+    move_to_trash: impl Fn(&Path) -> std::io::Result<()>,
+) -> Result<MediaGcReport, WorkspaceError> {
     let (report, unreadable_notes) =
-        scan_media_vault_internal(workspace_root, config, vault_dir, open_documents)?;
+        scan_media_vault_internal(workspace_root, config, vault_dir, open_documents, !dry_run)?;
     let root = std::fs::canonicalize(workspace_root)
         .map_err(|error| WorkspaceError::from_io(workspace_root, error))?;
     if !unreadable_notes.is_empty() {
@@ -483,10 +530,18 @@ pub fn gc_media_vault(
         if !dry_run {
             let target_wp = sandbox::resolve(&root, &item.provenance.relative_path)?;
             let real = sandbox::check_real(&root, &target_wp, Path::new(target_wp.as_str()))?;
-            if real.is_file() && trash::delete(&real).is_err() && real.is_file() {
-                std::fs::remove_file(&real)
-                    .map_err(|error| WorkspaceError::from_io(&real, error))?;
+            // Never permanently unlink on a failed Trash operation. A moved
+            // or replaced file must survive a stale background scan.
+            if real != root.join(target_wp.as_str())
+                || !real.starts_with(&vault_abs)
+                || !real.is_file()
+                || !hash_file_sha256(&real).is_ok_and(|digest| {
+                    item.provenance.asset_id.strip_prefix("sha256:") == Some(digest.as_str())
+                })
+            {
+                return Err(WorkspaceError::DiskChanged { path: real });
             }
+            move_to_trash(&real).map_err(|error| WorkspaceError::from_io(&real, error))?;
         }
         removed_ids.insert(item.provenance.asset_id.clone());
         gc.removed_files += 1;
@@ -508,137 +563,36 @@ pub fn gc_media_vault(
     Ok(gc)
 }
 
-/// Walks every user Markdown document (disk + unsaved open overlays, ignoring
-/// `.gitignore` and dot-file hiding) via the lossless `pica-markdown` CST and
-/// returns `(target_workspace_rel_path -> set_of_note_paths, unreadable_notes)`.
-pub(crate) fn collect_workspace_media_references(
+/// Cheap startup check. Leave the Markdown corpus untouched if there is
+/// no asset old enough to leave the automatic cleanup grace period.
+///
+/// # Errors
+///
+/// Returns a workspace error if the vault directory cannot be resolved.
+pub fn media_gc_due(
+    workspace_root: &Path,
+    vault_dir: &str,
+    min_age_secs: u64,
+) -> Result<bool, WorkspaceError> {
+    let root = std::fs::canonicalize(workspace_root)
+        .map_err(|err| WorkspaceError::from_io(workspace_root, err))?;
+    let vault = sandbox::resolve(&root, vault_dir)?;
+    let dir = sandbox::check_real(&root, &vault, Path::new(vault.as_str()))?;
+    let now = now_unix_secs();
+    Ok(dir == root.join(vault.as_str())
+        && visit_vault_files(&root, &dir, &mut |_, _, _, modified| {
+            now.saturating_sub(modified) >= min_age_secs
+        }))
+}
+
+/// Stop at the first entry for which the visitor returns true.
+fn visit_vault_files(
     root: &Path,
-    open_documents: &[(WorkspacePath, String)],
-) -> (BTreeMap<String, BTreeSet<String>>, Vec<String>) {
-    let mut refs: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let mut unreadable_notes: Vec<String> = Vec::new();
-    let open_map: BTreeMap<String, &str> = open_documents
-        .iter()
-        .map(|(path, text)| (path.as_str().to_owned(), text.as_str()))
-        .collect();
-
-    let mut all_notes: BTreeSet<WorkspacePath> =
-        tree::all_user_markdown_files(root).into_iter().collect();
-    for (path, _) in open_documents {
-        all_notes.insert(path.clone());
-    }
-
-    let cancel = ScanCancel::new();
-    for note in all_notes {
-        let content_owned;
-        let source_text: &str = if let Some(open_text) = open_map.get(note.as_str()) {
-            open_text
-        } else {
-            let Ok(real) = sandbox::check_real(root, &note, Path::new(note.as_str())) else {
-                unreadable_notes.push(note.as_str().to_owned());
-                continue;
-            };
-            let Ok(bytes) = std::fs::read(&real) else {
-                unreadable_notes.push(note.as_str().to_owned());
-                continue;
-            };
-            let Ok((decoded, _)) = BufferMetadata::decode(&bytes) else {
-                unreadable_notes.push(note.as_str().to_owned());
-                continue;
-            };
-            content_owned = decoded.to_string();
-            content_owned.as_str()
-        };
-
-        let rope = Rope::from(source_text);
-        let tree = SyntaxTree::parse(&rope, DialectFlags::pica());
-
-        // A. Standard Markdown image, link, and reference-definition destinations (lossless CST).
-        let mut targets = Vec::new();
-        collect_targets_cancellable(&tree, &rope, &mut targets, &cancel);
-        for target in &targets {
-            if let Ok(Some(resolved)) = resolve_target(&note, target) {
-                refs.entry(resolved.as_str().to_owned())
-                    .or_default()
-                    .insert(note.as_str().to_owned());
-            }
-        }
-
-        // B. Raw HTML `<img src=... srcset=...>`, `<video>`, `<audio>`, `<source>`, `<object>`, `<embed>`
-        //    found exclusively inside CST `HtmlBlock` / `InlineHtml` nodes.
-        for html_dest in collect_html_media_destinations(&tree, &rope, source_text) {
-            if let Some(resolved) = resolve_local_destination(&note, &html_dest) {
-                refs.entry(resolved.as_str().to_owned())
-                    .or_default()
-                    .insert(note.as_str().to_owned());
-            }
-        }
-
-        // C. YAML / TOML Frontmatter metadata (`cover:`, `image:`, `banner:`, `og_image:`, etc.).
-        for fm_dest in collect_cst_frontmatter_media_destinations(&tree, &rope) {
-            if let Some(resolved) = resolve_local_destination(&note, &fm_dest) {
-                refs.entry(resolved.as_str().to_owned())
-                    .or_default()
-                    .insert(note.as_str().to_owned());
-            }
-        }
-    }
-    (refs, unreadable_notes)
-}
-
-fn collect_cst_frontmatter_media_destinations(tree: &SyntaxTree, rope: &Rope) -> Vec<String> {
-    let mut out = Vec::new();
-    for block in tree.root().child_nodes() {
-        if block.kind() != SyntaxKind::Frontmatter {
-            continue;
-        }
-        let Some(fm) = Frontmatter::read(rope, &block) else {
-            continue;
-        };
-        if let Some(map) = fm.metadata() {
-            for value in map.values() {
-                collect_json_strings(value, &mut out);
-            }
-        }
-        // Fallback line scan in case YAML/TOML is mid-edit or contains unparseable syntax.
-        for line in fm.body.lines() {
-            let trimmed = line.trim();
-            let candidate = trimmed
-                .split_once(':')
-                .or_else(|| trimmed.split_once('='))
-                .map(|(_, rhs)| rhs.trim())
-                .or_else(|| trimmed.strip_prefix('-').map(str::trim));
-            if let Some(val) = candidate {
-                let unquoted = val.trim_matches('"').trim_matches('\'').trim();
-                if !unquoted.is_empty() {
-                    out.push(unquoted.to_owned());
-                }
-            }
-        }
-    }
-    out
-}
-
-fn collect_json_strings(value: &serde_json::Value, out: &mut Vec<String>) {
-    match value {
-        serde_json::Value::String(s) if !s.trim().is_empty() => out.push(s.trim().to_owned()),
-        serde_json::Value::Array(items) => {
-            for item in items {
-                collect_json_strings(item, out);
-            }
-        }
-        serde_json::Value::Object(map) => {
-            for val in map.values() {
-                collect_json_strings(val, out);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn collect_vault_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf, u64, u64)>) {
+    dir: &Path,
+    visit: &mut dyn FnMut(String, PathBuf, u64, u64) -> bool,
+) -> bool {
     let Ok(rd) = std::fs::read_dir(dir) else {
-        return;
+        return false;
     };
     for entry in rd.flatten() {
         let Ok(ft) = entry.file_type() else {
@@ -651,7 +605,9 @@ fn collect_vault_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf, 
         let name = entry.file_name();
         let name_s = name.to_string_lossy();
         if ft.is_dir() {
-            collect_vault_files(root, &path, out);
+            if visit_vault_files(root, &path, visit) {
+                return true;
+            }
             continue;
         }
         if !ft.is_file() {
@@ -671,12 +627,15 @@ fn collect_vault_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf, 
             .modified()
             .ok()
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map_or(0, |d| d.as_secs());
+            .map_or(u64::MAX, |d| d.as_secs());
         let Some(rel_str) = rel_forward_slash(root, &path) else {
             continue;
         };
-        out.push((rel_str, path, meta.len(), modified_secs));
+        if visit(rel_str, path, meta.len(), modified_secs) {
+            return true;
+        }
     }
+    false
 }
 
 fn infer_kind_from_vault_path(rel_path: &str) -> AssetKind {
@@ -706,7 +665,7 @@ fn infer_kind_from_vault_path(rel_path: &str) -> AssetKind {
     }
 }
 
-fn hash_file_sha256(path: &Path) -> std::io::Result<String> {
+pub(super) fn hash_file_sha256(path: &Path) -> std::io::Result<String> {
     let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buf = [0_u8; 32 * 1024];

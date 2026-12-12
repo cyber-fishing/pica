@@ -15,7 +15,6 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::PathBuf;
 
-use pica_buffer::BufferMetadata;
 use serde::{Deserialize, Serialize};
 
 pub use self::execute::{collect_scattered_media, collect_scattered_media_with_progress};
@@ -220,13 +219,20 @@ pub struct MediaCollectReport {
     /// and calls [`finalize_collected_originals_with_protected`].
     #[serde(skip)]
     pub pending_open_originals: Vec<String>,
+    /// Copy locations and their content digests, retained until deferred cleanup.
+    #[serde(skip)]
+    pub(super) copies: BTreeMap<String, (WorkspacePath, String)>,
+}
+
+pub(super) enum NoteSource {
+    Open(String),
+    /// Exact disk bytes, including a possible UTF-8 BOM, at analysis time.
+    Disk([u8; 32]),
 }
 
 pub(super) struct AnalyzedNote {
     pub(super) path: WorkspacePath,
-    pub(super) is_open: bool,
-    pub(super) metadata: Option<BufferMetadata>,
-    pub(super) source_text: String,
+    pub(super) source: NoteSource,
     /// `(byte_range, target_source_rel_path, suffix)`
     pub(super) hits: Vec<(Range<usize>, String, String)>,
 }

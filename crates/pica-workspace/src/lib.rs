@@ -61,7 +61,7 @@ pub use asset::{
     RewrittenOpenNote, ScatteredMediaItem, StoredAsset, VaultAssetStatus, VaultKindStats,
     collect_scattered_media, collect_scattered_media_with_progress,
     finalize_collected_originals_with_protected, gc_media_vault, is_importable_media_path,
-    plan_media_collection, scan_media_vault,
+    media_gc_due, plan_media_collection, scan_media_vault,
 };
 pub use changes::FileChanges;
 pub use cleanup::{

@@ -189,8 +189,14 @@ pub(crate) fn collect_targets_cancellable(
     out: &mut Vec<Target>,
     cancel: &ScanCancel,
 ) {
-    let mut stack = vec![tree.root()];
-    while let Some(node) = stack.pop().filter(|_| !cancel.is_cancelled()) {
+    let root = tree.root();
+    let mut blocks = root.child_nodes();
+    let mut stack = Vec::new();
+    while let Some(node) = stack
+        .pop()
+        .or_else(|| blocks.next())
+        .filter(|_| !cancel.is_cancelled())
+    {
         match node.kind() {
             SyntaxKind::InlineContent => {
                 // Relative inline links and images need an opening bracket.

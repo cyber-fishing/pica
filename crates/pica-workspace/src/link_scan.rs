@@ -8,11 +8,11 @@
 use std::ops::Range;
 use std::path::{Component, Path};
 
-use pica_buffer::Rope;
+use pica_buffer::TextSource;
 use pica_markdown::cst::{child_of_kind, has_token, link_target, text_without_prefixes};
 use pica_markdown::{
-    RedNode, SyntaxKind, SyntaxTree, TokenKind, scan_html_media_attrs, scan_html_media_references,
-    unescape,
+    HtmlMediaAttr, RedNode, SyntaxKind, SyntaxTree, TokenKind, scan_html_media_attrs,
+    scan_html_media_references, unescape,
 };
 
 use crate::path::WorkspacePath;
@@ -35,23 +35,44 @@ pub struct DestinationSpan {
 /// skipping fenced/indented code blocks and inline code spans.
 pub fn collect_destination_spans(
     tree: &SyntaxTree,
-    rope: &Rope,
+    source: &(impl TextSource + ?Sized),
     source_text: &str,
     out: &mut Vec<DestinationSpan>,
 ) {
-    let mut stack = vec![tree.root()];
-    while let Some(node) = stack.pop() {
+    visit_destinations(
+        tree,
+        source,
+        source_text,
+        scan_html_media_attrs,
+        &mut |span| out.push(span),
+    );
+}
+
+type HtmlScanner = fn(&str) -> Vec<HtmlMediaAttr>;
+
+fn visit_destinations(
+    tree: &SyntaxTree,
+    source: &(impl TextSource + ?Sized),
+    source_text: &str,
+    html: HtmlScanner,
+    out: &mut dyn FnMut(DestinationSpan),
+) {
+    // Keep only the current block's descendants alive, even in very long notes.
+    let root = tree.root();
+    let mut blocks = root.child_nodes();
+    let mut stack = Vec::new();
+    while let Some(node) = stack.pop().or_else(|| blocks.next()) {
         match node.kind() {
             SyntaxKind::InlineContent => {
                 if has_token(&node, TokenKind::OpenBracket) || has_token(&node, TokenKind::LessThan)
                 {
-                    let resolved = tree.inline(rope, &node);
-                    collect_inline_spans(rope, tree, source_text, &resolved, out);
+                    let resolved = tree.inline(source, &node);
+                    collect_inline_spans(source, tree, source_text, &resolved, html, out);
                 }
             }
             SyntaxKind::LinkReferenceDefinition => {
                 if let Some(dest) = child_of_kind(&node, SyntaxKind::Destination) {
-                    let raw = text_without_prefixes(rope, &dest);
+                    let raw = text_without_prefixes(source, &dest);
                     let trimmed = raw
                         .strip_prefix('<')
                         .and_then(|inner| inner.strip_suffix('>'))
@@ -62,7 +83,7 @@ pub fn collect_destination_spans(
             SyntaxKind::HtmlBlock => {
                 let r = node.range();
                 if let Some(raw) = source_text.get(r.start.get()..r.end.get()) {
-                    push_html_attr_spans(raw, r.start.get(), out);
+                    push_html_attr_spans(raw, r.start.get(), html, out);
                 }
             }
             SyntaxKind::FencedCodeBlock | SyntaxKind::IndentedCodeBlock | SyntaxKind::CodeSpan => {}
@@ -71,35 +92,20 @@ pub fn collect_destination_spans(
     }
 }
 
-/// Extracts all HTML media URLs (`src`, `poster`, `data`, `href`, `srcset`)
-/// exclusively from CST `HtmlBlock` and `InlineHtml` nodes (never code blocks
-/// or plain text).
-pub(crate) fn collect_html_media_destinations(
+/// Include read-only reference forms such as srcset, object and embed URLs
+/// when protecting files. These ranges are not eligible for rewriting.
+pub(crate) fn visit_media_references(
     tree: &SyntaxTree,
-    rope: &Rope,
     source_text: &str,
-) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut stack = vec![tree.root()];
-    while let Some(node) = stack.pop() {
-        match node.kind() {
-            SyntaxKind::HtmlBlock | SyntaxKind::InlineHtml => {
-                let r = node.range();
-                if let Some(raw) = source_text.get(r.start.get()..r.end.get()) {
-                    out.extend(scan_html_media_references(raw).into_iter().map(|a| a.value));
-                }
-            }
-            SyntaxKind::InlineContent => {
-                if has_token(&node, TokenKind::LessThan) {
-                    let resolved = tree.inline(rope, &node);
-                    stack.extend(resolved.child_nodes());
-                }
-            }
-            SyntaxKind::FencedCodeBlock | SyntaxKind::IndentedCodeBlock | SyntaxKind::CodeSpan => {}
-            _ => stack.extend(node.child_nodes()),
-        }
-    }
-    out
+    visit: &mut dyn FnMut(DestinationSpan),
+) {
+    visit_destinations(
+        tree,
+        source_text,
+        source_text,
+        scan_html_media_references,
+        visit,
+    );
 }
 
 /// Applies non-overlapping `(byte_range, replacement)` edits to `source` in
@@ -110,16 +116,27 @@ pub fn apply_span_replacements(
     replacements: &mut [(Range<usize>, String)],
 ) -> (String, usize) {
     replacements.sort_by_key(|a| std::cmp::Reverse(a.0.start));
-    let mut updated = source.to_owned();
-    let mut applied = 0usize;
-    let mut last_start = usize::MAX;
+    // Resolve overlaps from right to left, then copy each untouched byte once.
+    // Repeated replace_range calls would shift the entire suffix for each link.
+    let mut last_start = source.len();
+    let mut selected = Vec::with_capacity(replacements.len());
+    let mut capacity = source.len();
     for (range, replacement) in replacements.iter() {
-        if range.end <= last_start && range.end <= updated.len() && range.start <= range.end {
-            updated.replace_range(range.clone(), replacement);
+        if range.end <= last_start && source.get(range.clone()).is_some() {
             last_start = range.start;
-            applied += 1;
+            capacity = capacity - range.len() + replacement.len();
+            selected.push((range, replacement));
         }
     }
+    let applied = selected.len();
+    let mut updated = String::with_capacity(capacity);
+    let mut start = 0;
+    for (range, replacement) in selected.into_iter().rev() {
+        updated.push_str(&source[start..range.start]);
+        updated.push_str(replacement);
+        start = range.end;
+    }
+    updated.push_str(&source[start..]);
     (updated, applied)
 }
 
@@ -194,11 +211,12 @@ pub(crate) fn resolve_local_destination(
 }
 
 fn collect_inline_spans(
-    rope: &Rope,
+    source: &(impl TextSource + ?Sized),
     tree: &SyntaxTree,
     source_text: &str,
     root: &RedNode,
-    out: &mut Vec<DestinationSpan>,
+    html: HtmlScanner,
+    out: &mut dyn FnMut(DestinationSpan),
 ) {
     let mut stack = vec![root.clone()];
     while let Some(node) = stack.pop() {
@@ -206,7 +224,7 @@ fn collect_inline_spans(
             SyntaxKind::Image | SyntaxKind::Link if has_token(&node, TokenKind::OpenParen) => {
                 if let (Some(dest), Some(target)) = (
                     child_of_kind(&node, SyntaxKind::Destination),
-                    link_target(rope, tree, &node),
+                    link_target(source, tree, &node),
                 ) {
                     push_markdown_span(
                         &dest,
@@ -220,7 +238,7 @@ fn collect_inline_spans(
             SyntaxKind::InlineHtml => {
                 let r = node.range();
                 if let Some(raw) = source_text.get(r.start.get()..r.end.get()) {
-                    push_html_attr_spans(raw, r.start.get(), out);
+                    push_html_attr_spans(raw, r.start.get(), html, out);
                 }
             }
             SyntaxKind::CodeSpan | SyntaxKind::Destination | SyntaxKind::Title => continue,
@@ -240,7 +258,7 @@ fn push_markdown_span(
     source_text: &str,
     decoded: String,
     is_embed: bool,
-    out: &mut Vec<DestinationSpan>,
+    out: &mut dyn FnMut(DestinationSpan),
 ) {
     let r = dest.range();
     let mut start = r.start.get();
@@ -253,16 +271,21 @@ fn push_markdown_span(
         start += 1;
         end -= 1;
     }
-    out.push(DestinationSpan {
+    out(DestinationSpan {
         byte_range: start..end,
         decoded,
         is_embed,
     });
 }
 
-fn push_html_attr_spans(html: &str, base_offset: usize, out: &mut Vec<DestinationSpan>) {
-    for attr in scan_html_media_attrs(html) {
-        out.push(DestinationSpan {
+fn push_html_attr_spans(
+    html: &str,
+    base_offset: usize,
+    scan: HtmlScanner,
+    out: &mut dyn FnMut(DestinationSpan),
+) {
+    for attr in scan(html) {
+        out(DestinationSpan {
             byte_range: (base_offset + attr.value_range.start)
                 ..(base_offset + attr.value_range.end),
             decoded: attr.value,

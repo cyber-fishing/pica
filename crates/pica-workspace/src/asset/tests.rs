@@ -1049,3 +1049,272 @@ fn gc_media_vault_protects_gitignored_notes_frontmatter_covers_and_html_srcset()
     assert!(root.path().join(img_frontmatter.path.as_str()).is_file());
     assert!(root.path().join(img_srcset.path.as_str()).is_file());
 }
+
+fn collection_case(text: &str) -> tempfile::TempDir {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(
+        root.path().join("photo.png"),
+        png(3, 2, [50, 100, 150, 255]),
+    )
+    .unwrap();
+    std::fs::write(root.path().join("note.md"), text).unwrap();
+    root
+}
+
+fn collect_while(
+    root: &std::path::Path,
+    change: impl Fn(CollectProgress) + Sync,
+) -> MediaCollectReport {
+    collect_scattered_media_with_progress(
+        root,
+        &WorkspaceConfig::default(),
+        crate::MANAGED_MEDIA_DIR,
+        &[],
+        CollectDisposition::RemoveOriginals,
+        false,
+        change,
+    )
+    .unwrap()
+}
+
+#[test]
+fn collection_keeps_external_note_edits_made_during_import() {
+    let root = collection_case("![a](photo.png)\r\n");
+    let path = root.path().join("note.md");
+    let changed = "![b](photo.png)\r\n"; // Even an edit of the same length matters.
+    let result = collect_while(root.path(), |event| {
+        if matches!(event, CollectProgress::Rewriting { done_notes: 0, .. }) {
+            std::fs::write(&path, changed).unwrap();
+        }
+    });
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), changed);
+    assert_eq!(result.rewritten_notes, 0);
+    assert_eq!(result.cleaned_originals, 0);
+    assert!(!result.warnings.is_empty());
+    assert!(root.path().join("photo.png").exists());
+}
+
+#[test]
+fn collection_protects_frontmatter_references_even_in_rewritten_notes() {
+    let root = collection_case("\u{feff}---\r\ncover: photo.png\r\n---\r\n\r\n![a](photo.png)\r\n");
+    let result = collect_while(root.path(), |_| {});
+    assert_eq!(result.rewritten_notes, 1);
+    let md = std::fs::read_to_string(root.path().join("note.md")).unwrap();
+    assert!(md.starts_with("\u{feff}---\r\ncover: photo.png\r\n---\r\n\r\n![a](.pica-assets/"));
+    assert_eq!(result.cleaned_originals, 0);
+    assert!(root.path().join("photo.png").is_file());
+}
+
+#[test]
+fn collection_rechecks_new_and_unreadable_notes_before_disposal() {
+    for other in [&b"![other](photo.png)"[..], &[0xff, 0xfe]] {
+        let root = collection_case("![a](photo.png)\n");
+        let result = collect_while(root.path(), |event| {
+            if matches!(event, CollectProgress::Cleaning { done_files: 0, .. }) {
+                std::fs::write(root.path().join(".other.md"), other).unwrap();
+            }
+        });
+        assert_eq!(result.rewritten_notes, 1);
+        assert_eq!(result.cleaned_originals, 0);
+        assert!(root.path().join("photo.png").is_file());
+    }
+}
+
+#[test]
+fn collection_keeps_a_replaced_original() {
+    let root = collection_case("![a](photo.png)\n");
+    let updated = png(3, 2, [60, 100, 150, 255]);
+    let photo = root.path().join("photo.png");
+    let result = collect_while(root.path(), |event| {
+        if matches!(event, CollectProgress::Cleaning { done_files: 0, .. }) {
+            std::fs::write(&photo, &updated).unwrap();
+        }
+    });
+    assert_eq!(result.cleaned_originals, 0);
+    assert!(!result.warnings.is_empty());
+    assert_eq!(std::fs::read(photo).unwrap(), updated);
+}
+
+#[test]
+fn unsaved_removal_does_not_make_a_saved_media_reference_disposable() {
+    let (root, session, doc) = workspace();
+    let file = format!("{}/images/live.png", crate::MANAGED_MEDIA_DIR);
+    let target = root.path().join(&file);
+    std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+    std::fs::write(&target, png(1, 1, [2, 3, 4, 255])).unwrap();
+    std::fs::write(root.path().join(doc.as_str()), format!("![a](../{file})")).unwrap();
+    let result = gc_media_vault(
+        root.path(),
+        session.config(),
+        crate::MANAGED_MEDIA_DIR,
+        &[(doc, "changed but not saved".to_owned())],
+        0,
+        true,
+    )
+    .unwrap();
+    assert_eq!(result.removed_files, 0);
+    assert_eq!(result.kept_files, 1);
+}
+
+#[test]
+fn gc_protects_workspace_root_relative_destinations() {
+    let (root, session, doc) = workspace();
+    let target = root.path().join(".pica-assets/images/photo.png");
+    std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+    std::fs::write(&target, png(2, 2, [1, 2, 3, 255])).unwrap();
+    std::fs::write(
+        root.path().join(doc.as_str()),
+        "![link](/.pica-assets/images/photo.png?w=24)",
+    )
+    .unwrap();
+    let report = gc_media_vault(
+        root.path(),
+        session.config(),
+        crate::MANAGED_MEDIA_DIR,
+        &[],
+        0,
+        true,
+    )
+    .unwrap();
+    assert_eq!(report.kept_files, 1);
+    assert_eq!(report.removed_files, 0);
+}
+
+#[test]
+fn collection_does_not_reuse_corrupt_vault_files_or_lose_their_duplicates() {
+    let original = "![a](photo.png)\n![b](other.png)\n";
+    let root = collection_case(original);
+    std::fs::copy(root.path().join("photo.png"), root.path().join("other.png")).unwrap();
+    let report = collect_scattered_media(
+        root.path(),
+        &WorkspaceConfig::default(),
+        crate::MANAGED_MEDIA_DIR,
+        &[],
+        CollectDisposition::KeepOriginals,
+        false,
+    )
+    .unwrap();
+    assert_eq!(report.deduplicated_files, 1);
+    let ledger = AssetLedger::load(&root.path().join(".pica-assets"));
+    let dest = root
+        .path()
+        .join(&ledger.entries.values().next().unwrap().relative_path);
+    let mut corrupt = std::fs::read(&dest).unwrap();
+    corrupt[13] ^= 1;
+    std::fs::write(&dest, &corrupt).unwrap();
+    std::fs::write(root.path().join("note.md"), original).unwrap();
+    let report = collect_while(root.path(), |_| {});
+    assert_eq!(report.rewritten_notes, 0);
+    assert_eq!(report.cleaned_originals, 0);
+    assert_eq!(report.warnings.len(), 2);
+    assert_eq!(std::fs::read(&dest).unwrap(), corrupt);
+    assert_eq!(
+        std::fs::read_to_string(root.path().join("note.md")).unwrap(),
+        original
+    );
+}
+
+#[test]
+fn deferred_cleanup_verifies_the_original_and_the_vault_copy() {
+    let original = "![a](photo.png)\n";
+    let root = collection_case(original);
+    let note = WorkspacePath::from_normalized("note.md".to_owned());
+    let mut report = collect_scattered_media(
+        root.path(),
+        &WorkspaceConfig::default(),
+        crate::MANAGED_MEDIA_DIR,
+        &[(note, original.to_owned())],
+        CollectDisposition::RemoveOriginals,
+        false,
+    )
+    .unwrap();
+    assert_eq!(report.pending_open_originals.len(), 1);
+    std::fs::write(
+        root.path().join("note.md"),
+        &report.updated_open_notes[0].updated_text,
+    )
+    .unwrap();
+    let ledger = AssetLedger::load(&root.path().join(".pica-assets"));
+    std::fs::remove_file(
+        root.path()
+            .join(&ledger.entries.values().next().unwrap().relative_path),
+    )
+    .unwrap();
+    report.finalize_pending(root.path(), &[]);
+    assert_eq!(report.cleaned_originals, 0);
+    assert!(!report.warnings.is_empty());
+    assert!(root.path().join("photo.png").is_file());
+}
+
+#[test]
+fn media_gc_skips_young_assets_and_leaves_no_artifacts_on_dry_run() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = crate::MANAGED_MEDIA_DIR;
+    assert!(!media_gc_due(root.path(), dir, 0).unwrap());
+    let vault = root.path().join(dir);
+    std::fs::create_dir_all(vault.join("images")).unwrap();
+    std::fs::write(vault.join("images/a.png"), png(2, 2, [1, 2, 3, 255])).unwrap();
+    assert!(!media_gc_due(root.path(), dir, DEFAULT_AUTO_GC_GRACE_SECS).unwrap());
+    assert!(media_gc_due(root.path(), dir, 0).unwrap());
+    let dry = gc_media_vault(root.path(), &WorkspaceConfig::default(), dir, &[], 0, true).unwrap();
+    assert_eq!(dry.removed_files, 1);
+    assert!(!vault.join(MEDIA_LEDGER_FILE).exists());
+    let result = vault::gc_with_trash(
+        root.path(),
+        &WorkspaceConfig::default(),
+        dir,
+        &[],
+        0,
+        false,
+        |_| Err(std::io::Error::other("no system trash")),
+    );
+    assert!(result.is_err());
+    assert!(vault.join("images/a.png").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn media_gc_follows_reference_aliases_but_never_follows_a_redirected_vault() {
+    use std::os::unix::fs::symlink;
+    let root = tempfile::tempdir().unwrap();
+    let dir = crate::MANAGED_MEDIA_DIR;
+    let vault = root.path().join(dir);
+    let file = vault.join("images/a.png");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, png(2, 2, [1, 2, 3, 255])).unwrap();
+    symlink(&file, root.path().join("cover.png")).unwrap();
+    std::fs::write(root.path().join(".pica-personal.md"), "![a](cover.png)").unwrap();
+    let result =
+        gc_media_vault(root.path(), &WorkspaceConfig::default(), dir, &[], 0, true).unwrap();
+    assert_eq!(result.kept_files, 1);
+    symlink(&vault, root.path().join("redirect")).unwrap();
+    assert!(
+        gc_media_vault(
+            root.path(),
+            &WorkspaceConfig::default(),
+            "redirect",
+            &[],
+            0,
+            true
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn unsaved_metadata_alone_keeps_scattered_media_referenced_from_a_closed_note() {
+    let root = collection_case("![a](photo.png)\n");
+    let open = WorkspacePath::from_normalized("draft.md".to_owned());
+    let report = collect_scattered_media(
+        root.path(),
+        &WorkspaceConfig::default(),
+        crate::MANAGED_MEDIA_DIR,
+        &[(open, "+++\ncover = 'photo.png'\n+++\n".to_owned())],
+        CollectDisposition::RemoveOriginals,
+        false,
+    )
+    .unwrap();
+    assert_eq!(report.rewritten_notes, 1);
+    assert_eq!(report.cleaned_originals, 0);
+    assert!(root.path().join("photo.png").is_file());
+}
