@@ -404,3 +404,68 @@ fn issue_443_workspace_problems_command_skips_read_only_open_doc() {
         "| 甲 | 乙 |\n| --- | --- |\n| 1 | |\n"
     );
 }
+
+#[test]
+fn losing_or_closing_the_active_document_cancels_its_diagnostic_job() {
+    let (_dir, mut session) = workspace(&[("large.md", &"正文\n\n".repeat(200))]);
+    let id = session
+        .open_document(&session.resolve("large.md").unwrap())
+        .unwrap();
+    let mut state = ProblemsState::new();
+    state.set_active_document(Some(id), &session);
+    let first = state.active_scan_cancel.clone().expect("scheduled scan");
+    state.set_active_document(None, &session);
+    assert!(first.is_cancelled());
+    assert!(state.is_settled());
+    state.set_active_document(Some(id), &session);
+    let last = state.active_scan_cancel.clone().expect("new scan");
+    drop(state);
+    assert!(last.is_cancelled());
+}
+
+#[test]
+fn one_large_paragraph_never_runs_all_checks_on_the_ui_thread() {
+    let text = "中文公式 $x$ ".repeat(24_000);
+    let (_dir, mut session) = workspace(&[("long.md", &text)]);
+    let id = session
+        .open_document(&session.resolve("long.md").unwrap())
+        .unwrap();
+    assert_eq!(session.document(id).unwrap().syntax().top_level_count(), 1);
+    let mut state = ProblemsState::new();
+    state.set_active_document(Some(id), &session);
+    assert!(state.active_scan_cancel.is_some());
+    assert!(state.active_revision.is_none());
+}
+
+#[test]
+fn a_late_active_scan_is_rescheduled_if_its_revision_changed_before_poll() {
+    let (_dir, mut session) = workspace(&[("note.md", &"正文\n\n".repeat(100))]);
+    let id = session
+        .open_document(&session.resolve("note.md").unwrap())
+        .unwrap();
+    let mut state = ProblemsState::new();
+    state.set_active_document(Some(id), &session);
+    wait_until(5, 3, "initial diagnostics", || {
+        state.active_scan.has_ready()
+    });
+    let first_rev = session.document(id).unwrap().revision();
+    let doc = session.document_mut(id).unwrap();
+    let end = doc.text().end();
+    doc.commit(
+        None,
+        &Transaction::new(vec![BufferEdit::insert(end, "~~~rust\n")]),
+        None,
+        Timestamp::from_millis(1),
+    )
+    .unwrap();
+    let rev = doc.revision();
+    assert_ne!(rev, first_rev);
+    assert!(state.poll(&session));
+    assert!(state.active_scan_cancel.is_some());
+    wait_until(5, 3, "fresh diagnostics", || {
+        state.poll(&session);
+        state.is_settled()
+    });
+    assert_eq!(state.active_revision, Some(rev));
+    assert!(!state.active_rows.is_empty());
+}

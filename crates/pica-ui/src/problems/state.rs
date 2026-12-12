@@ -51,6 +51,7 @@ impl Default for ProblemsState {
 impl Drop for ProblemsState {
     fn drop(&mut self) {
         self.invalidate_scan();
+        self.cancel_active_doc_scan();
     }
 }
 
@@ -170,6 +171,7 @@ impl ProblemsState {
             return;
         }
         self.active_doc = doc;
+        self.active_rows = Vec::new();
         self.active_revision = None;
         self.error = None;
         self.notify_document_changed(doc, workspace);
@@ -212,36 +214,34 @@ impl ProblemsState {
     /// Refreshes inline active-document diagnostics for the focused editor without
     /// advancing the hidden Problems page's [`PanelGate`] counter.
     pub(crate) fn recompute_active_rows(&mut self, workspace: &WorkspaceSession) {
-        let Some(id) = self.enabled.then_some(self.active_doc).flatten() else {
-            self.active_rows.clear();
-            self.active_revision = None;
-            return;
-        };
-        let Some(document) = workspace.document(id) else {
-            self.active_rows.clear();
+        let Some((id, document)) = self
+            .active_doc
+            .filter(|_| self.enabled)
+            .and_then(|id| workspace.document(id).map(|doc| (id, doc)))
+        else {
+            self.cancel_active_doc_scan();
+            self.active_rows = Vec::new();
             self.active_revision = None;
             return;
         };
         let revision = document.revision();
         let async_live = self.has_waker && !(cfg!(test) || rune::is_headless());
-        if async_live || document.syntax().top_level_count() > ASYNC_ACTIVE_DIAG_THRESHOLD {
-            // In live UI windows (for ANY block count) or >64-block documents, NEVER
-            // probe local file/image paths synchronously on the UI thread!
-            // Refresh pure in-memory CST syntax/lint diagnostics at 0ms while retaining
-            // any still-in-bounds cached resource rows until the background worker lands.
-            if document.syntax().top_level_count() <= ASYNC_ACTIVE_DIAG_THRESHOLD {
-                let doc_end = document.text().end();
+        // A pasted log or long paragraph can be a single, expensive block.
+        let small = document.syntax().top_level_count() <= ASYNC_ACTIVE_DIAG_THRESHOLD
+            && document.text().len() <= 128 * 1024;
+        if async_live || !small {
+            // Never inspect the filesystem on the live UI thread. Only
+            // keep resource ranges belonging to this exact document revision.
+            if small {
                 let mut diagnostics: Vec<Diagnostic> =
-                    workspace.diagnostics(document).as_slice().to_vec();
-                for prev in &self.active_rows {
-                    if prev.diagnostic.code.as_str().starts_with("VMD2")
-                        && prev.diagnostic.span.end <= doc_end
-                        && !diagnostics.iter().any(|d| {
-                            d.code == prev.diagnostic.code && d.span == prev.diagnostic.span
-                        })
-                    {
-                        diagnostics.push(prev.diagnostic.clone());
-                    }
+                    workspace.diagnostics(document).into_iter().collect();
+                if self.active_revision == Some(revision) {
+                    diagnostics.extend(
+                        self.active_rows
+                            .drain(..)
+                            .map(|row| row.diagnostic)
+                            .filter(|d| d.code.as_str().starts_with("VMD2")),
+                    );
                 }
                 diagnostics.sort_by(|a, b| {
                     (a.severity, a.code, a.span.start, a.span.end).cmp(&(
@@ -268,7 +268,10 @@ impl ProblemsState {
             return;
         }
         self.cancel_active_doc_scan();
-        let mut diagnostics = workspace.diagnostics_with_resources(id).as_slice().to_vec();
+        let mut diagnostics: Vec<_> = workspace
+            .diagnostics_with_resources(id)
+            .into_iter()
+            .collect();
         diagnostics.sort_by(|a, b| {
             (a.severity, a.code, a.span.start, a.span.end).cmp(&(
                 b.severity,
@@ -472,7 +475,7 @@ impl ProblemsState {
             (generation, id, snapshot, lint, cancel),
             |(generation, document, snapshot, lint, cancel)| {
                 let res = snapshot.check_cancellable(&lint, &cancel)?;
-                let mut diagnostics = res.diagnostics.as_slice().to_vec();
+                let mut diagnostics: Vec<_> = res.diagnostics.into_iter().collect();
                 diagnostics.sort_by(|a, b| {
                     (a.severity, a.code, a.span.start, a.span.end).cmp(&(
                         b.severity,
@@ -496,39 +499,53 @@ impl ProblemsState {
         self.invalidate_scan();
     }
 
+    fn poll_active(&mut self, workspace: &WorkspaceSession) -> bool {
+        let Some(completed) = self.active_scan.take() else {
+            return false;
+        };
+        self.active_scan_cancel = None;
+        let Some(outcome) = completed else {
+            return false;
+        };
+        if outcome.generation != self.active_scan_generation
+            || !self.enabled
+            || self.active_doc != Some(outcome.document)
+        {
+            return false;
+        }
+        if workspace
+            .document(outcome.document)
+            .is_none_or(|doc| doc.revision() != outcome.revision)
+        {
+            self.recompute_active_rows(workspace);
+            return true;
+        }
+        if self.active_revision == Some(outcome.revision)
+            && self
+                .active_rows
+                .iter()
+                .map(|r| &r.diagnostic)
+                .eq(outcome.diagnostics.iter())
+        {
+            return false;
+        }
+        self.active_rows = outcome
+            .diagnostics
+            .into_iter()
+            .map(|diagnostic| ProblemRow {
+                diagnostic,
+                revision: outcome.revision,
+            })
+            .collect();
+        self.active_revision = Some(outcome.revision);
+        self.error = None;
+        true
+    }
+
     /// Polls finished background scans on the UI thread, guarding open-document revisions.
     /// Stale open-document revisions discard the report and reschedule a debounced scan.
     pub(crate) fn poll(&mut self, workspace: &WorkspaceSession) -> bool {
-        let mut changed = false;
-        if let Some(Some(outcome)) = self.active_scan.take()
-            && outcome.generation == self.active_scan_generation
-            && self.enabled
-            && self.active_doc == Some(outcome.document)
-            && workspace
-                .document(outcome.document)
-                .is_some_and(|doc| doc.revision() == outcome.revision)
-        {
-            self.active_scan_cancel = None;
-            let same = self.active_revision == Some(outcome.revision)
-                && self
-                    .active_rows
-                    .iter()
-                    .map(|r| &r.diagnostic)
-                    .eq(outcome.diagnostics.iter());
-            if !same {
-                self.active_rows = outcome
-                    .diagnostics
-                    .into_iter()
-                    .map(|diagnostic| ProblemRow {
-                        diagnostic,
-                        revision: outcome.revision,
-                    })
-                    .collect();
-                self.active_revision = Some(outcome.revision);
-                self.error = None;
-                changed = true;
-            }
-        }
+        let mut changed = self.poll_active(workspace);
         for outcome in [self.immediate_scan.take(), self.debounced_scan.take()]
             .into_iter()
             .flatten()
