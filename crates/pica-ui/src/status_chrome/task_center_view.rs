@@ -202,50 +202,36 @@ pub(crate) fn task_center_popover_view<S: 'static>(
                 ),
         );
     } else {
-        if !active.is_empty() {
-            let rows = active
-                .iter()
-                .enumerate()
-                .map(|(i, t)| task_row_view(t, tasks, &[], i != 0, theme, on_action.clone()));
-            list = list.child(task_section(
-                "task-center-active",
-                "tasks.active",
-                true,
-                theme,
-                rows,
-            ));
-        }
-        if !history.is_empty() {
-            let any_unread = history.iter().any(|t| tasks.is_unread_in_view(t.token.id));
-            let rows = history.iter().enumerate().map(|(i, t)| {
-                task_row_view(
-                    t,
-                    tasks,
-                    tasks.actions_for(t.token.id),
-                    i != 0,
-                    theme,
-                    on_action.clone(),
-                )
+        for (key, label, group) in [
+            ("task-center-attention", "tasks.attention", 0),
+            ("task-center-active", "tasks.active", 1),
+            ("task-center-recent", "tasks.recent", 2),
+        ] {
+            let entries = history.iter().chain(active).filter(|task| {
+                let section = match task.phase {
+                    Phase::Finished(Completion::Failed) => 0,
+                    Phase::Finished(_) if !task.warnings.is_empty() => 0,
+                    Phase::Finished(_) => 2,
+                    _ => 1,
+                };
+                section == group
             });
-            list = list.child(task_section(
-                "task-center-recent",
-                if any_unread {
-                    "tasks.completed_unread"
-                } else {
-                    "tasks.recent"
-                },
-                false,
-                theme,
-                rows,
-            ));
-            list = list.child(
-                text(tr("tasks.auto_clean_hint"))
-                    .key("task-center-auto-clean-hint")
-                    .font(theme.micro)
-                    .color(theme.muted.alpha(0.7))
-                    .px(2.0)
-                    .wrap_in_box(),
-            );
+            let mut rows = entries
+                .enumerate()
+                .map(|(i, t)| {
+                    task_row_view(
+                        t,
+                        tasks,
+                        tasks.actions_for(t.token.id),
+                        i != 0,
+                        theme,
+                        on_action.clone(),
+                    )
+                })
+                .peekable();
+            if rows.peek().is_some() {
+                list = list.child(task_section(key, label, theme, rows));
+            }
         }
     }
 
@@ -271,14 +257,10 @@ pub(crate) fn task_center_popover_view<S: 'static>(
 fn task_section(
     key: &'static str,
     title_key: &'static str,
-    boxed: bool,
     theme: WorkbenchTheme,
     rows: impl IntoIterator<Item = El>,
 ) -> El {
-    let mut body = col().w_full().children(rows);
-    if boxed {
-        body = body.radius(7.0).fill(theme.sunken);
-    }
+    let body = col().w_full().children(rows);
     col()
         .key(key)
         .w_full()
@@ -336,29 +318,19 @@ fn task_row_view<S: 'static>(
     let (phase_key, tone) = task_phase_style(task.phase, theme);
 
     let mut right_meta = row().items_center().gap(4.0).shrink_by(0.0);
-    let mut context = row().w_full().min_w(0.0).items_center().gap(5.0);
     if is_unread {
-        context = context.child(el().size(5.0, 5.0).radius(2.5).fill(if failed {
+        right_meta = right_meta.child(el().size(5., 5.).radius(2.5).fill(if failed {
             theme.error
         } else {
             theme.accent
         }));
     }
-    context = context
-        .child(
-            text(tr(phase_key))
-                .font(theme.micro)
-                .color(if failed { theme.error } else { tone }),
-        )
-        .child(text("·").font(theme.micro).color(theme.muted).a11y_hidden())
-        .child(
-            text(task_actor_label(&task.actor))
-                .key(format!("task-actor-{}", id.0))
-                .font(theme.micro)
-                .color(theme.muted)
-                .min_w(0.0)
-                .truncate(),
-        );
+    right_meta = right_meta.child(
+        text(tr(phase_key))
+            .key(format!("task-phase-{}", id.0))
+            .font(theme.caption)
+            .color(if failed { theme.error } else { tone }),
+    );
     if task.cancellable {
         let cb = on_action.clone();
         right_meta = right_meta.child(compact_task_chip_button(
@@ -394,6 +366,7 @@ fn task_row_view<S: 'static>(
         .gap(6.0)
         .child(
             text(task.title.as_str())
+                .help(task_actor_label(&task.actor))
                 .key(format!("task-title-{}", id.0))
                 .font(theme.label_sm)
                 .color(theme.ink)
@@ -409,7 +382,6 @@ fn task_row_view<S: 'static>(
         .shrink()
         .gap(1.0)
         .child(headline)
-        .child(context)
         .children(task_progress_view(task, theme))
         .children(task_details_view(task, expanded, failed, theme));
 

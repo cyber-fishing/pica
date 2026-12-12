@@ -484,7 +484,7 @@ pub(super) fn tab_view(
             );
         },
     );
-    let mut label = text(title);
+    let mut label = super::titlebar::note_label(state, slot, id, title);
     let is_title = active && super::titlebar::tab_is_title(state, id);
     let parent = (is_title && super::titlebar::single_tab(state))
         .then(|| {

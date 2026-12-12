@@ -169,12 +169,13 @@ fn extreme_hostile_custom_syntax_styles_never_overlap_or_clip() {
         })
         .expect("H1 level badge must be mounted inside H1 box");
     assert!(
-        h1_badge.rect[0] - h1_box.rect[0] >= 13.5,
+        h1_leaf.rect[0] - h1_box.rect[0] >= 13.5,
         "hostile H1 must enforce >= 14px rendered left clearance"
     );
     assert!(
-        h1_leaf.rect[0] >= h1_badge.rect[0] + h1_badge.rect[2] + 7.5,
-        "H1 level badge must sit cleanly left of heading text without crowding"
+        h1_badge.rect[0] >= h1_leaf.rect[0] + h1_leaf.rect[2] + 5.5
+            && h1_badge.rect[0] + h1_badge.rect[2] <= h1_box.rect[0] + h1_box.rect[2] + 0.5,
+        "Hover badge must clear the heading text and stay inside its right edge"
     );
 
     let quote_leaf = els
@@ -642,6 +643,8 @@ fn style_studio_presets_custom_hex_toml_roundtrip_and_font_families_pass_audit()
     audit_runtime(&rt).assert_clean("syntax-studio-opened-from-typography");
 
     // 3. Apply Technical preset inside Syntax Studio and audit.
+    rt.click_frame("studio-library-1");
+    rt.settle();
     rt.click_frame("settings-style-preset-technical");
     let applied = rt.main_win().settings_panel.applied_settings();
     assert_eq!(applied.appearance.accent, AccentPalette::Indigo);

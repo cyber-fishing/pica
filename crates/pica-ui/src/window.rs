@@ -385,6 +385,8 @@ pub(crate) fn app(mut state: WorkbenchState) -> App<WorkbenchState> {
             perf_obs.record_observation(obs);
         })
         .on_ime(input::ime::<WorkbenchState>)
+        .on_modifiers(launcher_modifiers)
+        .on_focus(launcher_focus)
         .on_key_capture(command_key_capture)
         .on_open_files(handle_open_files)
         .on_open_url(handle_open_url)
@@ -541,6 +543,21 @@ fn percent_decode_utf8(input: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
+fn launcher_modifiers(s: &mut WorkbenchState, mods: rune::Mods, tx: &mut Tx) {
+    if let Some(w) = s.windows.get_mut(WorkbenchState::event_key(tx)) {
+        w.launcher_digits = if cfg!(target_os = "macos") {
+            mods.cmd
+        } else {
+            mods.ctrl
+        };
+    }
+}
+fn launcher_focus(s: &mut WorkbenchState, focused: bool, tx: &mut Tx) {
+    if !focused {
+        launcher_modifiers(s, rune::Mods::default(), tx);
+    }
+}
+
 fn shared_window(key: String) -> SharedWindowSpec<WorkbenchState> {
     SharedWindowSpec::new(
         key.clone(),
@@ -551,6 +568,8 @@ fn shared_window(key: String) -> SharedWindowSpec<WorkbenchState> {
     .centered()
     .titlebar(rune::Titlebar::new(TITLEBAR_HEIGHT))
     .on_ime(input::ime::<WorkbenchState>)
+    .on_mods(launcher_modifiers)
+    .on_focus(launcher_focus)
     .on_key_capture(command_key_capture)
     .on_close_request(close_request)
     .on_open_failed(window_open_failed)
@@ -561,6 +580,13 @@ fn shared_window(key: String) -> SharedWindowSpec<WorkbenchState> {
 fn command_key_capture(state: &mut WorkbenchState, event: &KeyEvent, tx: &mut Tx) -> bool {
     let key = WorkbenchState::event_key(tx).to_owned();
 
+    if event.key == rune::Key::Escape
+        && let Some(w) = state.windows.get_mut(&key)
+        && w.file_menu_open
+    {
+        w.file_menu_open = false;
+        return true;
+    }
     // Never intercept chords or Escape while a ShortcutRecorder in Settings is recording.
     if state
         .windows

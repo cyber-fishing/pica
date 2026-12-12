@@ -52,6 +52,7 @@ pub(super) fn render_default_leaf(
     }
 
     let inline_tools = is_live
+        && !ctx.state.window.syntax_studio.is_open()
         && !crate::workbench_chrome::actions::focused(ctx.state.window)
         && (ctx.policy.is_read_only() || !object_inspector_visible(ctx.state.window));
     let code_copy_info = if inline_tools && matches!(leaf.kind, LeafKind::CodeBlock { .. }) {
@@ -350,6 +351,42 @@ pub(super) fn finalize_block_wrapper(
     } else {
         block_element.key(root_block_key)
     };
+    if ctx.state.window.syntax_studio.is_open() && !is_blank_block {
+        use crate::style_customizer::SyntaxStyleTarget as Style;
+        use crate::syntax_studio::StudioSelection;
+        use pica_markdown::SyntaxKind;
+        let style = match ctx.document.syntax().top_level_kind(block.index) {
+            Some(SyntaxKind::Callout) => Style::Callout,
+            Some(SyntaxKind::BlockQuote) => Style::Quote,
+            Some(SyntaxKind::Table) => Style::Table,
+            _ => match block.leaves.first().map(|l| &l.kind) {
+                Some(LeafKind::Heading { level: 1 }) => Style::H1,
+                Some(LeafKind::Heading { level: 2 }) => Style::H2,
+                Some(LeafKind::Heading { level: 3 }) => Style::H3,
+                Some(LeafKind::MathBlock) => Style::MathBlock,
+                Some(LeafKind::CodeBlock { .. }) => Style::CodeBlock,
+                _ => Style::Paragraph,
+            },
+        };
+        let selected = ctx.state.window.syntax_studio.selection == StudioSelection::Builtin(style);
+        let mut target = col()
+            .w_full()
+            .min_w(0.)
+            .role("button")
+            .label(style.label())
+            .radius(5.)
+            .child(block_root.inert());
+        if selected && style != Style::Paragraph {
+            target = target.outline(1., 3., theme.accent.alpha(0.22));
+        }
+        return target
+            .cursor(rune::Cursor::Pointer)
+            .hover(theme.accent.alpha(0.055))
+            .on_press(
+                ctx.wk
+                    .on_win(move |w| w.syntax_studio.select(StudioSelection::Builtin(style))),
+            );
+    }
     if is_blank_block {
         block_root.no_scroll_anchor()
     } else {

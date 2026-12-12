@@ -128,6 +128,7 @@ pub struct WorkspaceSearch {
     limit: usize,
     phase: SearchPhase,
     rows: Vec<SearchRow>,
+    pub(super) selected_hit: Option<usize>,
     expanded: std::collections::BTreeSet<WorkspacePath>,
     truncated: bool,
     skipped: Vec<WorkspacePath>,
@@ -152,6 +153,7 @@ impl WorkspaceSearch {
             limit: DEFAULT_SEARCH_LIMIT,
             phase: SearchPhase::Idle,
             rows: Vec::new(),
+            selected_hit: None,
             expanded: Default::default(),
             truncated: false,
             skipped: Vec::new(),
@@ -238,6 +240,7 @@ impl WorkspaceSearch {
     }
 
     pub(super) fn toggle_group(&mut self, path: &WorkspacePath) {
+        self.selected_hit = None;
         if !self.expanded.remove(path) {
             self.expanded.insert(path.clone());
         }
@@ -262,7 +265,68 @@ impl WorkspaceSearch {
         &self.open_revisions
     }
 
-    /// The first hit as an open request, for Enter in the query field.
+    pub(super) fn step_hit(&mut self, down: bool) -> Option<String> {
+        let mut visible = Vec::new();
+        let mut first = false;
+        for (index, row) in self.rows.iter().enumerate() {
+            match row {
+                SearchRow::File { .. } => first = true,
+                SearchRow::Hit { path, .. } => {
+                    if first || self.expanded(path) {
+                        visible.push(index);
+                    }
+                    first = false;
+                }
+            }
+        }
+        let len = visible.len();
+        if len == 0 {
+            return None;
+        }
+        let pos = self
+            .selected_hit
+            .and_then(|i| visible.iter().position(|v| *v == i));
+        let n = match (pos, down) {
+            (Some(i), true) => (i + 1) % len,
+            (Some(i), false) => (i + len - 1) % len,
+            (None, true) => 0,
+            (None, false) => len - 1,
+        };
+        let index = visible[n];
+        self.selected_hit = Some(index);
+        if let SearchRow::Hit { path, range, .. } = &self.rows[index] {
+            Some(super::search_hit_key(path, range))
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn selected_request(&self) -> Option<OpenRequest> {
+        if let Some(SearchRow::Hit { path, range, .. }) =
+            self.selected_hit.and_then(|i| self.rows.get(i))
+        {
+            Some(OpenRequest::new(path.clone(), Some(range.clone())))
+        } else {
+            self.first_open_request()
+        }
+    }
+
+    pub(crate) fn comparison_request(&self, active: Option<&WorkspacePath>) -> Option<OpenRequest> {
+        if self.selected_hit.is_some() {
+            return self.selected_request();
+        }
+        self.rows
+            .iter()
+            .find_map(|row| match row {
+                SearchRow::Hit { path, range, .. } if Some(path) != active => {
+                    Some(OpenRequest::new(path.clone(), Some(range.clone())))
+                }
+                _ => None,
+            })
+            .or_else(|| self.first_open_request())
+    }
+
+    /// First hit when there is no keyboard selection.
     #[must_use]
     pub fn first_open_request(&self) -> Option<OpenRequest> {
         self.rows.iter().find_map(|row| match row {
@@ -283,6 +347,7 @@ impl WorkspaceSearch {
             cancel.cancel();
         }
         self.rows.clear();
+        self.selected_hit = None;
         self.expanded.clear();
         self.truncated = false;
         self.skipped.clear();
@@ -314,6 +379,7 @@ impl WorkspaceSearch {
         }
         self.phase = SearchPhase::Idle;
         self.rows.clear();
+        self.selected_hit = None;
         self.expanded.clear();
         self.truncated = false;
         self.skipped.clear();

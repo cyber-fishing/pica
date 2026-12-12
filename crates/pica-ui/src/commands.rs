@@ -513,11 +513,7 @@ impl Palette {
         &mut self.query
     }
 
-    /// Recomputes visible commands after the native field changes.
-    ///
-    /// A trimmed exact ID selects exactly that command. Otherwise titles,
-    /// CJK/emoji aliases and IDs are ranked with the shared workspace fuzzy
-    /// matcher; equal scores keep registry order and the selection resets.
+    /// Rank empty, exact ID and fuzzy searches, preserving registry order for ties.
     pub fn refilter(&mut self) {
         self.selected = 0;
         let query = self.query.text.trim();
@@ -535,6 +531,10 @@ impl Palette {
             ranked.sort_by(|left, right| right.0.cmp(&left.0).then(left.1.cmp(&right.1)));
             self.visible = ranked.into_iter().map(|(_, index)| index).collect();
         }
+    }
+
+    pub(crate) fn prioritize(&mut self, enabled: impl Fn(CommandId) -> bool) {
+        self.visible.sort_by_key(|&i| !enabled(COMMANDS[i].command));
     }
 
     /// Matching commands in rank order.
@@ -613,7 +613,6 @@ pub fn view<S: WindowHost>(
         .px(12.0)
         .py(8.0)
         .fill(theme.paper)
-        .outline(1.0, 0.0, theme.rule)
         .radius(6.0)
         .focus_ring(1.5, 1.0, focus_color(theme))
         .on_edit({
@@ -728,7 +727,7 @@ pub fn view<S: WindowHost>(
     )
 }
 
-fn localized_reason(reason: &'static str) -> String {
+pub(crate) fn localized_reason(reason: &'static str) -> String {
     match reason {
         NO_DOCUMENT_REASON => tr("command_palette.reason_no_doc"),
         NOTHING_TO_UNDO_REASON => tr("command_palette.reason_nothing_undo"),

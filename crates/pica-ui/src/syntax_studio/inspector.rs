@@ -13,7 +13,7 @@ use super::model::{StudioScope, StudioSelection, StudioViewMode};
 use super::view::{StudioDispatch, StudioHostAction, StudioLens};
 use super::{STUDIO_CHECKER_KEY, STUDIO_FILE_EDITOR_KEY, STUDIO_FILE_ERROR_KEY};
 use crate::i18n::{tr, tr_fmt};
-use crate::setting_item::{SettingItemMeta, custom_item};
+
 use crate::style_customizer::{COLOR_CHIPS, StyleColorSlot};
 use crate::theme::{WorkbenchTheme, focus_color, resolve_color_spec};
 use crate::ui_kit::{Tone, action_chip_tx, notice_banner, status_badge};
@@ -258,37 +258,14 @@ fn visual_inspector_view<S: 'static>(
         .h_full()
         .min_w(0.0)
         .min_h(0.0)
-        .fill(theme.paper)
         .child(
-            row()
-                .w_full()
-                .min_w(0.0)
-                .items_center()
-                .justify_between()
-                .gap(6.0)
-                .px(12.0)
-                .py(9.0)
-                .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.75))
-                .child(
-                    text(tr("syntax_studio.inspector_title"))
-                        .font(theme.label_sm)
-                        .color(theme.ink)
-                        .truncate()
-                        .min_w(0.0),
-                )
-                .child(status_badge(
-                    match &studio.selection {
-                        StudioSelection::Builtin(t) => t.label(),
-                        StudioSelection::CustomInline { .. } => {
-                            tr("syntax_studio.custom_inline_badge")
-                        }
-                        StudioSelection::CustomBlock { .. } => {
-                            tr("syntax_studio.custom_block_badge")
-                        }
-                    },
-                    Tone::Subtle,
-                    theme,
-                )),
+            row().px(12.).py(12.).w_full().min_w(0.).child(
+                text(super::preview::active_selection_label(studio))
+                    .font(theme.label_sm)
+                    .color(theme.ink)
+                    .truncate()
+                    .min_w(0.),
+            ),
         )
         .child(
             col()
@@ -317,14 +294,79 @@ pub(super) fn color_editor_item<S: 'static>(
     lens: &StudioLens<S>,
     dispatch: &StudioDispatch<S>,
 ) -> El {
+    // The palette stays below the last field so changing colors never moves the next label.
+    let (custom, last, selected_slot) = match &studio.selection {
+        StudioSelection::Builtin(target) => (
+            false,
+            if target.inline_ref(&studio.draft_global.styles).is_some() {
+                StyleColorSlot::Background
+            } else {
+                StyleColorSlot::Accent
+            },
+            studio.color_slot,
+        ),
+        StudioSelection::CustomInline { .. } => {
+            (true, StyleColorSlot::Background, studio.color_slot)
+        }
+        StudioSelection::CustomBlock { .. } => (
+            true,
+            StyleColorSlot::Accent,
+            if studio.color_slot == (StyleColorSlot::Foreground, false) {
+                (StyleColorSlot::Background, false)
+            } else {
+                studio.color_slot
+            },
+        ),
+    };
+    let active = selected_slot == (slot, is_border);
+    let show_palette = slot == last;
+    let palette_prefix = match selected_slot {
+        (_, true) => "studio-custom-border",
+        (StyleColorSlot::Foreground, _) => {
+            if custom {
+                "studio-custom-fg"
+            } else {
+                "studio-fg"
+            }
+        }
+        (StyleColorSlot::Background, _) => {
+            if custom {
+                "studio-custom-bg"
+            } else {
+                "studio-bg"
+            }
+        }
+        (StyleColorSlot::Accent, _) => {
+            if custom {
+                "studio-custom-accent"
+            } else {
+                "studio-accent"
+            }
+        }
+    };
+    let value = match selected_slot {
+        (_, true) => &studio.form.hex_border,
+        (StyleColorSlot::Foreground, _) => &studio.form.hex_fg,
+        (StyleColorSlot::Background, _) => &studio.form.hex_bg,
+        (StyleColorSlot::Accent, _) => &studio.form.hex_accent,
+    };
     let mut swatches = row()
         .w_full()
         .min_w(0.0)
         .flex_wrap()
         .gap(4.0)
         .items_center();
+    let mut reset = None;
     for (token, name_key) in COLOR_CHIPS {
-        let selected = current == token;
+        if token.is_some() && !show_palette {
+            continue;
+        }
+        let selected = token == Some(value.text.as_str());
+        let (key_prefix, slot, is_border) = if token.is_some() {
+            (palette_prefix, selected_slot.0, selected_slot.1)
+        } else {
+            (key_prefix, slot, is_border)
+        };
         let swatch = token.and_then(|t| resolve_color_spec(t, theme));
         let label = tr(name_key);
         let l = Rc::clone(lens);
@@ -340,7 +382,7 @@ pub(super) fn color_editor_item<S: 'static>(
             .checked(selected)
             .disabled(disabled)
             .shrink_by(0.0)
-            .size(20.0, 20.0)
+            .size(26., 26.)
             .center()
             .radius(5.0)
             .fill(if selected {
@@ -353,7 +395,7 @@ pub(super) fn color_editor_item<S: 'static>(
                 if selected {
                     theme.accent
                 } else {
-                    theme.rule.alpha(0.65)
+                    Color::TRANSPARENT
                 },
             )
             .focus_ring(1.5, 1.0, focus_color(theme));
@@ -369,10 +411,17 @@ pub(super) fn color_editor_item<S: 'static>(
                 });
         }
         chip = chip.child(match swatch {
-            Some(c) => el().size(12.0, 12.0).radius(6.0).fill(c),
-            None => text("∅").font(theme.micro).color(theme.muted).a11y_hidden(),
+            Some(c) => el().size(18., 18.).radius(9.).fill(c),
+            None => text("↺")
+                .font(theme.detail)
+                .color(theme.muted)
+                .a11y_hidden(),
         });
-        swatches = swatches.child(chip);
+        if token.is_none() {
+            reset = Some(chip.role("button"));
+        } else {
+            swatches = swatches.child(chip);
+        }
     }
 
     let edit_ref: &TextEdit = if is_border {
@@ -393,11 +442,12 @@ pub(super) fn color_editor_item<S: 'static>(
         if is_border { "border" } else { slot.slug() }
     );
 
+    let focus = Rc::clone(lens);
     let mut hex_input = text_input(edit_ref, theme.mono_xs)
         .key(hex_key)
         .role("textbox")
         .label(title.clone())
-        .placeholder("#RRGGBB", theme.muted)
+        .placeholder(tr("syntax_studio.inherited"), theme.muted)
         .single_line()
         .color(theme.ink)
         .caret(theme.accent, theme.selection)
@@ -405,12 +455,16 @@ pub(super) fn color_editor_item<S: 'static>(
         .min_w(0.0)
         .px(8.0)
         .py(4.0)
-        .fill(theme.canvas)
-        .border(1.0, theme.rule.alpha(0.8))
+        .fill(theme.paper)
         .radius(5.0)
         .focus_ring(1.5, 1.0, focus_color(theme));
     if !disabled {
         hex_input = hex_input
+            .on_focus_change(move |host: &mut S, focused, _| {
+                if focused {
+                    focus(host).color_slot = (slot, is_border);
+                }
+            })
             .on_edit(move |host| {
                 let f = &mut l_edit(host).form;
                 if is_border {
@@ -432,34 +486,70 @@ pub(super) fn color_editor_item<S: 'static>(
         hex_input = hex_input.disabled(true);
     }
 
-    let hex_row = row()
-        .w_full()
-        .min_w(0.0)
+    let select = Rc::clone(lens);
+    let mut pick = row()
+        .key(format!("{key_prefix}-select"))
+        .role("button")
+        .label(title.clone())
+        .disabled(disabled)
         .items_center()
-        .gap(6.0)
+        .px(6.)
+        .gap(8.)
+        .h(30.)
+        .w(124.)
+        .radius(6.)
+        .fill(if active {
+            theme.accent.alpha(0.10)
+        } else {
+            Color::TRANSPARENT
+        })
         .child(
-            el().size(16.0, 16.0)
-                .shrink_by(0.0)
-                .radius(4.0)
-                .fill(preview_swatch.unwrap_or(Color::TRANSPARENT))
-                .border(1.0, theme.rule),
+            el().size(16., 16.)
+                .radius(5.)
+                .fill(preview_swatch.unwrap_or(match slot {
+                    StyleColorSlot::Foreground => theme.ink,
+                    StyleColorSlot::Background => theme.paper,
+                    StyleColorSlot::Accent => theme.accent,
+                }))
+                .border(1., theme.rule),
         )
-        .child(hex_input);
-
-    let control = col()
-        .w_full()
-        .min_w(0.0)
-        .gap(5.0)
-        .child(swatches)
-        .child(hex_row);
-
-    custom_item(
-        SettingItemMeta::new(key_prefix, title)
-            .stacked()
-            .disabled(disabled)
-            .disabled_reason(disabled_reason.to_owned())
-            .error(studio.form.hex_error.clone()),
-        control,
-        theme,
-    )
+        .child(
+            text(title)
+                .font(theme.label_sm)
+                .color(if active { theme.accent } else { theme.ink })
+                .min_w(0.)
+                .truncate(),
+        );
+    if disabled {
+        pick = pick.help(disabled_reason.to_owned());
+    } else {
+        pick = pick
+            .focusable(true)
+            .cursor(Cursor::Pointer)
+            .hover(theme.hover)
+            .focus_ring(1., 1., focus_color(theme))
+            .on_press(move |host: &mut S| select(host).color_slot = (slot, is_border));
+    }
+    let mut control = col().key(key_prefix).w_full().min_w(0.).gap(6.).child(
+        row()
+            .w_full()
+            .min_w(0.)
+            .items_center()
+            .gap(6.)
+            .child(pick)
+            .child(hex_input)
+            .children(reset),
+    );
+    if show_palette {
+        control = control.child(swatches);
+        if let Some(err) = &studio.form.hex_error {
+            control = control.child(
+                text(err.clone())
+                    .font(theme.caption)
+                    .color(theme.error)
+                    .wrap_anywhere(),
+            );
+        }
+    }
+    control
 }

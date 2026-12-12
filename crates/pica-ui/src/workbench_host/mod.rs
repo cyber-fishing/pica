@@ -400,7 +400,6 @@ impl WindowSessionMode {
         matches!(self, Self::Workspace)
     }
 
-    #[cfg(test)]
     #[must_use]
     pub(crate) const fn is_single_file(&self) -> bool {
         matches!(self, Self::SingleFile { .. })

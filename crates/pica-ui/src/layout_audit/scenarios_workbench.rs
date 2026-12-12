@@ -1020,6 +1020,8 @@ $$
     rt.click_frame(crate::workbench_chrome::ACTIVITY_STYLE_STUDIO_KEY);
     audit_runtime(&rt).assert_clean("workbench-syntax-studio-3col");
     assert!(rt.has_key(crate::syntax_studio::STUDIO_ROOT_KEY));
+    assert!(rt.has_key("studio-note-scroll"));
+    rt.click_frame("syntax-studio-preview-source-0");
     assert!(rt.has_key("style-studio-full-document"));
     rt.click_frame("style-doc-callout");
     assert_eq!(
@@ -1206,7 +1208,8 @@ fn audit_notification_granularity_top_center_bottom_right_and_compact_task_cente
     audit_runtime(&rt).assert_clean("compact-actor-task-center-dark");
     assert!(!rt.has_key_prefix("live-task-card-"));
     for id in [media_id, export_id, agent_id, fmt_id, core_id] {
-        assert!(rt.has_key(&format!("task-actor-{}", id.0)));
+        assert!(rt.has_key(&format!("task-phase-{}", id.0)));
+        assert!(!rt.has_key(&format!("task-actor-{}", id.0)));
     }
     assert!(rt.element_rect(&format!("task-row-{}", fmt_id.0))[3] <= 42.0);
 
@@ -1357,6 +1360,8 @@ fn audit_settings_custom_syntax_panel_and_conflict_blocking() {
     rt.click_frame("settings-open-syntax-studio");
     rt.settle();
     assert!(rt.main_win().syntax_studio.is_open());
+    rt.click_frame("studio-library-1");
+    rt.settle();
     rt.click_frame(crate::syntax_studio::STUDIO_ADD_INLINE_KEY);
     rt.click_frame(crate::syntax_studio::STUDIO_ADD_FOLD_KEY);
     rt.settle();

@@ -10,12 +10,16 @@ pub(super) fn titlebar(
     theme: WorkbenchTheme,
 ) -> El {
     let window = window_view.window;
+    let studio = window.syntax_studio.is_open();
+    let prefs = window.settings_panel.is_open();
     let active = window_view.active_document();
     let writing = crate::workbench_chrome::actions::writing(window);
     let single = single_tab(window_view);
     let hide_ws_chrome = window.sub.session_mode.hide_workspace_chrome();
     let is_quick_note = window.sub.session_mode.is_quick_note();
-    let sidebar_open = if is_quick_note {
+    let sidebar_open = if prefs && !hide_ws_chrome {
+        window.settings_panel.show_files
+    } else if is_quick_note {
         !window.sub.inbox_sidebar_collapsed
     } else {
         !hide_ws_chrome && (!window.sub.sidebar_collapsed || window.search_open)
@@ -34,7 +38,7 @@ pub(super) fn titlebar(
             12.0
         })
         .gap(8.0)
-        .fill(if writing {
+        .fill(if writing || studio || prefs || window.search_open {
             theme.canvas
         } else {
             theme.titlebar_bg()
@@ -42,7 +46,9 @@ pub(super) fn titlebar(
         .leading({
             let launcher_label = crate::i18n::tr("shell.open_launcher");
             let launcher_help = crate::i18n::tr("shell.open_launcher_help");
-            if writing {
+            if studio {
+                row()
+            } else if writing || window.search_open || (prefs && !hide_ws_chrome) {
                 crate::workbench_chrome::actions::leading(window, window_key, sidebar_open, theme)
             } else if hide_ws_chrome {
                 let mut lead = row().shrink_by(0.0).items_center().gap(6.0);
@@ -78,36 +84,49 @@ pub(super) fn titlebar(
                     .child(el().w(1.0).h(15.0).fill(theme.rule.alpha(0.75)))
             }
         })
-        .tabs(
-            if writing
-                && let Some(id) = active
-                && window_view
-                    .document_path(id)
-                    .is_some_and(|p| p.is_markdown())
-            {
-                let (_, mode) =
-                    projection_control(window_key, window_view, (id, None), theme, overlays);
-                let tabs = if single {
-                    row()
-                        .w(single_width(window_view, id) + 6.0)
-                        .min_w(0.0)
-                        .shrink()
-                        .child(tabs)
-                } else {
-                    tabs
-                };
+        .tabs(if studio {
+            let title = active
+                .and_then(|id| window_view.document_path(id))
+                .map_or_else(|| "Pica".to_owned(), |path| path.file_name().to_owned());
+            row().w_full().min_w(0.).center().child(
+                text(title)
+                    .font(theme.label_sm)
+                    .color(theme.muted)
+                    .truncate()
+                    .min_w(0.),
+            )
+        } else if writing
+            && let Some(id) = active
+            && window_view
+                .document_path(id)
+                .is_some_and(|p| p.is_markdown())
+        {
+            let (_, mode) =
+                projection_control(window_key, window_view, (id, None), theme, overlays);
+            let tabs = if single {
                 row()
-                    .grow(1.0)
+                    .w(single_width(window_view, id) + 6.0)
                     .min_w(0.0)
-                    .gap(2.0)
-                    .items_center()
+                    .shrink()
                     .child(tabs)
-                    .child(mode)
             } else {
                 tabs
-            },
-        )
-        .trailing(if writing {
+            };
+            row()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .items_center()
+                .child(tabs)
+                .child(mode)
+        } else {
+            tabs
+        })
+        .trailing(if studio {
+            row()
+        } else if prefs || window.search_open {
+            crate::window::command_palette_button(theme)
+        } else if writing {
             crate::workbench_chrome::actions::toggle(state, window, window_key, theme)
         } else {
             let comments_open = inspector_open
@@ -194,4 +213,33 @@ pub(super) fn single_width(v: &WindowView<'_>, id: DocumentId) -> f32 {
         .map(|c| if c.is_ascii() { 7 } else { 13 })
         .sum();
     (units as f32 + 62.).clamp(TAB_ITEM_WIDTH, 294.)
+}
+
+pub(super) fn note_label(
+    state: &WindowView<'_>,
+    slot: crate::dock::PaneSlotId,
+    id: DocumentId,
+    title: &str,
+) -> El {
+    if state.window.sub.session_mode.is_quick_note() {
+        let first = state
+            .document_and_pane_in_slot(Some(slot), id)
+            .map(|(doc, _, _)| {
+                doc.text()
+                    .chunks()
+                    .flat_map(str::chars)
+                    .take_while(|c| *c != '\n')
+                    .take(80)
+                    .collect::<String>()
+            })
+            .unwrap_or_default();
+        let summary = first.trim_start_matches('#').trim();
+        text(if summary.is_empty() {
+            crate::i18n::tr("shell.new_quick_note")
+        } else {
+            summary.to_owned()
+        })
+    } else {
+        text(title)
+    }
 }

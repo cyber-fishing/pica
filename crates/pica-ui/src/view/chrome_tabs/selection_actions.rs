@@ -4,6 +4,7 @@ mod objects;
 #[cfg(test)]
 mod tests;
 
+use pica_buffer::TextSource;
 use pica_editor::ProjectionPolicy;
 use pica_media::MediaKind;
 use pica_workbench::{actions::WORKSPACE_SEARCH_ID, plugins::ids as plugin_ids};
@@ -162,6 +163,11 @@ pub(crate) fn context_controls(
         )
     {
         block = block.child(objects::image(target, &wk, &img, theme));
+        if !img.alt.trim().is_empty() {
+            block = block.child(crate::workbench_chrome::agent::prepare(
+                &wk, id, img.alt, theme,
+            ));
+        }
         if selected && workspace {
             block = block.child(action(
                 "selection-comment",
@@ -194,6 +200,24 @@ pub(crate) fn context_controls(
     {
         kind = Some("desk.table");
         block = block.children(objects::table(target, state, &wk, sel.start(), theme));
+    }
+    let excerpt = if ctx.table {
+        pica_editor::TableView::at(doc.syntax(), sel.start()).and_then(|table| {
+            let (r, c) = table.cell_at(sel.start())?;
+            table.cell_range(r, c)
+        })
+    } else {
+        selected.then(|| sel.range())
+    };
+    if let Some(range) = excerpt
+        && !range.is_empty()
+    {
+        block = block.child(crate::workbench_chrome::agent::prepare(
+            &wk,
+            id,
+            doc.text().slice(range).into_owned(),
+            theme,
+        ));
     }
     if selected {
         let mut selection = col().key("selection-actions").w_full().min_w(0.0).gap(2.0);

@@ -232,6 +232,8 @@ pub(crate) fn keybindings_section<S: 'static>(
         block = block.child(
             row()
                 .key(format!("settings-kb-row-{action_id}"))
+                .help(action_id)
+                .flex_wrap()
                 .w_full()
                 .py(4.0)
                 .items_center()
@@ -241,15 +243,20 @@ pub(crate) fn keybindings_section<S: 'static>(
                     col()
                         .grow(1.0)
                         .min_w(0.0)
-                        .child(text(title).font(theme.detail).color(theme.ink))
-                        .child(text(action_id).font(theme.detail).color(theme.muted)),
+                        .child(text(title).font(theme.ui).color(theme.ink).wrap_anywhere()),
                 )
                 .child(
                     row()
                         .items_center()
                         .gap(6.0)
                         .child(recorder)
-                        .child(unbind_btn)
+                        .children(
+                            panel
+                                .keybindings()
+                                .label(action_id)
+                                .is_some()
+                                .then_some(unbind_btn),
+                        )
                         .child(reset_btn),
                 ),
         );

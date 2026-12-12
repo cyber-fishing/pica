@@ -10,13 +10,20 @@ pub(crate) fn estimated_pane_width(
     } else {
         0.0
     };
-    let sidebar_w = if window.sub.session_mode.is_quick_note() {
+    let sidebar_w = if window.settings_panel.is_open() {
+        if window.settings_panel.show_files {
+            window.sub.sidebar_width
+        } else {
+            0.
+        }
+    } else if window.sub.session_mode.is_quick_note() {
         if window.sub.inbox_sidebar_collapsed || window.syntax_studio.is_open() {
             0.0
         } else {
             window.sub.inbox_sidebar_width
         }
-    } else if actions::focused(window)
+    } else if window.syntax_studio.is_open()
+        || actions::focused(window)
         || !window.sub.session_mode.is_workspace()
         || (window.sub.sidebar_collapsed && !window.search_open)
     {

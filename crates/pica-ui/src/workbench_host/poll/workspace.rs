@@ -357,8 +357,11 @@ pub(super) fn poll_visible_media_and_math(
     let mut changed = false;
     let note_media_enabled = applied.plugins.enabled(plugin_ids::NOTE_MEDIA);
     let math_enabled = applied.plugins.enabled(plugin_ids::MATH_PREVIEW);
-    let doc_surface_visible =
-        crate::workbench_chrome::effective_surface(ctx.window) == ActiveSurface::Document;
+    let preview = ctx.window.syntax_studio.is_open()
+        && ctx.window.syntax_studio.preview_source
+            == crate::syntax_studio::StudioPreviewSource::ActiveNote;
+    let doc_surface_visible = preview
+        || crate::workbench_chrome::effective_surface(ctx.window) == ActiveSurface::Document;
     let mut visible_doc_panes: Vec<(DocumentId, pica_editor::PaneId)> = Vec::new();
     if doc_surface_visible {
         for dock_pane in ctx.window.sub.dock.panes.values() {
@@ -407,7 +410,11 @@ pub(super) fn poll_visible_media_and_math(
                 sync_entries.push((
                     doc_id,
                     doc.revision().get(),
-                    pane.projection(),
+                    if preview {
+                        pica_editor::ProjectionPolicy::Reading
+                    } else {
+                        pane.projection()
+                    },
                     decode_box_bits,
                 ));
                 visible_paths.insert(path.as_str().to_owned());
@@ -446,10 +453,14 @@ pub(super) fn poll_visible_media_and_math(
                 if let Some(doc) = ctx.workspace.document(doc_id)
                     && let Some(pane) = doc.pane(pane_id)
                 {
-                    embeds_by_doc
-                        .entry(doc_id)
-                        .or_default()
-                        .extend(crate::rich_islands::media::detect_media_embeds(doc, pane));
+                    embeds_by_doc.entry(doc_id).or_default().extend(if preview {
+                        crate::rich_islands::media::detect_for_projection(
+                            doc,
+                            pica_editor::ProjectionPolicy::Reading,
+                        )
+                    } else {
+                        crate::rich_islands::media::detect_media_embeds(doc, pane)
+                    });
                 }
             }
             for (doc_id, embeds) in embeds_by_doc {

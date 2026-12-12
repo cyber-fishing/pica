@@ -6,10 +6,10 @@
 
 use std::rc::Rc;
 
+use super::view::choices;
 use pica_buffer::Rope;
 use pica_markdown::{CompiledSyntaxRules, DialectFlags, SyntaxTree, collect_protected_ranges};
 use rune::{Cursor, El, ScrollSpec, col, row, text, text_input};
-use rune_kit::{SegmentedControl, State};
 
 use super::STUDIO_PREVIEW_SOURCE_KEY;
 use super::draft::SyntaxStudioState;
@@ -23,8 +23,8 @@ use crate::custom_syntax::{render_custom_block_card_rich, render_custom_inline_t
 use crate::i18n::{tr, tr_fmt};
 use crate::layout_engine::DocumentStyleSheet;
 use crate::style_customizer::SyntaxStyleTarget;
-use crate::theme::{WorkbenchTheme, focus_color};
-use crate::ui_kit::{Tone, status_badge};
+use crate::theme::focus_color;
+use crate::ui_kit::{Tone, action_chip_tx};
 
 /// Renders the spacious center-left live preview column.
 pub(crate) fn preview_column<S: 'static>(
@@ -33,6 +33,10 @@ pub(crate) fn preview_column<S: 'static>(
     active_note_preview: Option<El>,
     lens: &StudioLens<S>,
 ) -> El {
+    let cfg = &StudioViewConfig {
+        theme: cfg.paper_theme,
+        ..*cfg
+    };
     let theme = cfg.theme;
     let source_bar = preview_header_bar(studio, cfg, lens);
 
@@ -73,7 +77,7 @@ pub(crate) fn preview_column<S: 'static>(
         .h_full()
         .min_w(0.0)
         .min_h(0.0)
-        .fill(theme.canvas)
+        .fill(theme.paper)
         .child(source_bar)
         .child(body)
 }
@@ -84,7 +88,7 @@ fn preview_header_bar<S: 'static>(
     lens: &StudioLens<S>,
 ) -> El {
     let theme = cfg.theme;
-    let kit = theme.kit();
+
     let labels = [
         tr("syntax_studio.preview_showcase"),
         tr("syntax_studio.preview_active_note"),
@@ -96,57 +100,49 @@ fn preview_header_bar<S: 'static>(
     };
     let l = Rc::clone(lens);
     let has_note = cfg.has_active_note;
-    let mut seg = SegmentedControl::new(&labels, Some(selected_idx))
-        .label(tr("syntax_studio.preview_source_label"))
-        .width(None)
-        .on_pick(move |host: &mut S, idx, _tx| {
+    let seg = choices(
+        STUDIO_PREVIEW_SOURCE_KEY,
+        tr("syntax_studio.preview_source_label"),
+        &labels,
+        selected_idx,
+        !has_note,
+        theme,
+        move |host: &mut S, idx, _tx| {
             let next = if idx == 1 && has_note {
                 StudioPreviewSource::ActiveNote
             } else {
                 StudioPreviewSource::Showcase
             };
             l(host).preview_source = next;
-        });
-    if !cfg.has_active_note {
-        seg = seg.segment_state(1, State::Disabled);
-    }
-
-    let focus_label = active_selection_label(studio);
-
+        },
+    );
+    let paper = Rc::clone(lens);
     row()
         .w_full()
-        .min_w(0.0)
-        .flex_wrap()
+        .min_w(0.)
         .items_center()
         .justify_between()
-        .gap(8.0)
-        .px(16.0)
-        .py(8.0)
-        .fill(theme.raised)
-        .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.75))
-        .child(
-            row()
-                .min_w(0.0)
-                .shrink_by(1.0)
-                .items_center()
-                .gap(8.0)
-                .child(
-                    text(tr("syntax_studio.preview_heading"))
-                        .font(theme.caption_strong)
-                        .color(theme.muted)
-                        .truncate()
-                        .min_w(0.0),
-                )
-                .child(status_badge(focus_label, Tone::Accent, theme)),
-        )
-        .child(
-            seg.build(&kit)
-                .key(STUDIO_PREVIEW_SOURCE_KEY)
-                .shrink_by(0.0),
-        )
+        .flex_wrap()
+        .gap(6.)
+        .px(14.)
+        .py(9.)
+        .child(seg)
+        .child(action_chip_tx(
+            "studio-paper",
+            tr(if theme.dark {
+                "syntax_studio.light_paper"
+            } else {
+                "syntax_studio.dark_paper"
+            }),
+            Tone::Subtle,
+            false,
+            false,
+            theme,
+            move |host: &mut S, _| paper(host).preview_dark = Some(!theme.dark),
+        ))
 }
 
-fn active_selection_label(studio: &SyntaxStudioState) -> String {
+pub(super) fn active_selection_label(studio: &SyntaxStudioState) -> String {
     match &studio.selection {
         StudioSelection::Builtin(target) => target.label(),
         StudioSelection::CustomInline { id, fallback_idx } => {
@@ -182,7 +178,7 @@ fn builtin_and_custom_showcase<S: 'static>(
     lens: &StudioLens<S>,
 ) -> El {
     let sheet =
-        DocumentStyleSheet::resolve(cfg.theme, cfg.base_typography, &studio.draft_global.styles);
+        DocumentStyleSheet::resolve(cfg.theme, cfg.base_typography, studio.preview_styles());
     let builtin_card = builtin_document_card(studio, cfg, &sheet, lens);
     let custom_card = custom_syntax_preview_card(studio, cfg, &sheet, lens);
 
@@ -233,7 +229,7 @@ fn builtin_document_card<S: 'static>(
                 l(host).select(StudioSelection::Builtin(item));
             });
         if is_sel {
-            wrap = wrap.outline(1.5, 2.0, theme.accent.alpha(0.75));
+            wrap = wrap.outline(1.0, 2.0, theme.accent.alpha(0.28));
         }
         wrap.child(content)
     };
@@ -261,8 +257,6 @@ fn builtin_document_card<S: 'static>(
         build_rich_paragraph_preview(sheet, theme, cfg.base_typography.font_family.as_deref()),
     );
 
-    let inline_quick_bar = build_inline_sample_chips(active_builtin, theme, lens);
-
     let h2_block = inspectable(
         "style-doc-h2",
         SyntaxStyleTarget::H2,
@@ -272,7 +266,6 @@ fn builtin_document_card<S: 'static>(
             "settings-preview-heading-level",
         ),
     );
-
     let callout_block = inspectable(
         "style-doc-callout",
         SyntaxStyleTarget::Callout,
@@ -349,10 +342,8 @@ fn builtin_document_card<S: 'static>(
         .gap(block_gap)
         .radius(10.0)
         .fill(theme.paper)
-        .border(1.0, theme.rule.alpha(0.75))
         .child(h1_block)
         .child(para_block)
-        .child(inline_quick_bar)
         .child(h2_block)
         .child(callout_block)
         .child(math_block)
@@ -360,58 +351,6 @@ fn builtin_document_card<S: 'static>(
         .child(table_block)
         .child(quote_block)
         .child(code_block)
-}
-
-fn build_inline_sample_chips<S: 'static>(
-    active_builtin: Option<SyntaxStyleTarget>,
-    theme: WorkbenchTheme,
-    lens: &StudioLens<S>,
-) -> El {
-    let mut chips = row().w_full().min_w(0.0).flex_wrap().gap(5.0);
-    for target in SyntaxStyleTarget::INLINE_GROUP {
-        let selected = active_builtin == Some(target);
-        let label = target.label();
-        let l = Rc::clone(lens);
-        chips = chips.child(
-            row()
-                .key(format!("style-doc-inline-{}", target.key_slug()))
-                .role("button")
-                .label(label.clone())
-                .checked(selected)
-                .focusable(true)
-                .shrink_by(0.0)
-                .h(22.0)
-                .px(7.0)
-                .center()
-                .radius(4.0)
-                .cursor(Cursor::Pointer)
-                .fill(if selected {
-                    theme.accent.alpha(if theme.dark { 0.22 } else { 0.14 })
-                } else {
-                    theme.sunken
-                })
-                .border(
-                    1.0,
-                    if selected {
-                        theme.accent.alpha(0.7)
-                    } else {
-                        theme.rule.alpha(0.55)
-                    },
-                )
-                .hover(theme.hover)
-                .focus_ring(1.5, 1.0, focus_color(theme))
-                .on_press(move |host: &mut S, _tx: &mut rune::Tx| {
-                    l(host).select(StudioSelection::Builtin(target));
-                })
-                .child(
-                    text(label)
-                        .font(theme.micro)
-                        .color(if selected { theme.accent } else { theme.muted })
-                        .a11y_hidden(),
-                ),
-        );
-    }
-    chips
 }
 
 fn custom_syntax_preview_card<S: 'static>(

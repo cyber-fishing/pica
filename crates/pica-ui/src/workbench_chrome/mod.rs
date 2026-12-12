@@ -42,7 +42,9 @@ use crate::workbench_host::{
 };
 
 pub(crate) mod actions;
+pub(crate) mod agent;
 mod dock_view;
+mod knowledge;
 mod modals;
 mod overlays;
 
@@ -444,7 +446,12 @@ pub(crate) fn sidebar_view(
     overlays: &mut Vec<El>,
 ) -> El {
     let window = window_view.window;
-    if window.syntax_studio.is_open() || (window.sub.sidebar_collapsed && !window.search_open) {
+    let visible = if window.settings_panel.is_open() {
+        window.settings_panel.show_files
+    } else {
+        !window.sub.sidebar_collapsed || window.search_open
+    };
+    if window.syntax_studio.is_open() || !visible {
         return el().key("navigation-column-collapsed");
     }
     let applied = window.settings_panel.applied_settings();
@@ -507,7 +514,7 @@ pub(crate) fn sidebar_view(
                 .min_h(0.0)
                 .child(files_el)
         }
-        SidebarTab::Search => crate::view::search_section(window_view, cx, window_key),
+        SidebarTab::Search => knowledge::view(window_view, cx, &wk, theme),
         SidebarTab::Publish => window.sub.publish_sidebar.view::<WorkbenchState, _>(
             theme,
             overlays,
@@ -697,6 +704,7 @@ pub(crate) fn outline_inspector_visible(window: &crate::state::WindowState) -> b
         crate::state::RightInspectorTab::PluginPanel => OUTLINE_INSPECTOR_MIN_VIEWPORT,
     };
     window.outline_inspector_open
+        && !window.search_open
         && !actions::focused(window)
         && (window.sub.viewport_width >= BOTH_PANELS_MIN_WIDTH
             || (window.sub.sidebar_collapsed && !window.search_open))

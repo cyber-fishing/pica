@@ -25,14 +25,15 @@ mod tests;
 pub(crate) use self::draft::SyntaxStudioState;
 #[cfg(test)]
 pub(crate) use self::model::{
-    CustomBlockPreset, GlobalSyntaxFileDoc, RuleProvenance, StudioNarrowTab, StudioSelection,
-    StudioViewMode,
+    CustomBlockPreset, GlobalSyntaxFileDoc, RuleProvenance, StudioNarrowTab, StudioViewMode,
 };
 pub(crate) use self::model::{
-    PendingStudioGuard, StudioLaunchTarget, StudioPreviewSource, StudioScope,
+    PendingStudioGuard, StudioLaunchTarget, StudioPreviewSource, StudioScope, StudioSelection,
     save_workspace_rules_atomic,
 };
-pub(crate) use self::view::{StudioDispatch, StudioHostAction, StudioViewConfig, view};
+pub(crate) use self::view::{
+    StudioDispatch, StudioHostAction, StudioViewConfig, preview_width, view,
+};
 
 /// Minimum Studio surface width (points) for the 3-column wide layout; below
 /// this threshold the Studio switches cleanly to tabbed sections without losing

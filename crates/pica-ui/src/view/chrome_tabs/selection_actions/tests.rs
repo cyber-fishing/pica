@@ -191,3 +191,27 @@ fn active_syntax_resolves_every_builtin_style_from_the_note() {
         );
     }
 }
+
+#[test]
+fn agent_preview_limits_the_excerpt_to_the_current_object() {
+    let md = "# Private\n\n![图示](private.svg)\n\n| A | B |\n|---|---|\n| 123 | secret |\n";
+    let mut rt = note(md);
+    for (needle, expected) in [("图示", "图示"), ("123", "123")] {
+        rt.place_caret_at(needle);
+        rt.click_settle("agent-prepare");
+        assert_eq!(
+            rt.main_win().agent_draft.as_ref().unwrap().excerpt,
+            expected
+        );
+        audit_runtime(&rt).assert_clean("agent draft");
+        rt.click_settle("agent-back");
+    }
+    rt.select_range(2..9);
+    rt.click_settle("agent-prepare");
+    assert_eq!(
+        rt.main_win().agent_draft.as_ref().unwrap().excerpt,
+        "Private"
+    );
+    rt.place_caret_at("secret");
+    assert!(!rt.has_key("agent-excerpt"));
+}

@@ -180,6 +180,12 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
             open_doc_tabs.len().hash(&mut h);
             for &id in open_doc_tabs {
                 id.hash(&mut h);
+                if window.sub.session_mode.is_quick_note() {
+                    window_view
+                        .document_and_pane(id)
+                        .map(|(doc, _)| doc.revision().get())
+                        .hash(&mut h);
+                }
                 window_view
                     .document_is_dirty(id)
                     .unwrap_or(false)
@@ -343,22 +349,24 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
 
     let hide_ws_chrome = window_view.window.sub.session_mode.hide_workspace_chrome();
     let is_quick_note = window_view.window.sub.session_mode.is_quick_note();
-    let menubar = (!writing || window.menu_expanded)
+    let tool_page = window.syntax_studio.is_open() || window.settings_panel.is_open();
+    let menubar = ((!writing && !tool_page && !window.search_open) || window.menu_expanded)
         .then(|| menubar_section(state, &window_key, theme, &mut overlays));
     let activity = if !crate::workbench_chrome::actions::activity_visible(window) {
         el().key("activity-bar-hidden")
     } else {
         activity_bar_view(state, &window_key, theme, &mut overlays)
     };
-    let sidebar = if crate::workbench_chrome::actions::focused(window) {
-        el()
-    } else if is_quick_note {
-        inbox_sidebar_view(&window_view, &window_key, theme)
-    } else if hide_ws_chrome {
-        el().key("sidebar-hidden")
-    } else {
-        sidebar_view(state, &window_view, cx, &window_key, theme, &mut overlays)
-    };
+    let sidebar =
+        if window.syntax_studio.is_open() || crate::workbench_chrome::actions::focused(window) {
+            el()
+        } else if is_quick_note {
+            inbox_sidebar_view(&window_view, &window_key, theme)
+        } else if hide_ws_chrome {
+            el().key("sidebar-hidden")
+        } else {
+            sidebar_view(state, &window_view, cx, &window_key, theme, &mut overlays)
+        };
     let inspector = outline_inspector_view(state, &window_view, cx, &window_key, theme);
     let recovery_banner =
         crate::workbench_chrome::recovery_banner_view(state, &window_view, &window_key, theme);
@@ -377,7 +385,7 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
         el().key("find-bar-slot")
     };
     let surface = main_surface_view(state, &window_view, cx, &window_key, theme, &mut overlays);
-    let status_bar = (!crate::workbench_chrome::actions::focused(window)
+    let status_bar = ((!tool_page && !crate::workbench_chrome::actions::focused(window))
         || window.sub.tasks.is_open()
         || window.sub.notifications.is_open())
     .then(|| {
@@ -484,10 +492,12 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
                                 .fill(theme.paper)
                                 .child(recovery_banner)
                                 .children(
-                                    (!writing
-                                        || window.menu_expanded
-                                        || (!window.sub.sidebar_collapsed
-                                            && !window.focus_writing))
+                                    (!tool_page
+                                        && !window.search_open
+                                        && (!writing
+                                            || window.menu_expanded
+                                            || (!window.sub.sidebar_collapsed
+                                                && !window.focus_writing)))
                                         .then_some(scattered_media_banner),
                                 )
                                 .child(find_bar)
@@ -613,8 +623,20 @@ impl SharedDocMeta {
         let is_live = policy.is_rendered();
         let is_read_only = policy.is_read_only();
         let typography = crate::settings_host::applied_typography(state);
-        let sheet =
-            crate::settings_host::applied_stylesheet(state, state.window.last_system_dark.get());
+        let studio = &state.window.syntax_studio;
+        let sheet = if studio.is_open() {
+            let theme = studio.preview_dark.map_or_else(
+                || crate::settings_host::applied_theme(state, state.window.last_system_dark.get()),
+                |dark| WorkbenchTheme::with_accent(dark, applied.appearance.accent),
+            );
+            crate::layout_engine::DocumentStyleSheet::resolve(
+                theme,
+                &typography,
+                studio.preview_styles(),
+            )
+        } else {
+            crate::settings_host::applied_stylesheet(state, state.window.last_system_dark.get())
+        };
 
         let selection = pane.selections().primary();
         let caret_buffer = pane
@@ -837,7 +859,11 @@ impl SharedDocMeta {
             agent_sig = agent_sig.wrapping_mul(0x0100_0000_01b3);
         }
         let pane_w = crate::workbench_chrome::estimated_pane_width(state.window, pane_slot);
-        let (_, _, avail_width) = compute_page_column_geometry(pane_w, &typography);
+        let avail_width = if state.window.syntax_studio.is_open() {
+            crate::syntax_studio::preview_width(pane_w, state.window.syntax_studio.focused_style)
+        } else {
+            compute_page_column_geometry(pane_w, &typography).2
+        };
         let highlight_enabled = crate::plugins::syntax_highlighting_active(plugins);
         if highlight_enabled {
             host.app

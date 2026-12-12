@@ -64,7 +64,13 @@ pub(crate) fn slice_may_contain_media(rope: &Rope, range: &Range<BufferOffset>) 
 /// reveals a ready preview immediately instead of stalling on a permanent loading card.
 #[must_use]
 pub(crate) fn detect_media_embeds(document: &DocumentSession, pane: &PaneState) -> Vec<MediaEmbed> {
-    let policy = pane.projection();
+    detect_for_projection(document, pane.projection())
+}
+
+pub(crate) fn detect_for_projection(
+    document: &DocumentSession,
+    policy: pica_editor::ProjectionPolicy,
+) -> Vec<MediaEmbed> {
     if !policy.is_rendered() {
         return Vec::new();
     }

@@ -20,7 +20,6 @@ pub(super) fn frame(
     let top_pad = ((hb.font.line_px() - badge_h) * 0.5).max(0.0);
     let (badge_fill, badge_border, badge_ink) =
         theme.heading_badge_colors(clamped_level, leaf_revealed);
-    let plain = hb.padding_x == 0.0 && hb.border_left == 0.0 && hb.background.is_none();
     let mut badge_pill = row()
         .key(format!("heading-level-{block_index}-{}", leaf.index))
         .role("note")
@@ -32,7 +31,7 @@ pub(super) fn frame(
             row()
                 .size(24., badge_h)
                 .center()
-                .group_opacity(if plain { 0. } else { 1. }, 1.)
+                .group_opacity(0., 1.)
                 .radius(4.0)
                 .fill(badge_fill)
                 .border(1.0, badge_border)
@@ -63,24 +62,14 @@ pub(super) fn frame(
                 tx.focus(EDITOR_KEY, false);
             });
     }
-    let heading_row = if plain {
-        row()
-            .w_full()
-            .min_w(0.)
-            .hover_group()
-            .items_start()
-            .gap(6.)
-            .child(col().grow(1.).min_w(0.).child(element))
-            .child(col().pt(top_pad).shrink_by(0.).child(badge_pill))
-    } else {
-        row()
-            .w_full()
-            .min_w(0.0)
-            .items_start()
-            .gap(8.0)
-            .child(col().pt(top_pad).shrink_by(0.0).child(badge_pill))
-            .child(col().grow(1.0).min_w(0.0).child(element))
-    };
+    let heading_row = row()
+        .w_full()
+        .min_w(0.)
+        .hover_group()
+        .items_start()
+        .gap(6.)
+        .child(col().grow(1.).min_w(0.).child(element))
+        .child(col().pt(top_pad).shrink_by(0.).child(badge_pill));
     let mut box_el = col()
         .key(format!("heading-frame-{block_index}-{}", leaf.index))
         .w_full()

@@ -34,6 +34,8 @@ pub(crate) struct SettingsPanel {
     pub(super) session: SharedSettings,
     /// Whether this window currently shows the settings page.
     pub(super) open: bool,
+    pub(crate) show_files: bool,
+    pub(crate) show_media_first: bool,
     pub(super) draft: Settings,
     pub(super) typography_form: Box<TypographyForm>,
     pub(super) core_form: Box<CoreSettingsForm>,
@@ -101,6 +103,8 @@ impl SettingsPanel {
             owner: owner.into(),
             session,
             open: false,
+            show_files: false,
+            show_media_first: false,
             draft: committed,
             typography_form,
             core_form,
@@ -236,6 +240,10 @@ impl SettingsPanel {
     pub(crate) fn set_open(&mut self, open: bool) {
         let was_open = self.open;
         self.open = open;
+        if !open {
+            self.show_files = false;
+            self.show_media_first = false;
+        }
         if was_open && !open && self.dirty() && self.error.is_none() {
             let _ = self.save();
         }
@@ -280,6 +288,7 @@ impl SettingsPanel {
     /// Switches to a concrete Settings section, falling back to `General` if the
     /// requested section is hidden by plugin visibility gates.
     pub(crate) fn set_active_section(&mut self, section: SettingsSection) {
+        self.show_media_first = false;
         self.active_section = if section.is_visible_for(&self.draft.plugins) {
             section
         } else {

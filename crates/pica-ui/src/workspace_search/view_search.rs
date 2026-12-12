@@ -28,8 +28,6 @@ pub struct SearchPalette {
     pub ink: Color,
     /// Secondary text.
     pub muted: Color,
-    /// Structural rules.
-    pub rule: Color,
     /// Hover wash.
     pub hover: Color,
     /// Selected or active wash.
@@ -54,7 +52,6 @@ impl SearchPalette {
             paper: theme.paper,
             ink: theme.ink,
             muted: theme.muted,
-            rule: theme.rule,
             hover: theme.hover,
             active: theme.active_tab,
             accent: theme.accent,
@@ -111,7 +108,6 @@ where
         .px(10.0)
         .py(6.0)
         .fill(palette.paper)
-        .outline(1.0, 0.0, palette.rule)
         .radius(6.0)
         .focus_ring(1.5, 1.0, palette.accent)
         .on_edit({
@@ -122,12 +118,25 @@ where
             let schedule = Rc::clone(&schedule);
             move |host, tx| schedule(host, tx)
         })
+        .on_key_preview({
+            let lens = Rc::clone(&lens);
+            move |host: &mut S, e, tx| {
+                if matches!(e.key, rune::Key::Up | rune::Key::Down)
+                    && let Some(key) = lens(host).step_hit(e.key == rune::Key::Down)
+                {
+                    tx.scroll_into_view(key);
+                    true
+                } else {
+                    false
+                }
+            }
+        })
         .on_submit({
             let lens = Rc::clone(&lens);
             let open = Rc::clone(&open);
             let report = Rc::clone(&report);
             move |host, tx| {
-                if let Some(request) = lens(host).first_open_request() {
+                if let Some(request) = lens(host).selected_request() {
                     activate(host, request, &open, &report, tx);
                 }
             }
@@ -143,7 +152,7 @@ where
             SearchRow::Hit { .. } => 0,
         })
         .sum();
-    let mut body = col().w_full();
+    let mut body = col().w_full().min_w(0.).gap(6.);
     match search.phase() {
         SearchPhase::Idle => body = body.child(idle_guidance(palette)),
         SearchPhase::Ready { hits: 0, .. } => {
@@ -155,16 +164,22 @@ where
     let mut visible = 0;
     while let Some(SearchRow::File { path, count }) = search.rows().get(cursor) {
         let expanded = search.expanded(path);
+        let mut group = col().w_full().min_w(0.).radius(9.).py(3.);
         let shown = if expanded { *count } else { 1 };
-        for item in &search.rows()[cursor..=cursor + shown] {
-            body = body.child(result_row(
+        for (offset, item) in search.rows()[cursor..=cursor + shown].iter().enumerate() {
+            let mut result = result_row(
                 item,
                 visible,
                 total,
                 palette,
                 Rc::clone(&open),
                 Rc::clone(&report),
-            ));
+            );
+            if search.selected_hit == Some(cursor + offset) {
+                group = group.fill(palette.accent.alpha(0.09));
+                result = result.a11y_selected(true).fill(palette.accent.alpha(0.07));
+            }
+            group = group.child(result);
             visible += 1;
         }
         if *count > 1 {
@@ -175,7 +190,7 @@ where
             } else {
                 crate::i18n::tr_fmt!("search.more_hits", count => count - 1)
             };
-            body = body.child(
+            group = group.child(
                 row()
                     .key(format!("search-more-{}", path.as_str()))
                     .role("button")
@@ -196,6 +211,7 @@ where
                     ),
             );
         }
+        body = body.child(group);
         cursor += count + 1;
     }
 
@@ -293,7 +309,7 @@ where
                 .justify_between()
                 .gap(8.0)
                 .child(
-                    text(crate::i18n::tr("panels.search"))
+                    text(crate::i18n::tr("search.sources"))
                         .font(palette.ui)
                         .color(palette.ink),
                 )
@@ -371,13 +387,9 @@ fn result_row<S: 'static>(
                 .on_press(move |host: &mut S, tx: &mut Tx| {
                     activate(host, request.clone(), &open, &report, tx);
                 })
-                .child(
-                    text(path.file_name())
-                        .font(palette.ui)
-                        .color(palette.ink)
-                        .truncate()
-                        .a11y_hidden(),
-                )
+                .gap(6.)
+                .child(text(path.file_name()).font(palette.ui).color(palette.ink).truncate().min_w(0.).grow(1.).a11y_hidden())
+                .child(text(hits.to_string()).font(palette.detail).color(palette.muted).shrink_by(0.).a11y_hidden())
         }
         SearchRow::Hit {
             path,

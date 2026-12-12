@@ -16,9 +16,10 @@ use crate::theme::WorkbenchTheme;
 use crate::ui_kit::{button_base, card, section_header, stat_pill, sunken_card};
 
 /// Renders the Settings → Statistics dashboard card (`settings-card-statistics`).
-#[allow(clippy::too_many_lines)]
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
 pub(crate) fn statistics_section_view<S: 'static>(
     snap: &UsageInsightsSnapshot,
+    show_media_first: bool,
     theme: WorkbenchTheme,
     on_refresh: impl Fn(&mut S) + 'static,
     on_gc_media: impl Fn(&mut S) + 'static,
@@ -110,9 +111,10 @@ pub(crate) fn statistics_section_view<S: 'static>(
 
     // The scattered-media banner links directly here. Keep that action reachable
     // without scrolling past the usage chart and the storage breakdown.
-    if ws
-        .and_then(|w| w.scattered_media.as_ref())
-        .is_some_and(MediaCollectPlan::has_cleanup_work)
+    if show_media_first
+        && ws
+            .and_then(|w| w.scattered_media.as_ref())
+            .is_some_and(MediaCollectPlan::has_cleanup_work)
         && let Some(card) = vault_card_slot.take()
     {
         content = content.child(card);
