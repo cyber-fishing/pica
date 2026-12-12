@@ -90,8 +90,9 @@ pub(super) const REMOTE_MESSAGE: &str =
 
 #[allow(unused_imports)]
 pub(crate) use self::detect::{
-    ExtractedCstEmbed, MediaEmbed, detect_media_embeds, extract_table_cell_embeds,
-    leaf_media_embeds, local_destination, slice_may_contain_media, standalone_media_from_leaf,
+    ExtractedCstEmbed, MediaEmbed, detect_media_embeds, extract_all_html_imgs,
+    extract_cst_image_node, extract_table_cell_embeds, leaf_media_embeds, local_destination,
+    slice_may_contain_media, standalone_media_from_leaf,
 };
 #[allow(unused_imports)]
 pub(crate) use self::player::{
@@ -108,7 +109,7 @@ pub(crate) use self::store::MediaIslandStore;
 pub(crate) use self::view::media_island_view;
 #[allow(unused_imports)]
 pub(crate) use self::view::{
-    MediaCallbacks, MediaResizeCb, MediaRevealSourceCb, media_element_key,
+    MediaCallbacks, MediaResizeCb, MediaSelectImageCb, media_element_key,
     media_instance_element_key, media_island_view_interactive,
 };
 

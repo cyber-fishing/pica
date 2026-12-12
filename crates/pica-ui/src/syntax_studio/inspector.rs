@@ -335,6 +335,7 @@ pub(super) fn color_editor_item<S: 'static>(
         let mut chip = row()
             .key(format!("{key_prefix}-{slug}"))
             .role("radio")
+            .help(label.clone())
             .label(label)
             .checked(selected)
             .disabled(disabled)

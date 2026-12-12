@@ -25,9 +25,9 @@ pub(super) fn render_default_leaf(
         (Vec::new(), false)
     };
 
-    if !leaf_revealed
-        && is_standalone_media
+    if is_standalone_media
         && let Some(embed) = leaf_embeds.first()
+        && (!leaf_revealed || ctx.selection_buffer == embed.node_range)
     {
         let media_cbs = make_media_callbacks(ctx);
         let (card, is_player) = render_media_embed_card(ctx, embed, &media_cbs);
@@ -41,11 +41,19 @@ pub(super) fn render_default_leaf(
                     crate::document::indexed_leaf_key(block.index, leaf.index)
                 ))
                 .w_full()
+                .radius(8.0)
+                .fill(if ctx.selection_buffer == embed.node_range {
+                    ctx.theme.accent.alpha(0.10)
+                } else {
+                    Color::TRANSPARENT
+                })
                 .child(card)
         };
     }
 
-    let code_copy_info = if is_live && matches!(leaf.kind, LeafKind::CodeBlock { .. }) {
+    let inline_tools =
+        is_live && (ctx.policy.is_read_only() || !object_inspector_visible(ctx.state.window));
+    let code_copy_info = if inline_tools && matches!(leaf.kind, LeafKind::CodeBlock { .. }) {
         let code_body = extract_code_body_text(ctx.document, block.index, leaf);
         let copied = ctx
             .state
@@ -56,7 +64,7 @@ pub(super) fn render_default_leaf(
     } else {
         None
     };
-    let code_lang_picker = if is_live
+    let code_lang_picker = if inline_tools
         && !ctx.policy.is_read_only()
         && let LeafKind::CodeBlock { language } = &leaf.kind
         && is_fenced_code_leaf(ctx.document, block.index, leaf)
@@ -71,47 +79,12 @@ pub(super) fn render_default_leaf(
         None
     };
     let code_overlay = if is_live && matches!(leaf.kind, LeafKind::CodeBlock { .. }) {
-        let fold_lookup = ctx
-            .state
-            .window
-            .sub
-            .sidecar
-            .for_document(ctx.id)
-            .and_then(|s| {
-                s.fold_for_range(
-                    &leaf.range,
-                    &[
-                        pica_workspace::FoldBlockKind::FencedCode,
-                        pica_workspace::FoldBlockKind::IndentedCode,
-                    ],
-                )
-            });
-        let code_wrap = fold_lookup
-            .and_then(|f| f.presentation)
-            .and_then(|p| p.code_wrap)
-            .unwrap_or_else(|| {
-                ctx.state
-                    .window
-                    .sub
-                    .ephemeral_code_wrap
-                    .contains(&(ctx.id, block.index))
-            });
-        let folded = fold_lookup
-            .and_then(|f| f.presentation)
-            .and_then(|p| p.folded)
-            .unwrap_or_else(|| {
-                ctx.state
-                    .window
-                    .sub
-                    .ephemeral_folded_code
-                    .contains(&(ctx.id, block.index))
-            });
-        Some(CodeBlockOverlayCtx {
-            doc_id: ctx.id,
-            fold_key: fold_lookup.map(|f| f.fold_key.to_owned()),
-            code_wrap,
-            folded,
-        })
+        Some(code_actions::overlay(
+            ctx.state.window,
+            ctx.id,
+            block.index,
+            &leaf.range,
+        ))
     } else {
         None
     };

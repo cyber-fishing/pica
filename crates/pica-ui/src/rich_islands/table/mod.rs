@@ -12,6 +12,8 @@ mod view;
 mod view_cell;
 mod view_rows;
 
+pub(crate) use self::model::table_element_key;
+
 /// Thickness in logical points of the geometric insertion preview bar.
 pub(super) const INSERT_PREVIEW_BAR_PT: f32 = 3.0;
 

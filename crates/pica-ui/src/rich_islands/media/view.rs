@@ -13,7 +13,6 @@ use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Slider};
 use crate::i18n::{tr, tr_fmt};
 use crate::rich_islands::async_store::{island_error_shell, island_placeholder_shell};
 use crate::theme::{WorkbenchTheme, focus_color};
-use crate::ui_kit::button_base;
 
 use super::detect::*;
 use super::player::*;
@@ -46,7 +45,7 @@ pub(super) type MediaVolumeCb<S> = Rc<dyn Fn(&mut S, String, String, f32, &mut T
 pub(super) type MediaKeyCb<S> = Rc<dyn Fn(&mut S, String, String, &KeyEvent, &mut Tx) -> bool>;
 pub(crate) type MediaResizeCb<S> =
     Rc<dyn Fn(&mut S, Range<BufferOffset>, Option<ImageSizeSpec>, Option<f32>, &mut Tx)>;
-pub(crate) type MediaRevealSourceCb<S> = Rc<dyn Fn(&mut S, BufferOffset, &mut Tx)>;
+pub(crate) type MediaSelectImageCb<S> = Rc<dyn Fn(&mut S, Range<BufferOffset>, &mut Tx)>;
 
 /// Host callbacks wired into [`media_island_view`].
 pub(crate) struct MediaCallbacks<S: 'static> {
@@ -65,8 +64,8 @@ pub(crate) struct MediaCallbacks<S: 'static> {
     /// Interactive image resize callback `(node_range, committed_spec, live_drag_px)`
     /// (`None` in read-only Reading mode).
     pub on_resize_image: Option<MediaResizeCb<S>>,
-    /// Reveals raw Markdown/HTML source at `BufferOffset` when clicking `✎` on an image.
-    pub on_reveal_source: Option<MediaRevealSourceCb<S>>,
+    /// Selects the exact embed for inspection without opening a toolbar in the note.
+    pub on_select_image: Option<MediaSelectImageCb<S>>,
 }
 
 /// Renders one media embed (image preview, embedded audio/video player, loading card,
@@ -131,7 +130,6 @@ pub(crate) fn media_island_view_interactive<S: 'static>(
                 .key(format!("{key}-image"))
                 .role("img")
                 .label(format!("Image: {display_name}"))
-                .help(tr("settings.image_resize_hint"))
                 .w(width)
                 .h(height)
                 .radius(7.0)
@@ -146,87 +144,18 @@ pub(crate) fn media_island_view_interactive<S: 'static>(
                 )
                 .pixels(pixels);
 
-            let mut size_toolbar: Option<El> = None;
+            if let Some(select) = &callbacks.on_select_image {
+                let select = Rc::clone(select);
+                let range = embed.node_range.clone();
+                framed = framed
+                    .role("button")
+                    .focusable(true)
+                    .preserve_focus_on_press(true)
+                    .help(tr("settings.image_resize_hint"))
+                    .cursor(rune::Cursor::Pointer)
+                    .on_press(move |s: &mut S, tx: &mut Tx| select(s, range.clone(), tx));
+            }
             if let Some(on_resize) = &callbacks.on_resize_image {
-                let mut bar = row()
-                    .key(format!("{key}-size-bar"))
-                    .px(5.0)
-                    .py(2.0)
-                    .gap(2.0)
-                    .items_center()
-                    .radius(6.0)
-                    .fill(theme.sunken.alpha(if theme.dark { 0.72 } else { 0.85 }))
-                    .border(1.0, theme.rule.alpha(0.50));
-                for pct in [25_u32, 50, 75, 100] {
-                    let is_cur = matches!(
-                        embed.size_spec,
-                        Some(ImageSizeSpec::Percent(p)) if (p - pct as f32).abs() < 1.0
-                    );
-                    let cb = Rc::clone(on_resize);
-                    let nr = embed.node_range.clone();
-                    let label = format!("{pct}%");
-                    bar = bar.child(
-                        button_base(
-                            format!("{key}-preset-{pct}"),
-                            format!("Image width {label}"),
-                            theme,
-                        )
-                        .h(19.0)
-                        .px(6.0)
-                        .center()
-                        .radius(4.0)
-                        .fill(if is_cur {
-                            theme.accent.alpha(if theme.dark { 0.28 } else { 0.16 })
-                        } else {
-                            Color::TRANSPARENT
-                        })
-                        .on_press(move |s: &mut S, tx: &mut Tx| {
-                            cb(
-                                s,
-                                nr.clone(),
-                                Some(ImageSizeSpec::Percent(pct as f32)),
-                                None,
-                                tx,
-                            );
-                        })
-                        .child(
-                            text(label)
-                                .font(theme.mono_xs)
-                                .color(if is_cur { theme.ink } else { theme.muted })
-                                .a11y_hidden(),
-                        ),
-                    );
-                }
-                if live_drag_width.is_some() {
-                    let pct_est = ((width / max_w.max(1.0)) * 100.0).round() as u32;
-                    bar = bar.child(
-                        row().px(5.0).items_center().child(
-                            text(format!("{width:.0}px · {pct_est}%"))
-                                .font(theme.mono_xs)
-                                .color(theme.accent)
-                                .a11y_hidden(),
-                        ),
-                    );
-                }
-                if let Some(on_src) = &callbacks.on_reveal_source {
-                    let cb_src = Rc::clone(on_src);
-                    let src_off = embed.node_range.start;
-                    bar = bar.child(
-                        button_base(
-                            format!("{key}-edit-src"),
-                            "Edit image Markdown source",
-                            theme,
-                        )
-                        .h(19.0)
-                        .px(5.0)
-                        .center()
-                        .radius(4.0)
-                        .on_press(move |s: &mut S, tx: &mut Tx| cb_src(s, src_off, tx))
-                        .child(text("✎").font(theme.micro).color(theme.muted).a11y_hidden()),
-                    );
-                }
-                size_toolbar = Some(bar);
-
                 // Right-edge drag-resize handle (double-click resets to natural size).
                 let cb_drag = Rc::clone(on_resize);
                 let nr_drag = embed.node_range.clone();
@@ -291,9 +220,6 @@ pub(crate) fn media_island_view_interactive<S: 'static>(
                 .gap(5.0)
                 .items_center()
                 .child(framed);
-            if let Some(toolbar) = size_toolbar {
-                figure = figure.child(toolbar);
-            }
             if show_caption {
                 figure = figure.child(
                     text(embed.alt.trim().to_owned())

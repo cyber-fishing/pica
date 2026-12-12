@@ -343,6 +343,8 @@ pub(crate) struct WindowState {
     pub(crate) outline_inspector_open: bool,
     /// Active tab inside the right-side collapsible inspector rail.
     pub(crate) right_inspector_tab: RightInspectorTab,
+    /// Expanded Markdown commands in the right inspector.
+    pub(crate) inspector_format_open: bool,
     /// User-resizable width in points of the right-side Outline inspector rail.
     pub(crate) outline_inspector_width: f32,
     /// Live Taffy width driving left sidebar resize at 120fps without `view()` rebuilds.
@@ -461,6 +463,7 @@ impl WindowState {
             last_system_dark: std::cell::Cell::new(false),
             outline_inspector_open: is_workspace,
             right_inspector_tab: RightInspectorTab::Outline,
+            inspector_format_open: false,
             outline_inspector_width: 224.0,
             sidebar_width_live: rune::Live::new(applied.layout.sidebar_width.clamp(
                 pica_settings::SIDEBAR_WIDTH_MIN,

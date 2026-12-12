@@ -128,6 +128,7 @@ pub struct WorkspaceSearch {
     limit: usize,
     phase: SearchPhase,
     rows: Vec<SearchRow>,
+    expanded: std::collections::BTreeSet<WorkspacePath>,
     truncated: bool,
     skipped: Vec<WorkspacePath>,
     open_revisions: BTreeMap<DocumentId, Revision>,
@@ -151,6 +152,7 @@ impl WorkspaceSearch {
             limit: DEFAULT_SEARCH_LIMIT,
             phase: SearchPhase::Idle,
             rows: Vec::new(),
+            expanded: Default::default(),
             truncated: false,
             skipped: Vec::new(),
             open_revisions: BTreeMap::new(),
@@ -231,6 +233,16 @@ impl WorkspaceSearch {
         &self.rows
     }
 
+    pub(super) fn expanded(&self, path: &WorkspacePath) -> bool {
+        self.expanded.contains(path)
+    }
+
+    pub(super) fn toggle_group(&mut self, path: &WorkspacePath) {
+        if !self.expanded.remove(path) {
+            self.expanded.insert(path.clone());
+        }
+    }
+
     /// Whether the hit limit cut the last result short.
     #[must_use]
     pub fn truncated(&self) -> bool {
@@ -271,6 +283,7 @@ impl WorkspaceSearch {
             cancel.cancel();
         }
         self.rows.clear();
+        self.expanded.clear();
         self.truncated = false;
         self.skipped.clear();
         self.open_revisions.clear();
@@ -301,6 +314,7 @@ impl WorkspaceSearch {
         }
         self.phase = SearchPhase::Idle;
         self.rows.clear();
+        self.expanded.clear();
         self.truncated = false;
         self.skipped.clear();
         self.open_revisions.clear();

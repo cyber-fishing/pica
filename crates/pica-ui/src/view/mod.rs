@@ -69,7 +69,6 @@ mod leaves;
 #[cfg(test)]
 mod tests;
 
-#[cfg(test)]
 pub(crate) use self::blocks::commit_image_width_resize;
 pub(crate) use self::blocks::{footnote_ref_node_ranges, group_footnote_ref_runs};
 use self::chrome_tabs::{fast_hash_bytes, surface_tab_view, tab_view};

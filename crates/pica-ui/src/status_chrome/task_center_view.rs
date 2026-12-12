@@ -76,7 +76,7 @@ pub(super) fn live_task_progress_card_view<S: 'static>(
     } else {
         theme.accent
     };
-    let bar_track = progress_bar_track(frac.unwrap_or(0.35), bar_fill, theme);
+    let bar_track = frac.map(|f| progress_bar_track(f, bar_fill, theme));
     let meta_row = progress_meta_row(summary, frac, theme);
 
     let card_inner = col()
@@ -95,7 +95,7 @@ pub(super) fn live_task_progress_card_view<S: 'static>(
             open_cb(s, StatusAction::ToggleTaskCenter, tx);
         })
         .child(header)
-        .child(bar_track)
+        .children(bar_track)
         .child(meta_row);
 
     frosted_surface(card_inner, theme, 9.0)
@@ -336,20 +336,29 @@ fn task_row_view<S: 'static>(
     let (phase_key, tone) = task_phase_style(task.phase, theme);
 
     let mut right_meta = row().items_center().gap(4.0).shrink_by(0.0);
+    let mut context = row().w_full().min_w(0.0).items_center().gap(5.0);
     if is_unread {
-        right_meta = right_meta.child(el().size(5.0, 5.0).radius(2.5).fill(if failed {
+        context = context.child(el().size(5.0, 5.0).radius(2.5).fill(if failed {
             theme.error
         } else {
             theme.accent
         }));
-    } else {
-        right_meta = right_meta.child(el().size(5.0, 5.0).radius(2.5).fill(tone));
     }
-    right_meta = right_meta.child(text(tr(phase_key)).font(theme.micro).color(if failed {
-        theme.error
-    } else {
-        theme.muted
-    }));
+    context = context
+        .child(
+            text(tr(phase_key))
+                .font(theme.micro)
+                .color(if failed { theme.error } else { tone }),
+        )
+        .child(text("·").font(theme.micro).color(theme.muted).a11y_hidden())
+        .child(
+            text(task_actor_label(&task.actor))
+                .key(format!("task-actor-{}", id.0))
+                .font(theme.micro)
+                .color(theme.muted)
+                .min_w(0.0)
+                .truncate(),
+        );
     if task.cancellable {
         let cb = on_action.clone();
         right_meta = right_meta.child(compact_task_chip_button(
@@ -384,25 +393,13 @@ fn task_row_view<S: 'static>(
         .justify_between()
         .gap(6.0)
         .child(
-            row()
+            text(task.title.as_str())
+                .key(format!("task-title-{}", id.0))
+                .font(theme.label_sm)
+                .color(theme.ink)
+                .truncate()
                 .grow(1.0)
-                .min_w(0.0)
-                .items_center()
-                .gap(5.0)
-                .child(task_actor_badge(
-                    &task.actor,
-                    theme,
-                    Some(format!("task-actor-{}", id.0)),
-                ))
-                .child(
-                    text(task.title.as_str())
-                        .key(format!("task-title-{}", id.0))
-                        .font(theme.label_sm)
-                        .color(theme.ink)
-                        .truncate()
-                        .grow(1.0)
-                        .min_w(0.0),
-                ),
+                .min_w(0.0),
         )
         .child(right_meta);
 
@@ -410,8 +407,9 @@ fn task_row_view<S: 'static>(
         .grow(1.0)
         .min_w(0.0)
         .shrink()
-        .gap(3.0)
+        .gap(1.0)
         .child(headline)
+        .child(context)
         .children(task_progress_view(task, theme))
         .children(task_details_view(task, expanded, failed, theme));
 
@@ -481,9 +479,13 @@ fn task_row_view<S: 'static>(
         .items_start()
         .gap(7.0)
         .px(7.0)
-        .py(5.0);
+        .py(if is_finished && actions.is_empty() && !can_expand {
+            3.0
+        } else {
+            5.0
+        });
     if divider {
-        item = item.border_sides([1.0, 0.0, 0.0, 0.0], theme.rule.alpha(0.55));
+        item = item.border_sides([1.0, 0.0, 0.0, 0.0], theme.rule.alpha(0.28));
     }
     item.child(
         el().size(18.0, 18.0)
@@ -505,7 +507,7 @@ fn progress_bar_track(frac: f32, fill: Color, theme: WorkbenchTheme) -> El {
         .fill(theme.hover)
         .child(
             el().h_full()
-                .w_frac(frac.clamp(0.06, 1.0))
+                .w_frac(frac.clamp(0.0, 1.0))
                 .radius(999.0)
                 .fill(fill),
         )
@@ -549,11 +551,7 @@ fn compact_progress_row(
         .w_full()
         .min_w(0.0)
         .gap(2.5)
-        .child(progress_bar_track(
-            frac.unwrap_or(0.32),
-            theme.accent,
-            theme,
-        ))
+        .children(frac.map(|f| progress_bar_track(f, theme.accent, theme)))
         .child(progress_meta_row(label, frac, theme))
 }
 

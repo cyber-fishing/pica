@@ -114,7 +114,6 @@ pub(crate) fn card(theme: WorkbenchTheme) -> El {
         .gap(8.0)
         .radius(8.0)
         .fill(theme.paper)
-        .border(1.0, theme.rule)
 }
 
 /// Recessed sunken card container (opaque tonal surface, zero `backdrop_blur`).
@@ -128,7 +127,6 @@ pub(crate) fn sunken_card(theme: WorkbenchTheme) -> El {
         .gap(6.0)
         .radius(7.0)
         .fill(theme.sunken)
-        .border(1.0, theme.rule.alpha(0.6))
 }
 
 /// Accessible clickable row with standard button role, cursor, hover wash, and focus ring.
@@ -287,7 +285,6 @@ pub(crate) fn stat_pill(label: String, value: String, theme: WorkbenchTheme) -> 
         .items_center()
         .radius(6.0)
         .fill(theme.sunken)
-        .border(1.0, theme.rule.alpha(0.7))
         .child(text(label).font(theme.micro).color(theme.muted))
         .child(text(value).font(theme.mono_xs).color(theme.ink))
 }

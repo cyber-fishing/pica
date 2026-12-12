@@ -461,6 +461,7 @@ $$
     settle_math_and_layout(&mut rt);
 
     // 1. One-click code block Copy button copies exact code body (without fence backticks).
+    rt.place_caret_at("fn hello_pica");
     let copy_btn = rt
         .find_key_prefix("code-copy-btn-")
         .expect("code copy button");
@@ -735,12 +736,15 @@ fn three_modes_locked_reading_and_highlight_syntax_pass_audit() {
     let mut rt = boot_audit(&[("modes.md", md)], "modes.md", (1280.0, 800.0), true);
     settle_math_and_layout(&mut rt);
 
+    assert!(!rt.has_key("projection-raw"));
+    rt.click_frame("projection-control");
     for key in ["projection-raw", "projection-live", "projection-reading"] {
         assert!(
             rt.has_key(key),
             "mode switcher button `{key}` must be mounted"
         );
     }
+    rt.click_frame("projection-live");
     audit_runtime(&rt).assert_clean("three-modes-live");
 
     // Highlight text folds `==` delimiters in Live mode when caret is outside.
@@ -760,6 +764,7 @@ fn three_modes_locked_reading_and_highlight_syntax_pass_audit() {
     assert!(after_hl.contains("==正文包含=="));
 
     // Reading mode locks out all edits and keeps `==` folded even with caret inside.
+    rt.click_frame("projection-control");
     rt.click_frame("projection-reading");
     rt.place_caret(after_hl.find("重点高亮词").unwrap() + 3);
     settle_math_and_layout(&mut rt);
@@ -786,6 +791,7 @@ fn three_modes_locked_reading_and_highlight_syntax_pass_audit() {
     assert_eq!(rt.active_text(), snapshot);
 
     // Source mode shows raw delimiters cleanly.
+    rt.click_frame("projection-control");
     rt.click_frame("projection-raw");
     audit_runtime(&rt).assert_clean("three-modes-source");
     assert!(rt.has_text("==重点高亮词=="));
@@ -891,6 +897,7 @@ $$
         .collect();
     assert_eq!(eq_labels, vec!["(1)", "(2.1)", "(2)"]);
 
+    rt.click_frame("projection-control");
     rt.click_frame("projection-raw");
     audit_runtime(&rt).assert_clean("craft-source-line-numbers");
     assert!(rt.keys_with_prefix("source-line-gutter-").len() >= 5);

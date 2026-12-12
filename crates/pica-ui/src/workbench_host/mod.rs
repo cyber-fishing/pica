@@ -79,6 +79,9 @@ mod poll;
 mod session_recovery;
 mod studio;
 mod subsystems_dispatch;
+mod workspace_panels;
+
+pub(crate) use workspace_panels::{open_statistics_section, selection_query};
 
 pub(crate) use self::{
     commands_nav::*, ipc_save::*, mode_dock::*, poll::*, session_recovery::*, studio::*,
@@ -135,16 +138,6 @@ impl WorkbenchState {
     ) -> Option<R> {
         let mut ctx = self.window_ctx(window_key)?;
         Some(f(&mut ctx))
-    }
-
-    /// True when the workbench has an open workspace AND `window_key` is in full Workspace mode.
-    #[must_use]
-    pub(crate) fn is_workspace_session(&self, window_key: &str) -> bool {
-        self.has_workspace
-            && self
-                .windows
-                .get(window_key)
-                .is_some_and(|w| w.sub.session_mode.is_workspace())
     }
 
     /// Returns the active document tab in `window_key`, if any.
@@ -912,6 +905,8 @@ pub(crate) struct WindowSubsystems {
     pub(crate) glossary_browser: crate::glossary_panel::GlossaryBrowserState,
     /// Floating interactive 2D table menu state.
     pub(crate) table_menu: TableMenuState,
+    /// Scope the view picker to the document and pane that opened it.
+    pub(crate) projection_menu: Option<(DocumentId, Option<crate::dock::PaneSlotId>)>,
     /// Per-diagram Mermaid zoom/pan state map.
     pub(crate) mermaid_zoom: MermaidZoomMap,
     /// Currently open top-level menu in the cross-platform in-window menubar.
@@ -1238,6 +1233,7 @@ impl WindowSubsystems {
             toggled_details_blocks: BTreeSet::new(),
             code_lang_popover: None,
             table_menu: TableMenuState::new(),
+            projection_menu: None,
             mermaid_zoom: MermaidZoomMap::new(),
             open_menu: None,
             open_submenu: None,

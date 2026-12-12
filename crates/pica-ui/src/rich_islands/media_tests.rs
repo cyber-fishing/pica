@@ -244,7 +244,7 @@ fn audio_player_island_renders_controls_and_accessible_sliders_in_runtime() {
             on_retry: Rc::new(|_, _, _, _| {}),
             on_key: Rc::new(|_, _, _, _, _| false),
             on_resize_image: None,
-            on_reveal_source: None,
+            on_select_image: None,
         };
         media_island_view(
             "note.md",

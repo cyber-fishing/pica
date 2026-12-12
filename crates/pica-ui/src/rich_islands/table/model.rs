@@ -277,12 +277,12 @@ impl TableModel {
     /// Stable Rune element key for this table at its revision and start offset.
     #[must_use]
     pub(crate) fn element_key(&self) -> String {
-        format!(
-            "rich-table-r{}-{}",
-            self.revision.get(),
-            self.range.start.get()
-        )
+        table_element_key(self.revision, self.range.start)
     }
+}
+
+pub(crate) fn table_element_key(revision: Revision, start: BufferOffset) -> String {
+    format!("rich-table-r{}-{}", revision.get(), start.get())
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]

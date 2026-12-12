@@ -2,7 +2,7 @@ use std::fmt;
 use std::rc::Rc;
 
 use pica_workspace::{DocumentId, WorkspacePath};
-use rune::{Color, El, InputMode, ScrollSpec, Span, TextStyle, Tx, col, el, row, text, text_input};
+use rune::{Color, El, InputMode, ScrollSpec, Span, TextStyle, Tx, col, row, text, text_input};
 
 use super::search::{OpenRequest, SearchPhase, SearchRow, WorkspaceSearch};
 use super::{
@@ -133,7 +133,16 @@ where
             }
         });
 
-    let total = search.rows().len();
+    // Keep every source reachable without rendering hundreds of matching lines
+    // from the first document. Expansion only changes presentation.
+    let total = search
+        .rows()
+        .iter()
+        .map(|item| match item {
+            SearchRow::File { path, count } => 1 + if search.expanded(path) { *count } else { 1 },
+            SearchRow::Hit { .. } => 0,
+        })
+        .sum();
     let mut body = col().w_full();
     match search.phase() {
         SearchPhase::Idle => body = body.child(idle_guidance(palette)),
@@ -142,15 +151,52 @@ where
         }
         _ => {}
     }
-    for (index, row_value) in search.rows().iter().enumerate() {
-        body = body.child(result_row(
-            row_value,
-            index,
-            total,
-            palette,
-            Rc::clone(&open),
-            Rc::clone(&report),
-        ));
+    let mut cursor = 0;
+    let mut visible = 0;
+    while let Some(SearchRow::File { path, count }) = search.rows().get(cursor) {
+        let expanded = search.expanded(path);
+        let shown = if expanded { *count } else { 1 };
+        for item in &search.rows()[cursor..=cursor + shown] {
+            body = body.child(result_row(
+                item,
+                visible,
+                total,
+                palette,
+                Rc::clone(&open),
+                Rc::clone(&report),
+            ));
+            visible += 1;
+        }
+        if *count > 1 {
+            let lens = Rc::clone(&lens);
+            let target = path.clone();
+            let title = if expanded {
+                crate::i18n::tr("search.collapse_hits")
+            } else {
+                crate::i18n::tr_fmt!("search.more_hits", count => count - 1)
+            };
+            body = body.child(
+                row()
+                    .key(format!("search-more-{}", path.as_str()))
+                    .role("button")
+                    .label(title.clone())
+                    .focusable(true)
+                    .min_h(26.0)
+                    .px(10.0)
+                    .items_center()
+                    .radius(5.0)
+                    .hover(palette.hover)
+                    .focus_ring(1.5, 1.0, palette.accent)
+                    .on_press(move |s: &mut S| lens(s).toggle_group(&target))
+                    .child(
+                        text(title)
+                            .font(palette.detail)
+                            .color(palette.accent)
+                            .a11y_hidden(),
+                    ),
+            );
+        }
+        cursor += count + 1;
     }
 
     let opts = search.options();
@@ -175,7 +221,7 @@ where
             } else {
                 palette.paper
             })
-            .outline(1.0, 0.0, if active { palette.accent } else { palette.rule })
+            .checked(active)
             .hover(palette.hover)
             .focus_ring(1.5, 1.0, palette.accent)
             .on_press(move |host: &mut S, tx: &mut Tx| {
@@ -256,18 +302,20 @@ where
                         .key(SEARCH_STATUS_KEY)
                         .role("status")
                         .label(summary)
+                        .min_w(0.0)
+                        .shrink()
+                        .wrap_anywhere()
                         .font(palette.detail)
                         .color(if failed { palette.error } else { palette.muted }),
                 ),
         )
         .child(row().w_full().px(14.0).pb(8.0).child(field))
         .child(options_row)
-        .child(el().w_full().h(1.0).fill(palette.rule))
         .child(
             col()
                 .key(SEARCH_RESULTS_KEY)
                 .role("listbox")
-                .label("Workspace search results")
+                .label(crate::i18n::tr("search.in_workspace"))
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
@@ -309,7 +357,7 @@ fn result_row<S: 'static>(
             row()
                 .key(search_file_key(path))
                 .role("option")
-                .label(format!("{}: {hits} matches", path.as_str()))
+                .label(crate::i18n::tr_fmt!("search.source_hits", path => path.as_str(), count => hits))
                 .position_in_set(index + 1, count)
                 .focusable(true)
                 .w_full()
@@ -324,7 +372,7 @@ fn result_row<S: 'static>(
                     activate(host, request.clone(), &open, &report, tx);
                 })
                 .child(
-                    text(path.as_str())
+                    text(path.file_name())
                         .font(palette.ui)
                         .color(palette.ink)
                         .truncate()
@@ -347,6 +395,13 @@ fn result_row<S: 'static>(
                 );
             }
             let location = crate::i18n::tr_fmt!("search.line_location", path => path.as_str(), line => line.saturating_add(1));
+            let number = line.saturating_add(1);
+            let detail = match path.as_str().rsplit_once('/') {
+                Some((dir, _)) => {
+                    crate::i18n::tr_fmt!("search.row_location", line => number, path => dir)
+                }
+                None => crate::i18n::tr_fmt!("search.row_line", line => number),
+            };
             row()
                 .key(search_hit_key(path, range))
                 .role("option")
@@ -379,7 +434,7 @@ fn result_row<S: 'static>(
                                 .a11y_hidden(),
                         )
                         .child(
-                            text(location)
+                            text(detail)
                                 .font(palette.detail)
                                 .color(palette.muted)
                                 .truncate()

@@ -125,6 +125,11 @@ pub(crate) fn rewrite_image_source_width(
                 }
             }
         };
+        // A shortcut or collapsed reference takes its destination key from
+        // the original caption. Make that key explicit before changing it.
+        if new_alt != inner_alt && matches!(tail, "]" | "][]") {
+            return Some(format!("{lead}![{new_alt}][{inner_alt}]"));
+        }
         return Some(format!("{lead}![{new_alt}{tail}"));
     }
 
@@ -142,7 +147,7 @@ pub(crate) fn rewrite_image_source_width(
         tag_end
     };
     let attrs_raw = &raw_node[img_pos + 4..attrs_end];
-    let stripped = strip_html_attr(attrs_raw, "width");
+    let stripped = strip_html_width(attrs_raw);
     let width_piece = match spec {
         None => String::new(),
         Some(ImageSizeSpec::Pixels(px)) => format!(" width=\"{}\"", px.round() as u32),
@@ -239,11 +244,33 @@ pub(super) fn scan_html_attrs(attrs: &str, mut on_attr: impl FnMut(HtmlAttrToken
     }
 }
 
-pub(super) fn strip_html_attr(attrs: &str, target: &str) -> String {
+fn strip_html_width(attrs: &str) -> String {
     let mut out = String::with_capacity(attrs.len());
     scan_html_attrs(attrs, |tok| {
-        if tok.key.is_empty() || !tok.key.eq_ignore_ascii_case(target) {
-            out.push_str(&attrs[tok.span]);
+        let raw = &attrs[tok.span];
+        if tok.key.eq_ignore_ascii_case("style") && !tok.value.is_empty() {
+            // Remove the same explicit CSS width we read in parse_html_width_spec.
+            // Otherwise resetting to Auto silently revives the old size.
+            let kept = tok
+                .value
+                .split_inclusive(';')
+                .filter(|decl| {
+                    !decl
+                        .trim_end_matches(';')
+                        .split_once(':')
+                        .is_some_and(|(key, value)| {
+                            key.trim().eq_ignore_ascii_case("width")
+                                && parse_width_value(value, false).is_some()
+                        })
+                })
+                .collect::<String>();
+            if kept == tok.value {
+                out.push_str(raw);
+            } else if !kept.trim().is_empty() {
+                out.push_str(&raw.replacen(tok.value, &kept, 1));
+            }
+        } else if !tok.key.eq_ignore_ascii_case("width") {
+            out.push_str(raw);
         }
         true
     });

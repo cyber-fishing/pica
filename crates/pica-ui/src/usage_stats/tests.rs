@@ -108,3 +108,25 @@ fn streaming_rope_stats_match_string_stats_across_chunks() {
     let rope = pica_buffer::Rope::from(multi_chunk.as_str());
     assert_eq!(count_rope_stats(&rope), count_text_stats(&multi_chunk));
 }
+
+#[test]
+fn incomplete_workspace_does_not_look_like_empty_content() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    assert!(scan_workspace_stats(&root.join("missing")).unavailable);
+    let empty = scan_workspace_stats(root);
+    assert!(!empty.unavailable);
+    assert_eq!(empty.skipped_notes, 0);
+    fs::File::create(root.join("large.md"))
+        .unwrap()
+        .set_len(8 * 1024 * 1024 + 1)
+        .unwrap();
+    fs::write(root.join("invalid.md"), [0xff, 0xfe]).unwrap();
+    fs::write(root.join("valid.md"), "探索率 epsilon").unwrap();
+    let w = scan_workspace_stats(root);
+    assert_eq!(
+        (w.markdown_files, w.skipped_notes, w.markdown_words),
+        (3, 2, 4)
+    );
+    assert!(w.markdown_bytes > 8 * 1024 * 1024);
+}

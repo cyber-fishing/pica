@@ -214,6 +214,7 @@ fn md_sha256_zero_mutation_across_table_block_and_comment_ui_actions() {
     );
 
     // 2. Toggle code block soft-wrap & fold + callout fold via desktop buttons.
+    rt.place_caret_at("compute_layout");
     let wrap_btn = rt.find_key_prefix("code-wrap-btn-b").expect("wrap button");
     rt.click_frame(&wrap_btn);
     assert!(rt.has_key_prefix("code-wrap-b"));

@@ -62,23 +62,37 @@ pub(crate) enum SettingsSection {
 }
 
 impl SettingsSection {
-    /// Display order in the navigation rail (Appearance & Typography first so
-    /// primary visual preferences stay immediately reachable).
+    /// Keep related destinations together, including when plugins are disabled.
     pub(crate) const ALL: [Self; 13] = [
+        Self::General,
         Self::Appearance,
         Self::Typography,
-        Self::CustomSyntax,
-        Self::General,
         Self::Editor,
+        Self::CustomSyntax,
+        Self::Keybindings,
         Self::Files,
         Self::Backup,
         Self::Export,
-        Self::AiPrompts,
-        Self::Keybindings,
-        Self::Plugins,
         Self::Statistics,
+        Self::AiPrompts,
+        Self::Plugins,
         Self::About,
     ];
+
+    const fn group(self) -> &'static str {
+        match self {
+            Self::General
+            | Self::Appearance
+            | Self::Typography
+            | Self::Editor
+            | Self::CustomSyntax
+            | Self::Keybindings => "settings.group_writing",
+            Self::Files | Self::Backup | Self::Export | Self::Statistics => {
+                "settings.group_workspace"
+            }
+            Self::AiPrompts | Self::Plugins | Self::About => "settings.group_app",
+        }
+    }
 
     /// Dynamic visibility gate so official plugins contribute their own Settings
     /// section only while enabled.
@@ -145,10 +159,10 @@ impl SettingsSection {
                 "general language locale english chinese launch startup launcher quick note inbox tray menu bar 通用 语言 简体中文 启动 启动台 随手记 收件箱 菜单栏 托盘"
             }
             Self::Editor => {
-                "editor markdown view live source wysiwyg spell grammar dictionary 编辑器 视图 实时 源码 拼写 语法 词典"
+                "editor markdown view live source wysiwyg spell grammar dictionary 编辑器 视图 实时预览 只读 阅读 源码 拼写 语法 词典"
             }
             Self::Files => {
-                "files open click preview autosave delay assets folder 文件 自动保存 延迟 资源目录"
+                "files open click preview autosave delay assets folder 文件 自动保存 延迟 资源目录 双击 单击 预览 自动保存延迟"
             }
             Self::Backup => {
                 "backup sync auto snapshot s3 webdav local encryption 备份 同步 自动备份 快照 加密"
@@ -164,7 +178,7 @@ impl SettingsSection {
                 "plugins extensions feishu lark mermaid math pdf media github publish review pack toml sandbox layer 插件 扩展 飞书 审阅 沙箱 配置包"
             }
             Self::Statistics => {
-                "statistics stats usage words lines reading time frequency media images videos audio pdf size workspace repository 统计 字数 行数 阅读时间 使用时长 频率 媒体 图片 视频 音频 仓库大小 工作区大小"
+                "statistics stats usage words lines reading time frequency media images videos audio pdf size workspace repository 统计 字数 行数 阅读时间 使用时长 频率 媒体 图片 视频 音频 仓库大小 工作区大小 存储 磁盘 空间 清理 空目录 统计数据 笔记数量 收纳 storage disk clean empty folders vault"
             }
             Self::About => "about version update release github cli skill 关于 版本 更新 命令行",
         }
@@ -176,6 +190,11 @@ impl SettingsSection {
         let needle = query.trim().to_ascii_lowercase();
         if needle.is_empty() {
             return true;
+        }
+        if query.split_whitespace().nth(1).is_some() {
+            return query
+                .split_whitespace()
+                .all(|part| self.matches_query(part));
         }
         if self.keywords().to_ascii_lowercase().contains(&needle)
             || self.label().to_ascii_lowercase().contains(&needle)
@@ -214,12 +233,27 @@ pub(crate) fn navigation_rail<S: 'static>(
         .w(164.0)
         .h_full()
         .gap(2.0)
-        .pr(12.0);
+        .pr(6.0)
+        .scroll(rune::ScrollSpec::default());
+
+    let mut group = None;
 
     let plugins = &panel.draft().plugins;
     for section in SettingsSection::ALL {
         if !section.is_visible_for(plugins) || !section.matches_query(query) {
             continue;
+        }
+        if query.trim().is_empty() && group != Some(section.group()) {
+            rail = rail.child(
+                text(tr(section.group()))
+                    .font(theme.caption_strong)
+                    .color(theme.muted)
+                    .px(8.0)
+                    .pt(if group.is_some() { 10.0 } else { 2.0 })
+                    .pb(3.0)
+                    .shrink_by(0.0),
+            );
+            group = Some(section.group());
         }
         let sec_lens = Rc::clone(&lens);
         rail = rail.child(nav_item(
@@ -248,6 +282,7 @@ fn nav_item<S: 'static>(
         .focusable(true)
         .w_full()
         .min_h(28.0)
+        .shrink_by(0.0)
         .px(10.0)
         .items_center()
         .radius(5.0)

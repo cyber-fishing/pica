@@ -935,9 +935,9 @@ $$
     );
     settle_math_and_layout(&mut rt);
     rt.settle_until(1_000, 8, |r| {
-        r.elements()
-            .iter()
-            .any(|e| !e.exiting && key_of(e).ends_with("-preset-50"))
+        r.elements().iter().any(|e| {
+            !e.exiting && key_of(e).starts_with("rich-media-") && key_of(e).ends_with("-image")
+        })
     });
     audit_runtime(&rt).assert_clean("rl-bellman-initial-dark");
 
@@ -994,10 +994,19 @@ $$
 
     // 4. Interactive image resizing (`50%` preset click + Undo roundtrip).
     rt.place_caret(0);
+    assert!(rt.find_key_suffix("-size-bar").is_none());
+    let image = rt.find_key_suffix("-image").expect("rendered image");
+    rt.click_frame(&image);
+    assert!(rt.has_key("inspector-image"));
     let preset_50 = rt.find_key_suffix("-preset-50").expect("image 50% preset");
     rt.click_frame(&preset_50);
     audit_runtime(&rt).assert_clean("rl-image-resized-50pct");
     assert!(rt.active_text().contains("![架构示意图|50%](diagram.svg)"));
+    rt.click_frame("inspector-image-source");
+    assert!(
+        rt.has_text("![架构示意图|50%](diagram.svg)"),
+        "source action should reveal Markdown"
+    );
     assert!(rt.state.undo());
     rt.step();
     assert!(rt.active_text().contains("![架构示意图](diagram.svg)"));

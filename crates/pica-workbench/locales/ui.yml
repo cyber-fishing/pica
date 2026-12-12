@@ -1,5 +1,40 @@
 _version: 2
 
+inspector:
+  style:
+    en: "Color & rendering"
+    zh-CN: "颜色与渲染"
+  global_hint:
+    en: "Saving changes this style in all notes. Markdown stays unchanged."
+    zh-CN: "保存后应用到所有笔记中的同类内容，Markdown 原文保持不变。"
+  all_styles:
+    en: "All styles"
+    zh-CN: "全部样式"
+  image:
+    en: "Image width"
+    zh-CN: "图片宽度"
+  natural:
+    en: "Auto"
+    zh-CN: "自适应"
+  image_source:
+    en: "Edit source"
+    zh-CN: "编辑源码"
+  table:
+    en: "Row %{row} · Column %{col}"
+    zh-CN: "第 %{row} 行 · 第 %{col} 列"
+  row_after:
+    en: "+ Row"
+    zh-CN: "添加行"
+  col_after:
+    en: "+ Column"
+    zh-CN: "添加列"
+  more:
+    en: "More"
+    zh-CN: "更多"
+  failed:
+    en: "The selection changed. Select the object again."
+    zh-CN: "选区已变化，请重新选择要调整的对象。"
+
 menu:
   settings:
     en: "Settings…"
@@ -46,6 +81,9 @@ menu:
   find:
     en: "Find…"
     zh-CN: "查找…"
+  search_selection:
+    en: "Find selection in workspace"
+    zh-CN: "查找选中内容"
   search_workspace:
     en: "Search in Workspace…"
     zh-CN: "在工作区中搜索…"
@@ -644,6 +682,21 @@ files:
     zh-CN: "从侧栏打开一个 Markdown 或 PDF 文件。"
 
 search:
+  more_hits:
+    en: "Show more matches (%{count})"
+    zh-CN: "展开其余 %{count} 处"
+  collapse_hits:
+    en: "Show first match only"
+    zh-CN: "只看第一处"
+  source_hits:
+    en: "%{path} · %{count} matches"
+    zh-CN: "%{path} · %{count} 处匹配"
+  row_line:
+    en: "Line %{line}"
+    zh-CN: "第 %{line} 行"
+  row_location:
+    en: "Line %{line} · %{path}"
+    zh-CN: "第 %{line} 行 · %{path}"
   in_workspace:
     en: "Search in workspace"
     zh-CN: "在工作区中搜索"
@@ -1571,6 +1624,15 @@ links:
     zh-CN: "文件不存在"
 
 settings:
+  group_writing:
+    en: "Writing & display"
+    zh-CN: "写作与显示"
+  group_workspace:
+    en: "Workspace"
+    zh-CN: "工作区"
+  group_app:
+    en: "Extensions & app"
+    zh-CN: "扩展与应用"
   launch_behavior:
     en: "Launch behavior"
     zh-CN: "启动时行为"
@@ -1685,6 +1747,18 @@ settings:
   default_markdown_view_description:
     en: "After saving, new Markdown tabs use this view. Open tabs keep their current view."
     zh-CN: "保存后，新打开的 Markdown 标签使用此视图。已打开的标签保留当前视图。"
+  current_view:
+    en: "%{mode}, selected"
+    zh-CN: "当前视图为%{mode}"
+  live_hint:
+    en: "Edit with formatting in place"
+    zh-CN: "边写边看排版"
+  source_hint:
+    en: "Edit all Markdown markers"
+    zh-CN: "显示全部 Markdown 标记"
+  reading_hint:
+    en: "Read and copy without editing"
+    zh-CN: "可阅读和复制，锁定编辑"
   markdown_view_live:
     en: "Live preview"
     zh-CN: "实时预览"
@@ -1812,8 +1886,8 @@ settings:
     en: "Inline Modules"
     zh-CN: "行内语法"
   image_resize_hint:
-    en: "Drag right edge or pick a width preset to resize image"
-    zh-CN: "拖动右侧边缘或点击比例按钮调整图片尺寸"
+    en: "Select the image to adjust its width, or drag the right edge"
+    zh-CN: "选中图片后在右栏调整宽度，也可拖动右侧边缘"
   search:
     en: "Search settings"
     zh-CN: "搜索设置"
@@ -4255,29 +4329,50 @@ stats:
     en: "Statistics"
     zh-CN: "数据统计"
   section_title:
-    en: "Usage & Workspace Statistics"
-    zh-CN: "使用时间与工作区统计"
+    en: "Statistics"
+    zh-CN: "数据统计"
   section_description:
-    en: "Local-only summary of lines processed, word volume, reading time, active usage frequency, media assets, and workspace size."
-    zh-CN: "纯本地统计：累计处理行数、全库字数与阅读时长、软件使用时长与每日打开频率、媒体资产及工作区大小。"
+    en: "Local only. Reading estimates use 300 words per minute."
+    zh-CN: "仅保存在本机。预计阅读时间按每分钟 300 字估算。"
   refresh:
     en: "Refresh"
     zh-CN: "刷新"
   scanning:
-    en: "Scanning workspace…"
-    zh-CN: "正在扫描工作区…"
+    en: "Scanning disk…"
+    zh-CN: "正在扫描磁盘…"
+  no_workspace:
+    en: "Open a workspace for note and storage totals."
+    zh-CN: "打开工作区后可查看笔记与存储统计。"
+  unavailable:
+    en: "Cannot read the workspace. Check the folder and refresh."
+    zh-CN: "无法读取工作区，请检查目录后刷新。"
+  workspace_title:
+    en: "%{name} · Saved files"
+    zh-CN: "%{name} · 磁盘上的文件"
+  partial:
+    en: "Partial totals. Text skipped for %{notes} large or unreadable notes. %{entries} entries inaccessible."
+    zh-CN: "仅显示已统计部分。%{notes} 篇过大或无法读取的笔记未计入正文，另有 %{entries} 个条目无法访问。"
+  truncated:
+    en: "Scan limit reached."
+    zh-CN: "扫描已达到条目上限。"
+  scope:
+    en: "Counts Markdown source on disk, including ignored files. Skips symlinks, target, node_modules and .pica-cache."
+    zh-CN: "字数按磁盘上的 Markdown 源文统计，包含被忽略的文件。跳过符号链接、target、node_modules 和 .pica-cache。"
+  text_unavailable:
+    en: "Text unavailable"
+    zh-CN: "正文无法统计"
+  maintenance:
+    en: "Workspace maintenance"
+    zh-CN: "工作区维护"
   kpi_lines_title:
-    en: "Lines Processed"
-    zh-CN: "处理数据量"
+    en: "Markdown notes"
+    zh-CN: "Markdown 笔记"
   lines_value:
     en: "%{n} lines"
     zh-CN: "%{n} 行"
-  kpi_lines_sub:
-    en: "Current workspace: %{ws_lines} Markdown lines across %{files} notes"
-    zh-CN: "当前工作区 Markdown 共 %{ws_lines} 行 · %{files} 篇笔记"
   kpi_words_title:
-    en: "Words & Reading Time"
-    zh-CN: "阅读与字数统计"
+    en: "Words"
+    zh-CN: "工作区字数"
   words_wan:
     en: "%{n}k words"
     zh-CN: "%{n} 万字"
@@ -4285,23 +4380,23 @@ stats:
     en: "%{n} words"
     zh-CN: "%{n} 字"
   kpi_words_sub:
-    en: "Est. %{read} to read · Lifetime %{lifetime}"
-    zh-CN: "全库预计阅读 %{read} · 累计经手 %{lifetime}"
+    en: "%{read} to read"
+    zh-CN: "预计阅读 %{read}"
   kpi_usage_title:
-    en: "Usage Time & Frequency"
-    zh-CN: "使用时长与频率"
+    en: "App time · all workspaces"
+    zh-CN: "本机累计使用时间 · 所有工作区"
   kpi_usage_sub:
-    en: "%{freq}/day · %{opens} opens across %{days} active days"
-    zh-CN: "日均打开 %{freq} 次 · 累计 %{opens} 次 · 活跃 %{days} 天"
+    en: "%{opens} launches in total · %{freq} per recorded day (%{days} days)"
+    zh-CN: "累计打开 %{opens} 次 · 最近有记录的 %{days} 天里平均每天打开 %{freq} 次"
   kpi_size_title:
-    en: "Workspace Size"
-    zh-CN: "工作区仓库大小"
+    en: "Disk usage"
+    zh-CN: "磁盘占用"
   kpi_size_sub:
-    en: "Notes %{md} · Media %{media} · .git %{git}"
-    zh-CN: "笔记 %{md} · 媒体 %{media} · .git %{git}"
+    en: "Media %{media}"
+    zh-CN: "媒体 %{media}"
   active_doc_title:
-    en: "Current Document"
-    zh-CN: "当前文档统计"
+    en: "Current document · live"
+    zh-CN: "当前文档 · 实时统计"
   doc_words:
     en: "Words"
     zh-CN: "字数"

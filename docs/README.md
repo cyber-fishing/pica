@@ -71,6 +71,7 @@ pica-ui + pica-desktop（唯一 Rune GPU 桌面宿主）
 12. [飞书云空间原生 Markdown 同步](lark-sync.zh-CN.md) — `pica-lark` 的安全 CLI 适配、Docx 转换与三方合并。
 13. [桌面发布、打包与更新检查](desktop-release.zh-CN.md) — 三平台安装包布局、校验和与安全更新检查（随 Linux/Windows 安装包附带）。
 14. [编辑器交互偏好说明](editor-preferences.zh-CN.md) — 三模态、启动模式与编辑交互的设计取舍。
+    - [UI 设计 · 知识库导航与内容组织](ui-design.zh-CN.md)（提案）— 从选区跨来源查找、回到上下文、并读及组织规则冲突处理。
 15. [全链路内存基线与优化记录](memory-baseline.zh-CN.md) — 无头核心内存实测、CST 按节点分解与 `#419` 优化目标。
 16. [架构治理记录](architecture-governance.zh-CN.md) — 模块状态所有权、改动入口速查表与治理任务池。
 17. [协作与开发指南](../CONTRIBUTING.md) — Workspace 红线、改动检查矩阵与 PR 规范。

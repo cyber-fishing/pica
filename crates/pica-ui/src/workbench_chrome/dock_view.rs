@@ -569,16 +569,9 @@ pub(super) fn render_surface(
                 .document_path(doc_id)
                 .is_some_and(|p| p.is_markdown());
             let projection_slot = if is_md {
-                let pfx = match pane_slot {
-                    Some(slot) if !is_focused => format!("{}-", slot.key()),
-                    _ => String::new(),
-                };
-                let proj = window_view
-                    .document_and_pane_in_slot(pane_slot, doc_id)
-                    .map(|(_, pane, _)| pane.projection())
-                    .or_else(|| window_view.projection())
-                    .unwrap_or(pica_editor::ProjectionPolicy::RawSource);
-                let proj_ctrl = crate::view::projection_control(wk, pane_slot, &pfx, proj, theme);
+                let target = (doc_id, pane_slot);
+                let (proj, proj_ctrl) =
+                    crate::view::projection_control(wk, window_view, target, theme, overlays);
                 if is_focused {
                     let compact_actions = estimated_pane_width(window, pane_slot) < 560.0;
                     let formatter_enabled = window

@@ -392,6 +392,7 @@ fn views_render_results_and_outline_and_report_open_requests() {
         SearchPublish::Applied
     );
     let hit_range = hit_rows(&search)[0].1.clone();
+    let second_range = hit_rows(&search)[1].1.clone();
 
     let mut outline = Outline::new();
     let outline_task = outline.begin(fixture.session.snapshot(), path.clone());
@@ -416,6 +417,27 @@ fn views_render_results_and_outline_and_report_open_requests() {
         Some("2 matches in 1 file")
     );
     assert_eq!(element(&runtime, &search_file_key(&path)).role, "option");
+    let second = search_hit_key(&path, &second_range);
+    assert!(
+        !runtime
+            .elements()
+            .iter()
+            .any(|e| e.key.as_deref() == Some(&second))
+    );
+    runtime.click("search-more-note.md");
+    assert_eq!(element(&runtime, &second).role, "option");
+    runtime.click(&second);
+    assert_eq!(
+        runtime.state.last_open.as_ref().unwrap().range,
+        Some(second_range)
+    );
+    runtime.click("search-more-note.md");
+    assert!(
+        !runtime
+            .elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some(&second))
+    );
     let hit = element(&runtime, &search_hit_key(&path, &hit_range));
     assert_eq!(hit.role, "option");
     assert!(

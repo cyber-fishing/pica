@@ -482,8 +482,15 @@ impl AppUsageTracker {
             .max(cur_ws_words)
             .saturating_add(self.data.lifetime_words_edited);
 
-        let active_days = self.data.daily.len().max(1);
-        let avg_opens_per_day = self.data.total_opens as f64 / active_days as f64;
+        // The daily buffer is bounded. Never divide lifetime launches by retained days.
+        let active_days = self.data.daily.len();
+        let recorded_opens: u64 = self
+            .data
+            .daily
+            .values()
+            .map(|day| u64::from(day.opens))
+            .sum();
+        let avg_opens_per_day = recorded_opens as f64 / active_days.max(1) as f64;
         let today = today_key();
         let today_entry = self.data.daily.get(&today).cloned().unwrap_or_default();
 

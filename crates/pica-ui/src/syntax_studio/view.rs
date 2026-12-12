@@ -70,7 +70,12 @@ pub(crate) fn view<S: 'static>(
     dispatch: StudioDispatch<S>,
 ) -> El {
     let theme = cfg.theme;
-    let is_narrow = cfg.avail_width < WIDE_STUDIO_MIN_WIDTH;
+    let is_narrow = cfg.avail_width
+        < if studio.focused_style {
+            680.0
+        } else {
+            WIDE_STUDIO_MIN_WIDTH
+        };
 
     let header = header_bar(studio, cfg, &lens, &dispatch);
 
@@ -99,6 +104,39 @@ pub(crate) fn view<S: 'static>(
             }
         })
         .child(header);
+    if studio.focused_style {
+        let show_library = Rc::clone(&lens);
+        root = root.child(
+            row()
+                .w_full()
+                .min_w(0.0)
+                .items_center()
+                .gap(8.0)
+                .px(14.0)
+                .py(6.0)
+                .child(
+                    text(tr("inspector.global_hint"))
+                        .font(theme.caption)
+                        .color(theme.muted)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .wrap_anywhere(),
+                )
+                .child(action_chip_tx(
+                    "inspector-all-styles",
+                    tr("inspector.all_styles"),
+                    Tone::Subtle,
+                    false,
+                    false,
+                    theme,
+                    move |host: &mut S, _| {
+                        let st = show_library(host);
+                        st.focused_style = false;
+                        st.narrow_tab = StudioNarrowTab::Library;
+                    },
+                )),
+        );
+    }
 
     if let Some(guard) = studio.pending_guard {
         root = root.child(unsaved_guard_banner(
@@ -212,21 +250,23 @@ fn header_bar<S: 'static>(
             l_mode(host).set_view_mode(next);
         });
 
-    let mut left = row()
-        .min_w(0.0)
-        .flex_wrap()
-        .items_center()
-        .gap(10.0)
-        .child(
-            text(tr("syntax_studio.title"))
-                .font(theme.label_sm)
-                .color(theme.ink)
-                .shrink_by(0.0),
-        )
-        .child(scope_seg.build(&kit).key(STUDIO_SCOPE_KEY).shrink_by(0.0))
-        .child(mode_seg.build(&kit).key(STUDIO_MODE_KEY).shrink_by(0.0));
+    let mut left = row().min_w(0.0).flex_wrap().items_center().gap(10.0).child(
+        text(tr(if studio.focused_style {
+            "inspector.style"
+        } else {
+            "syntax_studio.title"
+        }))
+        .font(theme.label_sm)
+        .color(theme.ink)
+        .shrink_by(0.0),
+    );
+    if !studio.focused_style {
+        left = left
+            .child(scope_seg.build(&kit).key(STUDIO_SCOPE_KEY).shrink_by(0.0))
+            .child(mode_seg.build(&kit).key(STUDIO_MODE_KEY).shrink_by(0.0));
+    }
 
-    if !cfg.has_workspace {
+    if !studio.focused_style && !cfg.has_workspace {
         left = left.child(
             row()
                 .key(STUDIO_WORKSPACE_DISABLED_KEY)
@@ -419,7 +459,8 @@ fn wide_body<S: 'static>(
     };
 
     let preview = preview_column(studio, cfg, active_note_preview, lens);
-    let library = library_column(studio, theme, false, lens, dispatch);
+    let library =
+        (!studio.focused_style).then(|| library_column(studio, theme, false, lens, dispatch));
     let inspector = inspector_column(studio, theme, cfg.has_workspace, lens, dispatch);
 
     row()
@@ -437,7 +478,7 @@ fn wide_body<S: 'static>(
                 .min_h(0.0)
                 .child(preview),
         )
-        .child(
+        .children(library.map(|library| {
             col()
                 .key(STUDIO_LIBRARY_COL_KEY)
                 .w(lib_w)
@@ -445,8 +486,8 @@ fn wide_body<S: 'static>(
                 .h_full()
                 .min_h(0.0)
                 .border_sides([0.0, 0.0, 0.0, 1.0], theme.rule)
-                .child(library),
-        )
+                .child(library)
+        }))
         .child(
             col()
                 .key(STUDIO_INSPECTOR_COL_KEY)
@@ -483,7 +524,11 @@ fn narrow_body<S: 'static>(
         .label(tr("syntax_studio.narrow_tabs_label"))
         .width(None)
         .on_pick(move |host: &mut S, idx, _tx| {
-            l_tab(host).narrow_tab = match idx {
+            let st = l_tab(host);
+            if idx == 1 {
+                st.focused_style = false;
+            }
+            st.narrow_tab = match idx {
                 1 => StudioNarrowTab::Library,
                 2 => StudioNarrowTab::Inspector,
                 _ => StudioNarrowTab::Preview,

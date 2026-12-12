@@ -102,6 +102,7 @@ pub(super) fn poll_backup_and_workspace_stats(
             == Some(crate::settings_sections::SettingsSection::Statistics);
     if std::mem::take(&mut ctx.window.settings_panel.requests_mut().stats_refresh)
         && ctx.window.sub.session_mode.is_workspace()
+        && !ctx.window.sub.workspace_stats.is_scanning()
     {
         ctx.app.usage_tracker.tick_activity(now_inst, true);
         ctx.window.sub.workspace_stats.refresh();
@@ -179,7 +180,9 @@ pub(super) fn poll_backup_and_workspace_stats(
         }
     }
     if stats_visible {
-        ctx.window.sub.workspace_stats.ensure_scanned();
+        if ctx.window.sub.session_mode.is_workspace() {
+            ctx.window.sub.workspace_stats.ensure_scanned();
+        }
         let active_doc_name = active_path.map(|p| p.file_name().to_owned());
         let active_doc_stats = active_id
             .zip(active_rev)
