@@ -10,11 +10,10 @@
 mod common;
 
 use std::fs;
-use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::{run, run_with_stdin, s, workspace};
+use common::{DaemonStopGuard, run, run_daemon_start, run_with_stdin, s, workspace};
 use pica_cli::Outcome;
 use pica_ipc::{ClientKind, Endpoint, Request, Response, SingleInstance};
 use pica_mcp::{McpServer, ServerConfig, WriteMode};
@@ -52,39 +51,20 @@ fn daemon_start_status_stop_and_20x_warm_search_outline_under_50ms() {
     assert_eq!(s0["running"], false);
 
     // 2. Start detached daemon via real `pica` binary.
-    let start_out = Command::new(pica_bin)
-        .args([
-            "daemon",
-            "--ipc-dir",
-            ipc,
-            "--json",
-            "start",
-            "--workspace",
-            ws,
-        ])
-        .output()
-        .expect("spawn pica daemon start");
+    let (start_status, start_stdout, start_stderr) = run_daemon_start(pica_bin, ipc, ws);
     assert!(
-        start_out.status.success(),
+        start_status.success(),
         "daemon start failed: stderr={}",
-        String::from_utf8_lossy(&start_out.stderr)
+        String::from_utf8_lossy(&start_stderr)
     );
-    let started: Value = serde_json::from_slice(&start_out.stdout).unwrap();
+    let started: Value = serde_json::from_slice(&start_stdout).unwrap();
     assert_eq!(started["running"], true);
     assert_eq!(started["started"], true);
     assert!(started["pid"].as_u64().unwrap_or(0) > 0);
     assert!(started["cached_documents"].as_u64().unwrap_or(0) >= 25);
 
     // Ensure cleanup even on panic.
-    struct StopGuard<'a>(&'a str, &'a str);
-    impl Drop for StopGuard<'_> {
-        fn drop(&mut self) {
-            let _ = Command::new(self.0)
-                .args(["daemon", "--ipc-dir", self.1, "--json", "stop"])
-                .output();
-        }
-    }
-    let _guard = StopGuard(pica_bin, ipc);
+    let _guard = DaemonStopGuard(pica_bin, ipc);
 
     // 3. `pica status --json` sees daemon running while desktop is offline.
     let status = run(&["status", "--workspace", ws, "--ipc-dir", ipc, "--json"]);
@@ -735,32 +715,13 @@ fn daemon_and_headless_outline_and_structured_search_match_field_for_field() {
     let ipc = s(ipc_dir.path());
 
     // Start warm daemon against this workspace.
-    let start_out = Command::new(pica_bin)
-        .args([
-            "daemon",
-            "--ipc-dir",
-            ipc,
-            "--json",
-            "start",
-            "--workspace",
-            ws,
-        ])
-        .output()
-        .expect("spawn pica daemon start");
+    let (start_status, _start_stdout, start_stderr) = run_daemon_start(pica_bin, ipc, ws);
     assert!(
-        start_out.status.success(),
+        start_status.success(),
         "daemon start failed: {}",
-        String::from_utf8_lossy(&start_out.stderr)
+        String::from_utf8_lossy(&start_stderr)
     );
-    struct StopGuard<'a>(&'a str, &'a str);
-    impl Drop for StopGuard<'_> {
-        fn drop(&mut self) {
-            let _ = Command::new(self.0)
-                .args(["daemon", "--ipc-dir", self.1, "--json", "stop"])
-                .output();
-        }
-    }
-    let _guard = StopGuard(pica_bin, ipc);
+    let _guard = DaemonStopGuard(pica_bin, ipc);
 
     // 1. Compare `pica doc outline parity.md --json` between daemon and headless.
     let daemon_outline = run(&[

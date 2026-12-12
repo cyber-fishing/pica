@@ -22,7 +22,7 @@ use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::{run, s, workspace};
+use common::{DaemonStopGuard, run, run_daemon_start, s, workspace};
 use pica_cli::Outcome;
 use pica_ipc::{
     Endpoint, HttpDiscoveryRecord, Request, Response, SingleInstance, SseParser, TokenScope,
@@ -380,32 +380,13 @@ fn daemon_serve_exposes_http_v1_scoped_tokens_and_live_sse_events() {
     let ws_s = s(ws.path());
     let ipc_s = s(ipc_dir.path());
 
-    let start_out = Command::new(pica_bin)
-        .args([
-            "daemon",
-            "--ipc-dir",
-            ipc_s,
-            "--json",
-            "start",
-            "--workspace",
-            ws_s,
-        ])
-        .output()
-        .expect("spawn daemon start");
+    let (start_status, _start_stdout, start_stderr) = run_daemon_start(pica_bin, ipc_s, ws_s);
     assert!(
-        start_out.status.success(),
+        start_status.success(),
         "daemon start failed: {}",
-        String::from_utf8_lossy(&start_out.stderr)
+        String::from_utf8_lossy(&start_stderr)
     );
-    struct StopGuard<'a>(&'a str, &'a str);
-    impl Drop for StopGuard<'_> {
-        fn drop(&mut self) {
-            let _ = Command::new(self.0)
-                .args(["daemon", "--ipc-dir", self.1, "--json", "stop"])
-                .output();
-        }
-    }
-    let _guard = StopGuard(pica_bin, ipc_s);
+    let _guard = DaemonStopGuard(pica_bin, ipc_s);
 
     let daemon_ep = Endpoint::new(ipc_dir.path().to_path_buf()).daemon();
     let http_path = daemon_ep.http_info_path();

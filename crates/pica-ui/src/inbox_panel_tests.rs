@@ -541,13 +541,17 @@ fn handoff_guards_preflight_blocking_autosuffix_recovery_cleanup_and_cleanup_war
             .recovery
             .flush_due(&s.workspace, now + Duration::from_secs(10));
     });
-    assert!(
-        !pica_workspace::RecoveryStore::new(rec_dir.path().to_path_buf())
-            .scan()
-            .unwrap()
-            .drafts
-            .is_empty(),
-        "recovery draft must be persisted on disk before handoff"
+    wait_until(
+        5,
+        100,
+        "recovery draft persisted on disk before handoff",
+        || {
+            !pica_workspace::RecoveryStore::new(rec_dir.path().to_path_buf())
+                .scan()
+                .unwrap()
+                .drafts
+                .is_empty()
+        },
     );
     rt.main_win_mut()
         .sub
@@ -562,14 +566,18 @@ fn handoff_guards_preflight_blocking_autosuffix_recovery_cleanup_and_cleanup_war
     assert!(target_ws.path().join("会议纪要-2.md").is_file());
     assert!(!inbox.path().join(src_wp.as_str()).exists());
     // Source recovery draft must be discarded from disk.
-    assert!(
-        pica_workspace::RecoveryStore::new(rec_dir.path().to_path_buf())
-            .scan()
-            .unwrap()
-            .drafts
-            .iter()
-            .all(|d| !(d.workspace == src_root && d.path == src_wp)),
-        "source note recovery draft must be discarded after handoff"
+    wait_until(
+        5,
+        100,
+        "source note recovery draft discarded after handoff",
+        || {
+            pica_workspace::RecoveryStore::new(rec_dir.path().to_path_buf())
+                .scan()
+                .unwrap()
+                .drafts
+                .iter()
+                .all(|d| !(d.workspace == src_root && d.path == src_wp))
+        },
     );
     // Toast reports actual AutoSuffix destination path (`会议纪要-2.md`).
     let toast_title = rt

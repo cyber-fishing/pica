@@ -51,6 +51,53 @@ pub fn s(path: &Path) -> &str {
     path.to_str().unwrap()
 }
 
+/// Spawns `pica daemon start` capturing stdout/stderr via temp files rather
+/// than anonymous pipes so Windows' `bInheritHandles = TRUE` grandchild
+/// (`pica daemon serve`) never holds the test runner's pipe write-end open.
+pub fn run_daemon_start(
+    pica_bin: &str,
+    ipc: &str,
+    ws: &str,
+) -> (std::process::ExitStatus, Vec<u8>, Vec<u8>) {
+    let capture = tempfile::tempdir().unwrap();
+    let out_path = capture.path().join("stdout.bin");
+    let err_path = capture.path().join("stderr.bin");
+    let out_file = std::fs::File::create(&out_path).unwrap();
+    let err_file = std::fs::File::create(&err_path).unwrap();
+    let status = std::process::Command::new(pica_bin)
+        .args([
+            "daemon",
+            "--ipc-dir",
+            ipc,
+            "--json",
+            "start",
+            "--workspace",
+            ws,
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::from(out_file))
+        .stderr(std::process::Stdio::from(err_file))
+        .status()
+        .unwrap();
+    let stdout = std::fs::read(&out_path).unwrap_or_default();
+    let stderr = std::fs::read(&err_path).unwrap_or_default();
+    (status, stdout, stderr)
+}
+
+/// Stops a detached test daemon cleanly on drop without blocking on inherited pipes.
+pub struct DaemonStopGuard<'a>(pub &'a str, pub &'a str);
+
+impl Drop for DaemonStopGuard<'_> {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new(self.0)
+            .args(["daemon", "--ipc-dir", self.1, "--json", "stop"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+}
+
 /// A copy of the `pica` binary with a fake export runtime installed next to
 /// it, the way a real installation is laid out. The runtime is found relative
 /// to the executable, so a test cannot reach it any other way.
