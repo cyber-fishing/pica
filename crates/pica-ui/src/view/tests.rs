@@ -2148,3 +2148,39 @@ fn issue_492_outer_edge_reveal_non_jitter_and_code_block_language_picker() {
         rt.doc_text(doc_id)
     );
 }
+
+#[test]
+fn issue_441_titlebar_launcher_button_exposes_clear_bilingual_semantics_and_opens_launcher() {
+    for (locale, expected_label, expected_help) in [
+        ("en", "Open Launcher", "Open Launcher / Switch Workspace"),
+        ("zh-CN", "打开启动台", "打开启动台 / 切换工作区"),
+    ] {
+        let _guard = crate::i18n::with_test_locale(locale);
+        let mut rt = TestWorkbench::new()
+            .with_file("note.md", "# Note\n")
+            .open_markdown("note.md")
+            .boot((920.0, 640.0), false);
+
+        // 1. Workspace mode: folder icon button has explicit Launcher / Switch Workspace semantics.
+        let btn = rt.element(crate::window::TITLEBAR_OPEN_LAUNCHER_KEY);
+        assert_eq!(btn.role, "button");
+        assert!(btn.focusable);
+        assert_eq!(btn.label.as_deref(), Some(expected_label));
+        assert_eq!(btn.help.as_deref(), Some(expected_help));
+
+        // 2. Quick Note (`hide_ws_chrome`) mode: text button preserves key, label, and hover help.
+        rt.with_tx(|s, tx| crate::workbench_host::start_quick_note(s, MAIN_WINDOW_KEY, tx));
+        rt.frame(FRAME_DT);
+        let qn_btn = rt.element(crate::window::TITLEBAR_OPEN_LAUNCHER_KEY);
+        assert_eq!(qn_btn.role, "button");
+        assert_eq!(qn_btn.label.as_deref(), Some(expected_label));
+        assert_eq!(qn_btn.help.as_deref(), Some(expected_help));
+
+        // 3. Clicking the button returns directly to the Workspace Launcher.
+        rt.click_frame(crate::window::TITLEBAR_OPEN_LAUNCHER_KEY);
+        assert!(
+            !rt.state.has_workspace,
+            "clicking titlebar-open-launcher must return to Workspace Launcher ({locale})"
+        );
+    }
+}

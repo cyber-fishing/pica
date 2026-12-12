@@ -83,6 +83,7 @@ pub(crate) fn titlebar_band_height(chrome_insets: rune::ChromeInsets) -> f32 {
 pub(crate) const NEW_WINDOW_KEY: &str = "new-workspace-window";
 pub(crate) const COMMANDS_KEY: &str = "open-command-palette";
 pub(crate) const TITLEBAR_SIDEBAR_KEY: &str = "titlebar-toggle-sidebar";
+pub(crate) const TITLEBAR_OPEN_LAUNCHER_KEY: &str = "titlebar-open-launcher";
 pub(crate) const INSPECTOR_TOGGLE_KEY: &str = "toggle-outline-inspector";
 pub(crate) const COMMENTS_TOGGLE_KEY: &str = "toggle-comments-inspector";
 
@@ -1146,6 +1147,25 @@ pub(crate) fn sidebar_toggle_button(open: bool, theme: WorkbenchTheme) -> El {
                 tx,
             );
         },
+    )
+}
+
+/// Titlebar Workspace Launcher / workspace-switcher icon button.
+///
+/// Shares the same `GhostMuted` hover/press chrome as sibling titlebar controls
+/// while exposing explicit Launcher / Switch Workspace label and hover help so
+/// it is never confused with the sidebar file tree or a file-info button.
+pub(crate) fn open_launcher_button(window_key: &crate::state::WinKey, theme: WorkbenchTheme) -> El {
+    let label = crate::i18n::tr("shell.open_launcher");
+    let help = crate::i18n::tr("shell.open_launcher_help");
+    titlebar_icon_btn(
+        TITLEBAR_OPEN_LAUNCHER_KEY,
+        &glyphs::FOLDER,
+        label,
+        help,
+        false,
+        theme,
+        window_key.on_tx(crate::workbench_host::show_workspace_launcher),
     )
 }
 

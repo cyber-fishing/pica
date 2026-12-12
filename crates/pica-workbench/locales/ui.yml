@@ -1199,8 +1199,11 @@ shell:
     en: "Move to Workspace…"
     zh-CN: "移入 Workspace…"
   open_launcher:
-    en: "Workspace Launcher"
+    en: "Open Launcher"
     zh-CN: "打开启动台"
+  open_launcher_help:
+    en: "Open Launcher / Switch Workspace"
+    zh-CN: "打开启动台 / 切换工作区"
   moved_to_workspace_toast:
     en: "Moved to %{workspace}/%{path} (%{media} assets migrated)"
     zh-CN: "已移入 %{workspace}/%{path}（同步迁移 %{media} 个资源）"
@@ -1258,6 +1261,15 @@ shell:
   location_browse_folder:
     en: "Browse folder in gallery"
     zh-CN: "在画廊中浏览此目录"
+  tray_tooltip:
+    en: "Pica — Quick Entry (click to open menu)"
+    zh-CN: "Pica — 快速入口（点击打开快捷菜单）"
+  tray_header:
+    en: "Pica Quick Entry"
+    zh-CN: "Pica 快速入口"
+  tray_workspaces_section:
+    en: "Pinned & Recent Workspaces"
+    zh-CN: "固定与最近工作区"
   tray_new_quick_note:
     en: "New Quick Note"
     zh-CN: "新建随手记"

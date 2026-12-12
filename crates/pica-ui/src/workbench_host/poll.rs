@@ -469,10 +469,13 @@ fn poll_desktop_chrome_and_probes(ctx: &mut WindowCtx<'_>, applied: &Settings) -
     if ctx.window.sub.startup_ready_done {
         let mut probe_sig: u64 = 0xcbf2_9ce4_8422_2325;
         let mut probe_targets: Vec<(PathBuf, bool)> = Vec::new();
+        fnv1a_bytes(&mut probe_sig, b"\x01");
         for p in ctx.window.sub.session_persistence.pinned_workspaces() {
             fnv1a_bytes(&mut probe_sig, p.to_string_lossy().as_bytes());
+            fnv1a_bytes(&mut probe_sig, b"\0");
             probe_targets.push((p.clone(), true));
         }
+        fnv1a_bytes(&mut probe_sig, b"\x02");
         for entry in ctx
             .window
             .sub
@@ -481,10 +484,13 @@ fn poll_desktop_chrome_and_probes(ctx: &mut WindowCtx<'_>, applied: &Settings) -
             .recent_workspaces()
         {
             fnv1a_bytes(&mut probe_sig, entry.path.to_string_lossy().as_bytes());
+            fnv1a_bytes(&mut probe_sig, b"\0");
             probe_targets.push((entry.path.clone(), true));
         }
+        fnv1a_bytes(&mut probe_sig, b"\x03");
         for entry in ctx.window.sub.session_persistence.app_state.recent_files() {
             fnv1a_bytes(&mut probe_sig, entry.path.to_string_lossy().as_bytes());
+            fnv1a_bytes(&mut probe_sig, b"\0");
             probe_targets.push((entry.path.clone(), false));
         }
         if ctx.window.sub.last_path_probe_sig != probe_sig {
@@ -525,10 +531,12 @@ fn poll_desktop_chrome_and_probes(ctx: &mut WindowCtx<'_>, applied: &Settings) -
     }
     if ctx.window_key == crate::state::MAIN_WINDOW_KEY {
         let locale_tag = ctx.app.locale.tag().to_owned();
-        let mut tray_sig: u64 = ctx.window.sub.last_path_probe_sig
-            ^ u64::from(applied.general.show_tray_icon)
-            ^ (ctx.window.sub.path_exists_cache.len() as u64).wrapping_mul(31);
-        fnv1a_bytes(&mut tray_sig, locale_tag.as_bytes());
+        let tray_sig = compute_tray_sync_signature(
+            ctx.window.sub.last_path_probe_sig,
+            applied.general.show_tray_icon,
+            &locale_tag,
+            &ctx.window.sub.path_exists_cache,
+        );
         if ctx.window.sub.last_tray_sig != tray_sig {
             ctx.window.sub.last_tray_sig = tray_sig;
             let mut tray_workspaces: Vec<(PathBuf, bool)> = Vec::new();
@@ -561,6 +569,24 @@ fn poll_desktop_chrome_and_probes(ctx: &mut WindowCtx<'_>, applied: &Settings) -
         }
     }
     changed
+}
+
+pub(crate) fn compute_tray_sync_signature(
+    path_probe_sig: u64,
+    show_tray_icon: bool,
+    locale_tag: &str,
+    path_exists_cache: &BTreeMap<PathBuf, bool>,
+) -> u64 {
+    let mut sig: u64 = 0xcbf2_9ce4_8422_2325;
+    fnv1a_bytes(&mut sig, &path_probe_sig.to_le_bytes());
+    fnv1a_bytes(&mut sig, &[u8::from(show_tray_icon)]);
+    fnv1a_bytes(&mut sig, locale_tag.as_bytes());
+    fnv1a_bytes(&mut sig, b"\0");
+    for (path, exists) in path_exists_cache {
+        fnv1a_bytes(&mut sig, path.to_string_lossy().as_bytes());
+        fnv1a_bytes(&mut sig, &[u8::from(*exists), 0]);
+    }
+    if sig == 0 { 1 } else { sig }
 }
 
 fn poll_active_doc_and_channels(
@@ -1822,8 +1848,21 @@ fn poll_tray_actions(state: &mut WorkbenchState, window_key: &str, tx: &mut Tx) 
     if window_key != crate::state::MAIN_WINDOW_KEY {
         return false;
     }
+    let actions = state.app.tray.drain();
+    if actions.is_empty() {
+        return false;
+    }
+    // Defense-in-depth: if any explicit menu pick arrived in the same poll
+    // tick as a stray `FocusApp` from `TrayEvent::Activate`, let the explicit
+    // menu action own window focus instead of double-firing focus.
+    let has_explicit_action = actions
+        .iter()
+        .any(|action| !matches!(action, crate::tray_host::TrayAction::FocusApp));
     let mut changed = false;
-    for action in state.app.tray.drain() {
+    for action in actions {
+        if has_explicit_action && matches!(action, crate::tray_host::TrayAction::FocusApp) {
+            continue;
+        }
         changed = true;
         match action {
             crate::tray_host::TrayAction::NewQuickNote => {

@@ -402,25 +402,29 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
         .fill(theme.titlebar_bg())
         .leading({
             let launcher_label = crate::i18n::tr("shell.open_launcher");
+            let launcher_help = crate::i18n::tr("shell.open_launcher_help");
             if hide_ws_chrome {
                 let mut lead = row().shrink_by(0.0).items_center().gap(6.0);
                 if is_quick_note {
                     lead = lead.child(crate::window::sidebar_toggle_button(sidebar_open, theme));
                 }
                 lead.child(
-                    button_base("titlebar-open-launcher", launcher_label.clone(), theme)
-                        .px(8.0)
-                        .py(4.0)
-                        .radius(5.0)
-                        .on_press_tx(
-                            window_key.on_tx(crate::workbench_host::show_workspace_launcher),
-                        )
-                        .child(
-                            text(format!("← {launcher_label}"))
-                                .font(theme.detail)
-                                .color(theme.muted)
-                                .a11y_hidden(),
-                        ),
+                    button_base(
+                        crate::window::TITLEBAR_OPEN_LAUNCHER_KEY,
+                        launcher_label.clone(),
+                        theme,
+                    )
+                    .help(launcher_help)
+                    .px(8.0)
+                    .py(4.0)
+                    .radius(5.0)
+                    .on_press_tx(window_key.on_tx(crate::workbench_host::show_workspace_launcher))
+                    .child(
+                        text(format!("← {launcher_label}"))
+                            .font(theme.detail)
+                            .color(theme.muted)
+                            .a11y_hidden(),
+                    ),
                 )
                 .child(el().w(1.0).h(15.0).fill(theme.rule.alpha(0.75)))
             } else {
@@ -429,21 +433,7 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
                     .items_center()
                     .gap(6.0)
                     .child(crate::window::sidebar_toggle_button(sidebar_open, theme))
-                    .child(
-                        button_base("titlebar-open-launcher", launcher_label.clone(), theme)
-                            .help(launcher_label)
-                            .size(26.0, 26.0)
-                            .center()
-                            .radius(5.0)
-                            .on_press_tx(
-                                window_key.on_tx(crate::workbench_host::show_workspace_launcher),
-                            )
-                            .child(
-                                rune::icon(&rune_kit::glyphs::FOLDER, 13.5)
-                                    .color(theme.muted)
-                                    .a11y_hidden(),
-                            ),
-                    )
+                    .child(crate::window::open_launcher_button(&window_key, theme))
                     .child(el().w(1.0).h(15.0).fill(theme.rule.alpha(0.75)))
             }
         })
