@@ -59,6 +59,10 @@ impl<'a> RopeReader<'a> {
 }
 
 impl TextSource for RopeReader<'_> {
+    fn find_literal(&self, needle: &str) -> Option<BufferOffset> {
+        self.rope.find_literal(needle)
+    }
+
     fn len(&self) -> usize {
         self.rope.len()
     }

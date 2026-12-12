@@ -652,7 +652,7 @@ impl HtmlDetailsBlock {
 /// when `syntax.dialect().safe_inline_html` is enabled.
 #[must_use]
 pub(crate) fn scan_html_details_blocks(syntax: &SyntaxTree, text: &Rope) -> Vec<HtmlDetailsBlock> {
-    if !syntax.dialect().safe_inline_html {
+    if !syntax.dialect().safe_inline_html || text.find_literal("<").is_none() {
         return Vec::new();
     }
     let mut out = Vec::new();

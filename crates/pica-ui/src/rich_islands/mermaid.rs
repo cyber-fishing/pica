@@ -447,8 +447,10 @@ pub(crate) fn collect_mermaid_block_offsets(
     use pica_markdown::SyntaxKind;
 
     let mut offsets = HashSet::new();
-    let mut stack = vec![syntax.root()];
-    while let Some(node) = stack.pop() {
+    let root = syntax.root();
+    let mut blocks = root.child_nodes();
+    let mut stack = Vec::new();
+    while let Some(node) = stack.pop().or_else(|| blocks.next()) {
         if node.kind() == SyntaxKind::FencedCodeBlock {
             if let Some(info) = node
                 .child_nodes()
@@ -462,7 +464,16 @@ pub(crate) fn collect_mermaid_block_offsets(
             }
             continue;
         }
-        stack.extend(node.child_nodes());
+        if matches!(
+            node.kind(),
+            SyntaxKind::List
+                | SyntaxKind::ListItem
+                | SyntaxKind::BlockQuote
+                | SyntaxKind::Callout
+                | SyntaxKind::FootnoteDefinition
+        ) {
+            stack.extend(node.child_nodes());
+        }
     }
     offsets
 }

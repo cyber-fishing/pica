@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use pica_buffer::{BufferOffset, TextSource};
+use pica_buffer::TextSource;
 use regex::Regex;
 
 use super::schema::{
@@ -150,7 +150,7 @@ impl CompiledSyntaxRules {
         tree: &SyntaxTree,
         source: &(impl TextSource + ?Sized),
     ) -> Vec<CustomBlockMatch> {
-        if self.block.is_empty() || !may_have_fence(source) {
+        if self.block.is_empty() || source.find_literal(":::").is_none() {
             return Vec::new();
         }
         let mut matches = Vec::new();
@@ -424,37 +424,6 @@ fn append_part(body: &mut String, part: &str) {
         }
         body.push_str(part);
     }
-}
-
-// Cheap negative check for ordinary documents. The marker can straddle
-// three different UTF-8 chunks, including after an incremental edit.
-fn may_have_fence(source: &(impl TextSource + ?Sized)) -> bool {
-    let mut at = BufferOffset::ZERO;
-    let mut trailing = 0;
-    while at < source.end() {
-        let chunk = source.chunk_at(at);
-        if chunk.is_empty() {
-            break;
-        }
-        if !chunk.as_bytes().contains(&b':') {
-            trailing = 0;
-        } else {
-            if chunk.contains(":::") {
-                return true;
-            }
-            let prefix = chunk.bytes().take_while(|&b| b == b':').count();
-            if trailing + prefix >= 3 {
-                return true;
-            }
-            if prefix == chunk.len() {
-                trailing += prefix;
-            } else {
-                trailing = chunk.bytes().rev().take_while(|&b| b == b':').count();
-            }
-        }
-        at += chunk.len();
-    }
-    false
 }
 
 struct ParsedFenceHeader<'a> {

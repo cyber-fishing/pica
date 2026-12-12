@@ -571,8 +571,15 @@ pub(super) fn collect_math_block_numbers(
 ) -> std::collections::BTreeMap<usize, String> {
     let mut map = std::collections::BTreeMap::new();
     let mut next_num: usize = 1;
-    let mut stack = vec![syntax.root()];
-    while let Some(node) = stack.pop() {
+    if !syntax.dialect().math
+        || (rope.find_literal("$$").is_none() && rope.find_literal("\\[").is_none())
+    {
+        return map;
+    }
+    let root = syntax.root();
+    let mut blocks = root.child_nodes();
+    let mut stack = Vec::new();
+    while let Some(node) = stack.pop().or_else(|| blocks.next()) {
         if node.kind() == pica_markdown::SyntaxKind::MathBlock {
             let raw = rope.slice(node.range());
             let label = if let Some(explicit) = extract_latex_tag(raw.as_ref()) {
@@ -596,12 +603,9 @@ pub(super) fn collect_math_block_numbers(
         ) {
             continue;
         }
-        let children: Vec<_> = node.children().collect();
-        for child in children.into_iter().rev() {
-            if let pica_markdown::RedElement::Node(child_node) = child {
-                stack.push(child_node);
-            }
-        }
+        let first = stack.len();
+        stack.extend(node.child_nodes());
+        stack[first..].reverse();
     }
     map
 }

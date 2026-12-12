@@ -326,6 +326,13 @@ fn join(left: SumTree<Chunk>, middle: &str, right: SumTree<Chunk>) -> SumTree<Ch
 }
 
 impl TextSource for Rope {
+    fn find_literal(&self, needle: &str) -> Option<BufferOffset> {
+        if needle.len() > self.len() {
+            return None;
+        }
+        crate::text_source::find_in_chunks(self.chunks(), needle)
+    }
+
     fn len(&self) -> usize {
         Self::len(self)
     }

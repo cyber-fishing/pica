@@ -25,8 +25,10 @@ pub fn collect_protected_ranges(
     source: &(impl TextSource + ?Sized),
 ) -> Vec<Range<usize>> {
     let mut ranges: Vec<Range<usize>> = Vec::new();
-    let mut stack = vec![tree.root()];
-    while let Some(node) = stack.pop() {
+    let root = tree.root();
+    let mut blocks = root.child_nodes();
+    let mut stack = Vec::new();
+    while let Some(node) = stack.pop().or_else(|| blocks.next()) {
         match node.kind() {
             SyntaxKind::FencedCodeBlock
             | SyntaxKind::IndentedCodeBlock
@@ -40,12 +42,7 @@ pub fn collect_protected_ranges(
                 let resolved = tree.inline(source, &node);
                 collect_inline_protected(&resolved, &mut ranges);
             }
-            _ => {
-                let children: Vec<RedNode> = node.child_nodes().collect();
-                for child in children.into_iter().rev() {
-                    stack.push(child);
-                }
-            }
+            _ => stack.extend(node.child_nodes()),
         }
     }
     merge_ranges(ranges)

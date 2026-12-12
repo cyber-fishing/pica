@@ -17,16 +17,15 @@ use super::{blank, spacing, table};
 /// that changes. Groups are ordered, and their edits are ordered and do not
 /// overlap.
 pub(super) fn plan(text: &Rope, tree: &SyntaxTree) -> Vec<Vec<TextEdit>> {
-    let blocks: Vec<RedNode> = tree.root().child_nodes().collect();
     let mut planner = Planner {
         sink: Sink::new(text),
         tree,
-        live: live_range(&blocks),
+        live: live_range(tree),
     };
-    blocks
-        .iter()
+    tree.root()
+        .child_nodes()
         .map(|block| {
-            planner.block(block);
+            planner.block(&block);
             planner.sink.take()
         })
         .filter(|edits| !edits.is_empty())
@@ -34,16 +33,17 @@ pub(super) fn plan(text: &Rope, tree: &SyntaxTree) -> Vec<Vec<TextEdit>> {
 }
 
 /// The span from the first to the last block that is not a blank run.
-fn live_range(blocks: &[RedNode]) -> Range<BufferOffset> {
-    let mut content = blocks
-        .iter()
-        .filter(|block| block.kind() != SyntaxKind::BlankLines)
-        .map(RedNode::range);
-    match (content.next(), content.next_back()) {
-        (Some(first), Some(last)) => first.start..last.end,
-        (Some(only), None) => only,
-        (None, _) => BufferOffset::ZERO..BufferOffset::ZERO,
-    }
+fn live_range(tree: &SyntaxTree) -> Range<BufferOffset> {
+    let mut content = (0..tree.top_level_count())
+        .filter(|&index| tree.top_level_kind(index) != Some(SyntaxKind::BlankLines));
+    let Some(first) = content.next().and_then(|i| tree.top_level_range(i)) else {
+        return BufferOffset::ZERO..BufferOffset::ZERO;
+    };
+    let end = content
+        .next_back()
+        .and_then(|i| tree.top_level_range(i))
+        .map_or(first.end, |range| range.end);
+    first.start..end
 }
 
 struct Planner<'a> {

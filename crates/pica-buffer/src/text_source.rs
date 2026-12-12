@@ -26,6 +26,21 @@ pub trait TextSource {
     /// text. `offset` must lie on a UTF-8 character boundary.
     fn chunk_at(&self, offset: BufferOffset) -> &str;
 
+    /// Finds the first byte-exact occurrence, including across storage
+    /// chunks, without allocating a copy of the whole source.
+    fn find_literal(&self, needle: &str) -> Option<BufferOffset> {
+        if needle.len() > self.len() {
+            return None;
+        }
+        let mut at = BufferOffset::ZERO;
+        let chunks = std::iter::from_fn(|| {
+            let chunk = self.chunk_at(at);
+            at += chunk.len();
+            (!chunk.is_empty()).then_some(chunk)
+        });
+        find_in_chunks(chunks, needle)
+    }
+
     /// Returns the offset one past the last byte of the text.
     fn end(&self) -> BufferOffset {
         BufferOffset::new(self.len())
@@ -58,7 +73,56 @@ pub trait TextSource {
     }
 }
 
+/// Large chunks can be searched in place. Keep at most one unfinished
+/// suffix between searches. Batch smaller chunks to avoid rescanning a
+/// long quote for each small fragment of a rope.
+pub(crate) fn find_in_chunks<'a>(
+    chunks: impl Iterator<Item = &'a str>,
+    needle: &str,
+) -> Option<BufferOffset> {
+    if needle.is_empty() {
+        return Some(BufferOffset::ZERO);
+    }
+    let overlap = needle.len() - 1;
+    let mut pending = String::new();
+    let mut consumed = 0;
+    for chunk in chunks {
+        let start = consumed - pending.len();
+        consumed += chunk.len();
+        if chunk.len() >= needle.len() {
+            if !pending.is_empty() {
+                pending.push_str(&chunk[..chunk.floor_char_boundary(overlap)]);
+                if let Some(pos) = pending.find(needle) {
+                    return Some(BufferOffset::new(start + pos));
+                }
+                pending.clear();
+            }
+            if let Some(pos) = chunk.find(needle) {
+                return Some(BufferOffset::new(consumed - chunk.len() + pos));
+            }
+            let from = chunk.ceil_char_boundary(chunk.len() - overlap);
+            pending.push_str(&chunk[from..]);
+        } else {
+            pending.push_str(chunk);
+            if pending.len() >= needle.len().saturating_mul(2) {
+                if let Some(pos) = pending.find(needle) {
+                    return Some(BufferOffset::new(start + pos));
+                }
+                let from = pending.ceil_char_boundary(pending.len() - overlap);
+                pending.drain(..from);
+            }
+        }
+    }
+    pending
+        .find(needle)
+        .map(|pos| BufferOffset::new(consumed - pending.len() + pos))
+}
+
 impl TextSource for str {
+    fn find_literal(&self, needle: &str) -> Option<BufferOffset> {
+        self.find(needle).map(BufferOffset::new)
+    }
+
     fn len(&self) -> usize {
         str::len(self)
     }
@@ -69,6 +133,10 @@ impl TextSource for str {
 }
 
 impl TextSource for String {
+    fn find_literal(&self, needle: &str) -> Option<BufferOffset> {
+        self.as_str().find(needle).map(BufferOffset::new)
+    }
+
     fn len(&self) -> usize {
         String::len(self)
     }
@@ -115,6 +183,36 @@ mod tests {
         assert_eq!(text.slice(range(4, 99)), "🙂\r\n");
         assert_eq!(text.chunk_at(BufferOffset::new(10)), "");
         assert_eq!(text.chunk_at(BufferOffset::new(11)), "");
+    }
+
+    #[test]
+    fn literal_search_matches_flat_utf8_for_every_chunk_width() {
+        let text = "a你🙂\r\nababab[[term:中文]]:::\n🙂🙂日ababa::";
+        let mut offsets: Vec<_> = text.char_indices().map(|e| e.0).collect();
+        offsets.push(text.len());
+        for width in 1..=12 {
+            let source = Chunked(
+                offsets
+                    .chunks(width)
+                    .enumerate()
+                    .filter_map(|(i, group)| {
+                        let end = offsets.get((i + 1) * width).copied().unwrap_or(text.len());
+                        text.get(group[0]..end).filter(|chunk| !chunk.is_empty())
+                    })
+                    .collect(),
+            );
+            for (i, &start) in offsets.iter().enumerate() {
+                for &end in &offsets[i..] {
+                    let pattern = &text[start..end];
+                    assert_eq!(
+                        source.find_literal(pattern).map(BufferOffset::get),
+                        text.find(pattern)
+                    );
+                }
+            }
+            assert_eq!(source.find_literal("::X"), None);
+        }
+        assert_eq!(Chunked(vec![]).find_literal(""), Some(BufferOffset::ZERO));
     }
 
     #[test]
