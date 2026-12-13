@@ -9,8 +9,6 @@ use pica_editor::{
 };
 use pica_workspace::DocumentId;
 
-use crate::find::FindStep;
-
 use super::host::*;
 use super::types::*;
 
@@ -197,62 +195,6 @@ impl WindowViewMut<'_> {
             self.sync_table_menu(id);
         }
         changed
-    }
-
-    /// Applies a replacement transaction to the shared document with its revision guard.
-    pub fn replace_match(&mut self, all: bool) -> bool {
-        if self.is_read_only() {
-            return false;
-        }
-        self.window.caret_affinity = None;
-        let Some(id) = self.active_document() else {
-            return false;
-        };
-        self.ime_cancel();
-        let timestamp = self.timestamp();
-        let Some(pane_id) = self.window.active_pane_id(id) else {
-            return false;
-        };
-        let Some(document) = self.workspace.document_mut(id) else {
-            return false;
-        };
-        let text = document.text().clone();
-        let revision = document.revision();
-        let Some(pane) = document.pane_mut(pane_id) else {
-            return false;
-        };
-        // A stale button or Enter pressed while scanning must never mutate
-        // another document or replace an old match after the caret moved.
-        if !self
-            .window
-            .find
-            .can_replace(id, pane_id, pane, revision, all)
-        {
-            return self.find(FindStep::Search);
-        }
-        let edit = if all {
-            self.window.find.replace_all(pane, &text, revision)
-        } else {
-            self.window.find.replace(pane, &text, revision)
-        };
-        let Some(edit) = edit else {
-            return false;
-        };
-        match document.commit(
-            Some(pane_id),
-            &edit.transaction,
-            Some(edit.revision),
-            timestamp,
-        ) {
-            Ok(_) => {
-                self.note_document_mutated(id);
-                self.find(FindStep::Next)
-            }
-            Err(error) => {
-                self.record_session_error(error);
-                false
-            }
-        }
     }
 
     /// Deletes the active selections. The caller owns the clipboard.

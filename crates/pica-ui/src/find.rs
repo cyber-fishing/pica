@@ -26,18 +26,13 @@
 //! * `next` / `previous`: pass the primary selection's end (for next) or start
 //!   (for previous) to [`FindPanel::next`] / [`FindPanel::previous`] and select
 //!   and reveal a returned range the same way.
-//! * `replace` / `replace_all`: call [`FindPanel::replace`] /
-//!   [`FindPanel::replace_all`], commit the returned [`FindEdit`] transaction
-//!   with `DocumentSession::commit(Some(pane), &edit.transaction,
-//!   Some(edit.revision), timestamp)`, then search again and select the next
-//!   match. Both are one undo step in the shared history.
+//! * Replacement jobs snapshot the query and rope. Large edits and their
+//!   incremental parse run on a worker. The visible pane accepts only a job
+//!   whose document, revision, selection, query and replacement still match.
+//!   Each command enters history as one step.
 //! * `close`: call [`FindPanel::close`], then `tx.focus(crate::view::EDITOR_KEY,
 //!   false)`. Opening calls [`FindPanel::open`] and
 //!   `tx.focus(find::QUERY_KEY, false)`.
-//!
-//! Mutations apply to the one `Rope` through a `Transaction`; the pane's
-//! Markdown CST is updated by the existing `DocumentSession` commit, and no
-//! second buffer or parser is involved.
 //!
 //! Matches are guarded by revision: before any use, the model re-searches when
 //! the pane's `FindState::searched_revision` is not the document's current
@@ -50,8 +45,8 @@
 use std::ops::Range;
 use std::rc::Rc;
 
-use pica_buffer::{BufferOffset, Revision, Rope, Transaction};
-use pica_editor::{FindOptions, FindState, PaneState};
+use pica_buffer::{BufferOffset, Revision, Rope};
+use pica_editor::{FindOptions, FindState, PaneState, ReplaceScope};
 use rune::{Color, El, InputMode, TextEdit, col, icon, row, text, text_input};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, glyphs};
 
@@ -85,15 +80,13 @@ pub const REPLACE_ALL_KEY: &str = "find-replace-all";
 /// Key of the close button.
 pub const CLOSE_KEY: &str = "find-close";
 
-/// A transaction produced by replace, and the revision it is valid for.
-///
-/// The host commits it with `expected_revision = Some(revision)` so a
-/// concurrent edit cannot apply the replacement to moved bytes.
+/// An immutable replacement request, valid for exactly one revision.
 pub struct FindEdit {
-    /// The replacement edits, already validated against the current text.
-    pub transaction: Transaction,
-    /// The document revision the transaction was built against.
-    pub revision: Revision,
+    find: FindState,
+    text: Rope,
+    replacement: std::sync::Arc<str>,
+    scope: ReplaceScope,
+    revision: Revision,
 }
 
 /// A find movement dispatched by the query field or match buttons.
@@ -225,10 +218,16 @@ impl FindPanel {
         if self.query.text.is_empty() {
             return crate::i18n::tr("find.type_to_find");
         }
+        if self.scan.replacing() {
+            return crate::i18n::tr("find.replacing");
+        }
         if self.scan.is_running() {
             return crate::i18n::tr("find.scanning");
         }
         match (self.total, self.active) {
+            (0, _) if self.scan.replaced(&self.replacement.text) > 0 => {
+                crate::i18n::tr_fmt!("find.replaced", count => self.scan.replaced(&self.replacement.text))
+            }
             (0, _) => crate::i18n::tr("find.no_results"),
             (total, Some(active)) => {
                 crate::i18n::tr_fmt!("find.of_total", active => active, total => total)
@@ -574,7 +573,7 @@ pub fn view<S: 'static>(
                 Button::new(crate::i18n::tr("find.replace"))
                     .variant(ButtonVariant::Neutral)
                     .control_size(ControlSize::Small)
-                    .disabled(no_results || panel.scan.is_running())
+                    .disabled(no_results || panel.scan.is_running() || panel.scan.replacing())
                     .help(crate::i18n::tr("find.replace_tooltip"))
                     .on_press(move |host: &mut S, tx: &mut rune::Tx| {
                         focus_find_field(tx, REPLACEMENT_KEY);
@@ -588,7 +587,7 @@ pub fn view<S: 'static>(
                 Button::new(crate::i18n::tr("find.replace_all_label"))
                     .variant(ButtonVariant::Ghost)
                     .control_size(ControlSize::Small)
-                    .disabled(no_results || panel.scan.is_running())
+                    .disabled(no_results || panel.scan.is_running() || panel.scan.replacing())
                     .help(crate::i18n::tr("find.replace_all_tooltip"))
                     .on_press(move |host: &mut S, tx: &mut rune::Tx| {
                         focus_find_field(tx, REPLACEMENT_KEY);

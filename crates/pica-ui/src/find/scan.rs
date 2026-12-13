@@ -1,6 +1,7 @@
 //! One cancellable search per window. Only explicit navigation may move
 //! the selection. Repainting, edits and switching tabs merely update counts.
 
+mod replace;
 #[cfg(test)]
 mod tests;
 
@@ -48,6 +49,7 @@ pub(super) struct Search {
     current: Option<Query>,
     pending: Option<Pending>,
     worker: TaskSlot<Result<FindState, String>>,
+    replace: replace::Replacement,
 }
 
 impl Search {
@@ -56,6 +58,7 @@ impl Search {
             self.worker.cancel();
         }
         self.current = None;
+        self.replace.reset();
     }
 
     pub(super) fn is_running(&self) -> bool {
@@ -95,6 +98,7 @@ impl Search {
 
 impl FindPanel {
     pub(crate) fn install_waker(&self, waker: rune::Waker) {
+        self.scan.replace.install_waker(waker.clone());
         self.scan.worker.install_waker(waker);
     }
 
@@ -340,8 +344,16 @@ impl WindowViewMut<'_> {
             self.release_find();
             self.window.find.expanded = false;
         }
+        let mut replacement_changed = false;
+        if self.window.find.scan.replacing() {
+            match self.poll_replacement(target, step) {
+                replace::Progress::Waiting => return (false, false),
+                replace::Progress::Done(reveal) => return (true, reveal),
+                replace::Progress::Cancelled => replacement_changed = true,
+            }
+        }
         let Some(doc) = self.workspace.document_mut(target.doc) else {
-            return (false, false);
+            return (replacement_changed, false);
         };
         let text = doc.text().clone();
         let Some(pane) = doc.pane_mut(target.pane) else {
@@ -355,6 +367,6 @@ impl WindowViewMut<'_> {
             self.window.composition_doc().is_some(),
         );
         let reveal = range.is_some_and(|r| self.select_buffer_range(r, false));
-        (changed || reveal, reveal)
+        (replacement_changed || changed || reveal, reveal)
     }
 }

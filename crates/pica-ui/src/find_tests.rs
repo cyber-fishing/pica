@@ -203,7 +203,9 @@ fn replace_active_commits_through_the_one_rope_and_undoes() {
         id,
         pane_id,
         &mut panel,
-        |panel, pane, text, revision| panel.replace(pane, text, revision),
+        |panel, pane, text, revision| {
+            panel.replacement_request(pane, text, revision, ReplaceScope::Active)
+        },
     )
     .unwrap();
     assert_eq!(
@@ -212,11 +214,10 @@ fn replace_active_commits_through_the_one_rope_and_undoes() {
     );
     let document = state.workspace.document_mut(id).unwrap();
     document
-        .commit(
+        .commit_bulk(
             Some(pane_id),
-            &edit.transaction,
-            Some(edit.revision),
-            Timestamp::from_millis(2),
+            edit.prepare(document.syntax(), || false).unwrap().unwrap(),
+            edit.revision,
         )
         .unwrap();
     let replaced = document.text().to_string();
@@ -247,16 +248,17 @@ fn replace_all_is_one_undo_step() {
         id,
         pane_id,
         &mut panel,
-        |panel, pane, text, revision| panel.replace_all(pane, text, revision),
+        |panel, pane, text, revision| {
+            panel.replacement_request(pane, text, revision, ReplaceScope::All)
+        },
     )
     .unwrap();
     let document = state.workspace.document_mut(id).unwrap();
     document
-        .commit(
+        .commit_bulk(
             Some(pane_id),
-            &edit.transaction,
-            Some(edit.revision),
-            Timestamp::from_millis(3),
+            edit.prepare(document.syntax(), || false).unwrap().unwrap(),
+            edit.revision,
         )
         .unwrap();
     assert_eq!(document.text().to_string(), "旅程 and 旅程 and 旅程\r\n");
@@ -462,20 +464,19 @@ fn replace_action(app: &mut FindApp, _tx: &mut Tx) {
         };
         let revision = document.revision();
         let text = document.text().clone();
-        document
-            .pane_mut(*pane)
-            .and_then(|state| panel.replace(state, &text, revision))
+        document.pane_mut(*pane).and_then(|state| {
+            panel.replacement_request(state, &text, revision, ReplaceScope::Active)
+        })
     };
     let Some(edit) = edit else {
         return;
     };
     let document = app.workbench.workspace.document_mut(app.id).unwrap();
     if document
-        .commit(
+        .commit_bulk(
             Some(app.pane),
-            &edit.transaction,
-            Some(edit.revision),
-            Timestamp::from_millis(4),
+            edit.prepare(document.syntax(), || false).unwrap().unwrap(),
+            edit.revision,
         )
         .is_err()
     {
@@ -500,18 +501,17 @@ fn replace_all_action(app: &mut FindApp, _tx: &mut Tx) {
         let text = document.text().clone();
         document
             .pane_mut(*pane)
-            .and_then(|state| panel.replace_all(state, &text, revision))
+            .and_then(|state| panel.replacement_request(state, &text, revision, ReplaceScope::All))
     };
     let Some(edit) = edit else {
         return;
     };
     let document = app.workbench.workspace.document_mut(app.id).unwrap();
     if document
-        .commit(
+        .commit_bulk(
             Some(app.pane),
-            &edit.transaction,
-            Some(edit.revision),
-            Timestamp::from_millis(5),
+            edit.prepare(document.syntax(), || false).unwrap().unwrap(),
+            edit.revision,
         )
         .is_err()
     {

@@ -85,59 +85,31 @@ impl FindPanel {
         range
     }
 
-    /// Builds a transaction replacing the active match (activating the first
-    /// one when none is active), or `None` when the current query has no match
-    /// or does not compile.
-    ///
-    /// The transaction is valid for the `revision` argument; the host commits
-    /// it with that revision as `expected_revision`.
-    pub fn replace(
+    /// Prepares a guarded replacement of the current hit or all hits.
+    pub fn replacement_request(
         &mut self,
         pane: &mut PaneState,
         text: &Rope,
         revision: Revision,
+        scope: ReplaceScope,
     ) -> Option<FindEdit> {
         if self.is_stale(pane, revision) {
             self.refresh_matches(pane, text, revision);
         }
-        if self.error.is_some() {
+        if self.error.is_some() || pane.find().match_count() == 0 {
             return None;
         }
-        let replacement = self.replacement.text.clone();
         let find = pane.find_mut();
-        if find.active().is_none() {
+        if scope == ReplaceScope::Active && find.active().is_none() {
             find.select_next(BufferOffset::ZERO);
         }
-        let transaction = find.replace_active(text, &replacement);
         self.sync_counts(find);
-        transaction.map(|transaction| FindEdit {
-            transaction,
+        Some(FindEdit {
+            find: find.clone(),
             revision,
-        })
-    }
-
-    /// Builds ONE transaction replacing every current match, or `None` when
-    /// there is nothing to replace or the query does not compile. The host
-    /// commits it as a single undo step with `expected_revision = revision`.
-    pub fn replace_all(
-        &mut self,
-        pane: &mut PaneState,
-        text: &Rope,
-        revision: Revision,
-    ) -> Option<FindEdit> {
-        if self.is_stale(pane, revision) {
-            self.refresh_matches(pane, text, revision);
-        }
-        if self.error.is_some() {
-            return None;
-        }
-        let replacement = self.replacement.text.clone();
-        let find = pane.find_mut();
-        let transaction = find.replace_all(text, &replacement);
-        self.sync_counts(find);
-        transaction.map(|transaction| FindEdit {
-            transaction,
-            revision,
+            text: text.clone(),
+            replacement: self.replacement.text.as_str().into(),
+            scope,
         })
     }
 

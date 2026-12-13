@@ -408,3 +408,131 @@ fn settings_search_matches_a_displayed_shortcut_and_the_saved_binding() {
         rt.click_settle("settings-clear-search");
     }
 }
+
+fn dense_replacement(source: &str) -> TestRuntime {
+    let mut rt = runtime(source);
+    rt.select_range(0..3);
+    rt.press(replace_key());
+    rt.settle();
+    assert_eq!(rt.main_win().find.total(), 3000);
+    assert!(rt.element(REPLACEMENT_KEY).focused);
+    rt.press_key(Key::Text("湖".into()));
+    rt.settle();
+    rt
+}
+
+#[test]
+fn a_dense_replace_only_commits_once_and_reports_the_result_until_the_query_changes() {
+    let source = "cat 猫\r\n".repeat(3000);
+    let mut rt = dense_replacement(&source);
+    let id = rt.active_doc();
+    rt.state
+        .route(MAIN_WINDOW_KEY, |view| {
+            assert!(!view.replace_match(true));
+            assert!(view.window.find.scan.replacing());
+            assert_eq!(
+                view.window.find.status_text(),
+                crate::i18n::tr("find.replacing")
+            );
+            assert!(!view.replace_match(true));
+            assert!(!view.replace_match(false));
+            assert!(!view.workspace.document(id).unwrap().is_dirty());
+        })
+        .unwrap();
+    assert!(rt.settle_until(5000, 1, |r| {
+        let panel = &r.state.windows[MAIN_WINDOW_KEY].find;
+        !panel.scan.replacing() && !panel.scan.is_running() && panel.total() == 0
+    }));
+    assert_eq!(rt.doc_text(id), "湖 猫\r\n".repeat(3000));
+    assert_eq!(
+        rt.main_win().find.status_text(),
+        crate::i18n::tr_fmt!("find.replaced", count => 3000)
+    );
+    assert!(rt.element(REPLACEMENT_KEY).focused);
+    rt.press_key(Key::Text("海".into()));
+    rt.settle();
+    assert_eq!(
+        rt.main_win().find.status_text(),
+        crate::i18n::tr("find.no_results")
+    );
+    rt.state
+        .route(MAIN_WINDOW_KEY, |view| {
+            assert!(view.undo());
+            assert!(!view.undo());
+            assert!(!view.workspace.document(id).unwrap().is_dirty());
+        })
+        .unwrap();
+    rt.settle();
+    assert_eq!(rt.doc_text(id), source);
+    assert_eq!(rt.main_win().find.total(), 3000);
+}
+
+#[test]
+fn cancelled_replacement_never_writes_after_focus_mode_query_or_document_changes() {
+    for interrupt in [
+        "tab",
+        "read",
+        "caret",
+        "query",
+        "replacement",
+        "toggle",
+        "close",
+        "input",
+        "next",
+        "collapse",
+    ] {
+        let source = "cat ".repeat(3000);
+        let mut rt = dense_replacement(&source);
+        let id = rt.active_doc();
+        rt.state
+            .route(MAIN_WINDOW_KEY, |view| {
+                assert!(!view.replace_match(true));
+                assert!(view.window.find.scan.replacing());
+                match interrupt {
+                    "tab" => {
+                        view.open_markdown("other.md").unwrap();
+                    }
+                    "read" => {
+                        view.set_projection(pica_editor::ProjectionPolicy::Reading);
+                    }
+                    "caret" => {
+                        view.select_buffer_range(BufferOffset::new(4)..BufferOffset::new(4), false);
+                    }
+                    "query" => {
+                        *view.window.find.query_edit() = TextEdit::new("cat ");
+                    }
+                    "replacement" => {
+                        *view.window.find.replacement_edit() = TextEdit::new("another");
+                    }
+                    "toggle" => {
+                        view.window.find.toggle_case_sensitive();
+                    }
+                    "close" => {
+                        view.close_find();
+                    }
+                    "input" => {
+                        view.insert_text("abc");
+                    }
+                    "next" => {
+                        view.find(FindStep::Next);
+                    }
+                    "collapse" => {
+                        view.window.find.expanded = false;
+                    }
+                    _ => unreachable!(),
+                }
+                view.poll_find();
+                assert!(!view.window.find.scan.replacing(), "{interrupt}");
+            })
+            .unwrap();
+        rt.settle_frames(8);
+        if interrupt == "input" {
+            assert_eq!(rt.doc_text(id), source.replacen("cat", "abc", 1));
+        } else {
+            assert_eq!(rt.doc_text(id), source, "{interrupt}");
+        }
+        if interrupt == "tab" {
+            assert_eq!(rt.doc_text(rt.active_doc()), "湖泊 一");
+        }
+    }
+}
