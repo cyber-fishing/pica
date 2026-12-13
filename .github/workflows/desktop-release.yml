@@ -38,6 +38,7 @@ jobs:
           cargo test --locked -p pica-github release::
           python3 -I -m unittest discover -s scripts -p 'test_release_artifact.py'
           python3 -I -m unittest discover -s scripts -p 'test_macos_info_plist.py'
+          python3 -I -m unittest discover -s scripts -p 'test_fetch_export_runtime.py'
           bash scripts/test_linux_install.sh
       - name: Build the portable Linux archive and Debian installer
         run: bash scripts/package-linux.sh --deb
@@ -63,11 +64,16 @@ jobs:
           "$root/install.sh" "$RUNNER_TEMP/pica-local"
           "$root/install.sh" "$RUNNER_TEMP/pica-local"
           "$root/uninstall.sh" "$RUNNER_TEMP/pica-local"
-          sudo dpkg --unpack dist/*.deb
+          sudo apt-get install -y --no-install-recommends ./dist/*.deb
+          [[ "$(dpkg-query -W -f='${Status}' pica-desktop)" == "install ok installed" ]]
+          test -r /usr/lib/pica/share/pica/export-runtime/runtime.toml
           test -f /usr/lib/pica/bin/pica-installed
           [[ "$(/usr/bin/pica-desktop --version)" == "pica-desktop $version" ]]
           /usr/bin/pica export export-runtime/acceptance/fixture.md --to pdf --output "$RUNNER_TEMP/pica-deb.pdf"
           grep -aF '%PDF' "$RUNNER_TEMP/pica-deb.pdf" >/dev/null
+          sudo dpkg --install dist/*.deb
+          /usr/bin/pica export export-runtime/acceptance/fixture.md --to html --output "$RUNNER_TEMP/pica-deb.html"
+          test -s "$RUNNER_TEMP/pica-deb.html"
           sudo dpkg --remove pica-desktop
           test ! -e /usr/bin/pica-desktop
           printf '# Release smoke\n\n你好，Pica。\n' > "$RUNNER_TEMP/pica-smoke.md"

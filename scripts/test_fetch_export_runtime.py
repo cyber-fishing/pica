@@ -5,6 +5,7 @@ Run: python3 -I -m unittest discover -s scripts -p 'test_*.py'
 """
 import hashlib
 import importlib.util
+import os
 import tempfile
 import unittest
 import zipfile
@@ -97,6 +98,18 @@ class FetchExportRuntime(unittest.TestCase):
         self.assertIn('[[file]]\npath = "fonts/f.otf"', text)
         self.assertEqual((dest / "bin/pandoc").stat().st_mode & 0o777, 0o755)
         self.assertEqual((dest / "fonts/f.otf").stat().st_mode & 0o777, 0o644)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX package modes")
+    def test_public_installation_is_readable_after_owner_changes(self):
+        dest = self.dir / "export-runtime"
+        previous = os.umask(0o077)
+        try:
+            self.run_install(fake_manifest(sha(b"PANDOC")), dest)
+        finally:
+            os.umask(previous)
+        for path in [dest, *dest.rglob("*")]:
+            expected = 0o755 if path.is_dir() or path.parent.name == "bin" else 0o644
+            self.assertEqual(path.stat().st_mode & 0o777, expected, path)
 
     def test_seal_rehashes_files_changed_after_install(self):
         dest = self.dir / "export-runtime"

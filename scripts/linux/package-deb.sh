@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Wrap the exact tested portable payload in a Debian package.
 set -euo pipefail
+umask 022
 src="$(realpath "$1")"
 version="$2"
 dest="$(realpath -m "$3")"
@@ -53,6 +54,9 @@ Recommends: xdg-utils, xdg-desktop-portal, fonts-noto-cjk
 Description: Pica desktop Markdown workbench
  Native Markdown editor, command-line tools and offline export runtime.
 CONTROL
-chmod 755 "$pkg" "$pkg/DEBIAN"
+# Package modes must be independent of the builder's umask and UID.
+find "$pkg" -type d -exec chmod 0755 {} +
+find "$pkg" -type f -exec chmod 0644 {} +
+chmod 0755 "$pkg"/usr/lib/pica/bin/{pica,pica-desktop} "$pkg"/usr/lib/pica/share/pica/export-runtime/bin/*
 dpkg-deb --root-owner-group -Zxz -z4 --build "$pkg" "$tmp/Pica.deb"
 ln "$tmp/Pica.deb" "$dest"

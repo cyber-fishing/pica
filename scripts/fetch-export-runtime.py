@@ -202,6 +202,15 @@ def install(tables, target, dest, cache, fetch=download, root=ROOT):
         if missing:
             raise FetchError(f"manifest installs no executable for {missing} on {target}")
         (work / "runtime.toml").write_text(runtime_toml(target, versions, installed))
+        # mkdtemp creates a private 0700 directory. After installation the
+        # owner may be root (DEB) or another user (a shared Mac). Only the
+        # complete, hash-checked payload is made readable by all users.
+        if os.name == "posix":
+            (work / "runtime.toml").chmod(0o644)
+            for item in work.rglob("*"):
+                if item.is_dir():
+                    item.chmod(0o755)
+            work.chmod(0o755)
         if dest.exists():
             shutil.rmtree(dest)
         os.replace(work, dest)
