@@ -44,6 +44,7 @@ pub mod prompt;
 pub mod publish_site;
 pub mod search;
 pub mod style;
+pub mod update;
 pub mod watch;
 
 /// How a command that ran to completion ended.

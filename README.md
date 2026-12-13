@@ -77,6 +77,10 @@ Pica 坚定选择 **纯 CLI-First + Agent Skill（[`skills/pica/SKILL.md`](skill
 ## CLI 速览
 
 ```bash
+# 查看本地版本，或主动查询 GitHub 稳定版
+pica --version
+pica update --json
+
 # 1. 启动无窗口常驻宿主、检查状态或订阅实时事件流
 pica-desktop --background
 pica status --json

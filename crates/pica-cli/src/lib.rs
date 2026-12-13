@@ -20,7 +20,8 @@ pub use cli::{
     MetadataArgs, ModeArg, OpenArgs, OutputFormat, PluginsAction, PluginsArgs, ProjectionArg,
     PromptAction, PromptArgs, ProposalAction, ProposalArgs, PublishSiteArgs, RangeArgs, SearchArgs,
     SectionOpArg, SettingsCommandArgs, SiteBuildArgs, SiteTheme, StatusArgs, StyleAction,
-    StyleArgs, TargetFormat, TextPayloadArgs, UiAction, UiArgs, WatchArgs, WorkspaceJsonArgs,
+    StyleArgs, TargetFormat, TextPayloadArgs, UiAction, UiArgs, UpdateArgs, WatchArgs,
+    WorkspaceJsonArgs,
 };
 pub use commands::Outcome;
 pub use error::CliError;
@@ -39,6 +40,7 @@ pub fn run(
 ) -> Result<Outcome, CliError> {
     enforce_cli_profile_guard(cli)?;
     match &cli.command {
+        Command::Update(args) => commands::update::run(args, output),
         Command::Status(args) => commands::control::run_status(args, output),
         Command::Daemon(args) => commands::daemon::run(args, output),
         Command::Watch(args) => commands::watch::run(args, output),
@@ -137,6 +139,7 @@ fn enforce_cli_profile_guard(cli: &Cli) -> Result<(), CliError> {
             }
             guard_target(&args.conn.workspace)
         }
+        Command::Update(args) => args.download.as_deref().map_or(Ok(()), guard_target),
         Command::Status(args) => guard_target(&args.workspace),
         Command::Watch(args) => guard_target(&args.workspace),
         Command::Open(args) => guard_target(&args.path),

@@ -74,7 +74,7 @@ pica-ui + pica-desktop（唯一 Rune GPU 桌面宿主）
 | | `pica-pdf` | 纯 Rust `hayro` 只读 PDF 解析、页面几何、文本提取与按需光栅化 |
 | | `pica-media` | 基于文件头魔数的图片/SVG/音频/视频类型与尺寸探测、大小上限校验 |
 | **语义控制与无 UI 应用层** | `pica-mcp` | 嵌入式语义文档/工作区操作内核（按原序多模态读取、章节/表格/Frontmatter 原子编辑、审阅提案队列与乐观锁） |
-| | `pica-cli` | 统一 `pica` 命令行工具（16 组顶层子命令：Live-first IPC + 离线无头 CST 回退） |
+| | `pica-cli` | 统一 `pica` 命令行工具，支持 Live-first IPC、离线无头 CST 回退和通过 `pica-github` 进行版本检查 |
 | | `pica-workbench` | 零 UI 依赖工作台状态（标签、导航历史、16 个官方插件门控、任务注册表与 `TaskActor`、封闭 `ActionRegistry`、`locales/ui.yml` 双语包） |
 | **桌面宿主** | `pica-ui` | 唯一 Rune GPU 桌面界面实现（启动器、三层工作台壳、排版引擎与样式工坊、直接块渲染、异步 Islands、通知与任务中心、自动化布局/性能测试） |
 | | `apps/pica-desktop` | 轻量桌面可执行入口 |

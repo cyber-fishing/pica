@@ -48,6 +48,8 @@ pub struct Cli {
 /// The subcommands.
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Check GitHub for a newer stable Pica release, optionally saving the verified package.
+    Update(UpdateArgs),
     /// Inspect the live Pica desktop control plane (or report offline status).
     Status(StatusArgs),
     /// Manage the persistent background Pica workspace daemon.
@@ -98,6 +100,17 @@ pub enum Command {
     Media(MediaArgs),
     /// Remove empty folders and stale orphaned `.pica-meta/` / `.pica-comments/` sidecar records inside a workspace.
     Clean(CleanArgs),
+}
+
+/// Arguments for an explicit GitHub release check.
+#[derive(Debug, Args)]
+pub struct UpdateArgs {
+    /// Save a newer package in an existing directory. Never install it or overwrite files.
+    #[arg(long, value_name = "DIR")]
+    pub download: Option<PathBuf>,
+    /// Print a machine-readable result.
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// Exit codes of `pica search`, shown by `pica search --help`.

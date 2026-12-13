@@ -3959,6 +3959,7 @@ dependencies = [
  "pica-editor",
  "pica-export",
  "pica-git",
+ "pica-github",
  "pica-ipc",
  "pica-markdown",
  "pica-mcp",

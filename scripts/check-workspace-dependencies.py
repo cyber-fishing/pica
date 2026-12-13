@@ -12,7 +12,7 @@ import sys
 PRODUCTION = {
     "pica-buffer": set(),
     "pica-cli": {
-        "pica-buffer", "pica-editor", "pica-export", "pica-git", "pica-ipc",
+        "pica-buffer", "pica-editor", "pica-export", "pica-git", "pica-github", "pica-ipc",
         "pica-markdown", "pica-mcp", "pica-settings", "pica-sync", "pica-workspace",
     },
     "pica-desktop": {"pica-ui"},
