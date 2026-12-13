@@ -161,6 +161,7 @@ pub(crate) fn close_settings(state: &mut WorkbenchState, key: &str, tx: &mut run
     }
     let slot = window.sub.dock.active_pane;
     crate::workbench_host::close_pane_tab(state, key, slot, &crate::dock::PaneTab::Settings);
+    crate::workbench_host::restore_after_tool(state, key, tx);
     crate::window::sync_launcher_window_size(state, key, tx);
     if state.has_workspace {
         tx.focus(crate::view::EDITOR_KEY, false);

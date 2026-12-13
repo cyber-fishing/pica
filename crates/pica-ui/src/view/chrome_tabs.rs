@@ -440,13 +440,13 @@ pub(super) fn tab_view(
                     &crate::dock::PaneTab::Document(id),
                 );
             }
-            state.route(&key, |state| {
-                state.window.sub.begin_navigation();
-                state.window.settings_panel.set_open(false);
-                state.window.sub.active_surface = ActiveSurface::Document;
-                state.activate(id);
-            });
-            tx.focus(EDITOR_KEY, false);
+            crate::workbench_host::activate_pane_tab(
+                state,
+                &key,
+                slot,
+                &crate::dock::PaneTab::Document(id),
+                tx,
+            );
         })
         .on_secondary_press(move |s: &mut WorkbenchState, pos, _tx| {
             crate::workbench_host::open_tab_context_menu(

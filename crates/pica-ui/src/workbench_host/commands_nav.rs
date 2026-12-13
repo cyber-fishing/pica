@@ -354,6 +354,13 @@ pub(super) fn open_workspace_path_inner(
             w.sub.dock.active_pane
         })
         .ok_or_else(|| WorkbenchError::Host("unknown window".to_owned()))?;
+    if let Some(PaneTab::Document(id)) = state
+        .windows
+        .get(window_key)
+        .and_then(|w| w.sub.dock.active_tab())
+    {
+        capture_outgoing_doc_scroll(state, window_key, target_slot, *id, tx);
+    }
     preview::open_tab(state, window_key, target_slot, tab, preview);
 
     if pdf {
@@ -440,11 +447,10 @@ pub(super) fn open_singleton_surface(
     settings_open: bool,
 ) {
     state.with_window_ctx(window_key, |ctx| {
-        ctx.window.sub.begin_navigation();
         ctx.window.settings_panel.set_open(settings_open);
         ctx.window.syntax_studio.open = matches!(surface, ActiveSurface::SyntaxStudio);
         ctx.window.sub.active_surface = surface;
-        ctx.window.sub.dock.open_singleton(tab);
+        ctx.window.sub.open_tool(tab);
         ctx.window.sub.sync_visibility(ctx.workspace);
     });
 }
@@ -456,14 +462,13 @@ pub(crate) fn open_folder_browser(
     folder: Option<&str>,
 ) {
     state.with_window_ctx(window_key, |ctx| {
-        ctx.window.sub.begin_navigation();
         ctx.window.settings_panel.set_open(false);
         ctx.window
             .sub
             .folder_browser
             .open_folder(ctx.workspace, folder.unwrap_or(""));
         ctx.window.sub.active_surface = ActiveSurface::FolderBrowser;
-        ctx.window.sub.dock.open_singleton(PaneTab::Folders);
+        ctx.window.sub.open_tool(PaneTab::Folders);
         ctx.window.settings_panel.persist_layout(
             ctx.window.sub.sidebar_width,
             ctx.window.sub.sidebar_collapsed,

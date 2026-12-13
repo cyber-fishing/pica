@@ -91,7 +91,7 @@ pub(crate) fn dispatch_status_action(
         }
         StatusAction::CloseTaskCenter => {
             if let Some(slot) = state.with_window(window_key, |w| w.sub.dock.active_pane) {
-                close_pane_tab(state, window_key, slot, &PaneTab::Tasks);
+                close_pane_tab_guarded(state, window_key, slot, &PaneTab::Tasks, tx);
                 state.with_window_ctx(window_key, |ctx| {
                     ctx.window.sub.sync_visibility(ctx.workspace)
                 });

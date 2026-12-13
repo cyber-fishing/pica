@@ -207,7 +207,9 @@ pub(in crate::workbench_host) fn execute_pending_dirty_action(
             let slot = state
                 .with_window(window_key, |w| w.sub.dock.active_pane)
                 .unwrap_or(crate::dock::PaneSlotId(1));
+            let was_visible = visible_tab(state, window_key, slot);
             close_document_in_slot(state, window_key, slot, id, DocumentClose::User { force });
+            after_close(state, window_key, slot, was_visible, tx);
             refresh_inbox_panel(state, window_key);
             return_to_launcher_if_standalone_empty(state, window_key, tx);
         }
@@ -215,7 +217,9 @@ pub(in crate::workbench_host) fn execute_pending_dirty_action(
             if let PaneTab::Document(id) = tab {
                 cleanup_untouched_quick_note_for_doc(state, window_key, id);
             }
+            let was_visible = visible_tab(state, window_key, slot);
             close_tab_in_slot_unchecked(state, window_key, slot, &tab, force);
+            after_close(state, window_key, slot, was_visible, tx);
             refresh_inbox_panel(state, window_key);
             return_to_launcher_if_standalone_empty(state, window_key, tx);
         }
@@ -225,14 +229,19 @@ pub(in crate::workbench_host) fn execute_pending_dirty_action(
                     cleanup_untouched_quick_note_for_doc(state, window_key, *id);
                 }
             }
+            let was_visible = visible_tab(state, window_key, slot);
             for tab in tabs {
                 close_tab_in_slot_unchecked(state, window_key, slot, &tab, force);
             }
+            after_close(state, window_key, slot, was_visible, tx);
             refresh_inbox_panel(state, window_key);
             return_to_launcher_if_standalone_empty(state, window_key, tx);
         }
         PendingDirtyAction::ClosePane(slot) => {
             close_split_pane_unchecked(state, window_key, slot, force);
+            if let Some(w) = state.windows.get(window_key) {
+                restore_shown_pane_scroll(w, w.sub.dock.active_pane, tx);
+            }
         }
         PendingDirtyAction::CloseWindow => {
             cleanup_untouched_quick_note(state, window_key);
@@ -515,5 +524,53 @@ pub(in crate::workbench_host) fn release_document(
                 .sync_open_documents(ctx.workspace);
         });
         mark_session_dirty(state, window_key);
+    }
+}
+
+fn visible_tab(
+    state: &WorkbenchState,
+    key: &str,
+    slot: crate::dock::PaneSlotId,
+) -> Option<PaneTab> {
+    state
+        .windows
+        .get(key)?
+        .sub
+        .dock
+        .panes
+        .get(&slot)?
+        .active_tab()
+        .cloned()
+}
+
+/// Closing a background item must leave the current reading position alone.
+/// Retire an empty split so the next command has a real destination.
+fn after_close(
+    state: &mut WorkbenchState,
+    key: &str,
+    slot: crate::dock::PaneSlotId,
+    previous: Option<PaneTab>,
+    tx: &mut Tx,
+) {
+    let now = visible_tab(state, key, slot);
+    if previous == now {
+        return;
+    }
+    if let Some(PaneTab::Document(id)) = now {
+        restore_incoming_doc_scroll(state, key, slot, id, tx);
+    } else if now.is_none()
+        && state.windows.get(key).is_some_and(|w| {
+            w.sub.dock.pane_count() > 1
+                && w.sub
+                    .dock
+                    .panes
+                    .get(&slot)
+                    .is_some_and(|p| p.tab_count() == 0)
+        })
+    {
+        close_split_pane_unchecked(state, key, slot, false);
+        if let Some(w) = state.windows.get(key) {
+            restore_shown_pane_scroll(w, w.sub.dock.active_pane, tx);
+        }
     }
 }

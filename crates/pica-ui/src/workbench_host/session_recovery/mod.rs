@@ -26,8 +26,8 @@ pub(crate) use self::dirty_guard::{request_dirty_guarded_action, resolve_unsaved
 #[allow(unused_imports)]
 pub(crate) use self::navigation::{
     activate_pane_tab, capture_outgoing_doc_scroll, close_pane_tab, cycle_embedded_media_player,
-    default_markdown_projection, follow_document_link, restore_incoming_doc_scroll,
-    restore_shown_pane_scroll, sync_active_surface_from_dock,
+    default_markdown_projection, follow_document_link, restore_after_tool,
+    restore_incoming_doc_scroll, restore_shown_pane_scroll, sync_active_surface_from_dock,
 };
 #[allow(unused_imports)]
 pub(super) use self::navigation::{

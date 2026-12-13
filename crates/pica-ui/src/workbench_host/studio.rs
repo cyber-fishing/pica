@@ -35,7 +35,7 @@ pub(crate) fn open_syntax_studio(
             target,
         );
         ctx.window.sub.active_surface = ActiveSurface::SyntaxStudio;
-        ctx.window.sub.dock.open_singleton(PaneTab::SyntaxStudio);
+        ctx.window.sub.open_tool(PaneTab::SyntaxStudio);
         ctx.window.sub.sync_visibility(ctx.workspace);
     });
     if let Some(tx) = tx {
@@ -252,6 +252,7 @@ fn finish_close_studio(state: &mut WorkbenchState, window_key: &str, tx: Option<
     });
     invalidate_all_window_caches(state);
     if let Some(tx) = tx {
+        super::restore_after_tool(state, window_key, tx);
         crate::window::sync_launcher_window_size(state, window_key, tx);
     }
 }

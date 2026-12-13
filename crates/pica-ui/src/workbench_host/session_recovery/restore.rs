@@ -118,7 +118,7 @@ pub(in crate::workbench_host) fn restore_session_state_skipping(
     });
 
     let capped = capped_session_tabs(session);
-    let mut pane_slots = Vec::new();
+    let mut pane_slots = vec![None; capped.len()];
     let mut queued_gens = Vec::new();
     let now = tx.clock();
 
@@ -126,7 +126,7 @@ pub(in crate::workbench_host) fn restore_session_state_skipping(
         if tabs.is_empty() {
             continue;
         }
-        if pane_idx > 0 {
+        if pane_slots.iter().any(Option::is_some) {
             state.with_window_mut(window_key, |window| {
                 let active = window.sub.dock.active_pane;
                 if let Some(new_slot) = window
@@ -141,7 +141,7 @@ pub(in crate::workbench_host) fn restore_session_state_skipping(
         let Some(slot) = state.with_window(window_key, |w| w.sub.dock.active_pane) else {
             continue;
         };
-        pane_slots.push(slot);
+        pane_slots[pane_idx] = Some(slot);
         let is_active_pane = pane_idx == session.active_pane;
 
         let desired_active = session
@@ -341,9 +341,11 @@ pub(in crate::workbench_host) fn restore_session_state_skipping(
         }
     }
 
-    if let Some(&slot) = pane_slots
+    if let Some(slot) = pane_slots
         .get(session.active_pane)
-        .or_else(|| pane_slots.first())
+        .copied()
+        .flatten()
+        .or_else(|| pane_slots.iter().flatten().next().copied())
     {
         state.with_window_ctx(window_key, |ctx| {
             let active_doc_in_slot = match ctx
@@ -365,6 +367,11 @@ pub(in crate::workbench_host) fn restore_session_state_skipping(
                 let _ = ctx.window.pane.activate(doc_id);
             }
             sync_active_surface_from_dock(ctx.window);
+            // Creating splits changes the focused viewport key. Resolve every
+            // visible document against the final layout once all tabs exist.
+            for &visible in pane_slots.iter().flatten() {
+                restore_shown_pane_scroll(ctx.window, visible, tx);
+            }
             ctx.window.settings_panel.persist_layout(
                 ctx.window.sub.sidebar_width,
                 ctx.window.sub.sidebar_collapsed,

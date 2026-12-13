@@ -1619,7 +1619,7 @@ pub(crate) fn open_backup_section(state: &mut WorkbenchState, window_key: &str, 
         }
         window.settings_panel.set_open(true);
         window.sub.active_surface = ActiveSurface::Settings;
-        window.sub.dock.open_singleton(PaneTab::Settings);
+        window.sub.open_tool(PaneTab::Settings);
     });
 }
 

@@ -762,3 +762,211 @@ fn staged_navigation_feishu_pull_edits_only_the_requested_note() {
         second_disk
     );
 }
+
+fn set_y(rt: &mut TestRuntime, y: f32) {
+    rt.with_tx(|_, tx| tx.scroll_to_instant("document-scroll", 0., y));
+    rt.settle_frames(5);
+    assert!((rt.main_win().editor_scroll_y.get() - y).abs() < 3.);
+}
+
+#[test]
+fn session_remembers_each_tabs_position_including_the_inactive_split() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path();
+    let positions = [1024., 2048., 3072., 4096.];
+    for path in ["a.md", "b.md", "c.md", "d.md"] {
+        fs::write(root.join(path), format!("{path}\n\n").repeat(780)).unwrap();
+    }
+    let state = WorkbenchState::open_for_tests(root).unwrap();
+    let mut rt = boot(state);
+    for (i, path) in ["a.md", "b.md", "c.md", "d.md"].iter().enumerate() {
+        if i == 2 {
+            rt.press_cmd('\\');
+            rt.settle();
+            // A split copies the current document into its own tab. Keep
+            // its scroll independent of the first copy in the original pane.
+            set_y(&mut rt, 820.);
+        }
+        rt.with_tx(|s, tx| open_workspace_path(s, MAIN_WINDOW_KEY, path, false, tx).unwrap());
+        rt.settle();
+        set_y(&mut rt, positions[i]);
+    }
+    let captured = capture_session_state(&rt.state, MAIN_WINDOW_KEY);
+    assert_eq!(captured.panes.len(), 2);
+    assert_eq!(captured.active_pane, 1);
+    let expected = [vec![1024., 2048.], vec![820., 3072., 4096.]];
+    let saved: Vec<Vec<f32>> = captured
+        .panes
+        .iter()
+        .map(|p| {
+            p.tabs
+                .iter()
+                .map(|t| match &t.view {
+                    ViewPosition::Text(text) => text.scroll_y,
+                    _ => unreachable!(),
+                })
+                .collect()
+        })
+        .collect();
+    assert_eq!(saved, expected);
+
+    drop(rt);
+    let mut rt = boot(WorkbenchState::open_for_tests(root).unwrap());
+    rt.with_tx(|s, tx| restore_session_state(s, MAIN_WINDOW_KEY, &captured, tx));
+    rt.settle_frames(12);
+    assert!(rt.active_text().starts_with("d.md"));
+    let slots = rt.main_win().sub.dock.pane_order();
+    assert_eq!(slots.len(), 2);
+    for (i, slot) in slots.into_iter().enumerate() {
+        let p = &rt.main_win().sub.dock.panes[&slot];
+        let before = p.scroll_y.get();
+        assert!(
+            (before - expected[i].last().unwrap()).abs() < 3.,
+            "after restore: pane {i} was at {before}"
+        );
+        for (j, tab) in p.all_tabs().into_iter().enumerate() {
+            rt.with_tx(|s, tx| activate_pane_tab(s, MAIN_WINDOW_KEY, slot, &tab, tx));
+            rt.settle_frames(4);
+            let actual = rt.main_win().editor_scroll_y.get();
+            assert!(
+                (actual - expected[i][j]).abs() < 3.,
+                "pane={i} tab={j} actual={actual} expected={}",
+                expected[i][j]
+            );
+        }
+    }
+}
+
+#[test]
+fn closing_a_tab_presents_its_previous_position_and_retires_an_empty_split() {
+    let mut rt = crate::test_support::TestWorkbench::new()
+        .unwatched()
+        .with_file("a.md", "Source row\n\n".repeat(65))
+        .with_file("b.md", "Peer row\n\n".repeat(65))
+        .open_markdown("a.md")
+        .live()
+        .boot_strict((1300., 780.), true);
+    let source = rt.active_doc();
+    set_y(&mut rt, 1130.);
+    rt.press_cmd('\\');
+    rt.settle();
+    set_y(&mut rt, 880.);
+    rt.with_tx(|s, tx| open_workspace_path(s, MAIN_WINDOW_KEY, "b.md", false, tx).unwrap());
+    rt.settle();
+    set_y(&mut rt, 1490.);
+    rt.press_cmd('w');
+    rt.settle();
+    assert_eq!(rt.active_doc(), source);
+    let y = rt.main_win().editor_scroll_y.get();
+    assert!(
+        (y - 880.).abs() < 2.,
+        "closing b should return to a in the right split: got {y}"
+    );
+    rt.press_cmd('w');
+    rt.settle();
+    assert_eq!(rt.main_win().sub.dock.pane_count(), 1);
+    let y = rt.main_win().editor_scroll_y.get();
+    assert!(
+        (y - 1130.).abs() < 2.,
+        "return to the original pane: got {y}"
+    );
+    assert_eq!(rt.active_doc(), source);
+    assert_eq!(
+        rt.state
+            .workspace
+            .document(source)
+            .unwrap()
+            .pane_ids()
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn leaving_workspace_tools_and_resource_previews_keeps_the_reading_position() {
+    let mut failed = Vec::new();
+    for lines in [76, 2700] {
+        for action in [
+            "settings",
+            "studio",
+            "tasks",
+            "resource",
+            "review",
+            "artifacts",
+            "folders",
+            "problems",
+            "tasks-tab",
+        ] {
+            let mut rt = crate::test_support::TestWorkbench::new()
+                .unwatched()
+                .with_file("source.md", "Source row\n\n".repeat(lines))
+                .with_file("asset.bin", [0, 1, 2])
+                .open_markdown("source.md")
+                .live()
+                .enable_all_plugins()
+                .boot_strict((1370., 800.), false);
+            let source = rt.active_doc();
+            set_y(&mut rt, 1234.);
+            rt.with_tx(|s, tx| match action {
+                "resource" => {
+                    open_workspace_path(s, MAIN_WINDOW_KEY, "asset.bin", true, tx).unwrap()
+                }
+                "tasks" | "tasks-tab" => {
+                    dispatch_status_action(s, MAIN_WINDOW_KEY, StatusAction::ToggleTaskCenter, tx)
+                }
+                _ => dispatch_command_effect(
+                    s,
+                    MAIN_WINDOW_KEY,
+                    match action {
+                        "settings" => CommandEffect::Settings,
+                        "studio" => CommandEffect::OpenSyntaxStudio,
+                        "review" => CommandEffect::OpenReview,
+                        "artifacts" => CommandEffect::OpenArtifacts,
+                        "folders" => CommandEffect::OpenFolders,
+                        _ => CommandEffect::OpenProblems,
+                    },
+                    tx,
+                ),
+            });
+            rt.settle();
+            assert!(
+                !matches!(
+                    rt.main_win().sub.dock.active_tab(),
+                    Some(PaneTab::Document(_))
+                ),
+                "{action}"
+            );
+            match action {
+                "tasks" => rt.with_tx(|s, tx| {
+                    dispatch_status_action(s, MAIN_WINDOW_KEY, StatusAction::CloseTaskCenter, tx)
+                }),
+                "tasks-tab" => rt.click_settle(&format!("tab-{source:?}")),
+                "settings" => {
+                    rt.with_tx(|s, tx| crate::settings_host::close_settings(s, MAIN_WINDOW_KEY, tx))
+                }
+                "studio" => rt.with_tx(|s, tx| {
+                    dispatch_studio_action(
+                        s,
+                        MAIN_WINDOW_KEY,
+                        crate::syntax_studio::StudioHostAction::Close,
+                        Some(tx),
+                    )
+                }),
+                _ => rt.press_cmd('w'),
+            }
+            rt.settle();
+            let y = rt.main_win().editor_scroll_y.get();
+            if rt.main_win().sub.dock.active_tab() != Some(&PaneTab::Document(source))
+                || (y - 1234.).abs() > 2.
+            {
+                failed.push((
+                    lines,
+                    action,
+                    y,
+                    rt.main_win().sub.dock.active_tab().cloned(),
+                ));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:?}");
+}

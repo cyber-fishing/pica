@@ -246,27 +246,21 @@ pub(in crate::workbench_host) fn finish_attaching_restored_markdown_doc(
     } else {
         0.0
     };
-    if should_focus {
-        if let Some(window) = state.windows.get(window_key) {
-            let scroll_key = if window.sub.dock.active_pane == slot {
-                "document-scroll".to_owned()
-            } else {
-                format!("pane-{}-document-scroll", slot.0)
-            };
-            tx.scroll_to_instant(scroll_key, 0.0, restored_y);
+    // An initial tab can be visible while its neighbor is still loading.
+    // Keep its own fallback even when a later restore changes the active tab.
+    state.with_window_mut(window_key, |window| {
+        window.sub.saved_doc_scroll_anchors.insert(
+            (slot, id),
+            SavedDocScroll {
+                virtual_anchor: None,
+                fallback_y: restored_y,
+            },
+        );
+        if activate_in_slot {
             set_slot_scroll_cells(window, slot, restored_y);
+            restore_shown_pane_scroll(window, slot, tx);
         }
-    } else if restored_y > 0.0 {
-        state.with_window_mut(window_key, |window| {
-            window.sub.saved_doc_scroll_anchors.insert(
-                (slot, id),
-                SavedDocScroll {
-                    virtual_anchor: None,
-                    fallback_y: restored_y,
-                },
-            );
-        });
-    }
+    });
     Ok(())
 }
 
@@ -302,10 +296,7 @@ pub(crate) fn capture_session_state(state: &WorkbenchState, window_key: &str) ->
     let mut panes = Vec::new();
     let mut active_pane_idx = 0_usize;
 
-    for (slot_idx, slot) in slots.iter().enumerate() {
-        if *slot == window.sub.dock.active_pane {
-            active_pane_idx = slot_idx;
-        }
+    for slot in &slots {
         let Some(dock_pane) = window.sub.dock.panes.get(slot) else {
             continue;
         };
@@ -320,12 +311,15 @@ pub(crate) fn capture_session_state(state: &WorkbenchState, window_key: &str) ->
                         *id,
                         window.pane_id_for_slot(Some(*slot), *id),
                     );
-                    let scroll_y =
-                        if *slot == window.sub.dock.active_pane && active_doc == Some(*id) {
-                            window.editor_scroll_y.get().max(dock_pane.scroll_y.get())
-                        } else {
-                            dock_pane.scroll_y.get()
-                        };
+                    let scroll_y = if active_tab == Some(tab) {
+                        dock_pane.scroll_y.get()
+                    } else {
+                        window
+                            .sub
+                            .saved_doc_scroll_anchors
+                            .get(&(*slot, *id))
+                            .map_or(0., |pos| pos.fallback_y)
+                    };
                     make_tab_session(
                         path.as_str().to_owned(),
                         text_tab_position(anchor, head, 0, scroll_y, view_mode),
@@ -364,6 +358,9 @@ pub(crate) fn capture_session_state(state: &WorkbenchState, window_key: &str) ->
             }
         }
         if !tabs.is_empty() {
+            if *slot == window.sub.dock.active_pane {
+                active_pane_idx = panes.len();
+            }
             panes.push(PaneSession {
                 tabs,
                 active: active_tab_idx.or(Some(0)),

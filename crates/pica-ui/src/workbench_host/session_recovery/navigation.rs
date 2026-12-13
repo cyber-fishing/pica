@@ -274,6 +274,40 @@ pub(crate) fn sync_active_surface_from_dock(window: &mut crate::state::WindowSta
     };
 }
 
+impl WindowSubsystems {
+    /// A tool can replace a document without a normal document-tab switch.
+    /// Snapshot the viewport of its destination, including an inactive split.
+    pub(in crate::workbench_host) fn open_tool(&mut self, tab: PaneTab) {
+        let slot = self
+            .dock
+            .pane_containing(&tab)
+            .unwrap_or(self.dock.active_pane);
+        if let Some(pane) = self.dock.panes.get(&slot)
+            && let Some(PaneTab::Document(id)) = pane.active_tab()
+        {
+            self.saved_doc_scroll_anchors.insert(
+                (slot, *id),
+                SavedDocScroll {
+                    virtual_anchor: None,
+                    fallback_y: pane.scroll_y.get(),
+                },
+            );
+        }
+        self.begin_navigation();
+        self.dock.open_singleton(tab);
+    }
+}
+
+/// A direct tool dismissal (Done, Escape, or its own close control) should
+/// restore the same document position as a tab switch or keyboard close.
+pub(crate) fn restore_after_tool(state: &WorkbenchState, key: &str, tx: &mut Tx) {
+    if let Some(w) = state.windows.get(key)
+        && let Some(PaneTab::Document(id)) = w.sub.dock.active_tab()
+    {
+        restore_incoming_doc_scroll(state, key, w.sub.dock.active_pane, *id, tx);
+    }
+}
+
 /// Captures the outgoing document's exact virtual scroll anchor via Rune's
 /// `Tx::read_anchor` (plus fallback `scroll_y` for non-virtualized docs)
 /// right before a tab switch unmounts it.
@@ -432,21 +466,36 @@ pub(crate) fn activate_pane_tab(
     tab: &PaneTab,
     tx: &mut Tx,
 ) {
-    if !state
-        .windows
-        .get(window_key)
-        .is_some_and(|w| w.sub.dock.panes.get(&slot).is_some_and(|p| p.contains(tab)))
-    {
+    let Some(w) = state.windows.get(window_key) else {
+        return;
+    };
+    let Some(dest) = w.sub.dock.panes.get(&slot) else {
+        return;
+    };
+    if !dest.contains(tab) {
+        // Direct document sessions may predate the dock strip. Never use
+        // this fallback to redirect an event from an old split.
+        if let PaneTab::Document(id) = tab
+            && w.sub.dock.pane_count() == 1
+            && w.pane.tabs().contains(*id)
+        {
+            state.route(window_key, |view| {
+                view.window.sub.begin_navigation();
+                view.window.settings_panel.set_open(false);
+                view.window.sub.active_surface = ActiveSurface::Document;
+                view.activate(*id);
+            });
+            tx.focus(crate::view::EDITOR_KEY, false);
+        }
         return;
     }
-    let outgoing_doc = state
-        .with_window(window_key, |w| {
-            match w.sub.dock.panes.get(&slot)?.active_tab()? {
-                PaneTab::Document(id) => Some(*id),
-                _ => None,
-            }
-        })
-        .flatten();
+    let outgoing_doc = match dest.active_tab() {
+        Some(PaneTab::Document(id)) => Some(*id),
+        _ => None,
+    };
+    if w.sub.dock.active_pane != slot || dest.active_tab() != Some(tab) {
+        state.route(window_key, |view| view.ime_cancel());
+    }
     let incoming_doc = match tab {
         PaneTab::Document(id) => Some(*id),
         _ => None,
@@ -485,7 +534,10 @@ pub(crate) fn activate_pane_tab(
     {
         restore_incoming_doc_scroll(state, window_key, slot, in_id, tx);
     }
-    if matches!(tab, PaneTab::Document(_)) {
+    if let Some(id) = incoming_doc {
+        // Sync document-specific diagnostics, table actions and media focus
+        // as well as the active strip and viewport.
+        state.route(window_key, |view| view.activate(id));
         tx.focus(crate::view::EDITOR_KEY, false);
     }
 }

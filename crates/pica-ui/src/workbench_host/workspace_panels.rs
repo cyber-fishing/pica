@@ -122,6 +122,6 @@ pub(crate) fn open_statistics_section(state: &mut WorkbenchState, window_key: &s
             .set_active_section(crate::settings_sections::SettingsSection::Statistics);
         ctx.window.settings_panel.set_open(true);
         ctx.window.sub.active_surface = ActiveSurface::Settings;
-        ctx.window.sub.dock.open_singleton(PaneTab::Settings);
+        ctx.window.sub.open_tool(PaneTab::Settings);
     });
 }
