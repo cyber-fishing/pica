@@ -217,11 +217,11 @@ pub(crate) use move_note::{
 };
 
 pub(super) fn resolve_active_inbox_dir(state: &WorkbenchState, window_key: &str) -> PathBuf {
-    let custom = state.applied_settings(window_key).general.inbox_directory;
+    let custom = &state.applied_settings(window_key).general.inbox_directory;
     if state.isolated && custom.trim().is_empty() {
         return std::env::temp_dir().join(format!("pica-test-inbox-{}", std::process::id()));
     }
-    pica_workspace::resolve_inbox_dir(&custom)
+    pica_workspace::resolve_inbox_dir(custom)
 }
 
 fn is_untouched_empty_placeholder(state: &WorkbenchState, note_rel: &str) -> bool {

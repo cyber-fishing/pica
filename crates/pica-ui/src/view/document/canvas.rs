@@ -417,7 +417,7 @@ pub(crate) fn document_view(
                     } else {
                         w.window.cancel_pending_pointer_hits();
                         w.ime_cancel();
-                        let files = w.window.settings_panel.applied_settings().files;
+                        let files = &w.window.settings_panel.applied_settings().files;
                         let dirty_docs: Vec<DocumentId> = w
                             .workspace
                             .open_documents()
@@ -430,7 +430,7 @@ pub(crate) fn document_view(
                             .collect();
                         let composing = w.window.composition_doc();
                         let eligible = w.window.sub.autosave.eligible_on_focus_change(
-                            &files,
+                            files,
                             &dirty_docs,
                             composing,
                         );
@@ -479,8 +479,8 @@ pub(crate) fn document_view(
                             tx.instant();
                         }
                         rune::Phase::Down => {
-                            let cur = w.settings_panel.applied_settings().typography;
-                            let (_, _, cur_avail) = compute_page_column_geometry(main_w, &cur);
+                            let cur = &w.settings_panel.applied_settings().typography;
+                            let (_, _, cur_avail) = compute_page_column_geometry(main_w, cur);
                             drag.data = cur_avail;
                         }
                         rune::Phase::Move => {

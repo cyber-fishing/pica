@@ -1049,11 +1049,11 @@ fn autosave_window_before_prompt(state: &mut WorkbenchState, key: &str, all_work
             .unwrap_or_default()
     };
     if let Some(window) = state.windows.get_mut(key) {
-        let files = window.settings_panel.applied_settings().files;
+        let files = &window.settings_panel.applied_settings().files;
         let composing = window.composition_doc();
         let remaining = window.sub.autosave.autosave_before_prompt(
             &mut state.workspace,
-            &files,
+            files,
             &candidates,
             composing,
         );

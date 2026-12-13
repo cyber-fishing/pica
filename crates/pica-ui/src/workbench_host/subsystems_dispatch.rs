@@ -442,11 +442,11 @@ pub(crate) fn dispatch_feishu_command(
 ) {
     let Some(actions) = state.with_window_ctx(window_key, |ctx| {
         let active_doc = ctx.active_doc_id();
-        let cli_path = ctx.applied_settings().feishu.cli_path;
+        let cli_path = &ctx.applied_settings().feishu.cli_path;
         ctx.window
             .sub
             .feishu
-            .run_command(command, target, active_doc, ctx.workspace, &cli_path)
+            .run_command(command, target, active_doc, ctx.workspace, cli_path)
     }) else {
         return;
     };

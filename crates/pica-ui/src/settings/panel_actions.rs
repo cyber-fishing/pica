@@ -60,8 +60,8 @@ impl SettingsPanel {
 
     /// The settings currently applied, including this or another window's
     /// preview.
-    pub(crate) fn applied_settings(&self) -> Settings {
-        self.session.borrow().applied().clone()
+    pub(crate) fn applied_settings(&self) -> std::sync::Arc<Settings> {
+        self.session.borrow().applied_snapshot()
     }
 
     /// Borrows the currently applied settings without cloning.

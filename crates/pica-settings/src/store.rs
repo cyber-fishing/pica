@@ -1,5 +1,6 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use tempfile::Builder;
 
@@ -67,7 +68,7 @@ impl SettingsChange {
 #[derive(Clone, Debug)]
 pub struct SettingsStore {
     path: Option<PathBuf>,
-    settings: Settings,
+    settings: Arc<Settings>,
     notice: Option<SettingsNotice>,
 }
 
@@ -83,7 +84,7 @@ impl SettingsStore {
     pub fn in_memory() -> Self {
         Self {
             path: None,
-            settings: Settings::default(),
+            settings: Arc::default(),
             notice: None,
         }
     }
@@ -105,7 +106,7 @@ impl SettingsStore {
         };
         match std::fs::read_to_string(&path) {
             Ok(input) => match Settings::from_toml(&input) {
-                Ok(settings) => store.settings = settings,
+                Ok(settings) => store.settings = Arc::new(settings),
                 Err(error) => {
                     let kind = match &error {
                         SettingsError::UnsupportedVersion(_) => {
@@ -145,6 +146,30 @@ impl SettingsStore {
         &self.settings
     }
 
+    /// Shares this validated revision, including large prompt templates
+    /// and style rules, with readers that must outlive a borrow of the store.
+    #[must_use]
+    pub fn snapshot(&self) -> Arc<Settings> {
+        Arc::clone(&self.settings)
+    }
+
+    /// Update the geometry in memory without copying unrelated preferences
+    /// when no other reader holds this revision.
+    ///
+    /// # Errors
+    ///
+    /// Invalid coordinates leave the last valid settings intact.
+    pub fn apply_geometry(&mut self, update: crate::GeometryUpdate) -> Result<(), SettingsError> {
+        use crate::SettingsSectionModel;
+        let mut layout = self.settings.layout;
+        let mut typography = self.settings.typography.clone();
+        update.apply_sections(&mut layout, &mut typography);
+        layout.validate()?;
+        typography.validate()?;
+        update.apply(Arc::make_mut(&mut self.settings));
+        Ok(())
+    }
+
     /// The file saved to, or `None` for an in-memory store.
     #[must_use]
     pub fn path(&self) -> Option<&Path> {
@@ -162,7 +187,10 @@ impl SettingsStore {
     pub fn set_runtime(&mut self, next: Settings) -> Result<SettingsChange, SettingsError> {
         next.validate()?;
         Ok(SettingsChange {
-            previous: std::mem::replace(&mut self.settings, next.clone()),
+            previous: Arc::unwrap_or_clone(std::mem::replace(
+                &mut self.settings,
+                Arc::new(next.clone()),
+            )),
             current: next,
         })
     }
@@ -171,9 +199,9 @@ impl SettingsStore {
     /// the old in-memory value stay untouched. Successful no-ops skip file IO.
     pub fn save(&mut self, next: Settings) -> Result<SettingsChange, SettingsError> {
         next.validate()?;
-        if next == self.settings {
+        if next == *self.settings {
             return Ok(SettingsChange {
-                previous: self.settings.clone(),
+                previous: (*self.settings).clone(),
                 current: next,
             });
         }
@@ -182,7 +210,10 @@ impl SettingsStore {
             write_atomic(path, encoded.as_bytes())?;
         }
         Ok(SettingsChange {
-            previous: std::mem::replace(&mut self.settings, next.clone()),
+            previous: Arc::unwrap_or_clone(std::mem::replace(
+                &mut self.settings,
+                Arc::new(next.clone()),
+            )),
             current: next,
         })
     }
@@ -349,6 +380,35 @@ pub(crate) fn write_if_current(
 mod tests {
     use super::*;
     use crate::{ThemeSetting, TypographySettings};
+
+    #[test]
+    fn layout_gestures_share_unchanged_settings_and_validate_before_publishing() {
+        let mut store = SettingsStore::in_memory();
+        let initial = store.snapshot();
+        let valid = crate::GeometryUpdate {
+            sidebar_width: Some(376.),
+            ..Default::default()
+        };
+        let invalid = crate::GeometryUpdate {
+            page_margin: Some(f32::NAN),
+            ..valid
+        };
+        assert!(store.apply_geometry(invalid).is_err());
+        assert!(Arc::ptr_eq(&initial, &store.snapshot()));
+        store.apply_geometry(valid).unwrap();
+        assert_eq!(initial.layout, Settings::default().layout);
+        assert_eq!(store.settings().layout.sidebar_width, 376.);
+        assert!(!Arc::ptr_eq(&initial, &store.snapshot()));
+        let ptr = store.settings() as *const _;
+        store
+            .apply_geometry(crate::GeometryUpdate {
+                sidebar_width: Some(360.),
+                ..valid
+            })
+            .unwrap();
+        assert!(std::ptr::eq(ptr, store.settings()));
+        assert_eq!(store.settings().layout.sidebar_width, 360.);
+    }
 
     #[test]
     fn missing_file_uses_defaults_and_save_round_trips() {

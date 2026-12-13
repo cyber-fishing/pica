@@ -216,7 +216,7 @@ pub(crate) fn activity_bar_view(
     let Some(window) = state.windows.get(window_key) else {
         return el();
     };
-    let plugins = window.settings_panel.applied_settings().plugins;
+    let plugins = &window.settings_panel.applied_settings().plugins;
     let collapsed = window.sub.sidebar_collapsed && !window.search_open;
     let active_tab = window.sub.sidebar_tab;
     let settings_open = window.settings_panel.is_open();
@@ -751,7 +751,7 @@ pub(crate) fn status_bar_section(
 ) -> El {
     let window = window_view.window;
     let applied = window.settings_panel.applied_settings();
-    let plugins = applied.plugins;
+    let plugins = applied.plugins.clone();
     let agent_read_only = applied.mcp.write_mode == pica_settings::McpWriteMode::ReadOnly;
     let surface = effective_surface(window);
     let dirty = active.is_some_and(|id| window_view.document_is_dirty(id).unwrap_or(false));

@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::pending_writes::PendingWrites;
 use pica_settings::{
@@ -46,7 +47,7 @@ pub(crate) struct SettingsSession {
 /// One validated preview and the Rune window key that applied it.
 struct Preview {
     owner: String,
-    settings: Settings,
+    settings: Arc<Settings>,
 }
 
 impl SettingsSession {
@@ -96,6 +97,14 @@ impl SettingsSession {
             .map_or_else(|| self.store.settings(), |preview| &preview.settings)
     }
 
+    /// A shared immutable snapshot for rendering and event handlers. No
+    /// session borrow is held while callbacks access the rest of the window.
+    pub(crate) fn applied_snapshot(&self) -> Arc<Settings> {
+        self.preview
+            .as_ref()
+            .map_or_else(|| self.store.snapshot(), |p| Arc::clone(&p.settings))
+    }
+
     /// The window key owning the applied preview, if any.
     pub(crate) fn preview_owner(&self) -> Option<&str> {
         self.preview.as_ref().map(|preview| preview.owner.as_str())
@@ -130,7 +139,7 @@ impl SettingsSession {
         }
         self.preview = Some(Preview {
             owner: owner.into(),
-            settings: next,
+            settings: Arc::new(next),
         });
         self.revision = self.revision.wrapping_add(1);
         Ok(())
@@ -159,7 +168,7 @@ impl SettingsSession {
         self.layout_writer.flush();
         let change = self.store.save(next)?;
         if let Some(preview) = &mut self.preview {
-            preview.settings.ai_prompts = change.current.ai_prompts.clone();
+            Arc::make_mut(&mut preview.settings).ai_prompts = change.current.ai_prompts.clone();
         }
         self.revision = self.revision.wrapping_add(1);
         Ok(change)
@@ -227,9 +236,7 @@ impl SettingsSession {
     }
 
     fn persist_geometry(&mut self, update: GeometryUpdate) {
-        let mut next = self.store.settings().clone();
-        update.apply(&mut next);
-        if self.store.set_runtime(next).is_err() {
+        if self.store.apply_geometry(update).is_err() {
             return;
         }
         if let Some(path) = self.store.path() {
@@ -242,7 +249,7 @@ impl SettingsSession {
             }
         }
         if let Some(preview) = &mut self.preview {
-            update.apply(&mut preview.settings);
+            update.apply(Arc::make_mut(&mut preview.settings));
         }
         self.revision = self.revision.wrapping_add(1);
     }
@@ -341,6 +348,29 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
     use pica_settings::ThemeSetting;
+
+    #[test]
+    fn shared_settings_snapshots_follow_preview_and_cancellation_without_mutating_readers() {
+        let mut session = SettingsSession::in_memory();
+        let initial = session.applied_snapshot();
+        assert!(Arc::ptr_eq(&initial, &session.applied_snapshot()));
+        let mut draft = (*initial).clone();
+        draft.appearance.theme = ThemeSetting::Dark;
+        session.preview("a", draft).unwrap();
+        let preview = session.applied_snapshot();
+        assert!(!Arc::ptr_eq(&preview, &initial));
+        assert!(Arc::ptr_eq(&preview, &session.applied_snapshot()));
+        assert!(!session.cancel_preview("b"));
+        session.persist_layout(372., false);
+        assert_eq!(preview.appearance.theme, ThemeSetting::Dark);
+        assert_eq!(preview.layout, initial.layout);
+        assert_eq!(session.applied_snapshot().layout.sidebar_width, 372.);
+        assert!(session.cancel_preview("a"));
+        let latest = session.applied_snapshot();
+        assert_eq!(latest.appearance.theme, initial.appearance.theme);
+        assert_eq!(latest.layout.sidebar_width, 372.);
+        assert!(Arc::ptr_eq(&latest, &session.store.snapshot()));
+    }
 
     #[test]
     fn gestures_merge_with_the_latest_file_without_saving_a_preview() {

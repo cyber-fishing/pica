@@ -327,7 +327,7 @@ impl WorkbenchState {
     }
 
     pub(super) fn open_inner(opts: OpenOptions) -> Result<Self, WorkbenchError> {
-        let applied = opts.settings.borrow().applied().clone();
+        let applied = opts.settings.borrow().applied_snapshot();
         let workspace = open_live_workspace(&opts.root, &applied, opts.watch)?;
         let app = crate::workbench_host::AppSubsystems::new(
             &applied,

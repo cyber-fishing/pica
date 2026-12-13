@@ -910,7 +910,7 @@ fn cli_ui_reload_settings(
                 .map_err(|err| cli_err("settings_reload_failed", err.to_string()))?;
         }
     }
-    let applied = state.settings_session().borrow().applied().clone();
+    let applied = state.settings_session().borrow().applied_snapshot();
     let sans = applied.typography.font_family.as_deref().unwrap_or("Inter");
     let mono = applied
         .typography
@@ -948,7 +948,7 @@ fn cli_ui_reload_settings(
 }
 
 fn cli_ui_audit(state: &WorkbenchState, window_key: &str) -> CliResult {
-    let applied = state.settings_session().borrow().applied().clone();
+    let applied = state.settings_session().borrow().applied_snapshot();
     let window = state.windows.get(window_key);
     let sys_dark = window.is_some_and(|w| w.last_system_dark.get());
     let dark = crate::settings::resolved_dark(applied.appearance.theme, sys_dark);

@@ -30,17 +30,25 @@ impl GeometryUpdate {
 
     /// Apply the changed fields to either the committed or preview value.
     pub fn apply(self, settings: &mut Settings) {
+        self.apply_sections(&mut settings.layout, &mut settings.typography);
+    }
+
+    pub(crate) fn apply_sections(
+        self,
+        layout: &mut crate::LayoutSettings,
+        typography: &mut crate::TypographySettings,
+    ) {
         if let Some(width) = self.sidebar_width {
-            settings.layout.sidebar_width = width;
+            layout.sidebar_width = width;
         }
         if let Some(collapsed) = self.sidebar_collapsed {
-            settings.layout.sidebar_collapsed = collapsed;
+            layout.sidebar_collapsed = collapsed;
         }
         if let Some(margin) = self.page_margin {
-            settings.typography.page_margin = margin;
+            typography.page_margin = margin;
         }
         if let Some(width) = self.max_line_width {
-            settings.typography.max_line_width = width;
+            typography.max_line_width = width;
         }
     }
 

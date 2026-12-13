@@ -290,10 +290,10 @@ pub(crate) fn mount_overlays(
             wk.read(|w| &w.sub.feishu),
             wk.lens(|w| &mut w.sub.feishu),
             wk.on_tx(|s, k, tx| {
-                let cli_path = s.applied_settings(k).feishu.cli_path;
+                let cli_path = &s.applied_settings(k).feishu.cli_path;
                 let actions = s
                     .with_window_ctx(k, |ctx| {
-                        ctx.window.sub.feishu.drain(ctx.workspace, &cli_path)
+                        ctx.window.sub.feishu.drain(ctx.workspace, cli_path)
                     })
                     .unwrap_or_default();
                 for act in actions {

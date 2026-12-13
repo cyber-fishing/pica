@@ -450,7 +450,7 @@ fn apply_workbench_settings(
         let mut next = state.settings_session().borrow().settings().clone();
         next.styles = styles;
         state.settings_session().borrow_mut().save(next).unwrap();
-        let saved = state.settings_session().borrow().settings().clone();
+        let saved = state.settings_session().borrow().applied_snapshot();
         for w in state.windows.values_mut() {
             w.settings_panel.sync_from_session();
             let ws = w.sub.workspace_custom_syntax.clone();

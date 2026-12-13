@@ -445,7 +445,7 @@ impl WindowState {
         auxiliary: bool,
         mode: crate::workbench_host::WindowSessionMode,
     ) -> Result<Self, WorkbenchError> {
-        let applied = settings.borrow().applied().clone();
+        let applied = settings.borrow().applied_snapshot();
         let is_workspace = mode.is_workspace();
         let sub = crate::workbench_host::WindowSubsystems::new_with_mode(
             workspace, &applied, isolated, auxiliary, mode,

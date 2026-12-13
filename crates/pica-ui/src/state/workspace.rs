@@ -50,7 +50,7 @@ impl WorkbenchState {
         record_folder_recent: bool,
         record_file_recent: Option<std::path::PathBuf>,
     ) -> Result<(), WorkbenchError> {
-        let applied = self.settings.borrow().applied().clone();
+        let applied = self.settings.borrow().applied_snapshot();
         let next_workspace = open_live_workspace(folder, &applied, true)?;
         if let Some(placeholder) = self.welcome_placeholder.take() {
             let _ = std::fs::remove_dir_all(placeholder);
@@ -89,7 +89,7 @@ impl WorkbenchState {
     /// Returns the window to the Workspace Launcher (Welcome) screen.
     pub(crate) fn return_to_launcher(&mut self) -> Result<(), WorkbenchError> {
         let placeholder = create_welcome_placeholder_dir();
-        let applied = self.settings.borrow().applied().clone();
+        let applied = self.settings.borrow().applied_snapshot();
         let next_workspace = open_live_workspace(&placeholder, &applied, false)?;
         if let Some(old_placeholder) = self.welcome_placeholder.replace(placeholder) {
             let _ = std::fs::remove_dir_all(old_placeholder);

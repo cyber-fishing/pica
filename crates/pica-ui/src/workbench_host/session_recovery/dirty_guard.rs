@@ -98,11 +98,11 @@ pub(crate) fn request_dirty_guarded_action(
 
     let remaining = state
         .with_window_ctx(window_key, |ctx| {
-            let files = ctx.applied_settings().files;
+            let files = &ctx.applied_settings().files;
             let composing = ctx.window.composition_doc();
             let rem = ctx.window.sub.autosave.autosave_before_prompt(
                 ctx.workspace,
-                &files,
+                files,
                 &candidates,
                 composing,
             );

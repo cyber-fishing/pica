@@ -203,7 +203,7 @@ fn assert_autosave_and_recovery_flush(
     );
 
     // Advance past AfterDelay deadline, kick SaveFlow, and pump poll until clean on disk.
-    let files = rt.state.windows[crate::state::MAIN_WINDOW_KEY]
+    let files = &rt.state.windows[crate::state::MAIN_WINDOW_KEY]
         .settings_panel
         .applied_settings()
         .files;
@@ -216,7 +216,7 @@ fn assert_autosave_and_recovery_flush(
         .expect("win")
         .sub
         .autosave
-        .take_due(&files, future_auto, None);
+        .take_due(files, future_auto, None);
     assert_eq!(due, vec![doc_id]);
     {
         let ws = &mut rt.state.workspace;

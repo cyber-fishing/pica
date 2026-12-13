@@ -52,7 +52,7 @@ pub(crate) fn build_menu_snapshot(
     crate::menus::MenuSnapshot {
         open_menu: window.sub.open_menu.clone(),
         open_submenu: window.sub.open_submenu.clone(),
-        plugins: applied.plugins,
+        plugins: applied.plugins.clone(),
         target,
         is_read_only,
         recents: window.sub.session_persistence.app_state.recents().to_vec(),

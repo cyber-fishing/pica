@@ -418,8 +418,8 @@ impl WindowViewMut<'_> {
     /// and table menu tracking after any mutation to `id`.
     pub(crate) fn note_document_mutated(&mut self, id: DocumentId) {
         let now = std::time::Instant::now();
-        let files = self.window.settings_panel.applied_settings().files;
-        self.window.sub.autosave.note_edit(id, &files, now);
+        let files = &self.window.settings_panel.applied_settings().files;
+        self.window.sub.autosave.note_edit(id, files, now);
         self.window.sub.recovery.schedule(id, now);
         if let crate::workbench_host::WindowSessionMode::QuickNote {
             session_placeholders,

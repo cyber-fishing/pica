@@ -104,7 +104,7 @@ pub(crate) struct WindowCtx<'a> {
 
 impl WindowCtx<'_> {
     #[must_use]
-    pub(crate) fn applied_settings(&self) -> Settings {
+    pub(crate) fn applied_settings(&self) -> Arc<Settings> {
         self.window.settings_panel.applied_settings()
     }
 
@@ -198,7 +198,7 @@ impl WorkbenchState {
 
     /// Returns the applied [`Settings`] snapshot for `window_key`.
     #[must_use]
-    pub(crate) fn applied_settings(&self, window_key: &str) -> Settings {
+    pub(crate) fn applied_settings(&self, window_key: &str) -> Arc<Settings> {
         self.windows
             .get(window_key)
             .map(|w| w.settings_panel.applied_settings())
