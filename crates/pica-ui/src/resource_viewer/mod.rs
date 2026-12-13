@@ -35,12 +35,6 @@ pub(crate) const IMAGE_STAGE_KEY: &str = "resource-image-stage";
 pub(crate) const PREV_IMAGE_KEY: &str = "resource-image-prev";
 /// Element key for the next adjacent image toolbar button.
 pub(crate) const NEXT_IMAGE_KEY: &str = "resource-image-next";
-/// Element key for the image zoom-out toolbar button.
-pub(crate) const ZOOM_OUT_KEY: &str = "resource-image-zoom-out";
-/// Element key for the image fit-to-pane / zoom-badge toolbar button.
-pub(crate) const ZOOM_FIT_KEY: &str = "resource-image-zoom-fit";
-/// Element key for the image zoom-in toolbar button.
-pub(crate) const ZOOM_IN_KEY: &str = "resource-image-zoom-in";
 /// Element key for the Reveal in File Manager button.
 pub(crate) const REVEAL_KEY: &str = "resource-reveal";
 /// Element key for the Open Externally button.
@@ -57,8 +51,6 @@ pub(crate) const MEDIA_PROGRESS_KEY: &str = "resource-media-progress";
 pub(crate) const MEDIA_VOLUME_KEY: &str = "resource-media-volume";
 
 const MEDIA_POLL_INTERVAL: Duration = Duration::from_millis(33);
-const ZOOM_STEP: f32 = 1.25;
-const MIN_ZOOM: f32 = 0.25;
 const MAX_ZOOM: f32 = 8.0;
 const DEFAULT_VIEWPORT: [f32; 2] = [800.0, 520.0];
 const SVG_RASTER_TARGET_PT: f32 = 1024.0;

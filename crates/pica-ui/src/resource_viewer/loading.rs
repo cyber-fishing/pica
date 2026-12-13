@@ -146,12 +146,75 @@ impl ResourceTabState {
             .waker
             .clone()
             .unwrap_or_else(|| Arc::new(|| {}) as Waker);
-        let cache = self
-            .image_cache
+        self.image_cache
             .get_or_insert_with(|| ImageCache::new(waker));
-        self.decoded_image =
-            Some(cache.file(&self.abs_path, SVG_RASTER_TARGET_PT, self.scale_factor));
         self.image_ready_reported = false;
+        self.request_image_resolution();
+    }
+
+    /// Use the source dimensions for layout and 1:1 zoom even when the
+    /// displayed pixels are a smaller preview. Respect EXIF rotation.
+    pub(super) fn raster_natural_size(&self) -> Option<[f32; 2]> {
+        let decoded = self.decoded_image.as_ref().and_then(image_natural_size);
+        let Some([w, h]) = self.probe.as_ref().and_then(|p| p.raster_size) else {
+            return decoded;
+        };
+        let mut size = [w as f32, h as f32];
+        if let Some([dw, dh]) = decoded
+            && dw != dh
+            && (dw > dh) != (w > h)
+        {
+            size.swap(0, 1);
+        }
+        Some(size)
+    }
+
+    pub(super) fn request_image_resolution(&mut self) {
+        if !self.visible || self.kind != ResourceKind::Image {
+            return;
+        }
+        if self.is_svg() {
+            self.request_svg_raster(false);
+            return;
+        }
+        let Some(cache) = &self.image_cache else {
+            return;
+        };
+        if self.pending_raster.is_some()
+            || (self.decoded_image.is_some() && !self.image_ready_reported)
+        {
+            return;
+        }
+        // Preserve animated formats and fall back to Rune's normal decoder
+        // for unfamiliar or truncated headers.
+        if self.probe.as_ref().and_then(|p| p.raster_size).is_none() {
+            self.decoded_image.get_or_insert_with(|| {
+                cache.file(&self.abs_path, SVG_RASTER_TARGET_PT, self.scale_factor)
+            });
+            return;
+        }
+        let Some(size) = self.raster_natural_size() else {
+            return;
+        };
+        let source = size[0].max(size[1]);
+        let demand = source * self.image_fit(size) * self.stage_zoom.scale() * self.scale_factor;
+        // Round up to absorb minor layout changes. Release excess resolution
+        // on fit without bouncing between two sizes at a bucket boundary.
+        let desired = ((demand / 256.0).ceil() * 256.0)
+            .clamp(256.0, 8192.0)
+            .min(source) as u32;
+        let current = self.raster_requested_px;
+        if desired <= current && desired > current / 2 {
+            return;
+        }
+        self.raster_requested_px = desired;
+        let next = cache.file_scaled(&self.abs_path, desired as f32, 1.0);
+        if self.decoded_image.as_ref().is_some_and(Image::is_ready) {
+            self.pending_raster = Some(next);
+        } else {
+            self.decoded_image = Some(next);
+            self.image_ready_reported = false;
+        }
     }
 
     pub(super) fn request_svg_raster(&mut self, force: bool) {
@@ -161,8 +224,8 @@ impl ResourceTabState {
         let base_pt = SVG_RASTER_TARGET_PT
             .max(self.viewport_size[0])
             .max(self.viewport_size[1]);
-        let zoom = self.zoom_factor.clamp(1.0, MAX_ZOOM);
-        let scale = self.scale_factor.clamp(1.0, 4.0);
+        let zoom = self.stage_zoom.scale().clamp(1.0, MAX_ZOOM);
+        let scale = self.scale_factor.clamp(2.0, 4.0);
         let target_pt = (base_pt * zoom).clamp(SVG_RASTER_TARGET_PT, SVG_MAX_RASTER_SIDE as f32);
         let desired_px = (target_pt * scale)
             .ceil()
@@ -220,6 +283,8 @@ impl ResourceTabState {
 
     pub(super) fn release_image(&mut self) {
         self.decoded_image = None;
+        self.pending_raster = None;
+        self.raster_requested_px = 0;
         self.image_ready_reported = false;
         self.image_cache = None;
         self.svg_worker.cancel();
@@ -230,8 +295,6 @@ impl ResourceTabState {
 
     pub(super) fn reset_zoom_state(&mut self) {
         self.stage_zoom = StageZoom::default();
-        self.image_zoom.reset();
-        self.zoom_factor = 1.0;
         self.image_swipe = None;
     }
 

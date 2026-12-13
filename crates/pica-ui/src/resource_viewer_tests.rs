@@ -629,7 +629,7 @@ fn headless_runtime_renders_and_dispatches_image_audio_and_unsupported_views() {
     assert!(
         elements
             .iter()
-            .any(|e| e.key.as_deref() == Some(ZOOM_IN_KEY))
+            .any(|e| e.key.as_deref() == Some("preview-controls"))
     );
     assert!(
         elements
@@ -637,9 +637,23 @@ fn headless_runtime_renders_and_dispatches_image_audio_and_unsupported_views() {
             .any(|e| e.key.as_deref() == Some(REVEAL_KEY))
     );
 
-    rt.click(ZOOM_IN_KEY);
+    // The embedded stage owns the only zoom controls. Exercise its actual
+    // zoom-in button, which updates the same state as keyboard zoom.
+    let controls = elements
+        .iter()
+        .find(|e| e.key.as_deref() == Some("preview-controls"))
+        .unwrap()
+        .rect;
+    let x = controls[0] + controls[2] / 6.0;
+    let y = controls[1] + controls[3] / 2.0;
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
     rt.frame(0.016);
     assert!(rt.state.tab.is_image_zoomed());
+    assert!(rt.find("resource-zoom-percent").is_some());
+    rt.update(|host, tx| host.tab.fit_image(tx));
+    rt.frame(0.016);
+    assert!(rt.find("resource-zoom-percent").is_none());
 
     rt.click(NEXT_IMAGE_KEY);
     rt.frame(0.032);
@@ -844,4 +858,52 @@ fn svg_resource_viewer_rasterizes_with_system_fonts_evicts_on_hide_and_sharpens_
     rt.state.tab.set_visible(false);
     assert!(!rt.state.tab.has_loaded_image());
     assert_eq!(rt.state.tab.svg_pixel_size(), None);
+}
+
+#[test]
+fn large_still_images_follow_the_viewport_without_losing_source_size_or_flashing() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("large.png"),
+        tiny_png(3072, 5, [14, 88, 192, 255]),
+    )
+    .unwrap();
+    let session = WorkspaceSession::open(dir.path(), WorkspaceConfig::default()).unwrap();
+    let mut tab = ResourceTabState::open(
+        session.root().to_path_buf(),
+        *session.config(),
+        session.resolve("large.png").unwrap(),
+        true,
+        true,
+    );
+    let mut tx = Tx::default();
+    let mut now = 0.0;
+    let mut settle = |tab: &mut ResourceTabState| {
+        wait_until(5, 5, "raster upgrade", || {
+            tab.poll(now, &mut Tx::default());
+            now += 0.016;
+            tab.image_ready_reported && tab.pending_raster.is_none()
+        });
+        assert_eq!(tab.raster_natural_size(), Some([3072.0, 5.0]));
+        tab.decoded_image.as_ref().unwrap().size().unwrap()[0]
+    };
+    tab.set_viewport_size([520.0, 460.0]);
+    let small = settle(&mut tab);
+    assert!(small < 3072);
+    assert_eq!(tab.image_zoom_percent(), 15);
+    let old = tab.decoded_image.as_ref().unwrap().id();
+    tab.stage_zoom.zoom_by(3.0, &mut tx);
+    tab.poll(0.4, &mut tx);
+    assert_eq!(old, tab.decoded_image.as_ref().unwrap().id());
+    let large = settle(&mut tab);
+    assert!(large > small, "{large} <= {small}");
+    assert_eq!(tab.image_zoom_percent(), 46);
+    tab.fit_image(&mut tx);
+    assert_eq!(settle(&mut tab), small);
+    tab.zoom_in(&mut tx);
+    tab.set_visible(false);
+    assert!(tab.pending_raster.is_none() && tab.decoded_image.is_none());
+    assert!(tab.image_cache.is_none());
+    tab.set_visible(true);
+    assert!(settle(&mut tab) < 3072);
 }

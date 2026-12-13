@@ -1,22 +1,17 @@
 use std::rc::Rc;
 
-use rune::{El, Image, KeyEvent, Tx, col, el, icon, row, text};
-use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit,
-    Spinner, Stage, glyphs,
-};
+use rune::{El, KeyEvent, Tx, col, el, icon, row, text};
+use rune_kit::{Badge, BadgeVariant, IconButton, IconButtonVariant, Kit, Spinner, Stage, glyphs};
 
 use crate::i18n::tr;
 use crate::theme::{WorkbenchTheme, focus_color};
 
-use super::loading::image_natural_size;
 use super::state::ResourceTabState;
 use super::types::{ResourceAction, ResourceFailure, ResourceKind, SvgImageState};
 use super::view_media::{container_badge_label, failure_card, media_body, viewer_a11y_label};
 use super::{
     ICON_AUDIO_WAVE, ICON_EXTERNAL, ICON_VIDEO_FRAME, IMAGE_STAGE_KEY, NEXT_IMAGE_KEY,
-    OPEN_EXTERNAL_KEY, PREV_IMAGE_KEY, RESOURCE_VIEWER_KEY, REVEAL_KEY, ZOOM_FIT_KEY, ZOOM_IN_KEY,
-    ZOOM_OUT_KEY,
+    OPEN_EXTERNAL_KEY, PREV_IMAGE_KEY, RESOURCE_VIEWER_KEY, REVEAL_KEY,
 };
 
 pub(super) type StateLens<S> = Rc<dyn for<'a> Fn(&'a mut S) -> &'a mut ResourceTabState>;
@@ -36,7 +31,7 @@ pub(crate) fn view<S: 'static>(
     let on_action: ActionCallback<S> = Rc::new(on_action);
     let (key_lens, key_action) = (Rc::clone(&lens), Rc::clone(&on_action));
 
-    let header = header_bar(state, theme, &kit, &lens, &on_action);
+    let header = header_bar(state, theme, &kit, &on_action);
     let body = match &state.kind {
         ResourceKind::Loading => loading_body(theme, &kit, tr("media.loading")),
         ResourceKind::Image => image_body(state, theme, &kit, &lens, &on_action),
@@ -80,7 +75,6 @@ pub(super) fn header_bar<S: 'static>(
     state: &ResourceTabState,
     theme: WorkbenchTheme,
     kit: &Kit,
-    lens: &StateLens<S>,
     on_action: &ActionCallback<S>,
 ) -> El {
     let kind_icon = match &state.kind {
@@ -124,10 +118,8 @@ pub(super) fn header_bar<S: 'static>(
             _ => None,
         },
         ResourceKind::Image => state
-            .decoded_image
-            .as_ref()
-            .and_then(Image::size)
-            .map(|[w, h]| (w, h)),
+            .raster_natural_size()
+            .map(|[w, h]| (w as u32, h as u32)),
         ResourceKind::Video => state.media_snapshot().natural_size,
         _ => None,
     };
@@ -177,34 +169,14 @@ pub(super) fn header_bar<S: 'static>(
                 .child(header_divider(theme));
         }
 
-        let (out_lens, fit_lens, in_lens) = (Rc::clone(lens), Rc::clone(lens), Rc::clone(lens));
-        right = right
-            .child(
-                IconButton::new(&glyphs::MINUS)
-                    .variant(IconButtonVariant::GhostMuted)
-                    .label(tr("menu.zoom_out"))
-                    .on_press(move |s: &mut S, tx: &mut Tx| out_lens(s).zoom_out(tx))
-                    .build(kit)
-                    .key(ZOOM_OUT_KEY),
-            )
-            .child(
-                Button::new(state.zoom_badge_label())
-                    .variant(ButtonVariant::GhostMuted)
-                    .control_size(ControlSize::Small)
-                    .help(tr("pdf.zoom_fit_page"))
-                    .on_press(move |s: &mut S, tx: &mut Tx| fit_lens(s).fit_image(tx))
-                    .build(kit)
-                    .key(ZOOM_FIT_KEY),
-            )
-            .child(
-                IconButton::new(&glyphs::PLUS)
-                    .variant(IconButtonVariant::GhostMuted)
-                    .label(tr("menu.zoom_in"))
-                    .on_press(move |s: &mut S, tx: &mut Tx| in_lens(s).zoom_in(tx))
-                    .build(kit)
-                    .key(ZOOM_IN_KEY),
-            )
-            .child(header_divider(theme));
+        if (state.stage_zoom.scale() - 1.0).abs() > 0.01 {
+            left = left.child(
+                text(format!("{}%", state.image_zoom_percent()))
+                    .key("resource-zoom-percent")
+                    .font(theme.caption)
+                    .color(theme.muted),
+            );
+        }
     }
 
     let (reveal_path, open_path) = (state.abs_path.clone(), state.abs_path.clone());
@@ -308,7 +280,7 @@ pub(super) fn image_body<S: 'static>(
                 on_action,
             );
         }
-        let Some(natural) = image_natural_size(img) else {
+        let Some(natural) = state.raster_natural_size().filter(|_| img.is_ready()) else {
             return loading_body(theme, kit, tr("resource.image_loading"));
         };
         (natural, img.pixels())

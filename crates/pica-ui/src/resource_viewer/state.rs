@@ -4,7 +4,7 @@ use std::time::Duration;
 use pica_media::{Container, MediaKind, MediaProbe};
 use pica_workspace::{WorkspaceConfig, WorkspacePath};
 use rune::{AudioClipPlayer, Image, ImageCache, Latest, Player, Tx, Waker};
-use rune_kit::{ImageZoom, StageZoom};
+use rune_kit::StageZoom;
 
 use super::loading::secs_to_duration;
 use super::types::{
@@ -39,9 +39,6 @@ pub(crate) struct ResourceTabState {
     pub(crate) adjacent_images: Vec<WorkspacePath>,
     /// Embedded pane zoom/pan controller for [`rune_kit::Stage`].
     pub(crate) stage_zoom: StageZoom,
-    /// Spring-animated zoom controller stepped via [`rune_kit::ImageZoom::poll`].
-    pub(crate) image_zoom: ImageZoom,
-    pub(super) zoom_factor: f32,
     pub(super) viewport_size: [f32; 2],
     pub(super) scale_factor: f32,
     pub(super) image_swipe: Option<ImageSwipe>,
@@ -52,6 +49,9 @@ pub(crate) struct ResourceTabState {
     /// Content-addressed Rune image cache, dropped whenever the tab is hidden.
     pub(crate) image_cache: Option<ImageCache>,
     pub(super) decoded_image: Option<Image>,
+    /// Keep the current pixels visible during a resolution change.
+    pub(super) pending_raster: Option<Image>,
+    pub(super) raster_requested_px: u32,
     /// System-font-backed off-thread SVG rasterization state, evicted when hidden.
     pub(super) svg_image: SvgImageState,
     pub(super) svg_requested_px: u32,
@@ -169,8 +169,6 @@ impl ResourceTabState {
             muted: false,
             adjacent_images: Vec::new(),
             stage_zoom: StageZoom::default(),
-            image_zoom: ImageZoom::new(),
-            zoom_factor: 1.0,
             viewport_size: DEFAULT_VIEWPORT,
             scale_factor: 2.0,
             image_swipe: None,
@@ -179,6 +177,8 @@ impl ResourceTabState {
             audio_clip_error: None,
             image_cache: None,
             decoded_image: None,
+            pending_raster: None,
+            raster_requested_px: 0,
             svg_image: SvgImageState::Idle,
             svg_requested_px: 0,
             image_ready_reported: false,
@@ -278,7 +278,7 @@ impl ResourceTabState {
     pub(crate) fn set_viewport_size(&mut self, size: [f32; 2]) {
         if size[0].is_finite() && size[1].is_finite() && size[0] > 1.0 && size[1] > 1.0 {
             self.viewport_size = size;
-            self.request_svg_raster(false);
+            self.request_image_resolution();
         }
     }
 
@@ -477,10 +477,11 @@ impl ResourceTabState {
         }
     }
 
-    /// Drains async workers, steps `image_zoom.poll(now, tx)`, updates playback
+    /// Drains async workers, updates image resolution and playback
     /// clock, and arms 33 ms wakes only while actively playing or loading.
     pub(crate) fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         let mut changed = false;
+        self.scale_factor = tx.scale().clamp(1.0, 4.0);
         if let Some(outcome) = self.classify_worker.take() {
             self.apply_classification(outcome);
             tx.instant();
@@ -504,8 +505,20 @@ impl ResourceTabState {
             tx.instant();
             changed = true;
         }
-        if self.image_zoom.gliding() && self.image_zoom.poll(now, tx) {
-            changed = true;
+        if self.visible && self.kind == ResourceKind::Image {
+            if let Some(next) = &self.pending_raster {
+                // Rune reports failed images as ready too. Preserve the
+                // working preview if a higher-resolution decode failed.
+                if next.error().is_some() {
+                    self.pending_raster = None;
+                } else if next.is_ready() {
+                    self.decoded_image = self.pending_raster.take();
+                    tx.instant();
+                    changed = true;
+                }
+            }
+            // Rune's stage also handles gestures and its own zoom controls.
+            self.request_image_resolution();
         }
         if let Some(clip) = &self.audio_clip_player
             && !clip.take_events().is_empty()

@@ -4,76 +4,51 @@ use rune::{
     Tx, WheelEvent,
 };
 
-use crate::i18n::tr;
-
-use super::loading::{classify_player_error, image_natural_size, secs_to_duration};
+use super::MEDIA_POLL_INTERVAL;
+use super::loading::{classify_player_error, secs_to_duration};
 use super::state::ResourceTabState;
 use super::types::{
     ImageSwipe, KeyOutcome, MediaPlaybackState, MediaSnapshot, ResourceAction, ResourceFailure,
     ResourceKind, SvgImageState,
 };
-use super::{MAX_ZOOM, MEDIA_POLL_INTERVAL, MIN_ZOOM, ZOOM_STEP};
 
 impl ResourceTabState {
     /// Zooms the image in by one step (`1.25×`).
     pub(crate) fn zoom_in(&mut self, tx: &mut Tx) {
-        self.stage_zoom.zoom_by(ZOOM_STEP, tx);
-        self.image_zoom.zoom_in(tx);
-        self.zoom_factor = (self.zoom_factor * ZOOM_STEP).clamp(MIN_ZOOM, MAX_ZOOM);
-        self.request_svg_raster(false);
+        self.stage_zoom.zoom_in(tx);
+        self.request_image_resolution();
     }
 
-    /// Zooms the image out by one step (`1 / 1.25×`).
     pub(crate) fn zoom_out(&mut self, tx: &mut Tx) {
-        self.stage_zoom.zoom_by(1.0 / ZOOM_STEP, tx);
-        self.image_zoom.zoom_out(tx);
-        self.zoom_factor = (self.zoom_factor / ZOOM_STEP).clamp(MIN_ZOOM, MAX_ZOOM);
+        self.stage_zoom.zoom_out(tx);
+        self.request_image_resolution();
     }
 
-    /// Resets image zoom and pan back to fit-to-pane.
     pub(crate) fn fit_image(&mut self, tx: &mut Tx) {
-        self.stage_zoom.reset(tx);
-        self.image_zoom.fit(tx);
-        self.zoom_factor = 1.0;
+        self.stage_zoom.fit(tx);
+        self.request_image_resolution();
     }
 
     #[must_use]
     pub(crate) fn is_image_zoomed(&self) -> bool {
-        self.stage_zoom.zoomed() || self.image_zoom.zoomed()
+        self.stage_zoom.zoomed()
+    }
+
+    pub(super) fn image_fit(&self, natural: [f32; 2]) -> f32 {
+        (if self.is_svg() { f32::INFINITY } else { 1.0 })
+            .min((self.viewport_size[0] - 48.0).max(1.0) / natural[0].max(1.0))
+            .min((self.viewport_size[1] - 48.0).max(1.0) / natural[1].max(1.0))
     }
 
     #[must_use]
     pub(crate) fn image_zoom_percent(&self) -> u32 {
-        let is_svg = self.is_svg();
-        let natural = if is_svg {
-            match &self.svg_image {
-                SvgImageState::Ready { intrinsic_size, .. } => *intrinsic_size,
-                _ => self.viewport_size,
-            }
-        } else {
-            self.decoded_image
-                .as_ref()
-                .and_then(image_natural_size)
-                .unwrap_or(self.viewport_size)
+        let natural = match &self.svg_image {
+            SvgImageState::Ready { intrinsic_size, .. } => *intrinsic_size,
+            _ => self.raster_natural_size().unwrap_or(self.viewport_size),
         };
-        let fit = (if is_svg { f32::INFINITY } else { 1.0 })
-            .min((self.viewport_size[0] - 48.0).max(1.0) / natural[0].max(1.0))
-            .min((self.viewport_size[1] - 48.0).max(1.0) / natural[1].max(1.0));
-        let scale = if !self.stage_zoom.zoomed() && self.zoom_factor > 1.0 {
-            1.0
-        } else {
-            self.zoom_factor
-        };
-        (fit * scale * 100.0).round().max(1.0) as u32
-    }
-
-    #[must_use]
-    pub(crate) fn zoom_badge_label(&self) -> String {
-        if !self.is_image_zoomed() && (self.zoom_factor - 1.0).abs() < 0.01 {
-            tr("pdf.zoom_fit_page")
-        } else {
-            format!("{}%", self.image_zoom_percent())
-        }
+        (self.image_fit(natural) * self.stage_zoom.scale() * 100.0)
+            .round()
+            .max(1.0) as u32
     }
 
     /// Horizontal trackpad swipe browsing when fitted; suppressed while zoomed.
@@ -326,7 +301,7 @@ impl ResourceTabState {
             Key::Right if bare => self.browse_adjacent(1).map_or(KeyOutcome::CONSUMED, |p| {
                 KeyOutcome::action(ResourceAction::BrowseImage(p))
             }),
-            Key::Escape if self.is_image_zoomed() => {
+            Key::Escape if (self.stage_zoom.scale() - 1.0).abs() > 0.01 => {
                 self.fit_image(tx);
                 KeyOutcome::CONSUMED
             }

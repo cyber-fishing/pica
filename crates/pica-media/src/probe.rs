@@ -73,6 +73,9 @@ pub struct MediaProbe {
     /// Codec hints read from the container (sample-entry fourccs, Ogg stream
     /// names, the Matroska doctype); empty when the container has none.
     pub codecs: Vec<String>,
+    /// Pixel dimensions of a still raster when present in the bounded header.
+    /// Animation and unknown dimensions use the original decoder.
+    pub raster_size: Option<[u32; 2]>,
 }
 
 impl MediaProbe {
@@ -81,6 +84,7 @@ impl MediaProbe {
             kind,
             container,
             codecs: Vec::new(),
+            raster_size: None,
         }
     }
 
@@ -103,7 +107,19 @@ pub fn probe_reader<R: Read + Seek>(reader: &mut R) -> io::Result<Option<MediaPr
         .take(HEAD_BYTES as u64)
         .read_to_end(&mut head)?;
     match sniff_head(&head) {
-        Sniff::Found(probe) => Ok(Some(probe)),
+        Sniff::Found(mut probe) => {
+            if matches!(
+                probe.container,
+                Container::Png | Container::Jpeg | Container::Bmp
+            ) && let Ok(size) = imagesize::blob_size(&head)
+                && let (Ok(w), Ok(h)) = (u32::try_from(size.width), u32::try_from(size.height))
+                && w > 0
+                && h > 0
+            {
+                probe.raster_size = Some([w, h]);
+            }
+            Ok(Some(probe))
+        }
         Sniff::IsoBmff => probe_iso_bmff(reader),
         Sniff::Unknown => Ok(None),
     }
