@@ -4,7 +4,8 @@
 use super::super::{chrome_tabs::*, document::*, launcher::*, leaves::*, *};
 #[allow(unused_imports)]
 use super::{
-    containers::*, leaf_islands::*, math_wrappers::*, review_media::*, semantic::*, table_code::*,
+    BlockControl, DisplayChange, containers::*, leaf_islands::*, math_wrappers::*, review_media::*,
+    semantic::*, table_code::*,
 };
 
 #[allow(clippy::too_many_arguments)]
@@ -81,7 +82,13 @@ pub(super) fn render_default_leaf(
         None
     };
     let code_overlay = if is_live && matches!(leaf.kind, LeafKind::CodeBlock { .. }) {
-        let mut overlay = code_actions::overlay(ctx.state.window, ctx.id, block.index, &leaf.range);
+        let mut overlay = code_actions::overlay(
+            ctx.state.window,
+            ctx.id,
+            ctx.document.revision(),
+            block.index,
+            &leaf.range,
+        );
         if ctx.active_find_in(&leaf.range) {
             overlay.folded = false;
         }
@@ -181,9 +188,12 @@ pub(super) fn render_callout_title_row(
         .child(text(badge).font(theme.heading_sm).color(accent))
         .child(el().grow(1.0).min_w(0.0).child(title_content));
     if callout_fold.is_some() {
-        let doc_id_fold = ctx.id;
+        let control = BlockControl {
+            id: ctx.id,
+            revision: ctx.document.revision(),
+            fold_key: callout_fold_key.map(str::to_owned),
+        };
         let blk_idx_fold = block.index;
-        let fk_owned = callout_fold_key.map(str::to_owned);
         let next_collapsed = !callout_is_collapsed;
         let chevron = if callout_is_collapsed { "▸" } else { "▾" };
         let toggle_btn = crate::ui_kit::button_base(
@@ -198,19 +208,14 @@ pub(super) fn render_callout_title_row(
         .size(22.0, 22.0)
         .center()
         .radius(4.0)
-        .on_press(ctx.wk.on_tx(move |s, k, _| {
-            if !persist_block_overlay(
+        .on_press(ctx.wk.on_tx(move |s, k, tx| {
+            control.apply(
                 s,
                 k,
-                doc_id_fold,
-                fk_owned.as_deref(),
-                None,
-                Some(next_collapsed),
-            ) {
-                s.with_window_mut(k, |w| {
-                    toggle_doc_block_flag(&mut w.sub.toggled_callouts, doc_id_fold, blk_idx_fold);
-                });
-            }
+                blk_idx_fold,
+                DisplayChange::Callout(next_collapsed),
+                tx,
+            );
         }))
         .child(
             text(chevron)

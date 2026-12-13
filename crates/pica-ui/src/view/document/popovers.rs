@@ -118,8 +118,31 @@ pub(in crate::view) fn open_definition_popover(
 pub(in crate::view) fn make_table_callbacks(
     window_key: &str,
     doc_id: DocumentId,
+    pane_id: pica_editor::PaneId,
+    revision: pica_buffer::Revision,
 ) -> TableCallbacks<WorkbenchState> {
+    // Menus and drag gestures can finish after changing the tab, editing the
+    // table, or entering reading mode. Never apply them to the new context.
+    let current = move |s: &WorkbenchState, key: &str, controls: bool| {
+        s.active_doc_id(key) == Some(doc_id)
+            && s.windows.get(key).is_some_and(|w| {
+                w.active_pane_id(doc_id) == Some(pane_id)
+                    && (!controls
+                        || (!crate::workbench_chrome::actions::focused(w)
+                            && w.settings_panel.with_applied(|settings| {
+                                settings.plugins.enabled(plugin_ids::TABLE_OPERATIONS)
+                            })))
+            })
+            && s.workspace.document(doc_id).is_some_and(|doc| {
+                doc.revision() == revision
+                    && doc.pane(pane_id).is_some_and(|pane| {
+                        pane.projection() == ProjectionPolicy::LiveWysiwyg
+                            && pane.marked_range().is_none()
+                    })
+            })
+    };
     let wk = WinKey::new(window_key);
+    let wk_cell = wk.clone();
     let wk_t1 = wk.clone();
     let wk_t3 = wk.clone();
     let wk_t4 = wk.clone();
@@ -128,16 +151,15 @@ pub(in crate::view) fn make_table_callbacks(
     TableCallbacks::<WorkbenchState> {
         inspector_trigger: false,
         on_cell_click: Rc::new(move |s, table_range, r, c, tx| {
-            let k = WorkbenchState::event_key(tx).to_owned();
+            if !current(s, &wk_cell, false) {
+                return;
+            }
             let clock = tx.clock();
-            s.route(&k, |w| {
-                if w.is_read_only() {
-                    return;
-                }
+            s.route(&wk_cell, |w| {
                 w.touch_caret(clock);
-                if w.active_document() == Some(doc_id)
-                    && let Some(pane_id) = w.window.active_pane_id(doc_id)
-                    && let Some(doc) = w.workspace.document_mut(doc_id)
+                if let Some(doc) = w.workspace.document_mut(doc_id)
+                    && TableView::at(doc.syntax(), table_range.start)
+                        .is_some_and(|table| table.range() == table_range)
                 {
                     let before_rev = doc.revision();
                     if matches!(
@@ -159,11 +181,10 @@ pub(in crate::view) fn make_table_callbacks(
             tx.focus(EDITOR_KEY, false);
         }),
         on_toggle_menu: Rc::new(move |s, range, cell, _| {
-            let _ = s.route(&wk_t1, |w| {
-                if w.is_read_only() || w.active_document() != Some(doc_id) {
-                    w.window.sub.table_menu.close();
-                    return;
-                }
+            if !current(s, &wk_t1, true) {
+                return;
+            }
+            s.route(&wk_t1, |w| {
                 // A secondary click can target a table far from the current caret.
                 // Move to that cell before the inspector supplies its menu anchor.
                 if crate::view::chrome_tabs::object_inspector_visible(w.window)
@@ -181,14 +202,7 @@ pub(in crate::view) fn make_table_callbacks(
         }),
         on_close_menu: Rc::new(wk.on_win_tx(|w, _| w.sub.table_menu.close())),
         on_hover_op: Rc::new(move |s, op, tx| {
-            let mut is_ro = false;
-            let _ = s.route(&wk_t3, |w| {
-                if w.is_read_only() {
-                    w.window.sub.table_menu.close();
-                    is_ro = true;
-                }
-            });
-            if is_ro {
+            if !current(s, &wk_t3, true) {
                 return;
             }
             if let Some(w) = s.windows.get_mut(wk_t3.as_str()) {
@@ -200,22 +214,24 @@ pub(in crate::view) fn make_table_callbacks(
             }
         }),
         on_apply_op: Rc::new(move |s, range, op, tx| {
-            s.with_window_mut(&wk_t4, |w| w.sub.table_menu.close());
-            let k = WorkbenchState::event_key(tx).to_owned();
-            s.route(&k, |w| {
-                if w.is_read_only() {
-                    return;
-                }
-                if w.active_document() == Some(doc_id)
-                    && let Some(pane_id) = w.window.active_pane_id(doc_id)
-                    && let Some(doc) = w.workspace.document_mut(doc_id)
+            if !current(s, &wk_t4, true) {
+                return;
+            }
+            let applied = s.route(&wk_t4, |w| {
+                w.window.sub.table_menu.close();
+                if let Some(doc) = w.workspace.document_mut(doc_id)
                     && TableView::at(doc.syntax(), range.start)
                         .is_some_and(|table| table.range() == range)
                     && apply_table_op_at(doc, pane_id, range.start, &op).is_ok()
                 {
                     w.note_document_mutated(doc_id);
+                    return true;
                 }
+                false
             });
+            if applied == Some(false) {
+                s.toast_error(&wk_t4, crate::i18n::tr("table.change_failed"), tx);
+            }
         }),
         on_open_definition: Some(Rc::new(wk.on_action_tx(move |s, k, pop, _| {
             open_definition_popover(s, k, doc_id, pop);
@@ -223,36 +239,19 @@ pub(in crate::view) fn make_table_callbacks(
         on_follow_link: Some(Rc::new(move |s, dest, tx| {
             s.follow_link(dest, tx);
         })),
-        on_presentation: Some(Rc::new(move |s, table_key, cols, rows, op, _tx| {
-            if !s.is_workspace_session(&wk_pres) {
-                return;
+        on_presentation: Some(Rc::new(move |s, table_key, cols, rows, op, tx| {
+            if current(s, &wk_pres, true) {
+                write_presentation(s, &wk_pres, doc_id, tx, |sidecar, target| {
+                    sidecar.apply_table_op(target, &table_key, cols, rows, op)
+                });
             }
-            let Some(doc_rel) = s
-                .workspace
-                .document_path(doc_id)
-                .map(|p| p.as_str().to_owned())
-            else {
-                return;
-            };
-            let _ = s.with_window_ctx(&wk_pres, |ctx| {
-                if let Some(doc) = ctx.workspace.document(doc_id) {
-                    let target = crate::sidecar_host::SidecarDocRef {
-                        doc_id,
-                        doc_rel: &doc_rel,
-                        doc,
-                    };
-                    let _ = ctx
-                        .window
-                        .sub
-                        .sidecar
-                        .apply_table_op(target, &table_key, cols, rows, op);
-                }
-            });
         })),
         on_live_resize: Some(Rc::new(move |s, preview, _tx| {
-            s.with_window_mut(&wk_live, |w| {
-                w.sub.table_resize_preview = preview;
-            });
+            if preview.is_none() || current(s, &wk_live, true) {
+                s.with_window_mut(&wk_live, |w| {
+                    w.sub.table_resize_preview = preview;
+                });
+            }
         })),
     }
 }
@@ -331,4 +330,59 @@ pub(in crate::view) fn trailing_caret_element(
             .child(col().grow(1.0).min_w(0.0).child(el));
     }
     el
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use crate::sidecar_host::TableOverlayOp;
+    use crate::state::MAIN_WINDOW_KEY;
+    use crate::test_support::TestWorkbench;
+    use pica_editor::TableOp;
+
+    #[test]
+    fn stale_table_actions_never_overwrite_a_replacement_at_the_same_offset() {
+        let raw = "| name | age |\n| --- | --- |\n| lang | 100 |\n";
+        let mut rt = TestWorkbench::new()
+            .with_file("note.md", raw)
+            .enable_all_plugins()
+            .open_markdown("note.md")
+            .live()
+            .boot_strict((1280.0, 820.0), false);
+        let id = rt.active_doc();
+        let doc = rt.state.workspace.document(id).unwrap();
+        let pane = rt.main_win().active_pane_id(id).unwrap();
+        let range = TableView::at(doc.syntax(), BufferOffset::ZERO)
+            .unwrap()
+            .range();
+        let actions = make_table_callbacks(MAIN_WINDOW_KEY, id, pane, doc.revision());
+        let start = raw.find("lang").unwrap();
+        rt.with_tx(|s, _| {
+            s.select_buffer_range(
+                BufferOffset::new(start)..BufferOffset::new(start + 4),
+                false,
+            );
+            assert!(s.insert_text("test"));
+        });
+        rt.with_tx(|s, tx| {
+            (actions.on_apply_op)(s, range, TableOp::InsertRow { at: 1 }, tx);
+            (actions.on_live_resize.unwrap())(s, Some(("old".into(), 0, 99.0)), tx);
+            (actions.on_presentation.unwrap())(
+                s,
+                "old".into(),
+                2,
+                2,
+                TableOverlayOp::ToggleNowrap { col: 0 },
+                tx,
+            );
+        });
+        assert_eq!(rt.doc_text(id), raw.replace("lang", "test"));
+        assert!(rt.main_win().sub.table_resize_preview.is_none());
+
+        // The newly rendered table still works after replacing the source.
+        rt.place_caret_at("test");
+        rt.click_frame("inspector-add-row");
+        assert_eq!(rt.doc_text(id).lines().count(), 4);
+    }
 }

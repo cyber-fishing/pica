@@ -169,6 +169,62 @@ fn seed_rich_sidecar(root: &Path, doc_rel: &str, text: &str) -> (String, String)
 }
 
 #[test]
+fn damaged_display_settings_do_not_pretend_to_save_or_replace_the_file() {
+    let wb = TestWorkbench::new()
+        .with_file("note.md", SAMPLE_DOC)
+        .enable_all_plugins()
+        .open_markdown("note.md")
+        .live();
+    let root = wb.root().to_path_buf();
+    let path = SidecarStore::open(&root, "another-device")
+        .unwrap()
+        .meta_shard_path("note.md")
+        .unwrap();
+    let mut rt = wb.boot_strict((1280.0, 820.0), false);
+    poll_workbench(&mut rt);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, "{damaged").unwrap();
+
+    let code = rt.find_key_prefix("code-fold-btn-b").unwrap();
+    rt.click_frame(&code);
+    assert!(!rt.has_key_prefix("code-folded-summary-b"));
+    assert!(rt.main_win().sub.ephemeral_folded_code.is_empty());
+    assert!(rt.has_text(&crate::i18n::tr("comments.presentation_error")));
+
+    rt.place_caret_at("compute_layout");
+    let wrap_btn = rt.find_key_prefix("code-wrap-btn-b").unwrap();
+    rt.click_frame(&wrap_btn);
+    assert!(rt.main_win().sub.ephemeral_code_wrap.is_empty());
+    assert!(!rt.has_key_prefix(&wrap_btn.replace("-btn-", "-")));
+
+    let table = rt.find_key_prefix("rich-table-r").unwrap();
+    rt.click_frame(&format!("{table}-r0-c0"));
+    rt.click_frame(&format!("{table}-actions-trigger"));
+    rt.click_frame(&format!("{table}-actions-pres-widen"));
+    assert!(
+        rt.main_win()
+            .sub
+            .sidecar
+            .active()
+            .unwrap()
+            .resolved
+            .presentation
+            .tables
+            .is_empty()
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), "{damaged");
+    assert_eq!(
+        fs::read_to_string(root.join("note.md")).unwrap(),
+        SAMPLE_DOC
+    );
+
+    fs::remove_file(path).unwrap();
+    rt.place_caret(0);
+    rt.click_frame(&code);
+    assert!(rt.has_key_prefix("code-folded-summary-b"));
+}
+
+#[test]
 fn md_sha256_zero_mutation_across_table_block_and_comment_ui_actions() {
     let wb = TestWorkbench::new()
         .with_file("note.md", SAMPLE_DOC)
@@ -217,7 +273,7 @@ fn md_sha256_zero_mutation_across_table_block_and_comment_ui_actions() {
     rt.place_caret_at("compute_layout");
     let wrap_btn = rt.find_key_prefix("code-wrap-btn-b").expect("wrap button");
     rt.click_frame(&wrap_btn);
-    assert!(rt.has_key_prefix("code-wrap-b"));
+    assert!(rt.has_key_prefix(&wrap_btn.replace("-btn-", "-")));
 
     rt.place_caret(0);
     let fold_btn = rt.find_key_prefix("code-fold-btn-b").expect("fold button");
@@ -507,7 +563,7 @@ fn single_file_mode_zero_pollution_and_workspace_only_comments_banner() {
     // Code wrap & fold work ephemerally in memory; table display overlay menu stays hidden.
     if let Some(wrap_btn) = rt.find_key_prefix("code-wrap-btn-b") {
         rt.click_frame(&wrap_btn);
-        assert!(rt.has_key_prefix("code-wrap-b"));
+        assert!(rt.has_key_prefix(&wrap_btn.replace("-btn-", "-")));
     }
     rt.place_caret(0);
     if let Some(fold_btn) = rt.find_key_prefix("code-fold-btn-b") {

@@ -164,7 +164,16 @@ pub(super) fn memoized_block_row(
     let width_bucket = (shared.avail_width / 16.0).round() as i32;
     let id_key = memo_id();
     let memo_ver = (
-        offset_dep,
+        // These controls retain the originating revision for guarded edits.
+        // Plain text and other islands remain reusable across revisions.
+        (
+            offset_dep,
+            (is_table
+                || is_code_block
+                || has_nested_fence
+                || matches!(kind, Some(pica_markdown::SyntaxKind::Callout)))
+            .then(|| document.revision().get()),
+        ),
         block_hash,
         document.syntax().reference_epoch(),
         (

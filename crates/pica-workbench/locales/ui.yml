@@ -2834,6 +2834,9 @@ fixes:
     zh-CN: "在 `%{delimiter}` 旁加一个空格"
 
 table:
+  change_failed:
+    en: "Couldn’t change the table. Check the source and select the cell again."
+    zh-CN: "表格未修改。请检查表格源码后重新选择单元格。"
   rows:
     en: "Rows"
     zh-CN: "行"
@@ -5529,6 +5532,9 @@ comments:
   load_error:
     en: "Can’t refresh comments. Your draft is safe. Refresh to try again."
     zh-CN: "暂时无法读取批注。草稿已保留，请刷新重试。"
+  presentation_save_error:
+    en: "Display settings weren’t saved. Check that the workspace is writable and try again."
+    zh-CN: "显示设置未保存。请检查工作区能否写入后重试。"
   presentation_error:
     en: "Can’t load table and fold settings for this note."
     zh-CN: "暂时无法读取这篇笔记的表格和折叠设置。"

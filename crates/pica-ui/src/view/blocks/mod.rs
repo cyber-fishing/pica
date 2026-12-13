@@ -4,18 +4,18 @@ mod containers;
 mod leaf_islands;
 mod leaf_render;
 mod math_wrappers;
+mod presentation;
 mod review_media;
 mod semantic;
 mod table_code;
 
-#[allow(unused_imports)]
-pub(super) use self::containers::persist_block_overlay;
 #[allow(unused_imports)]
 pub(super) use self::math_wrappers::{
     block_math_body_from_text_runs, extract_fenced_code_body_with_start,
     mount_live_math_edit_previews, resolve_block_offset, shift_highlights, shift_spans_and_strikes,
     wrap_containers,
 };
+pub(super) use self::presentation::{BlockControl, DisplayChange, write_presentation};
 pub(crate) use self::review_media::commit_image_width_resize;
 #[allow(unused_imports)]
 pub(super) use self::review_media::{

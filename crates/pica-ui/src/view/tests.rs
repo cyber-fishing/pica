@@ -1273,10 +1273,17 @@ fn issue_466_live_to_reading_invalidates_table_memo_and_hides_ops() {
         assert!(rt.find_key_suffix("-corner-ops").is_none());
         assert!(!rt.has_key("inspector-table"));
 
-        let cbs = make_table_callbacks(MAIN_WINDOW_KEY, id);
+        let cbs = make_table_callbacks(
+            MAIN_WINDOW_KEY,
+            id,
+            rt.main_win().active_pane_id(id).unwrap(),
+            before_rev,
+        );
+        assert!(rt.find_key_suffix("-col-resize-0").is_none());
         let table_start = md.find("| 列A").unwrap();
         let table_end = md.find("值2 |").unwrap() + "值2 |".len();
         rt.with_tx(|s, tx| {
+            (cbs.on_live_resize.as_ref().unwrap())(s, Some(("stale".into(), 0, 122.0)), tx);
             (cbs.on_toggle_menu)(
                 s,
                 BufferOffset::new(table_start)..BufferOffset::new(table_end),
@@ -1291,6 +1298,7 @@ fn issue_466_live_to_reading_invalidates_table_memo_and_hides_ops() {
             );
         });
         assert!(!rt.main_win().sub.table_menu.open);
+        assert!(rt.main_win().sub.table_resize_preview.is_none());
         assert_eq!(
             rt.state.workspace.document(id).unwrap().revision(),
             before_rev

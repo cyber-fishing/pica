@@ -915,6 +915,8 @@ impl SharedDocMeta {
             mermaid_enabled: is_live && plugins.enabled(plugin_ids::MERMAID),
             highlight_enabled,
             table_ops_enabled: !is_read_only
+                && state.window.pane.tabs().active() == Some(id)
+                && state.window.active_pane_id(id) == pane_id_opt
                 && !crate::workbench_chrome::actions::focused(state.window)
                 && plugins.enabled(plugin_ids::TABLE_OPERATIONS),
             avail_width,

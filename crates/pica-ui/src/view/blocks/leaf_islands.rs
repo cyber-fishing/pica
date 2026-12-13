@@ -215,7 +215,7 @@ pub(super) fn try_render_table_leaf(
         &proj_runs,
         ctx.document.revision(),
     );
-    let mut callbacks = make_table_callbacks(ctx.wk, ctx.id);
+    let mut callbacks = make_table_callbacks(ctx.wk, ctx.id, ctx.pane_id, ctx.document.revision());
     callbacks.inspector_trigger = object_inspector_visible(ctx.state.window);
     let table_math = ctx
         .math_enabled
@@ -248,7 +248,7 @@ pub(super) fn try_render_table_leaf(
                     .as_ref()
                     .filter(|(tk, _, _)| tk == lk.table_key)
                     .map(|(_, c, w)| (*c, *w)),
-                can_persist: true,
+                can_persist: ctx.table_ops_enabled,
             })
     } else {
         None

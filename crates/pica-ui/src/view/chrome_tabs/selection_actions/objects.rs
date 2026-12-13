@@ -152,7 +152,7 @@ pub(super) fn table(
     let table = TableView::at(doc.syntax(), at)?;
     let (r, c) = table.cell_at(at)?;
     let range = table.range();
-    let callbacks = make_table_callbacks(wk, target.id);
+    let callbacks = make_table_callbacks(wk, target.id, target.pane, target.revision);
     let mut actions = tools();
     for (key, label, op) in [
         (

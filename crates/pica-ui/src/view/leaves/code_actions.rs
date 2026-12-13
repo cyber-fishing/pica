@@ -38,7 +38,7 @@ pub(in crate::view) fn inspector(
             .shrink(),
         );
     }
-    let ov = overlay(window, id, idx, &range);
+    let ov = overlay(window, id, doc.revision(), idx, &range);
     let copied = window
         .copied_code_block
         .is_some_and(|(d, b, _)| d == id && b == idx);
@@ -75,6 +75,7 @@ pub(in crate::view) fn inspector(
 pub(in crate::view) fn overlay(
     window: &WindowState,
     id: DocumentId,
+    revision: pica_buffer::Revision,
     block_index: usize,
     range: &Range<BufferOffset>,
 ) -> CodeBlockOverlayCtx {
@@ -101,8 +102,11 @@ pub(in crate::view) fn overlay(
                 .contains(&(id, block_index))
         });
     CodeBlockOverlayCtx {
-        doc_id: id,
-        fold_key: fold_lookup.map(|f| f.fold_key.to_owned()),
+        control: BlockControl {
+            id,
+            revision,
+            fold_key: fold_lookup.map(|f| f.fold_key.to_owned()),
+        },
         code_wrap,
         folded,
     }
@@ -181,8 +185,7 @@ pub(super) fn wrap_button(
         crate::i18n::tr("code.wrap")
     };
     let wkey_w = wkey.to_owned();
-    let doc_id_w = ov.doc_id;
-    let fk_w = ov.fold_key.clone();
+    let control = ov.control.clone();
     let next_wrap = !ov.code_wrap;
     button_base(
         format!("{key_prefix}code-wrap-btn-b{block_index}"),
@@ -199,15 +202,14 @@ pub(super) fn wrap_button(
     } else {
         Color::TRANSPARENT
     })
-    .on_press(move |s: &mut WorkbenchState, _: &mut rune::Tx| {
-        if !persist_block_overlay(s, &wkey_w, doc_id_w, fk_w.as_deref(), Some(next_wrap), None) {
-            s.with_window_mut(&wkey_w, |w| {
-                let pair = (doc_id_w, block_index);
-                if !w.sub.ephemeral_code_wrap.remove(&pair) {
-                    w.sub.ephemeral_code_wrap.insert(pair);
-                }
-            });
-        }
+    .on_press(move |s: &mut WorkbenchState, tx: &mut rune::Tx| {
+        control.apply(
+            s,
+            &wkey_w,
+            block_index,
+            DisplayChange::CodeWrap(next_wrap),
+            tx,
+        );
     })
     .child(
         text(wrap_label)

@@ -4,52 +4,9 @@
 use super::super::{chrome_tabs::*, document::*, launcher::*, leaves::*, *};
 #[allow(unused_imports)]
 use super::{
-    leaf_islands::*, leaf_render::*, math_wrappers::*, review_media::*, semantic::*, table_code::*,
+    BlockControl, DisplayChange, leaf_islands::*, leaf_render::*, math_wrappers::*,
+    review_media::*, semantic::*, table_code::*,
 };
-
-pub(in crate::view) fn persist_block_overlay(
-    state: &mut WorkbenchState,
-    window_key: &str,
-    doc_id: DocumentId,
-    fold_key: Option<&str>,
-    code_wrap: Option<bool>,
-    folded: Option<bool>,
-) -> bool {
-    let Some(fk) = fold_key else {
-        return false;
-    };
-    if !state.is_workspace_session(window_key) {
-        return false;
-    }
-    let Some(doc_rel) = state
-        .workspace
-        .document_path(doc_id)
-        .map(|p| p.as_str().to_owned())
-    else {
-        return false;
-    };
-    state
-        .with_window_ctx(window_key, |ctx| {
-            let Some(doc) = ctx.workspace.document(doc_id) else {
-                return false;
-            };
-            ctx.window
-                .sub
-                .sidecar
-                .set_block_overlay(
-                    crate::sidecar_host::SidecarDocRef {
-                        doc_id,
-                        doc_rel: &doc_rel,
-                        doc,
-                    },
-                    fk,
-                    code_wrap,
-                    folded,
-                )
-                .is_ok()
-        })
-        .unwrap_or(false)
-}
 
 pub(super) fn toggle_doc_block_flag(
     set: &mut std::collections::BTreeSet<(DocumentId, usize)>,
@@ -216,7 +173,11 @@ pub(super) fn try_render_custom_block(
                 ],
             )
         });
-    let fold_key_owned = fold_lookup.map(|f| f.fold_key.to_owned());
+    let control = BlockControl {
+        id: doc_id,
+        revision: ctx.document.revision(),
+        fold_key: fold_lookup.map(|f| f.fold_key.to_owned()),
+    };
     let is_collapsed = fold_lookup
         .and_then(|f| f.presentation)
         .and_then(|p| p.folded)
@@ -238,19 +199,8 @@ pub(super) fn try_render_custom_block(
         &ctx.sheet,
         math_ctx,
         Some(make_follow_link_callback()),
-        ctx.wk.on_action_tx(move |s, k, blk_idx, _| {
-            if !persist_block_overlay(
-                s,
-                k,
-                doc_id,
-                fold_key_owned.as_deref(),
-                None,
-                Some(!is_collapsed),
-            ) {
-                s.with_window_mut(k, |w| {
-                    toggle_doc_block_flag(&mut w.sub.toggled_custom_blocks, doc_id, blk_idx);
-                });
-            }
+        ctx.wk.on_action_tx(move |s, k, blk_idx, tx| {
+            control.apply(s, k, blk_idx, DisplayChange::Custom(!is_collapsed), tx);
         }),
         ctx.wk.on_action_tx(focus_fixed_offset),
     );

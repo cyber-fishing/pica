@@ -658,8 +658,7 @@ pub(super) fn build_line_numbers_column(
 }
 
 pub(super) struct CodeBlockOverlayCtx {
-    pub doc_id: DocumentId,
-    pub fold_key: Option<String>,
+    pub control: BlockControl,
     pub code_wrap: bool,
     pub folded: bool,
 }
@@ -913,8 +912,7 @@ pub(super) fn leaf_element(
                 crate::i18n::tr("code.fold")
             };
             let wkey_f = wkey.to_owned();
-            let doc_id_f = ov.doc_id;
-            let fk_f = ov.fold_key.clone();
+            let control = ov.control.clone();
             let next_fold = !ov.folded;
             let fold_btn = button_base(
                 format!("{key_prefix}code-fold-btn-b{block_index}"),
@@ -931,22 +929,14 @@ pub(super) fn leaf_element(
             } else {
                 Color::TRANSPARENT
             })
-            .on_press(move |s: &mut WorkbenchState, _: &mut rune::Tx| {
-                if !persist_block_overlay(
+            .on_press(move |s: &mut WorkbenchState, tx: &mut rune::Tx| {
+                control.apply(
                     s,
                     &wkey_f,
-                    doc_id_f,
-                    fk_f.as_deref(),
-                    None,
-                    Some(next_fold),
-                ) {
-                    s.with_window_mut(&wkey_f, |w| {
-                        let pair = (doc_id_f, block_index);
-                        if !w.sub.ephemeral_folded_code.remove(&pair) {
-                            w.sub.ephemeral_folded_code.insert(pair);
-                        }
-                    });
-                }
+                    block_index,
+                    DisplayChange::CodeFold(next_fold),
+                    tx,
+                );
             })
             .child(
                 text(fold_label)
@@ -1005,22 +995,10 @@ pub(super) fn leaf_element(
                 && let Some(wkey) = window_key
             {
                 let wkey_u = wkey.to_owned();
-                let doc_id_u = ov.doc_id;
-                let fk_u = ov.fold_key.clone();
+                let control = ov.control.clone();
                 summary = summary.focusable(true).on_press(
-                    move |s: &mut WorkbenchState, _: &mut rune::Tx| {
-                        if !persist_block_overlay(
-                            s,
-                            &wkey_u,
-                            doc_id_u,
-                            fk_u.as_deref(),
-                            None,
-                            Some(false),
-                        ) {
-                            s.with_window_mut(&wkey_u, |w| {
-                                w.sub.ephemeral_folded_code.remove(&(doc_id_u, block_index));
-                            });
-                        }
+                    move |s: &mut WorkbenchState, tx: &mut rune::Tx| {
+                        control.apply(s, &wkey_u, block_index, DisplayChange::CodeFold(false), tx);
                     },
                 );
             }

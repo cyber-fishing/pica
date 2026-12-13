@@ -126,7 +126,7 @@ pub(in crate::view) fn virtualized_document(
         } else {
             None
         };
-        let cbs = make_table_callbacks(&wk, id);
+        let cbs = make_table_callbacks(&wk, id, pane_id, document.revision());
         mount_active_table_menu_overlay(
             &model,
             &state.window.sub.table_menu,
