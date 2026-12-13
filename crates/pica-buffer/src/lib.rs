@@ -20,6 +20,7 @@
 
 mod anchor;
 mod bias;
+mod bulk;
 mod coords;
 mod edit;
 mod error;
@@ -33,6 +34,7 @@ mod transaction;
 
 pub use anchor::{transform_offset, transform_offset_spans};
 pub use bias::Bias;
+pub use bulk::{BulkEdit, BulkEditBuilder, BulkPositions};
 pub use coords::{BufferOffset, OffsetUtf16, Point};
 pub use edit::{EditSpan, InputEdit, TextEdit};
 pub use error::{DecodeError, EditError, RangeError, TransactionError};

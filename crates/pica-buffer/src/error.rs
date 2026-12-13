@@ -58,6 +58,9 @@ pub enum EditError {
 /// A [`Transaction`](crate::Transaction) that cannot be applied.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum TransactionError {
+    /// A precomputed edit was built on a different snapshot.
+    #[error("the document changed while preparing the edit")]
+    SnapshotMismatch,
     /// The edit batch is invalid for the current text.
     #[error(transparent)]
     Edit(#[from] EditError),

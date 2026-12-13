@@ -259,6 +259,12 @@ impl SelectionSet {
         self.map(|selection| selection.transform_spans(spans))
     }
 
+    /// Maps the selections through all logical edits of a bulk replacement.
+    #[must_use]
+    pub fn transform_bulk(&self, positions: &crate::BulkPositions) -> Self {
+        self.map(|selection| selection.transform_with(|at, bias| positions.transform(at, bias)))
+    }
+
     /// Clamps every selection end to `text` and moves it to a character
     /// boundary with [`Bias::Left`], then re-normalises the set. Useful after
     /// switching to an unrelated text, such as an undo snapshot.

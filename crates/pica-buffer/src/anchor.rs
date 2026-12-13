@@ -48,7 +48,7 @@ pub fn transform_offset_spans(
     transform_offset_iter(offset, bias, spans.iter().copied())
 }
 
-fn transform_offset_iter(
+pub(crate) fn transform_offset_iter(
     offset: BufferOffset,
     bias: Bias,
     spans: impl IntoIterator<Item = EditSpan>,

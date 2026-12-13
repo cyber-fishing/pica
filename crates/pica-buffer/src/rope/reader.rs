@@ -35,6 +35,13 @@ impl<'a> RopeReader<'a> {
         }
     }
 
+    /// Like Rope::is_char_boundary, reusing the last chunk when validating
+    /// sequential replacements. locate uses str::get and returns an empty
+    /// slice for byte offsets inside a code point.
+    pub(crate) fn is_char_boundary(&self, offset: BufferOffset) -> bool {
+        offset == self.rope.end() || !self.locate(offset).is_empty()
+    }
+
     /// The text from `offset` to the end of its chunk, and where the chunk
     /// starts; empty at or past the end of the text.
     fn locate(&self, offset: BufferOffset) -> &'a str {

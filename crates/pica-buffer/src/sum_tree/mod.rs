@@ -118,6 +118,10 @@ pub struct SumTree<T: Item> {
 }
 
 impl<T: Item> SumTree<T> {
+    pub(crate) fn same_root(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.root, &other.root)
+    }
+
     /// Creates an empty tree.
     #[must_use]
     pub fn new() -> Self {

@@ -46,6 +46,11 @@ pub struct Rope {
 }
 
 impl Rope {
+    /// True only for copies of the very same immutable text snapshot.
+    pub(crate) fn same_snapshot(&self, other: &Self) -> bool {
+        self.tree.same_root(&other.tree)
+    }
+
     /// Creates an empty rope.
     #[must_use]
     pub fn new() -> Self {
