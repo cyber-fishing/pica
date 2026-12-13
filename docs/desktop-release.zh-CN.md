@@ -1,26 +1,25 @@
-# 桌面发布、打包与更新检查
+# Pica 桌面版安装、更新与发布
 
-本文定义 #90 的实现边界。发布产物必须让桌面端与 `pica` CLI 保持固定的相对位置，并携带 #200 锁定的导出运行时；更新检查不能成为编辑器的启动或网络依赖。
+从 [GitHub Releases](https://github.com/cyber-fishing/pica/releases/latest) 下载与你的系统匹配的安装包。[首版下载表](releases/v1.0.0.md) 列出了各系统的文件和安装步骤。每个包都包含桌面程序、`pica` 命令行工具和离线导出运行时。
 
-## 产物与版本
+## 构建与发布
 
-- 版本只读取 Cargo workspace 的 `pica-desktop` package version，不维护第二份版本号。
-- macOS 继续由 `scripts/package-macos.sh` 生成 DMG；CLI 位于 `Pica.app/Contents/MacOS/pica`。
-- Linux 由 `scripts/package-linux.sh` 生成 `Pica-<version>-linux-<arch>.tar.gz`：`bin/pica-desktop` 与 `bin/pica` 相邻，`share/applications/pica.desktop` 和 `share/icons/hicolor/scalable/apps/pica.svg` 供安装入口使用，导出运行时位于 `share/pica/export-runtime`。
-- Windows 由 `scripts/package-windows.ps1` 生成 `Pica-<version>-windows-<arch>.zip`：`pica-desktop.exe` 与 `pica.exe` 相邻，导出运行时位于 `export-runtime`。便携包附安装/卸载脚本，用于可选的开始菜单快捷方式和 `.md` 文件关联；不强制修改系统。
-- 每个产物生成独立 SHA-256 文件。`.github/workflows/ci.yml` 在 `push main` 与全部 `pull_request` 上自动运行治理门禁、Linux 全量 `./scripts/check.sh` 与 macOS / Windows 跨平台校验；`.github/workflows/desktop-release.yml` 支持手动触发（仅上传 CI artifact，不发 Release）以及推送 `v*` 标签时自动构建 Linux / Windows / macOS（arm64 + x86_64）安装包并发布 GitHub Release。某平台未实际运行的包必须标为未验收，不能由交叉编译推断可运行。
+Cargo 工作区版本是发布版本的来源。`pica --version`、`pica-desktop --version`、安装程序与 Git 标签的版本要一致。分别在对应的原生系统上构建。
 
+| 系统 | 构建命令 | 产物 |
+| --- | --- | --- |
+| macOS | `bash scripts/package-macos.sh` | Apple 芯片和 Intel 分开构建 DMG |
+| Windows x64 | `./scripts/package-windows.ps1 -Installer` | MSI 和便携 ZIP，构建 MSI 需要 WiX 3 |
+| Linux x86_64 | `bash scripts/package-linux.sh --deb` | DEB 和便携 tar.gz，构建 DEB 需要 dpkg-dev |
 
-## 运行 CI 与发布工作流
+Windows 省略 `-Installer`、Linux 省略 `--deb` 时只构建便携包。每个文件都配有独立的 `.sha256`。手动下载后，可以在同一文件夹中用 `shasum -a 256 -c 文件名.sha256`（macOS）、`sha256sum -c 文件名.sha256`（Linux）或 `Get-FileHash 文件名 -Algorithm SHA256`（Windows，手动比对）验证。
 
-推送至 `main` 或提交 PR 会自动触发 **CI**；也可在 Actions 页面或通过 CLI 手动触发：
+### 维护者发布步骤
 
-```sh
-gh workflow run ci.yml --ref main
-gh workflow run desktop-release.yml --ref main
-```
-
-推送版本标签（例如 `git tag v0.1.0 && git push origin v0.1.0`）会自动构建三端安装包与 SHA-256 校验和并发布 GitHub Release。日常改动可在本地运行 `scripts/check.sh`。
+1. 更新根目录 Cargo.toml、Cargo.lock 和 macOS 版本占位值，为该标签准备 `docs/releases/vX.Y.Z.md`。运行 `bash scripts/check.sh` 和 `python3 -I -m unittest discover -s scripts -p 'test_*.py'`。
+2. 在主分支运行 `gh workflow run desktop-release.yml --ref main`。手动运行只上传构建产物。检查原生测试、安装验证和六个包的校验结果。
+3. 对验收过的提交推送与工作区版本匹配的 `vX.Y.Z` 标签。工作流在四台原生构建机上重新打包，校验完整清单后创建草稿。发布前再次比对所有上传文件的 SHA-256 和字节数。公开后检查下载地址。已有版本或草稿不会被覆盖。
+4. 发布后核对 GitHub 的 latest 接口和实际下载。若草稿校验失败，保留草稿供检查。已经公开的包需要修订时递增补丁版本。
 
 ## 导出运行时与安装边界
 
@@ -37,19 +36,21 @@ Linux 安装脚本只复制到用户明确选择的绝对路径前缀（默认 `
 
 ## 更新检查
 
-`pica-github::release` 是无 UI 框架依赖的纯 Rust 模块。About 页的“检查更新”由用户显式触发，在后台执行：
+打开 **设置 → 关于 → 检查更新**，也可以从 macOS 的 Pica 菜单或其他系统的文件菜单进入。开启“启动时检查更新”后，Pica 在首帧显示后异步检查。该选项默认关闭，启动检查最多每 24 小时尝试一次，失败也会退避。用户数据目录中的 `last-update-check` 空文件只用修改时间记录尝试。手动检查不受该间隔限制。
 
-1. 仅访问固定的 `https://api.github.com/repos/cyber-fishing/pica/releases/latest`，使用 HTTPS、Pica User-Agent、5 秒超时、不跟随重定向、不携带 Cookie 或凭据。
-2. 响应最多读取 64 KiB，解析 `tag_name` / `html_url` / `draft` / `prerelease`；草稿和预发布不进入 stable 更新通道。
-3. 标签按 SemVer 比较，允许一个前导 `v`；仅 latest > current 时提示新版本。release URL 必须位于本仓库 GitHub Releases 的 HTTPS 路径，打开前仍经过编辑器的 URL 白名单。
-4. 离线、超时、限流、损坏响应和不安全 URL 都返回结构化错误；UI 只显示非阻塞的“暂时无法检查”，不弹模态框、不改变文档、不重试风暴。
-5. 检查只提供版本提示和“打开发布页”，不自动下载或执行更新，不验证或替换当前安装。
-
-首版没有后台定时检查，也没有自动更新器。后续若增加定时检查，必须提供明确设置、退避和隐私说明；若增加包替换，必须先定义签名验证和原子安装协议。
+- 只向 [本仓库的稳定版接口](https://api.github.com/repos/cyber-fishing/pica/releases/latest) 请求公开信息，不携带登录令牌、Cookie、笔记或文件路径。请求使用 Pica 版本作为 User-Agent，5 秒超时，不跟随重定向，响应最多 256 KiB。
+- 按 SemVer 优先级比较，忽略构建元数据，拒绝草稿、预发布和不匹配的仓库地址。自动检查只有在发现新版本时才提示。
+- 按本机程序的架构和安装方式选择唯一的包。MSI 和 DEB 会在程序旁安装 `pica-installed` 标识，便携版沿用 ZIP 或 tar.gz。缺少匹配包、准确的文件大小或 GitHub 提供的 SHA-256 摘要时只提供版本说明。
+- 用户点击下载并选择文件夹后才开始传输。只接受本仓库确切的下载地址及其一次指向 `release-assets.githubusercontent.com` 的 HTTPS 跳转。单个文件最多 512 MiB，边下载边计算摘要，校验通过才保存到最终文件名。可以取消下载。遇到同名文件会先校验，内容不同则要求改选目录。
+- 通过“显示安装包”在系统文件管理器中找到文件。保存文档并退出 Pica 后再安装。程序不会静默替换二进制文件或自动运行安装脚本。SHA-256 校验验证文件与 GitHub 元数据一致，不能代替作者签名或平台公证。
 
 ## 安装、卸载与首次运行
 
 ### Linux
+
+在 Debian 或 Ubuntu 上用系统软件包管理器安装 DEB，也可执行 `sudo apt install ./Pica-1.0.0-linux-amd64.deb`。以相同方式安装新版本。卸载使用 `sudo apt remove pica-desktop`。
+
+其他发行版或用户级安装可使用压缩包。安装脚本先在目标目录准备全部文件，替换失败时回滚此前的文件。升级时使用与原安装相同的路径。
 
 ```bash
 tar -xzf Pica-<version>-linux-<arch>.tar.gz
@@ -63,6 +64,8 @@ cd Pica-<version>-linux-<arch>
 
 ### Windows
 
+双击 MSI 按当前用户安装。后续版本可以直接升级旧安装。通过 Windows 的“已安装的应用”卸载。MSI 会添加开始菜单快捷方式及 Markdown 的“打开方式”，保留默认应用。
+
 解压 zip 后直接运行 `pica-desktop.exe` 即可。可选地在 PowerShell 中运行 `./Install-Pica.ps1`，创建开始菜单和当前用户的 `.md` 打开方式；加 `-SetDefault` 才把 Pica 设为默认 Markdown 程序。运行 `./Uninstall-Pica.ps1` 只移除这些入口。请保持便携目录位置不变，否则快捷方式会指向旧路径；移动后重新运行安装脚本。`pica.exe` 与桌面程序相邻，可在该目录中从终端调用。
 
 ### macOS
@@ -75,6 +78,6 @@ bundle 以 `Alternate` 声明 Markdown、普通文本、音频、视频和普通
 
 真机验收仍需逐项执行：`.md` / `.markdown` / 普通目录的“打开方式”候选、手动“全部更改”后的冷启动、已运行实例、多选顺序、中文/空格/emoji/NFC/NFD 路径、跨工作区未保存确认，以及 Desktop/Documents/Downloads/可移动卷/网络卷的允许与拒绝授权。Linux 测试和 plist 静态检查不能替代这些 Finder/TCC 验收。
 
-## 验证边界
+## 验证范围
 
-纯 Rust 测试覆盖 SemVer、草稿/预发布、恶意 URL、损坏 JSON、大小上限和离线错误；脚本测试覆盖布局、版本命名、CLI 相对位置和校验和。CI 负责各平台构建，真实安装、文件关联、签名、公证和更新提示仍需在对应平台验收并记录。
+发布工作流检查原生桌面和 CLI 版本，并用含中文、公式、表格和图片的文档验证导出。macOS 挂载两种 DMG 分别校验应用签名和版本。Windows 验证 MSI 安装、跨版本升级、卸载和便携入口。Linux 验证 DEB、用户级安装、重复安装及故障回滚。对特定桌面环境的首次启动、权限对话框和系统默认应用选择，仍需在相应设备上确认。

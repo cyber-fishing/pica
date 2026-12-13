@@ -7,6 +7,7 @@
 
   *Native GPU Markdown workbench in pure Rust (Rune, zero Electron) — local-first `.md` files, lossless CST, zero-intrusion sidecar comments, sandboxed JS plugins, and a pure CLI-first interface for AI agents.*
 
+  [![Release](https://img.shields.io/github/v/release/cyber-fishing/pica?label=Download)](https://github.com/cyber-fishing/pica/releases/latest)
   [![CI](https://github.com/cyber-fishing/pica/actions/workflows/ci.yml/badge.svg)](https://github.com/cyber-fishing/pica/actions/workflows/ci.yml)
   [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
   [![Plugins & SDK: MIT](https://img.shields.io/badge/Plugins%20%26%20SDK-MIT-2ea44f.svg)](examples/plugins/LICENSE)
@@ -18,6 +19,10 @@
 ---
 
 Pica 是一个完全用 **Rust** 与 [**Rune GPU 原生界面引擎**](https://github.com/anomalyco/rune) 构建的跨平台桌面 Markdown 工作台——不使用 Electron、Tauri、WebView 或任何浏览器内核。
+
+[下载最新稳定版](https://github.com/cyber-fishing/pica/releases/latest) · [v1.0.0 下载与版本说明](docs/releases/v1.0.0.md) · [安装和更新](docs/desktop-release.zh-CN.md)
+
+macOS 支持 Apple 芯片和 Intel，Windows 与 Linux 支持 x86_64。安装包包含桌面应用、`pica` 命令行和离线导出工具。打开 **设置 → 关于 → 检查更新** 即可从 GitHub Releases 下载匹配当前安装方式的新版。
 
 你的每一篇笔记始终是本地文件夹里普普通通的 `.md` 文件，不需要导入私有数据库，不夹带任何专有语法污染，落盘时逐字节保留原始换行（CRLF/LF）、BOM 与未触碰空白。无论你是亲手写作、整理图文资料、写批注，还是让外部 AI Agent 读写与审阅文档，所有入口都共享同一份不可变 `Rope` 文本真相与同一套无损增量 Markdown 语法树（`pica-markdown`）。
 

@@ -67,7 +67,7 @@ pica-ui + pica-desktop（唯一 Rune GPU 桌面宿主）
 | **导出、发布与外部同步** | `pica-export` | `pica-markdown` CST → Pandoc JSON AST（随包 Pandoc / Typst 导出 HTML/PDF/DOCX/EPUB 等）、纯 Rust 免 Pandoc 便携 Markdown 导出、静态站点生成与缓存 |
 | | `pica-publish` | 统一发布适配层（`preview` → `plan` → `publish`、`.pica-publish/state.json`） |
 | | `pica-git` | 静态站点发布与 GitHub 文档站专用内部 Git 引擎（参数数组、环境白名单、超时与单写者，不暴露给写作侧边栏） |
-| | `pica-github` | GitHub 设备码登录、系统钥匙串令牌存储、域名白名单 REST 客户端、`PICA_GIT_ASKPASS` 与用户主动触发的安全更新检查（`release` 模块） |
+| | `pica-github` | GitHub 设备码登录、系统钥匙串令牌存储、域名白名单 REST 客户端、`PICA_GIT_ASKPASS` 与匿名检查 GitHub 稳定版、按平台下载并校验 SHA-256 的 `release` 模块 |
 | | `pica-lark` | 飞书原生 `.md` 与在线 Docx 文档三方合并同步 |
 | **基础能力叶子 Crate** | `pica-settings` | 版本化设置模型（当前 `SETTINGS_VERSION = 15`）、原子持久化、`[styles.*]` 语法块样式模型与预设 |
 | | `pica-ipc` | 本机当前用户 Unix Socket 单实例与 CLI 控制面传输协议（v2，长度前缀 JSON） |
