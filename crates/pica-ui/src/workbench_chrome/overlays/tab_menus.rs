@@ -280,9 +280,15 @@ pub(super) fn mount_tab_overflow_overlay(
         .gap(2.0)
         .scroll(rune::ScrollSpec::default());
 
-    for (idx, (_h, tab)) in pane.ordered_tabs().into_iter().enumerate() {
+    let parents = crate::view::tab_parents(window_view);
+    for (idx, (_h, tab)) in pane.iter_tabs().enumerate() {
         let is_active = active_tab == Some(tab);
-        let title = pane_tab_title(window_view, tab);
+        let mut title = pane_tab_title(window_view, tab);
+        if let crate::dock::PaneTab::Document(id) = tab
+            && let Some(parent) = parents.get(id)
+        {
+            title = format!("{parent} / {title}");
+        }
         let dirty = matches!(tab, crate::dock::PaneTab::Document(id) if window_view.document_is_dirty(*id).unwrap_or(false));
         let tab_pick = tab.clone();
         let mut item = row()

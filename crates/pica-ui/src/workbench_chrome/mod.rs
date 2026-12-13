@@ -661,6 +661,18 @@ const OUTLINE_INSPECTOR_MAX_W: f32 = 380.0;
 const BOTH_PANELS_MIN_WIDTH: f32 = 1150.;
 pub(crate) const OUTLINE_INSPECTOR_DEFAULT_W: f32 = 288.0;
 
+// Leave each extra column room for its tab, view control and note.
+fn document_tools_fit(w: &crate::state::WindowState) -> bool {
+    let extra = w.sub.dock.columns().saturating_sub(2) as f32;
+    w.sub.viewport_width >= OUTLINE_INSPECTOR_MIN_VIEWPORT + extra * 260.
+}
+
+fn both_panels_fit(w: &crate::state::WindowState) -> bool {
+    let columns = w.sub.dock.columns() as f32;
+    let needed = w.sub.sidebar_width + 42. + OUTLINE_INSPECTOR_MAX_W + columns * 245.;
+    w.sub.viewport_width >= BOTH_PANELS_MIN_WIDTH.max(needed)
+}
+
 /// Effective width occupied by the right-side inspector slot (`Outline | Comments`).
 #[must_use]
 pub(crate) fn right_inspector_width(window: &crate::state::WindowState) -> f32 {
@@ -669,8 +681,9 @@ pub(crate) fn right_inspector_width(window: &crate::state::WindowState) -> f32 {
     }
     let max_w = if window.sub.viewport_width < OUTLINE_INSPECTOR_MIN_VIEWPORT {
         (window.sub.viewport_width * 0.36).max(OUTLINE_INSPECTOR_MIN_W)
-    } else if window.sub.viewport_width < BOTH_PANELS_MIN_WIDTH
-        && window.right_inspector_tab == crate::state::RightInspectorTab::Actions
+    } else if !both_panels_fit(window)
+        && (window.sub.dock.pane_count() > 1
+            || window.right_inspector_tab == crate::state::RightInspectorTab::Actions)
     {
         244.
     } else {
@@ -683,23 +696,20 @@ pub(crate) fn right_inspector_width(window: &crate::state::WindowState) -> f32 {
 
 /// Whether the right-side resizable inspector rail (`Outline | Comments`) is currently visible.
 ///
-/// Automatically yields on narrow viewports, in Syntax Studio, or in multi-pane split mode.
+/// Yields when the editor or split layout would have insufficient space.
 #[must_use]
 pub(crate) fn outline_inspector_visible(window: &crate::state::WindowState) -> bool {
-    let min_vp = match window.right_inspector_tab {
-        crate::state::RightInspectorTab::Actions | crate::state::RightInspectorTab::Outline => {
-            OUTLINE_INSPECTOR_MIN_VIEWPORT
+    let fits = match window.right_inspector_tab {
+        crate::state::RightInspectorTab::Comments => {
+            window.sub.viewport_width >= COMMENTS_INSPECTOR_MIN_VIEWPORT
         }
-        crate::state::RightInspectorTab::Comments => COMMENTS_INSPECTOR_MIN_VIEWPORT,
-        crate::state::RightInspectorTab::PluginPanel => OUTLINE_INSPECTOR_MIN_VIEWPORT,
+        _ => document_tools_fit(window),
     };
     window.outline_inspector_open
         && !window.search_open
         && !actions::focused(window)
-        && (window.sub.viewport_width >= BOTH_PANELS_MIN_WIDTH
-            || (window.sub.sidebar_collapsed && !window.search_open))
-        && window.sub.viewport_width >= min_vp
-        && window.sub.dock.pane_count() == 1
+        && (window.sub.sidebar_collapsed || both_panels_fit(window))
+        && fits
         && !window.settings_panel.is_open()
         && !window.syntax_studio.is_open()
         && matches!(effective_surface(window), ActiveSurface::Document)

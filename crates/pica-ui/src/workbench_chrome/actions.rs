@@ -21,7 +21,6 @@ pub(crate) static COMMENT: Icon = Icon {
 
 pub(crate) fn writing(w: &WindowState) -> bool {
     w.sub.session_mode.is_workspace()
-        && w.sub.dock.pane_count() == 1
         && w.active_document_id().is_some()
         && !w.syntax_studio.is_open()
         && !w.settings_panel.is_open()
@@ -92,9 +91,9 @@ pub(crate) fn toggle_menu(w: &mut WindowState) {
 }
 pub(crate) fn show(w: &mut WindowState, tab: Tab) {
     w.focus_writing = false;
-    if w.sub.viewport_width < BOTH_PANELS_MIN_WIDTH {
+    w.search_open = false;
+    if !both_panels_fit(w) {
         w.sub.sidebar_collapsed = true;
-        w.search_open = false;
     }
     if tab == Tab::Comments
         && w.sub.session_mode.is_workspace()
@@ -115,17 +114,20 @@ pub(crate) fn available_commands(s: &WorkbenchState, k: &str) -> commands::Palet
     palette
 }
 pub(crate) fn invoke(s: &mut WorkbenchState, k: &str, tx: &mut Tx) {
+    if let Some(w) = s.windows.get_mut(k)
+        && writing(w)
+        && document_tools_fit(w)
+    {
+        w.agent_draft = None;
+        show(w, Tab::Actions);
+        tx.focus(QUERY, false);
+        return;
+    }
     let palette = available_commands(s, k);
     if let Some(w) = s.windows.get_mut(k) {
-        if writing(w) && w.sub.viewport_width >= OUTLINE_INSPECTOR_MIN_VIEWPORT {
-            w.agent_draft = None;
-            show(w, Tab::Actions);
-            tx.focus(QUERY, false);
-        } else {
-            w.focus_writing = false;
-            w.palette = palette;
-            tx.focus(commands::QUERY_KEY, false);
-        }
+        w.focus_writing = false;
+        w.palette = palette;
+        tx.focus(commands::QUERY_KEY, false);
     }
 }
 pub(crate) fn toggle(s: &WorkbenchState, w: &WindowState, wk: &WinKey, t: WorkbenchTheme) -> El {
@@ -159,7 +161,7 @@ pub(crate) fn toggle(s: &WorkbenchState, w: &WindowState, wk: &WinKey, t: Workbe
                 if active {
                     w.outline_inspector_open = false;
                     tx.focus(EDITOR_KEY, false);
-                } else if w.sub.viewport_width >= OUTLINE_INSPECTOR_MIN_VIEWPORT {
+                } else if document_tools_fit(w) {
                     show(w, Tab::Actions);
                 } else {
                     invoke(s, k, tx);
@@ -645,6 +647,136 @@ mod tests {
         rt.press(cmd_shift_key('p'));
         assert!(rt.element(QUERY).focused);
         assert_eq!(rt.doc_text(id), before);
+    }
+
+    #[test]
+    fn split_tools_follow_the_pane_clicked_including_the_inactive_view_menu() {
+        use crate::state::MAIN_WINDOW_KEY;
+        let mut rt = TestWorkbench::new()
+            .unwatched()
+            .with_file("课上/笔记.md", "左栏")
+            .with_file("课后/笔记.md", "右栏")
+            .open_markdown("课上/笔记.md")
+            .enable_all_plugins()
+            .live()
+            .boot_strict((1300., 780.), true);
+        let left = rt.active_doc();
+        rt.press_cmd('\\');
+        rt.with_tx(|s, tx| {
+            crate::workbench_host::open_workspace_path(
+                s,
+                MAIN_WINDOW_KEY,
+                "课后/笔记.md",
+                false,
+                tx,
+            )
+            .unwrap()
+        });
+        rt.settle_frames(5);
+        let right = rt.active_doc();
+        assert_ne!(left, right);
+        assert_eq!(rt.main_win().sub.dock.pane_count(), 2);
+        rt.settle();
+        assert!(rt.has_text("课上  / ") && rt.has_text("课后  / "));
+        for key in [
+            "actions-panel",
+            "format-doc-btn",
+            "history-open-btn",
+            "projection-control",
+            "pane-1-projection-control",
+            "document-title",
+            "pane-1-document-title",
+        ] {
+            assert_eq!(
+                rt.elements()
+                    .iter()
+                    .filter(|e| e.key.as_deref() == Some(key))
+                    .count(),
+                1,
+                "{key}"
+            );
+        }
+        for key in ["workbench-menubar", "activity-bar", "pane-1-tab-overflow"] {
+            assert!(!rt.has_key(key), "{key}");
+        }
+        rt.click_settle("pane-1-projection-control");
+        rt.click_settle("projection-reading");
+        assert_eq!(rt.active_doc(), left);
+        assert!(!rt.has_key("format-doc-btn"));
+        rt.click_settle("pane-2-projection-control");
+        rt.click_settle("projection-live");
+        assert_eq!(rt.active_doc(), right);
+        rt.select_range(0.."右栏".len());
+        rt.click_settle("selection-bold");
+        assert_eq!(rt.doc_text(left), "左栏");
+        assert_eq!(rt.doc_text(right), "**右栏**");
+        rt.click_settle("selection-comment");
+        let anchor = rt
+            .main_win()
+            .sub
+            .comments_panel
+            .composer_anchor
+            .as_ref()
+            .unwrap();
+        assert_eq!(anchor.doc_id, right);
+        assert_eq!(anchor.selector.exact, "右栏");
+        assert!(
+            rt.element(crate::comments_panel::COMMENTS_COMPOSER_INPUT_KEY)
+                .focused
+        );
+        rt.click_settle("inspector-tab-actions");
+        rt.click_settle("desk-close");
+        assert!(!rt.has_key("actions-panel"));
+        rt.press(cmd_shift_key('p'));
+        assert!(rt.element(QUERY).focused);
+        rt.press_key(Key::Escape);
+        assert!(rt.element(EDITOR_KEY).focused);
+        assert_eq!(rt.active_doc(), right);
+    }
+
+    #[test]
+    fn tab_titles_and_overflow_disambiguate_only_the_matching_path_suffix() {
+        let mut rt = TestWorkbench::new()
+            .unwatched()
+            .with_file("A/课堂/笔记.md", "first")
+            .with_file("B/课堂/笔记.md", "second")
+            .with_file("B/课堂/复习.md", "third")
+            .open_markdown("A/课堂/笔记.md")
+            .open_markdown("B/课堂/笔记.md")
+            .open_markdown("B/课堂/复习.md")
+            .live()
+            .boot_strict((1250., 780.), false);
+        assert!(rt.has_text("A/课堂  / ") && rt.has_text("B/课堂  / "));
+        rt.click_settle("tab-overflow-btn");
+        assert!(rt.has_text("A/课堂 / 笔记.md") && rt.has_text("B/课堂 / 笔记.md"));
+        assert!(!rt.has_text("课堂 / 复习.md"));
+        rt.click_settle("tab-overflow-item-1");
+        assert_eq!(rt.active_text(), "second");
+        rt.press_cmd('w');
+        rt.settle();
+        assert!(!rt.has_text("A/课堂  / "));
+    }
+
+    #[test]
+    fn split_at_narrow_width_keeps_search_and_comments_reachable() {
+        for (width, panes) in [(720., 2), (910., 3)] {
+            let mut rt = note(width);
+            for _ in 1..panes {
+                rt.press_cmd('\\');
+            }
+            rt.settle();
+            assert_eq!(rt.main_win().sub.dock.columns(), panes);
+            assert!(!rt.has_key("actions-panel"));
+            rt.click_settle(INSPECTOR_TOGGLE_KEY);
+            assert!(rt.element(commands::QUERY_KEY).focused);
+            rt.press_key(Key::Escape);
+            rt.press(cmd_shift_key('m'));
+            rt.settle();
+            assert!(
+                rt.element(crate::comments_panel::COMMENTS_COMPOSER_INPUT_KEY)
+                    .focused
+            );
+        }
     }
 
     #[test]

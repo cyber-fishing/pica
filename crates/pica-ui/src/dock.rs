@@ -222,11 +222,18 @@ impl DockPane {
     /// Ordered open tabs in display order.
     #[must_use]
     pub(crate) fn ordered_tabs(&self) -> Vec<(TabHandle, &PaneTab)> {
+        self.iter_tabs().collect()
+    }
+
+    pub(crate) fn tab_count(&self) -> usize {
+        self.strip.tabs().len()
+    }
+
+    pub(crate) fn iter_tabs(&self) -> impl Iterator<Item = (TabHandle, &PaneTab)> {
         self.strip
             .tabs()
             .iter()
             .filter_map(|&h| self.entries.get(&h).map(|t| (h, t)))
-            .collect()
     }
 
     /// Active tab of this pane, if any.
@@ -478,8 +485,30 @@ impl WindowDock {
         self.panes.len()
     }
 
+    /// Side-by-side editors share the available width. Stacked panes share
+    /// their column, so a vertical split need not hide document tools.
+    #[must_use]
+    pub(crate) fn columns(&self) -> usize {
+        fn count(node: &rune_kit::DockNode<PaneSlotId>) -> usize {
+            use rune_kit::{DockAxis, DockNode};
+            match node {
+                DockNode::Leaf(_) => 1,
+                DockNode::Split {
+                    axis,
+                    first,
+                    second,
+                    ..
+                } => match axis {
+                    DockAxis::Horizontal => count(first) + count(second),
+                    DockAxis::Vertical => count(first).max(count(second)),
+                },
+            }
+        }
+        self.layout.root().map_or(1, count)
+    }
+
     /// Resolves the logical pixel width of `slot`, preferring Rune's live measured
-    /// slot width and falling back cleanly to `total_main_w / pane_count` on Frame 0.
+    /// slot width and falling back cleanly to `total_main_w / columns` on Frame 0.
     #[must_use]
     pub(crate) fn slot_width(&self, slot: Option<PaneSlotId>, total_main_w: f32) -> f32 {
         if let Some(measured) = slot
@@ -488,7 +517,7 @@ impl WindowDock {
         {
             return measured;
         }
-        let count = self.pane_count().max(1);
+        let count = self.columns();
         if count > 1 {
             let split_gutters = (count.saturating_sub(1) as f32) * 6.0;
             ((total_main_w - split_gutters) / count as f32).max(180.0)

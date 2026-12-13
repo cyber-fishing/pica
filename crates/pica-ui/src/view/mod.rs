@@ -71,7 +71,7 @@ mod leaves;
 #[cfg(test)]
 mod tests;
 mod titlebar;
-pub(crate) use titlebar::tab_is_title;
+pub(crate) use titlebar::{note_label, tab_is_title, tab_parent_label, tab_parents};
 
 pub(crate) use self::blocks::commit_image_width_resize;
 pub(crate) use self::blocks::{footnote_ref_node_ranges, group_footnote_ref_runs};
@@ -199,8 +199,8 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
                     .hash(&mut h);
             }
             if let Some(dock_pane) = active_dock_pane {
-                dock_pane.ordered_tabs().len().hash(&mut h);
-                for (handle, tab) in dock_pane.ordered_tabs() {
+                dock_pane.tab_count().hash(&mut h);
+                for (handle, tab) in dock_pane.iter_tabs() {
                     handle.hash(&mut h);
                     tab.hash(&mut h);
                     dock_pane.is_preview(tab).hash(&mut h);
@@ -249,13 +249,14 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
                 let active_dock_pane = window_view.window.sub.dock.active();
                 let open_doc_tabs = window_view.tabs().tabs();
                 let has_any_tabs = !open_doc_tabs.is_empty()
-                    || active_dock_pane.is_some_and(|p| !p.ordered_tabs().is_empty());
+                    || active_dock_pane.is_some_and(|p| p.tab_count() != 0);
+                let parents = titlebar::tab_parents(&window_view);
                 let mut rendered_docs = std::collections::BTreeSet::new();
                 let mut tab_order_idx = 0usize;
                 // Render mixed Document + non-document (PDF, Resource, Folders, Problems, Review,
                 // Settings) tabs directly in the active dock pane's true reordered sequence first.
                 if let Some(dock_pane) = active_dock_pane {
-                    for (_handle, tab) in dock_pane.ordered_tabs() {
+                    for (_handle, tab) in dock_pane.iter_tabs() {
                         if let crate::dock::PaneTab::Document(id) = tab {
                             if open_doc_tabs.contains(id) && rendered_docs.insert(*id) {
                                 let is_active = active == Some(*id)
@@ -265,6 +266,7 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
                                     &window_key,
                                     active_slot,
                                     *id,
+                                    parents.get(id).copied(),
                                     is_active,
                                     dock_pane.is_preview(tab),
                                     tab_order_idx,
@@ -313,6 +315,7 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
                         &window_key,
                         active_slot,
                         id,
+                        parents.get(&id).copied(),
                         is_active,
                         is_preview,
                         tab_order_idx,

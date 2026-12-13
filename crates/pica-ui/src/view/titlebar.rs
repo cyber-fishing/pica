@@ -108,6 +108,7 @@ pub(super) fn titlebar(
                     .min_w(0.),
             )
         } else if writing
+            && window.sub.dock.pane_count() == 1
             && let Some(id) = active
             && window_view
                 .document_path(id)
@@ -175,11 +176,8 @@ pub(super) fn titlebar(
 pub(super) fn single_tab(window_view: &WindowView<'_>) -> bool {
     let window = window_view.window;
     crate::workbench_chrome::actions::writing(window)
-        && window
-            .sub
-            .dock
-            .active()
-            .is_some_and(|p| p.ordered_tabs().len() <= 1)
+        && window.sub.dock.pane_count() == 1
+        && window.sub.dock.active().is_some_and(|p| p.tab_count() <= 1)
         && window_view.tabs().tabs().len() <= 1
 }
 
@@ -228,7 +226,60 @@ pub(super) fn single_width(v: &WindowView<'_>, id: DocumentId) -> f32 {
     (units as f32 + 62.).clamp(TAB_ITEM_WIDTH, 294.)
 }
 
-pub(super) fn note_label(
+/// Only repeated filenames need qualification. Sort by reversed components so
+/// each path shares its longest suffix with one of its two neighbors. Borrow the
+/// shortest distinguishing directory suffix even across split panes.
+pub(crate) fn tab_parents<'a>(
+    state: &'a WindowView<'_>,
+) -> std::collections::BTreeMap<DocumentId, &'a str> {
+    let mut parents = std::collections::BTreeMap::new();
+    if state.tabs().tabs().len() < 2 || state.window.sub.session_mode.is_quick_note() {
+        return parents;
+    }
+    let mut paths: Vec<_> = state
+        .tabs()
+        .tabs()
+        .iter()
+        .filter_map(|&id| Some((id, state.document_path(id)?.as_str())))
+        .collect();
+    paths.sort_unstable_by(|(_, a), (_, b)| a.rsplit('/').cmp(b.rsplit('/')));
+    for pair in paths.windows(2) {
+        let [(_, a), (_, b)] = pair else { continue };
+        let shared = a
+            .rsplit('/')
+            .zip(b.rsplit('/'))
+            .take_while(|(l, r)| l == r)
+            .count();
+        if shared == 0 {
+            continue;
+        }
+        for &(id, path) in pair {
+            let (dirs, _) = path.rsplit_once('/').unwrap_or(("", path));
+            let parent = dirs
+                .rmatch_indices('/')
+                .nth(shared - 1)
+                .map_or(dirs, |(i, _)| &dirs[i + 1..]);
+            if !parent.is_empty()
+                && parents
+                    .get(&id)
+                    .is_none_or(|prev: &&str| prev.len() < parent.len())
+            {
+                parents.insert(id, parent);
+            }
+        }
+    }
+    parents
+}
+
+pub(crate) fn tab_parent_label(name: &str, theme: WorkbenchTheme) -> El {
+    text(format!("{name}  / "))
+        .font(theme.detail)
+        .color(theme.muted)
+        .max_w(62.)
+        .truncate()
+}
+
+pub(crate) fn note_label(
     state: &WindowView<'_>,
     slot: crate::dock::PaneSlotId,
     id: DocumentId,

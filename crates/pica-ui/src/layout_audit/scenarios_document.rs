@@ -314,6 +314,7 @@ fn split_pane_and_settings_style_studio_pass_layout_audit() {
     assert!(rt.main_win().sub.dock.pane_count() >= 2);
     audit_runtime(&rt).assert_clean("split-pane-side-by-side");
 
+    rt.open_navigation();
     rt.click_frame(ACTIVITY_SETTINGS_KEY);
     rt.click_settle("settings-nav-appearance");
     let app_report = audit_runtime(&rt);

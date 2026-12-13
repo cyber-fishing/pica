@@ -16,8 +16,8 @@ pub(crate) fn outline_inspector_view(
     }
     let width = right_inspector_width(window);
     let is_narrow = window.sub.viewport_width < OUTLINE_INSPECTOR_MIN_VIEWPORT
-        || (window.sub.viewport_width < BOTH_PANELS_MIN_WIDTH
-            && window.right_inspector_tab == crate::state::RightInspectorTab::Actions);
+        || (!both_panels_fit(window)
+            && (window.sub.dock.pane_count() > 1 || window.right_inspector_tab == Tab::Actions));
     let k_read = wk.clone();
     let k_live = wk.clone();
     let k_commit = wk.clone();

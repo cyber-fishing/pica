@@ -369,6 +369,7 @@ pub(super) fn tab_view(
     window_key: &str,
     slot: crate::dock::PaneSlotId,
     id: DocumentId,
+    qualifier: Option<&str>,
     active: bool,
     is_preview: bool,
     index: usize,
@@ -407,7 +408,8 @@ pub(super) fn tab_view(
             path.rsplit_once('/')
                 .map(|(dir, _)| dir.rsplit('/').next().unwrap_or(dir))
         })
-        .flatten();
+        .flatten()
+        .or(qualifier);
     if is_title {
         label = label.key("document-title");
     }
@@ -459,13 +461,7 @@ pub(super) fn tab_view(
                 [pos.x, pos.y],
             );
         })
-        .children(parent.map(|name| {
-            text(format!("{name}  / "))
-                .font(theme.detail)
-                .color(theme.muted)
-                .max_w(52.)
-                .truncate()
-        }))
+        .children(parent.map(|name| super::titlebar::tab_parent_label(name, theme)))
         .child(
             label
                 .font(title_font)
@@ -491,6 +487,8 @@ pub(super) fn tab_view(
         .key(tab_item_key(id))
         .w(if super::titlebar::single_tab(state) {
             super::titlebar::single_width(state, id)
+        } else if qualifier.is_some() {
+            TAB_ITEM_WIDTH + 54.
         } else {
             TAB_ITEM_WIDTH
         })

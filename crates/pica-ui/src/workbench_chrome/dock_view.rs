@@ -37,8 +37,10 @@ pub(crate) fn main_surface_view(
         let pane_slots = window.sub.dock.pane_order();
         let mut rendered: std::collections::BTreeMap<crate::dock::PaneSlotId, El> =
             std::collections::BTreeMap::new();
+        let parents = crate::view::tab_parents(window_view);
         for slot in pane_slots {
-            let pane_el = render_dock_pane(state, window_view, cx, &wk, slot, theme, overlays);
+            let pane_el =
+                render_dock_pane(state, window_view, cx, &wk, slot, &parents, theme, overlays);
             rendered.insert(slot, pane_el);
         }
         let cells = std::cell::RefCell::new(rendered);
@@ -81,6 +83,7 @@ pub(super) fn render_dock_pane(
     cx: &mut Cx<WorkbenchState>,
     wk: &WinKey,
     slot: crate::dock::PaneSlotId,
+    parents: &std::collections::BTreeMap<DocumentId, &str>,
     theme: WorkbenchTheme,
     overlays: &mut Vec<El>,
 ) -> El {
@@ -95,14 +98,32 @@ pub(super) fn render_dock_pane(
         .gap(2.0)
         .items_center()
         .scroll_x();
+    let mut several = false;
     if let Some(p) = pane {
-        for (_handle, tab) in p.ordered_tabs() {
+        several = p.tab_count() > 1;
+        for (_handle, tab) in p.iter_tabs() {
             let is_tab_active = active_tab.as_ref() == Some(tab);
             let tc = theme.tab_chrome(is_tab_active);
             let is_preview = p.is_preview(tab);
             let dirty = matches!(tab, crate::dock::PaneTab::Document(id) if window_view.document_is_dirty(*id).unwrap_or(false));
             let title = pane_tab_title(window_view, tab);
             let title_font = theme.tab_label_font(is_tab_active && is_focused, is_preview);
+            let (label, help, parent) = if let crate::dock::PaneTab::Document(id) = tab {
+                let mut label = crate::view::note_label(window_view, slot, *id, &title);
+                if is_tab_active && crate::view::tab_is_title(window_view, *id) {
+                    label = label.key(if is_focused {
+                        "document-title".to_owned()
+                    } else {
+                        format!("{}-document-title", slot.key())
+                    });
+                }
+                let path = window_view
+                    .document_path(*id)
+                    .map_or(title.as_str(), |p| p.as_str());
+                (label, path.to_owned(), parents.get(id).copied())
+            } else {
+                (text(title.clone()), title.clone(), None)
+            };
             let tab_click = tab.clone();
             let tab_close = tab.clone();
             let tab_ctx = tab.clone();
@@ -112,6 +133,9 @@ pub(super) fn render_dock_pane(
             let k_ctx = wk.clone();
             let mut label_row = row()
                 .role("tab")
+                .label(help.clone())
+                .help(help)
+                .focusable(true)
                 .checked(is_tab_active)
                 .grow(1.0)
                 .min_w(0.0)
@@ -164,7 +188,8 @@ pub(super) fn render_dock_pane(
                         [pos.x, pos.y],
                     );
                 })
-                .child(text(title).font(title_font).color(tc.label).truncate());
+                .children(parent.map(|name| crate::view::tab_parent_label(name, theme)))
+                .child(label.font(title_font).color(tc.label).min_w(0.).truncate());
             if dirty {
                 label_row = label_row.child(
                     el().size(5.0, 5.0)
@@ -175,21 +200,25 @@ pub(super) fn render_dock_pane(
             }
             let mut split_pill = row()
                 .key(format!("{}-tab-{}", slot.key(), tab.tab_key()))
-                .w(148.0)
+                .w(if parent.is_some() { 192. } else { 148. })
                 .min_w(72.0)
-                .max_w(180.0)
+                .max_w(192.0)
                 .shrink()
                 .h(25.0)
-                .pl(4.0)
+                .pl(if several { 4. } else { 10. })
                 .pr(8.0)
                 .gap(4.0)
                 .items_center()
                 .radius(5.5)
                 .clip_rounded(5.5)
                 .cursor(rune::Cursor::Pointer)
-                .fill(tc.fill)
+                .fill(if is_tab_active && is_focused {
+                    theme.accent.alpha(0.12)
+                } else {
+                    tc.fill
+                })
                 .hover(tc.hover)
-                .child(
+                .children(several.then(|| {
                     button_base(
                         format!("{}-close-{}", slot.key(), tab.tab_key()),
                         tr("tabs.close"),
@@ -206,12 +235,9 @@ pub(super) fn render_dock_pane(
                         rune::icon(&glyphs::CLOSE, 10.5)
                             .color(tc.close_icon)
                             .a11y_hidden(),
-                    ),
-                )
+                    )
+                }))
                 .child(label_row);
-            if is_tab_active && is_focused {
-                split_pill = split_pill.border_sides([0., 0., 2., 0.], theme.accent.alpha(0.78));
-            }
             if let Some((oy, blur, color)) = tc.shadow {
                 split_pill = split_pill.shadow(oy, blur, color);
             }
@@ -219,29 +245,52 @@ pub(super) fn render_dock_pane(
         }
     }
 
+    let mode = match active_tab.as_ref() {
+        Some(crate::dock::PaneTab::Document(id))
+            if window_view
+                .document_path(*id)
+                .is_some_and(|path| path.is_markdown()) =>
+        {
+            Some(
+                crate::view::projection_control(
+                    wk,
+                    window_view,
+                    (*id, Some(slot)),
+                    theme,
+                    overlays,
+                )
+                .1,
+            )
+        }
+        _ => None,
+    };
     let pane_header = row()
+        .key(format!("{}-header", slot.key()))
         .w_full()
-        .h(32.0)
+        .h(34.0)
         .px(8.0)
         .gap(4.0)
         .items_center()
         .fill(theme.canvas)
         .child(header_tabs)
-        .child(icon_button(
-            format!("{}-tab-overflow", slot.key()),
-            "▾",
-            tr("shell.tab_overflow"),
-            22.0,
-            theme,
-            wk.on_win(move |w| {
-                w.sub.tab_context_menu = None;
-                w.sub.tab_overflow_open = if w.sub.tab_overflow_open == Some(slot) {
-                    None
-                } else {
-                    Some(slot)
-                };
-            }),
-        ))
+        .children(mode)
+        .children(several.then(|| {
+            icon_button(
+                format!("{}-tab-overflow", slot.key()),
+                "▾",
+                tr("shell.tab_overflow"),
+                22.0,
+                theme,
+                wk.on_win(move |w| {
+                    w.sub.tab_context_menu = None;
+                    w.sub.tab_overflow_open = if w.sub.tab_overflow_open == Some(slot) {
+                        None
+                    } else {
+                        Some(slot)
+                    };
+                }),
+            )
+        }))
         .child(icon_button_tx(
             format!("{}-close-pane", slot.key()),
             "×",
@@ -578,7 +627,7 @@ pub(super) fn render_surface(
             let is_md = window_view
                 .document_path(doc_id)
                 .is_some_and(|p| p.is_markdown());
-            let projection_slot = if is_md && !actions::writing(window) {
+            let projection_slot = if is_md && pane_slot.is_none() && !actions::writing(window) {
                 let target = (doc_id, pane_slot);
                 let (proj, proj_ctrl) =
                     crate::view::projection_control(wk, window_view, target, theme, overlays);
@@ -627,16 +676,18 @@ pub(super) fn render_surface(
             } else {
                 None
             };
-            let loc = location_bar_for_path(
-                state,
-                wk,
-                rel_path,
-                save_state,
-                is_md,
-                projection_slot,
-                pane_slot,
-                theme,
-            );
+            let loc = (!crate::view::tab_is_title(window_view, doc_id)).then(|| {
+                location_bar_for_path(
+                    state,
+                    wk,
+                    rel_path,
+                    save_state,
+                    is_md,
+                    projection_slot,
+                    pane_slot,
+                    theme,
+                )
+            });
             let conflict_banner = disk_conflict_banner_view(state, window_view, wk, doc_id, theme);
             col()
                 .key("document-surface-col")
@@ -644,7 +695,7 @@ pub(super) fn render_surface(
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
-                .children((!crate::view::tab_is_title(window_view, doc_id)).then_some(loc))
+                .children(loc)
                 .child(conflict_banner)
                 .child(crate::view::document_view(
                     state,
