@@ -221,10 +221,7 @@ pub(crate) fn sync_native_menu(state: &mut WorkbenchState, window_key: &str) {
     let snapshot = build_menu_snapshot(state, window_key);
     state.app.last_menu_signature = Some(sig);
     let kb = state.app.keybindings.borrow();
-    let items = crate::menus::native_menu_items::<WorkbenchState>(&snapshot, &kb, |s, cmd, tx| {
-        let key = WorkbenchState::event_key(tx).to_owned();
-        dispatch_menu_command(s, &key, cmd, tx);
-    });
+    let items = crate::menus::native_menu_items(&snapshot, &kb);
     drop(kb);
     let _ = handle.set_menu(items);
 }

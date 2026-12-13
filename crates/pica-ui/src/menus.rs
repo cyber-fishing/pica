@@ -13,6 +13,7 @@ use rune_kit::{ControlSize, Kit, Menu, MenuEntry, MenuItem as KitMenuItem, Menub
 
 use crate::i18n::tr;
 use crate::keybindings::KeybindingsHost;
+use crate::state::{WindowHost, WorkbenchState};
 
 /// Action emitted when any menu item (native or in-window) is invoked.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -685,14 +686,18 @@ pub(crate) fn install_rune_labels() {
     });
 }
 
+fn dispatch_native(state: &mut WorkbenchState, command: MenuCommand, tx: &mut Tx) {
+    let key = WorkbenchState::event_key(tx).to_owned();
+    crate::workbench_host::dispatch_menu_command(state, &key, command, tx);
+}
+
 /// Builds native OS [`rune::MenuItem`] entries installed on [`rune::App`] and
 /// refreshed dynamically via [`rune::AppHandle::set_menu`] whenever language,
 /// keybindings, plugins, recents, or active document target change.
-pub(crate) fn native_menu_items<S: 'static>(
+pub(crate) fn native_menu_items(
     snapshot: &MenuSnapshot,
     keybindings: &KeybindingsHost,
-    dispatch: impl Fn(&mut S, MenuCommand, &mut Tx) + Clone + Send + Sync + 'static,
-) -> Vec<rune::MenuItem<S>> {
+) -> Vec<rune::MenuItem<WorkbenchState>> {
     let make = |id: &str,
                 title: String,
                 top: &'static str,
@@ -700,15 +705,15 @@ pub(crate) fn native_menu_items<S: 'static>(
                 enabled: bool,
                 checked: Option<bool>,
                 cmd: MenuCommand|
-     -> rune::MenuItem<S> {
-        let cb = dispatch.clone();
-        let mut entry = rune::MenuItem::with_action(title, move |s: &mut S, tx: &mut Tx| {
-            cb(s, cmd.clone(), tx);
-        })
-        .id(id)
-        .menu(top)
-        .enabled(enabled)
-        .keys_first();
+     -> rune::MenuItem<WorkbenchState> {
+        let mut entry =
+            rune::MenuItem::with_action(title, move |s: &mut WorkbenchState, tx: &mut Tx| {
+                dispatch_native(s, cmd.clone(), tx);
+            })
+            .id(id)
+            .menu(top)
+            .enabled(enabled)
+            .keys_first();
         if let Some(sc) = shortcut {
             entry = entry.key_equivalent(sc);
         }
@@ -720,31 +725,27 @@ pub(crate) fn native_menu_items<S: 'static>(
 
     let mut items = Vec::new();
 
-    // App menu: About & Settings
-    let about_cb = dispatch.clone();
+    // Replace AppKit's stock About entry so a second About item is never appended.
     items.push(
-        rune::MenuItem::with_action(tr("menu.about"), move |s: &mut S, tx: &mut Tx| {
-            about_cb(s, MenuCommand::About, tx);
+        rune::MenuItem::about(tr("menu.about"), |s, tx| {
+            dispatch_native(s, MenuCommand::About, tx);
         })
         .id("native-app-about"),
     );
-    let update_cb = dispatch.clone();
     items.push(
-        rune::MenuItem::with_action(
-            tr("settings.about_check_updates"),
-            move |s: &mut S, tx: &mut Tx| {
-                update_cb(s, MenuCommand::CheckUpdates, tx);
-            },
-        )
+        rune::MenuItem::with_action(tr("settings.about_check_updates"), |s, tx| {
+            dispatch_native(s, MenuCommand::CheckUpdates, tx);
+        })
         .id("native-app-check-updates"),
     );
-    let settings_cb = dispatch.clone();
-    let mut app_settings =
-        rune::MenuItem::with_action(tr("menu.settings"), move |s: &mut S, tx: &mut Tx| {
-            settings_cb(s, MenuCommand::Action(actions::OPEN_SETTINGS_ID), tx);
-        })
-        .id("native-app-settings")
-        .keys_first();
+    let mut app_settings = rune::MenuItem::with_action(
+        tr("menu.settings"),
+        move |s: &mut WorkbenchState, tx: &mut Tx| {
+            dispatch_native(s, MenuCommand::Action(actions::OPEN_SETTINGS_ID), tx);
+        },
+    )
+    .id("native-app-settings")
+    .keys_first();
     if let Some(sc) = action_shortcut(keybindings, actions::OPEN_SETTINGS_ID) {
         app_settings = app_settings.key_equivalent(sc);
     }
@@ -771,12 +772,11 @@ pub(crate) fn native_menu_items<S: 'static>(
                     for sub_entry in entries {
                         match sub_entry {
                             MenuEntrySpec::Item(it) if it.scope == MenuScope::Both => {
-                                let cb = dispatch.clone();
                                 let cmd = it.cmd;
                                 let mut child = rune::MenuItem::with_action(
                                     it.label,
-                                    move |s: &mut S, tx: &mut Tx| {
-                                        cb(s, cmd.clone(), tx);
+                                    move |s: &mut WorkbenchState, tx: &mut Tx| {
+                                        dispatch_native(s, cmd.clone(), tx);
                                     },
                                 )
                                 .id(it.native_id)
@@ -806,23 +806,28 @@ pub(crate) fn native_menu_items<S: 'static>(
                     let mut recent_children = Vec::new();
                     for (idx, recent) in snapshot.recents.iter().take(10).enumerate() {
                         let (label, path_str) = recent_label(recent);
-                        let cb = dispatch.clone();
                         recent_children.push(
-                            rune::MenuItem::with_action(label, move |s: &mut S, tx: &mut Tx| {
-                                cb(s, MenuCommand::OpenRecent(path_str.clone()), tx);
-                            })
+                            rune::MenuItem::with_action(
+                                label,
+                                move |s: &mut WorkbenchState, tx: &mut Tx| {
+                                    dispatch_native(
+                                        s,
+                                        MenuCommand::OpenRecent(path_str.clone()),
+                                        tx,
+                                    );
+                                },
+                            )
                             .id(format!("native-recent-{idx}")),
                         );
                     }
                     if !recent_children.is_empty() {
                         recent_children.push(rune::MenuItem::separator());
                     }
-                    let clear_cb = dispatch.clone();
                     recent_children.push(
                         rune::MenuItem::with_action(
                             tr("menu.clear_recents"),
-                            move |s: &mut S, tx: &mut Tx| {
-                                clear_cb(s, MenuCommand::ClearRecents, tx);
+                            move |s: &mut WorkbenchState, tx: &mut Tx| {
+                                dispatch_native(s, MenuCommand::ClearRecents, tx);
                             },
                         )
                         .id("native-recent-clear")
@@ -857,10 +862,9 @@ pub(crate) fn native_menu_items<S: 'static>(
     }
 
     // macOS Dock right-click quick actions (ignored gracefully on non-macOS).
-    let make_dock = |id: &str, title: String, cmd: MenuCommand| -> rune::MenuItem<S> {
-        let cb = dispatch.clone();
-        rune::MenuItem::with_action(title, move |s: &mut S, tx: &mut Tx| {
-            cb(s, cmd.clone(), tx);
+    let make_dock = |id: &str, title: String, cmd: MenuCommand| -> rune::MenuItem<WorkbenchState> {
+        rune::MenuItem::with_action(title, move |s: &mut WorkbenchState, tx: &mut Tx| {
+            dispatch_native(s, cmd.clone(), tx);
         })
         .id(id)
         .dock()

@@ -2609,9 +2609,6 @@ settings:
   auto_save_delay:
     en: "Auto save delay"
     zh-CN: "自动保存延迟"
-  about_platform:
-    en: "Platform"
-    zh-CN: "平台"
   about_check_updates:
     en: "Check for updates"
     zh-CN: "检查更新"
@@ -2769,8 +2766,8 @@ settings:
     en: "No publish recorded in this workspace yet."
     zh-CN: "当前工作区暂无发布记录。"
   cli_control_plane_note:
-    en: "Local CLI control plane is active over this user's private socket. Use `pica` CLI or the Pica Agent skill to inspect, edit, or review open documents."
-    zh-CN: "本机 CLI 控制面已通过当前用户私有套接字就绪。可使用 `pica` CLI 或 Pica Agent Skill 直接查看、编辑或审阅打开中的文档。"
+    en: "In Terminal, run pica --version to see your version or pica update --json to check GitHub."
+    zh-CN: "也可以在终端运行 pica --version 查看本机版本，或用 pica update --json 检查更新。"
   note_media_assets_hint:
     en: "Media files are managed automatically under “%{dir}” (images / audio / video); customize the target folder when exporting."
     zh-CN: "媒体资源已由 “%{dir}” 统一分类管理（images / audio / video）；导出 Markdown 时可自定义媒体目录。"

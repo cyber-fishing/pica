@@ -1164,8 +1164,7 @@ fn m4_user_keybinding_chord_precedence_and_native_menu_sync() {
 
     let snapshot = crate::workbench_host::build_menu_snapshot(&rt.state, MAIN_WINDOW_KEY);
     let kb = rt.state.app.keybindings.borrow();
-    let items =
-        crate::menus::native_menu_items(&snapshot, &kb, |_s: &mut WorkbenchState, _cmd, _tx| {});
+    let items = crate::menus::native_menu_items(&snapshot, &kb);
     assert!(items.len() >= 30);
 }
 

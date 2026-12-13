@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use pica_github::release::{DownloadError, PackageKind, RELEASES_URL, ReleasePackage};
-use rune::{El, col, row, text};
+use rune::{El, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize};
 
 use crate::i18n::{tr, tr_fmt};
@@ -27,12 +27,7 @@ pub(crate) fn about_section<S: 'static>(
         ("linux", arch) => format!("Linux · {arch}"),
         (os, arch) => format!("{os} · {arch}"),
     };
-    let mut actions = row()
-        .w_full()
-        .min_w(0.0)
-        .flex_wrap()
-        .items_center()
-        .gap(8.0);
+    let mut actions = row().min_w(0.0).flex_wrap().items_center().gap(8.0);
     let mut check_button = true;
     let mut notes_url = None;
     let mut detail = None;
@@ -134,28 +129,53 @@ pub(crate) fn about_section<S: 'static>(
         );
     }
 
-    let mut info = col()
+    let mut identity = row().min_w(0.0).items_center().gap(14.0);
+    if let Some(mark) = crate::app_icon::about_icon(theme.dark) {
+        identity = identity.child(
+            el().key("settings-about-icon")
+                .w(48.0)
+                .h(48.0)
+                .min_w(48.0)
+                .pixels(mark),
+        );
+    }
+    identity = identity.child(
+        col()
+            .min_w(0.0)
+            .gap(4.0)
+            .child(
+                text(version)
+                    .font(theme.heading_md)
+                    .color(theme.ink)
+                    .wrap_anywhere(),
+            )
+            .child(
+                text(platform)
+                    .font(theme.detail)
+                    .color(theme.muted)
+                    .wrap_anywhere(),
+            ),
+    );
+    let mut header = row()
         .w_full()
         .min_w(0.0)
-        .gap(8.0)
-        .child(
-            row()
-                .w_full()
-                .flex_wrap()
-                .items_center()
-                .gap(10.0)
-                .child(text(version).font(theme.heading_md).color(theme.ink))
-                .child(text(platform).font(theme.detail).color(theme.muted)),
-        )
-        .child(
-            text(status)
-                .key("settings-about-status")
-                .font(theme.ui)
-                .color(color)
-                .w_full()
-                .min_w(0.0)
-                .wrap_anywhere(),
-        );
+        .flex_wrap()
+        .gap(12.0)
+        .items_center()
+        .justify_between()
+        .child(identity);
+    if !matches!(panel.update_check(), UpdateCheckState::Checking) {
+        header = header.child(actions);
+    }
+    let mut info = col().w_full().min_w(0.0).gap(10.0).child(header).child(
+        text(status)
+            .key("settings-about-status")
+            .font(theme.ui)
+            .color(color)
+            .w_full()
+            .min_w(0.0)
+            .wrap_anywhere(),
+    );
     if let Some((message, color)) = detail {
         info = info.child(
             text(message)
@@ -174,9 +194,6 @@ pub(crate) fn about_section<S: 'static>(
                 .w_full()
                 .wrap_anywhere(),
         );
-    }
-    if !matches!(panel.update_check(), UpdateCheckState::Checking) {
-        info = info.child(actions);
     }
     let automatic = panel.draft().general.check_updates_on_startup;
     section_heading_block(tr("settings.section_about"), theme)

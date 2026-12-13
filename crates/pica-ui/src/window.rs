@@ -407,14 +407,7 @@ pub(crate) fn app(mut state: WorkbenchState) -> App<WorkbenchState> {
             handle_global_quick_note,
         );
     }
-    for item in crate::menus::native_menu_items::<WorkbenchState>(
-        &initial_snapshot,
-        &keybindings,
-        |s, cmd, tx| {
-            let key = WorkbenchState::event_key(tx).to_owned();
-            dispatch_menu_command(s, &key, cmd, tx);
-        },
-    ) {
+    for item in crate::menus::native_menu_items(&initial_snapshot, &keybindings) {
         app = app.menu_item(item);
     }
     let handle = app.handle();

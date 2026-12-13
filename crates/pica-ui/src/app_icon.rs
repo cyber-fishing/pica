@@ -154,6 +154,33 @@ pub(crate) fn render_icon_png_for_platform(
     macos_inset: bool,
     size: u32,
 ) -> Result<Vec<u8>, String> {
+    icon_pixmap(dark, pending_attention, macos_inset, size)?
+        .encode_png()
+        .map_err(|err| format!("encode pica app icon png: {err}"))
+}
+
+/// Only rasterise the small in-app mark once per theme, on first use.
+pub(crate) fn about_icon(dark: bool) -> Option<&'static rune::Pixels> {
+    use std::sync::OnceLock;
+    static DARK: OnceLock<Option<rune::Pixels>> = OnceLock::new();
+    static LIGHT: OnceLock<Option<rune::Pixels>> = OnceLock::new();
+    const SIZE: u32 = 96;
+    let cache = if dark { &DARK } else { &LIGHT };
+    cache
+        .get_or_init(|| {
+            let pixels = icon_pixmap(dark, false, false, SIZE).ok()?.take();
+            let rgba = crate::rich_islands::async_store::unpremultiply_rgba(pixels);
+            Some(rune::Pixels::from_rgba(SIZE, SIZE, rgba))
+        })
+        .as_ref()
+}
+
+fn icon_pixmap(
+    dark: bool,
+    pending_attention: bool,
+    macos_inset: bool,
+    size: u32,
+) -> Result<resvg::tiny_skia::Pixmap, String> {
     let svg = build_icon_svg_for_platform(dark, pending_attention, macos_inset);
     let opt = resvg::usvg::Options::default();
     let tree = resvg::usvg::Tree::from_str(&svg, &opt)
@@ -164,9 +191,7 @@ pub(crate) fn render_icon_png_for_platform(
     let sy = size as f32 / tree.size().height().max(1.0);
     let transform = resvg::tiny_skia::Transform::from_scale(sx, sy);
     resvg::render(&tree, transform, &mut pixmap.as_mut());
-    pixmap
-        .encode_png()
-        .map_err(|err| format!("encode pica app icon png: {err}"))
+    Ok(pixmap)
 }
 
 /// Builds a live Light/Dark adaptive [`rune::AppIcon::Pair`].

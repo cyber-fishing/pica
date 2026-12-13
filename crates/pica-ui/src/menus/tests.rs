@@ -26,7 +26,18 @@ fn single_spec_builds_all_five_menus_and_native_items() {
     assert_eq!(tops, ["File", "Edit", "View", "Go", "Window"]);
 
     let kb = KeybindingsHost::default();
-    let native = native_menu_items::<()>(&snapshot, &kb, |_, _, _| {});
+    let native = native_menu_items(&snapshot, &kb);
+    assert_eq!(native.iter().filter(|item| item.is_about()).count(), 1);
+    assert!(native[0].is_about());
+    assert_eq!(native[1].item_id(), "native-app-check-updates");
+    assert_eq!(native[2].item_id(), "native-app-settings");
+    assert_eq!(
+        native
+            .iter()
+            .filter(|item| item.item_id() == "native-app-check-updates")
+            .count(),
+        1
+    );
     assert!(native.len() >= 30);
 }
 
