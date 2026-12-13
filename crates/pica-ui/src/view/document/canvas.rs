@@ -34,6 +34,12 @@ pub(in crate::view) fn can_reuse_doc_meta(
     let Some(change) = new_syntax.changed_blocks_since(prev_syntax.id()) else {
         return false;
     };
+    // A paste, replace-all or history jump can invalidate most blocks.
+    // Proving reuse with a tree seek per block then costs more than the
+    // normal marker scans. Keep this check local, including on long lines.
+    if change.old.len() > 64 || change.new.len() > 64 {
+        return false;
+    }
     // Multi-block <details> carries both block indexes and source spans.
     // An edit before or inside the last disclosure can shift its boundaries.
     if meta
@@ -64,6 +70,7 @@ pub(in crate::view) fn can_reuse_doc_meta(
             return false;
         }
     }
+    let mut inspected = 0;
     for idx in change.new {
         let kind = new_syntax.top_level_kind(idx);
         if !is_safe_leaf(kind) {
@@ -82,6 +89,10 @@ pub(in crate::view) fn can_reuse_doc_meta(
             Some(SyntaxKind::Paragraph | SyntaxKind::Heading | SyntaxKind::Table)
         ) && let Some(range) = new_syntax.top_level_range(idx)
         {
+            inspected += range.end.bytes_since(range.start);
+            if inspected > 128 * 1024 {
+                return false;
+            }
             let raw = new_text.slice(range);
             if kind == Some(SyntaxKind::Paragraph) && raw.contains("*[") {
                 return false;

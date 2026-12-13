@@ -79,7 +79,7 @@ impl PresentationIndex {
             let end = self.entries.partition_point(|e| e.bytes.start < old_end);
             let mut inserted = Vec::new();
             walk_cst_blocks(
-                change.new.filter_map(|i| tree.top_level_block(i)),
+                addressable_roots(tree, change.new),
                 source,
                 &mut |block, bytes| inserted.push(Entry::new(block, bytes)),
             );
@@ -104,9 +104,13 @@ impl PresentationIndex {
         } else {
             self.entries.clear();
             self.has_custom = false;
-            walk_cst_blocks(tree.root().child_nodes(), source, &mut |block, bytes| {
-                self.entries.push(Entry::new(block, bytes));
-            });
+            walk_cst_blocks(
+                addressable_roots(tree, 0..tree.top_level_count()),
+                source,
+                &mut |block, bytes| {
+                    self.entries.push(Entry::new(block, bytes));
+                },
+            );
             self.refresh_custom(tree, source);
             sort_entries(&mut self.entries);
             self.renumber();
@@ -240,6 +244,28 @@ impl PresentationIndex {
         }
         resolve_presentation(record, &fps)
     }
+}
+
+// Skip common leaves before constructing a red node. Containers still
+// enter walk_cst_blocks, which descends into nested tables and folds.
+// Range iteration uses a single cursor even for a full-document edit.
+fn addressable_roots(
+    tree: &SyntaxTree,
+    blocks: Range<usize>,
+) -> impl Iterator<Item = RedNode> + '_ {
+    tree.top_level_spans_from(blocks.start)
+        .take(blocks.len())
+        .enumerate()
+        .filter(|(_, (kind, _))| {
+            !matches!(
+                kind,
+                SyntaxKind::Paragraph
+                    | SyntaxKind::BlankLines
+                    | SyntaxKind::Heading
+                    | SyntaxKind::ThematicBreak
+            )
+        })
+        .filter_map(move |(offset, _)| tree.top_level_block(blocks.start + offset))
 }
 
 fn sort_entries(entries: &mut [Entry]) {

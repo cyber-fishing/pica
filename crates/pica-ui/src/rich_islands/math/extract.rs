@@ -400,18 +400,30 @@ pub(crate) fn extract_math_keys_with_sheet(
     if start >= end || max_keys == 0 {
         return Vec::new();
     }
+    // Whole-document warmup is common even for prose. Check chunk markers
+    // before allocating any projection or slicing thousands of paragraphs.
+    if start == 0
+        && end == total
+        && rope.find_literal("$").is_none()
+        && rope.find_literal("\\").is_none()
+    {
+        return Vec::new();
+    }
     let projection = ViewportProjection::new(rope, tree, ProjectionPolicy::LiveWysiwyg, &[], None);
     let mut keys = Vec::new();
     let mut seen: HashSet<MathKey> = HashSet::new();
 
-    for idx in start..end {
+    let source = rope.reader();
+    for (offset, (_, range)) in tree
+        .top_level_spans_from(start)
+        .take(end - start)
+        .enumerate()
+    {
         if keys.len() >= max_keys {
             break;
         }
-        let Some(range) = tree.top_level_range(idx) else {
-            continue;
-        };
-        let block_slice = rope.slice(range);
+        let idx = start + offset;
+        let block_slice = source.slice(range);
         if !block_slice.contains('$')
             && !block_slice.contains("\\(")
             && !block_slice.contains("\\[")
