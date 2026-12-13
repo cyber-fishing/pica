@@ -52,6 +52,19 @@ fn html_ish() -> impl Strategy<Value = String> {
         .prop_map(|picks| picks.into_iter().map(|i| PIECES[i]).collect())
 }
 
+#[test]
+fn removing_an_attribute_keeps_the_next_one_separate() {
+    for input in [
+        "</a =href=''style>",
+        "<a onclick=''title='ok'>",
+        "<a id onclick=''title='ok'>",
+    ] {
+        let fixed = apply_fixes(input, &analyse(input));
+        assert!(analyse(&fixed).is_empty(), "{input:?} -> {fixed:?}");
+        assert!(fixed.starts_with("</a ") || fixed.starts_with("<a "));
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(2048))]
 

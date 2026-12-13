@@ -174,6 +174,15 @@ fn apply_fixes(fragment: &str, findings: &[Finding]) -> String {
         out.push_str(fragment.get(cursor..range.start).unwrap_or_default());
         if let Fix::Escape(range) = fix {
             escape_into(fragment.get(range.clone()).unwrap_or_default(), &mut out);
+        } else if fragment
+            .as_bytes()
+            .get(range.end)
+            .is_some_and(|&next| !is_html_whitespace(next) && !matches!(next, b'>' | b'/'))
+            && !out.ends_with([' ', '/'])
+        {
+            // A quoted value can be followed immediately by the next attribute.
+            // Removing its leading whitespace too must not join two HTML tokens.
+            out.push(' ');
         }
         cursor = range.end;
     }

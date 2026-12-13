@@ -975,11 +975,12 @@ $$
         true,
     );
     settle_math_and_layout(&mut rt);
-    rt.settle_until(1_000, 8, |r| {
+    let image_ready = |r: &rune::Runtime<WorkbenchState>| {
         r.elements().iter().any(|e| {
             !e.exiting && key_of(e).starts_with("rich-media-") && key_of(e).ends_with("-image")
         })
-    });
+    };
+    assert!(rt.settle_until(5_000, 8, image_ready), "initial image");
     audit_runtime(&rt).assert_clean("rl-bellman-initial-dark");
 
     // 1. Caret at 0: no preview popover; Bellman equation pixels fit inside card left of (1).
@@ -1036,6 +1037,8 @@ $$
     // 4. Interactive image resizing (`50%` preset click + Undo roundtrip).
     rt.place_caret(0);
     assert!(rt.find_key_suffix("-size-bar").is_none());
+    // Changing the reading width may queue a new raster at the new size.
+    assert!(rt.settle_until(5_000, 8, image_ready), "resized image");
     let image = rt.find_key_suffix("-image").expect("rendered image");
     rt.click_frame(&image);
     assert!(rt.has_key("inspector-image"));

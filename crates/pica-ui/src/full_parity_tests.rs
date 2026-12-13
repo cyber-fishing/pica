@@ -636,7 +636,9 @@ fn m2_crash_recovery_banner_compare_restore_and_confirmed_discard() {
         metadata.is_some(),
         "Recovery banner shows local capture date and time"
     );
-    assert!(!rt.main_win().sub.recovery.can_clean_media(&root));
+    // Sessions canonicalise /var on macOS and use verbatim paths on Windows.
+    // Compare against the same workspace identity used by the media collector.
+    assert!(!rt.main_win().sub.recovery.can_clean_media(&rt.root()));
     rt.click_frame("recovery-restore-0");
     let active = rt.active_doc();
     let text = rt.doc_text(active);
