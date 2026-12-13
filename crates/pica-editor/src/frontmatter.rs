@@ -220,7 +220,9 @@ fn inline_display(value: &str) -> String {
 /// Whether the document opens with a front matter block, closed or not.
 #[must_use]
 pub fn has_frontmatter(tree: &SyntaxTree) -> bool {
-    frontmatter_block(tree).is_some()
+    // The parser only accepts a fence on the very first line. This check
+    // runs during view construction, including on long notes with no header.
+    tree.top_level_kind(0) == Some(SyntaxKind::Frontmatter)
 }
 
 /// The parsed closed YAML/TOML metadata map of the leading frontmatter block.
@@ -569,9 +571,10 @@ fn quoted_scalar_len(source: &str, quote: char) -> Option<usize> {
 }
 
 fn frontmatter_block(tree: &SyntaxTree) -> Option<RedNode> {
-    tree.root()
-        .child_nodes()
-        .find(|node| node.kind() == SyntaxKind::Frontmatter)
+    if !has_frontmatter(tree) {
+        return None;
+    }
+    tree.top_level_block(0)
 }
 
 fn rewrite_yaml(

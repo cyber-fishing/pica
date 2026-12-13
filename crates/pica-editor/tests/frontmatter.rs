@@ -5,7 +5,7 @@
 use pica_buffer::Rope;
 use pica_editor::{
     FrontmatterDraft, frontmatter_draft, frontmatter_metadata, frontmatter_rewrite,
-    frontmatter_set_draft, frontmatter_summary,
+    frontmatter_set_draft, frontmatter_summary, has_frontmatter,
 };
 use pica_markdown::{DialectFlags, SyntaxTree};
 use serde_json::{Map, Value, json};
@@ -21,6 +21,27 @@ fn rewrite(source: &str, patch: Value, remove: &[&str]) -> String {
     let mut changed = rope;
     changed.apply_edits(&[edit]).unwrap();
     changed.to_string()
+}
+
+#[test]
+fn only_the_initial_fence_can_introduce_metadata() {
+    for (source, present, parsed) in [
+        ("", false, false),
+        ("\n---\ntitle: Later\n---\n", false, false),
+        ("正文\n\n+++\ntitle = 'Later'\n+++\n", false, false),
+        ("\u{feff}---\ntitle: Hi\n---\nBody\n", true, true),
+        ("+++\ntitle = 'Hi'\n+++\n", true, true),
+        ("---\ntitle: Missing closing fence\n", true, false),
+    ] {
+        let rope = Rope::from(source);
+        let tree = SyntaxTree::parse(&rope, DialectFlags::pica());
+        assert_eq!(has_frontmatter(&tree), present, "{source:?}");
+        assert_eq!(
+            frontmatter_metadata(&tree, &rope).is_some(),
+            parsed,
+            "{source:?}"
+        );
+    }
 }
 
 #[test]
