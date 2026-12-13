@@ -28,18 +28,18 @@ Pica 的目标是**在不放弃无损增量 CST、CoW Rope 与富媒体编辑能
 ### 2.1 一键复现命令
 
 ```bash
-# 运行全部 5 个工作台场景 + pica-markdown Green CST 内存基线（自动以 --release 独立进程执行）
+# 生成六组工作台语料，每组使用独立的 release 进程
+mkdir -p /tmp/pica-bench
 python3 scripts/bench-perf-memory.py \
-  --target-dir /tmp/pica-bench \
   --close-wait 3 \
-  --json-out /tmp/pica-bench/results.json
+  --json /tmp/pica-bench/results.json \
+  --markdown /tmp/pica-bench/results.md
 
-# 仅运行特定场景（例如 100 万字长文档）
-python3 scripts/bench-perf-memory.py \
-  --target-dir /tmp/pica-bench \
-  --scenarios 1m_long \
-  --skip-cst-baseline
+# 使用已编译的同一组 release 驱动重新采样
+python3 scripts/bench-perf-memory.py --skip-build --close-wait 10
 ```
+
+需要更改构建目录时，在编译和采样前设置 `CARGO_TARGET_DIR`。Linux 桌面窗口的完整测量方法见[工作台内存与交互回归](desktop-regression.zh-CN.md)。
 
 基准工具组成：
 - `scripts/bench-perf-memory.py`：仅依赖 Python 3 标准库，自动生成确定性合成语料、编译 release 驱动（`crates/pica-ui/examples/perf_memory_bench.rs` 与 `crates/pica-editor/examples/memory_baseline.rs`），并在独立子进程中运行每个场景，避免进程间 allocator 碎片互相污染。

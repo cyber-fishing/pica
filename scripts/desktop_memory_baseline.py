@@ -33,6 +33,11 @@ parser.add_argument(
     action="store_true",
     help="send Page Down and one reversible edit in Markdown tabs and record the active phases",
 )
+parser.add_argument(
+    "--image-zoom",
+    action="store_true",
+    help="sample the picture after four keyboard zoom steps and after fitting it to the pane",
+)
 args = parser.parse_args()
 if invalid := set(args.cases) - set(cases):
     parser.error(f"unknown case: {', '.join(sorted(invalid))}")
@@ -164,6 +169,14 @@ with tempfile.TemporaryDirectory(prefix="pica-desktop-memory-") as temp:
                 measure("after edit " + name, name)
                 shortcut(wid, CTRL, ord("z"))
                 wait_for(lambda tree: name in tree and f"{name} ●" not in tree, "undo " + name)
+            if args.image_zoom and name == "picture.png":
+                for _ in range(4):
+                    shortcut(wid, ord("="))
+                time.sleep(2)
+                measure("after zoom " + name, name)
+                shortcut(wid, ord("0"))
+                time.sleep(2)
+                measure("after fit " + name, name)
             shortcut(wid, CTRL, ord("w"))
             wait_for(lambda tree: name not in tree, "closed " + name)
             time.sleep(2)

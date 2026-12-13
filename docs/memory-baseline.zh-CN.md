@@ -2,6 +2,8 @@
 
 > 基线更新：2026-12-11（`main` 的 `a2e5b4e`）。后续与 `quiet-md` 的对照基准测试与降内存专项由 [#419](https://github.com/cyber-fishing/pica/issues/419) 跟踪。
 
+2026-12-13 的[工作台内存与交互回归](desktop-regression.zh-CN.md)另列 Linux 实际窗口的开库、编辑、图片预览与批量替换数据。本文保留下方无头基线，跨平台对比时请区分 `Pss_Anon`、RSS 和 macOS 的物理占用。
+
 ---
 
 ## 1. 无头核心（`pica-buffer` + `pica-markdown` + `pica-editor`）当前实测
