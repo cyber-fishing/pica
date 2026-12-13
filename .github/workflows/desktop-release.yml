@@ -201,8 +201,8 @@ jobs:
           (cd dist && shasum -a 256 -c Pica-*.dmg.sha256)
           mkdir -p "$RUNNER_TEMP/pica-mount" "$PICA_CONFIG_DIR" "$PICA_DATA_DIR"
           image="dist/Pica-$version-$(uname -m).dmg"
-          hdiutil attach "$image" -mountpoint "$RUNNER_TEMP/pica-mount" -nobrowse -readonly
-          trap 'hdiutil detach "$RUNNER_TEMP/pica-mount"' EXIT
+          python3 -I scripts/macos_image.py attach "$image" "$RUNNER_TEMP/pica-mount"
+          trap 'python3 -I scripts/macos_image.py detach "$RUNNER_TEMP/pica-mount"' EXIT
           test -x "$RUNNER_TEMP/pica-mount/Pica.app/Contents/MacOS/pica-desktop"
           test -x "$RUNNER_TEMP/pica-mount/Pica.app/Contents/MacOS/pica"
           test -x "$RUNNER_TEMP/pica-mount/Pica.app/Contents/Resources/export-runtime/bin/pandoc"

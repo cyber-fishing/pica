@@ -74,7 +74,7 @@ codesign --verify --deep --strict "${app}"
 mkdir -p "${staging}"
 cp -R "${app}" "${staging}/Pica.app"
 ln -s /Applications "${staging}/Applications"
-hdiutil create -volname "Pica" -srcfolder "${staging}" -format ULMO "${image}" >/dev/null
+python3 -I scripts/macos_image.py create "$staging" "$image"
 rm -rf "${staging}"
 python3 -I scripts/release_artifact.py checksum "${image}"
 
