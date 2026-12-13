@@ -609,17 +609,37 @@ fn handoff_guards_preflight_blocking_autosuffix_recovery_cleanup_and_cleanup_war
                 .is_empty()
         },
     );
-    rt.main_win_mut()
-        .sub
-        .move_to_workspace_modal
-        .as_mut()
-        .unwrap()
-        .open_target = false;
+    rt.click_frame("move-ws-open-target");
+    assert!(
+        !rt.main_win()
+            .sub
+            .move_to_workspace_modal
+            .as_ref()
+            .unwrap()
+            .open_target
+    );
     rt.click_frame("move-ws-confirm");
 
+    if let Some(modal) = &rt.main_win().sub.move_to_workspace_modal {
+        panic!(
+            "handoff failed: {:?}, issues={:?}, target={:?}, saving={}, media={}, active={:?}",
+            modal.error,
+            modal.blocking_issues,
+            modal.target_workspace,
+            rt.state.workspace.is_saving(doc_id),
+            rt.main_win().sub.media_import.has_pending_for(doc_id),
+            rt.main_win().active_document_id()
+        );
+    }
     assert!(!rt.has_key("move-to-workspace-modal"));
-    assert!(target_ws.path().join("会议纪要.md").is_file());
-    assert!(target_ws.path().join("会议纪要-2.md").is_file());
+    assert_eq!(
+        fs::read_to_string(target_ws.path().join("会议纪要-2.md")).unwrap(),
+        "# 会议纪要\n\n干净正文。\n"
+    );
+    assert_eq!(
+        fs::read_to_string(target_ws.path().join("会议纪要.md")).unwrap(),
+        "# Existing Note\n"
+    );
     assert!(!inbox.path().join(src_wp.as_str()).exists());
     // Source recovery draft must be discarded from disk.
     wait_until(
