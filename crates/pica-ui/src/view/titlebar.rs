@@ -46,47 +46,56 @@ pub(super) fn titlebar(
                 theme.titlebar_bg()
             },
         )
-        .leading({
-            let launcher_label = crate::i18n::tr("shell.open_launcher");
-            let launcher_help = crate::i18n::tr("shell.open_launcher_help");
-            if studio {
-                row()
-            } else if writing || tool || window.search_open || (prefs && !hide_ws_chrome) {
-                crate::workbench_chrome::actions::leading(window, window_key, sidebar_open, theme)
-            } else if hide_ws_chrome {
-                let mut lead = row().shrink_by(0.0).items_center().gap(6.0);
-                if is_quick_note {
-                    lead = lead.child(crate::window::sidebar_toggle_button(sidebar_open, theme));
-                }
-                lead.child(
-                    button_base(
-                        crate::window::TITLEBAR_OPEN_LAUNCHER_KEY,
-                        launcher_label.clone(),
+        .leading(
+            {
+                let launcher_label = crate::i18n::tr("shell.open_launcher");
+                let launcher_help = crate::i18n::tr("shell.open_launcher_help");
+                if studio {
+                    row()
+                } else if writing || tool || window.search_open || (prefs && !hide_ws_chrome) {
+                    crate::workbench_chrome::actions::leading(
+                        window,
+                        window_key,
+                        sidebar_open,
                         theme,
                     )
-                    .help(launcher_help)
-                    .px(8.0)
-                    .py(4.0)
-                    .radius(5.0)
-                    .on_press(window_key.on_tx(crate::workbench_host::show_workspace_launcher))
-                    .child(
-                        text(format!("← {launcher_label}"))
-                            .font(theme.detail)
-                            .color(theme.muted)
-                            .a11y_hidden(),
-                    ),
-                )
-                .child(el().w(1.0).h(15.0).fill(theme.rule.alpha(0.75)))
-            } else {
-                row()
-                    .shrink_by(0.0)
-                    .items_center()
-                    .gap(6.0)
-                    .child(crate::window::sidebar_toggle_button(sidebar_open, theme))
-                    .child(crate::window::open_launcher_button(window_key, theme))
+                } else if hide_ws_chrome {
+                    let mut lead = row().shrink_by(0.0).items_center().gap(6.0);
+                    if is_quick_note {
+                        lead =
+                            lead.child(crate::window::sidebar_toggle_button(sidebar_open, theme));
+                    }
+                    lead.child(
+                        button_base(
+                            crate::window::TITLEBAR_OPEN_LAUNCHER_KEY,
+                            launcher_label.clone(),
+                            theme,
+                        )
+                        .help(launcher_help)
+                        .px(8.0)
+                        .py(4.0)
+                        .radius(5.0)
+                        .on_press(window_key.on_tx(crate::workbench_host::show_workspace_launcher))
+                        .child(
+                            text(format!("← {launcher_label}"))
+                                .font(theme.detail)
+                                .color(theme.muted)
+                                .a11y_hidden(),
+                        ),
+                    )
                     .child(el().w(1.0).h(15.0).fill(theme.rule.alpha(0.75)))
+                } else {
+                    row()
+                        .shrink_by(0.0)
+                        .items_center()
+                        .gap(6.0)
+                        .child(crate::window::sidebar_toggle_button(sidebar_open, theme))
+                        .child(crate::window::open_launcher_button(window_key, theme))
+                        .child(el().w(1.0).h(15.0).fill(theme.rule.alpha(0.75)))
+                }
             }
-        })
+            .key("titlebar-leading"),
+        )
         .tabs(if studio {
             let title = active
                 .and_then(|id| window_view.document_path(id))
@@ -126,7 +135,7 @@ pub(super) fn titlebar(
             tabs
         })
         .trailing(if studio {
-            row()
+            row().key("titlebar-studio-spacer")
         } else if prefs || tool || window.search_open {
             crate::window::command_palette_button(theme)
         } else if writing {
@@ -142,6 +151,7 @@ pub(super) fn titlebar(
                 .active()
                 .map_or(0, crate::sidecar_host::ActiveDocSidecar::open_comment_count);
             let mut tr_row = row()
+                .key("titlebar-window-tools")
                 .shrink_by(0.0)
                 .gap(4.0)
                 .items_center()

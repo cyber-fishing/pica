@@ -3,16 +3,20 @@
 
 Builds (or reuses) `target/debug/pica-desktop` (or release binary) and runs
 headless GPU snapshots with `--snap`, `--chrome macos`, `--frames`, and
-`RUNE_PAINT_KEEP_STRICT=1` across 8 scenarios:
+`RUNE_PAINT_KEEP_STRICT=1` across 12 scenarios:
 
   1. Showcase (dark, en)
   2. Showcase (light, en)
-  3. Chinese UI + Command Palette (dark, zh-CN)
+  3. All commands in the actions inspector (dark, zh-CN)
   4. Chinese Settings -> Plugins (light, zh-CN)
   5. Side-by-side Split Pane (dark, en)
   6. Math + 2D Table + Outline + Bold Color (dark, zh-CN)
   7. Custom Syntax Block & Inline Styles (`[styles.*]`, dark, zh-CN)
   8. Large 40k-byte Virtualized Document (dark, zh-CN)
+  9. Statistics from the document word count (light, zh-CN)
+  10. Comment composer from the actions inspector (dark, zh-CN)
+  11. Syntax studio via typography preferences (dark, zh-CN)
+  12. Find the last row of a 400-row table (light, zh-CN)
 
 Asserts on every capture:
   - exit code 0 and valid, non-blank PNG with exact expected dimensions
@@ -206,7 +210,7 @@ def inspect_png(png_path: Path, expected_theme: str) -> tuple[bool, str, tuple[i
         elif ctype == b"IEND":
             break
 
-    if width not in (1440, 2880) or height not in (900, 1800):
+    if (width, height) not in ((1440, 900), (2880, 1800)):
         return False, f"unexpected PNG dimensions {width}x{height}", (width, height, 0.0, 0.0)
     if bit_depth != 8 or color_type not in (2, 6):
         return False, f"unsupported PNG format bit_depth={bit_depth} color_type={color_type}", (
@@ -228,8 +232,11 @@ def inspect_png(png_path: Path, expected_theme: str) -> tuple[bool, str, tuple[i
     # Reconstruct scanlines with full PNG filter support and sample an interior grid.
     prev = bytearray(stride)
     samples: list[float] = []
-    row_step = max(1, height // 48)
-    col_step = max(1, width // 64)
+    # Also sample the document body. Sparse ink in a quiet theme can fill
+    # less than five percent of the screenshot even on a working page.
+    interior: list[tuple[int, float]] = []
+    row_step = max(1, height // 240)
+    col_step = max(1, width // 192)
     offset = 0
     for y in range(height):
         flt = inflated[offset]
@@ -261,7 +268,10 @@ def inspect_png(png_path: Path, expected_theme: str) -> tuple[bool, str, tuple[i
             for x in range(0, width, col_step):
                 px = x * bpp
                 r, g, b = cur[px], cur[px + 1], cur[px + 2]
-                samples.append(0.2126 * r + 0.7152 * g + 0.0722 * b)
+                luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
+                samples.append(luma)
+                if width // 6 <= x < width * 3 // 4 and height // 12 <= y < height * 9 // 10:
+                    interior.append((y, luma))
         prev = cur
 
     samples.sort()
@@ -271,8 +281,11 @@ def inspect_png(png_path: Path, expected_theme: str) -> tuple[bool, str, tuple[i
     p95 = samples[min(n - 1, int(n * 0.95))]
     span = p95 - p05
 
-    if span < 5.0:
-        return False, f"blank/uniform PNG detected (luma p05={p05:.1f}, p95={p95:.1f})", (
+    # A title bar, high contrast sidebar or panel background alone is not
+    # evidence that the editor rendered its text.
+    ink_rows = {y for y, value in interior if abs(value - median) >= 48}
+    if len(ink_rows) < 4:
+        return False, f"blank document body ({len(ink_rows)} contrast rows, luma span {span:.1f})", (
             width,
             height,
             median,
@@ -367,21 +380,28 @@ def run_capture(
         cmd += ["--script", str(script_path)]
 
     env = os.environ.copy()
-    env["XDG_CONFIG_HOME"] = str(config_dir)
-    env["XDG_DATA_HOME"] = str(data_dir)
+    # Keep XDG defaults separate from the explicit temporary Pica profile.
+    # The desktop guard correctly refuses an override equal to a platform default.
+    env["XDG_CONFIG_HOME"] = str(config_dir / "xdg")
+    env["XDG_DATA_HOME"] = str(data_dir / "xdg")
     env["XDG_CACHE_HOME"] = str(cache_dir)
     env["PICA_CONFIG_DIR"] = str(config_dir / "pica")
-    env["PICA_DATA_DIR"] = str(data_dir / "pica")
+    env["PICA_DATA_DIR"] = str(data_dir / out_png.stem)
+    env["PICA_IPC_DIR"] = str(data_dir / "ipc")
+    env.pop("PICA_ALLOW_USER_DATA", None)
     env["PICA_THEME"] = theme
     env["RUNE_PAINT_KEEP_STRICT"] = "1"
 
-    proc = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
+    try:
+        proc = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False, timeout=90)
+    except subprocess.TimeoutExpired:
+        return False, f"capture timed out for {rel_file}", None
     combined = (proc.stdout + "\n" + proc.stderr).strip()
     if proc.returncode != 0:
         return False, f"exit {proc.returncode}:\n{combined}", None
     if not out_png.exists() or out_png.stat().st_size == 0:
         return False, f"missing or empty PNG {out_png}:\n{combined}", None
-    if "0 overlapping elements" not in combined:
+    if not re.search(r"\b0 overlapping elements\b", combined):
         return False, f"traffic-light overlap check failed:\n{combined}", None
     if "the window draws none" not in combined:
         return False, f"at-rest idle redraw check failed:\n{combined}", None
@@ -394,15 +414,17 @@ def run_capture(
     metrics = parse_telemetry(combined, dims)
     if not png_ok:
         return False, f"PNG visual integrity check failed ({png_reason}):\n{combined}", metrics
-    if metrics.rest_frames is not None and metrics.rest_frames == 0:
+    if metrics.rest_frames is None or metrics.layout_nodes is None or metrics.rest_p50_ms is None:
+        return False, f"missing frame telemetry:\n{combined}", metrics
+    if metrics.rest_frames == 0:
         return False, f"expected >= 1 at-rest frame, got 0:\n{combined}", metrics
-    if metrics.layout_nodes is not None and metrics.layout_nodes > max_nodes:
+    if metrics.layout_nodes > max_nodes:
         return (
             False,
             f"layout nodes {metrics.layout_nodes} exceeded budget {max_nodes}:\n{combined}",
             metrics,
         )
-    if metrics.rest_p50_ms is not None and metrics.rest_p50_ms > max_rest_p50_ms:
+    if metrics.rest_p50_ms > max_rest_p50_ms:
         return (
             False,
             f"at-rest forced CPU p50 {metrics.rest_p50_ms:.2f}ms exceeded budget {max_rest_p50_ms:.2f}ms:\n{combined}",
@@ -467,6 +489,13 @@ def main() -> int:
         (ws / "math-table-outline.md").write_text(MATH_TABLE_OUTLINE_MD, encoding="utf-8")
         (ws / "large-40k.md").write_text(build_large_40k_md(), encoding="utf-8")
 
+        (ws / "observations.md").write_text(
+            "# 青海湖水位观测\n\n| 日期 | 记录 |\n| --- | --- |\n"
+            + "".join(f"| 第 {index} 天 | 水位记录 {index} |\n" for index in range(1, 400))
+            + "| 第 400 天 | NEARSHORE |\n\n## 结尾\n",
+            encoding="utf-8",
+        )
+
         cfg_en = tmp_path / "cfg_en"
         cfg_zh = tmp_path / "cfg_zh"
         cfg_custom = tmp_path / "cfg_custom"
@@ -484,8 +513,11 @@ def main() -> int:
                 "showcase.md",
                 cfg_zh,
                 "dark",
-                [{"t": 0.12, "type": "key", "name": "p", "cmd": True, "ctrl": True, "shift": True}],
-                30,
+                [
+                    {"t": 0.12, "type": "key", "name": "p", "cmd": True, "ctrl": True, "shift": True},
+                    {"t": 0.3, "type": "click", "key": "desk-all"},
+                ],
+                55,
             ),
             (
                 "04-settings-plugins-light-zh.png",
@@ -493,7 +525,7 @@ def main() -> int:
                 cfg_zh,
                 "light",
                 [
-                    {"t": 0.1, "type": "click", "key": "activity-settings"},
+                    {"t": 0.1, "type": "key", "name": ",", "cmd": True, "ctrl": True},
                     {"t": 0.25, "type": "click", "key": "settings-nav-plugins"},
                 ],
                 45,
@@ -511,7 +543,7 @@ def main() -> int:
                 "math-table-outline.md",
                 cfg_zh,
                 "dark",
-                None,
+                [{"t": 0.15, "type": "click", "key": "desk-outline"}],
                 40,
             ),
             (
@@ -529,6 +561,45 @@ def main() -> int:
                 "dark",
                 None,
                 40,
+            ),
+            (
+                "09-statistics-light-zh.png",
+                "showcase.md",
+                cfg_zh,
+                "light",
+                [{"t": 0.12, "type": "click", "key": "status-word-count"}],
+                80,
+            ),
+            (
+                "10-comment-dark-zh.png",
+                "math-table-outline.md",
+                cfg_zh,
+                "dark",
+                [{"t": 0.12, "type": "click", "key": "desk-comment"}],
+                60,
+            ),
+            (
+                "11-syntax-studio-dark-zh.png",
+                "math-table-outline.md",
+                cfg_zh,
+                "dark",
+                [
+                    {"t": 0.12, "type": "key", "name": ",", "cmd": True, "ctrl": True},
+                    {"t": 0.35, "type": "click", "key": "settings-nav-typography"},
+                    {"t": 0.55, "type": "click", "key": "settings-open-syntax-studio-from-typography"},
+                ],
+                90,
+            ),
+            (
+                "12-long-table-find-light-zh.png",
+                "observations.md",
+                cfg_zh,
+                "light",
+                [
+                    {"t": 0.12, "type": "key", "name": "f", "cmd": True, "ctrl": True},
+                    {"t": 0.3, "type": "type", "text": "NEARSHORE", "every": 0.04},
+                ],
+                110,
             ),
         ]
 

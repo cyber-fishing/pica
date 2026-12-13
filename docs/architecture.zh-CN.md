@@ -147,5 +147,5 @@ Pica 明确区分三种会话形态，避免打开单个临时笔记就污染周
 
 ## 7. 质量门禁与当前演进方向
 
-- 每次合入均需通过 `./scripts/check.sh`（格式化、严格 Clippy `-D warnings`、默认与 `--no-default-features` 全量测试、20-Crate 边界校验）与 `python3 scripts/pica-visual-check.py --build`（8 场景真实 GPU 渲染、像素完整性、零空闲重绘与 macOS 交通灯零重叠审计）。
+- 每次合入均需通过 `./scripts/check.sh`（格式化、严格 Clippy `-D warnings`、默认与 `--no-default-features` 全量测试、工作区依赖边界校验）与 `python3 scripts/pica-visual-check.py --build`（12 场景桌面渲染、像素完整性、零空闲重绘与 macOS 交通灯零重叠审计）。
 - 下一阶段演进由 GitHub Issues `#419`–`#425` 驱动：对照 `quiet-md` 的性能与内存专项（`#419`）、独立 `pica daemon` 与 Windows IPC（`#420`）、释放 Rune 深度特性（`#421`）、第三方沙箱插件协议（`#422`）、用户自定义语法与冲突检查器（`#423`）、独立词库与日报名词解释（`#424`）、以及类似 Magpie Artifact 的 Markdown 发布与自定义提示词注入（`#425`）。

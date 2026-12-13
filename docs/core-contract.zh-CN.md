@@ -66,7 +66,7 @@ Pica 的官方插件位于 `crates/pica-workbench/src/plugins.rs`（共 **16 个
 ### 3.2 必过门禁
 ```bash
 ./scripts/check.sh                     # fmt + clippy(-D warnings) + default & --no-default-features tests + boundaries
-python3 scripts/pica-visual-check.py --build  # 8 场景真实 GPU 渲染、零重叠、零空闲重绘与性能审计
+python3 scripts/pica-visual-check.py --build  # 12 场景桌面渲染、零重叠、零空闲重绘与性能审计
 ```
 
 ---
@@ -82,7 +82,7 @@ python3 scripts/pica-visual-check.py --build  # 8 场景真实 GPU 渲染、零�
 | 4 万字文档桌面增量打字（`pica-ui` 无头帧） | ≤ 8.33 ms (120fps) | **< 4 ms** | 达标 |
 | 4 万字文档虚拟滚动布局节点数（`perf_tests`） | < 2,500 节点 | **~962 节点**（8 号 GPU 场景） | 达标 |
 | 侧栏/大纲拖拽重调宽（`Live<f32>`） | 0 次 `view()` 重建 | **0 次重建** | 达标 |
-| 静止帧重绘（`pica-visual-check.py` 8 场景） | 0 帧空闲绘制 | **8/8 场景 `the window draws none`** | 达标 |
+| 静止帧重绘（`pica-visual-check.py` 12 场景） | 0 帧空闲绘制 | **12/12 场景 `the window draws none`** | 达标 |
 | 10 MiB 无头核心关闭文档并 `malloc_trim` 后常驻 | 不泄漏、可回落 | RssAnon 155.8 → **2.8 MiB**（四轮不涨） | 达标 |
 
 ### 4.2 尚未达标项与真实数据（由 `#419` 持续跟踪）

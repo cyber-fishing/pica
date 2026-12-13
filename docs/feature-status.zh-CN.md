@@ -90,6 +90,6 @@
 | 能力 | 状态 | 说明 |
 | --- | --- | --- |
 | 三平台打包脚本（macOS DMG / Linux tar.gz / Windows zip）与更新检查 | 部分实装 | 打包脚本、校验和、CI 手动触发工作流与用户主动触发的 `pica-github::release` 更新检查已落地；三平台代码签名、公证与自动静默更新尚未配置 |
-| 8 场景自动化 GPU 视觉与性能门禁（`pica-visual-check.py`） | 已实装 | 每次迭代自动检验深浅色极性、macOS 交通灯零重叠、零空闲重绘、零无键兄弟位移与 4 万字文档布局节点上限 |
+| 12 场景自动化 GPU 视觉与性能门禁（`pica-visual-check.py`） | 已实装 | 每次迭代自动检验深浅色极性、macOS 交通灯零重叠、零空闲重绘、零无键兄弟位移与长文档布局节点上限，覆盖分屏、统计页、批注、语法工作台和 400 行表格查找 |
 | 性能与内存专项（对标 `quiet-md`、CST ≤ 4 B/char、真机内存治理） | 规划中 | 详见 [#419](https://github.com/cyber-fishing/pica/issues/419) 与 [内存基线记录](memory-baseline.zh-CN.md) |
 | 释放 Rune 深度特性（`Tracked`/`region`、PDF 选字、80 语言高亮等） | 规划中 | 详见 [#421](https://github.com/cyber-fishing/pica/issues/421) |

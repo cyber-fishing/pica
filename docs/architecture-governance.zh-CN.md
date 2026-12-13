@@ -50,7 +50,7 @@
    - **内联 `#[cfg(test)]` 体积红线（≤ 200 行）**：任意生产 `.rs` 文件中的内联 `#[cfg(test)] mod ... { ... }` 总行数不得超过 **200 行**，超出必须外置为同级 `#[cfg(test)] #[path = "..._tests.rs"] mod tests;` 或目录内 `tests.rs`。
    - **脚本 Cargo target 有效性校验**：自动解析 `scripts/` 下 `.sh` / `.py` / `.ps1` 中的 `cargo (test|run|build|bench)` 调用，对照 `cargo metadata --locked --no-deps --format-version 1` 核验所有 `-p/--package` 与 `--test` / `--example` / `--bin` / `--bench` 均真实存在，杜绝失效僵尸脚本。
 4. **插件契约漂移守卫**：`python3 -I scripts/check-plugin-contract.py --check`（已接入 `scripts/check.sh`）校验 `plugin-contract.json` 与生成产物（`pica.d.ts`、`plugin_contract_gen.rs`）零漂移及高风险权限约束。
-5. **布局零重叠与性能守卫**：`crates/pica-ui/src/layout_audit/`（几何零重叠/零越界/对比度）+ `crates/pica-ui/src/perf_tests.rs`（大文档虚拟化节点上限与 `live_only` 零重建）+ `scripts/pica-visual-check.py`（8 场景真实 GPU 截图、像素极性、交通灯零重叠与零空闲重绘）。
+5. **布局零重叠与性能守卫**：`crates/pica-ui/src/layout_audit/`（几何零重叠/零越界/对比度）+ `crates/pica-ui/src/perf_tests.rs`（大文档虚拟化节点上限与 `live_only` 零重建）+ `scripts/pica-visual-check.py`（12 场景桌面截图、像素极性、交通灯零重叠与零空闲重绘）。
 6. **规范与双向多语言棘轮**：CommonMark 652/652 规范测试（`crates/pica-markdown/tests/spec_html.rs`）与双向 i18n 守卫（`crates/pica-ui/tests/i18n_keys.rs`，同时校验生产代码引用的所有键在 `en` / `zh-CN` 中完整存在，且反向禁止 `crates/pica-workbench/locales/ui.yml` 中残留未被生产代码引用的孤儿键）。
 
 ---
