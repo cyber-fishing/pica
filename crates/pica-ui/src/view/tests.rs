@@ -497,7 +497,13 @@ fn palette_workspace_search_opens_the_panel_and_results_jump_to_the_hit() {
             .focused
     );
 
+    rt.click_settle(crate::workspace_search::SEARCH_CASE_KEY);
+    assert!(
+        rt.element(crate::workspace_search::SEARCH_FIELD_KEY)
+            .focused
+    );
     rt.key(Key::Text("RUNE".to_owned()).into());
+    assert_eq!(rt.doc_text(first), "# 第一篇\r\n\r\n你好 RUNE🙂\r\n");
     assert!(
         rt.settle_until(3_000, 2, |r| {
             live_element(r, crate::workspace_search::SEARCH_STATUS_KEY)

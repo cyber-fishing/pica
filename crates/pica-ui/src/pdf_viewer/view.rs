@@ -374,12 +374,14 @@ fn find_bar_view<S: 'static>(
                 .control_size(ControlSize::Small)
                 .pressed(tab.find.case_sensitive())
                 .help(tr("find.case"))
-                .on_press(move |state: &mut S, _tx: &mut Tx| {
+                .on_press(move |state: &mut S, tx: &mut Tx| {
                     let pdf = case_mut(state);
+                    tx.focus(pdf.find_input_key(), false);
                     pdf.find.toggle_case_sensitive();
                     pdf.trigger_find_search();
                 })
                 .build(kit)
+                .preserve_focus_on_press(true)
                 .key(tab.el_key("pdf-find-case")),
         )
         .child(
@@ -401,6 +403,7 @@ fn find_bar_view<S: 'static>(
                     }
                 })
                 .build(kit)
+                .preserve_focus_on_press(true)
                 .key(tab.el_key("pdf-find-prev")),
         )
         .child(
@@ -415,6 +418,7 @@ fn find_bar_view<S: 'static>(
                     }
                 })
                 .build(kit)
+                .preserve_focus_on_press(true)
                 .key(tab.el_key("pdf-find-next")),
         )
         .child(

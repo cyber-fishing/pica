@@ -226,8 +226,10 @@ where
         row()
             .key(key)
             .role("checkbox")
-            .label(label)
+            .label(label.clone())
+            .help(label)
             .focusable(true)
+            .preserve_focus_on_press(true)
             .min_h(24.0)
             .px(7.0)
             .center()
@@ -241,6 +243,9 @@ where
             .hover(palette.hover)
             .focus_ring(1.5, 1.0, palette.accent)
             .on_press(move |host: &mut S, tx: &mut Tx| {
+                if tx.focused() != Some(SEARCH_FIELD_KEY) {
+                    tx.focus(SEARCH_FIELD_KEY, false);
+                }
                 toggle(lens(host));
                 schedule(host, tx);
             })

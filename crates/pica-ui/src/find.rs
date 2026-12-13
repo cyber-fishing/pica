@@ -401,8 +401,12 @@ pub fn view<S: 'static>(
                 .control_size(ControlSize::Small)
                 .disabled(no_results && !panel.scan.is_running())
                 .label(crate::i18n::tr("find.previous"))
-                .on_press(move |host: &mut S, tx: &mut rune::Tx| previous(host, tx))
+                .on_press(move |host: &mut S, tx: &mut rune::Tx| {
+                    focus_find_field(tx, QUERY_KEY);
+                    previous(host, tx);
+                })
                 .build(&kit)
+                .preserve_focus_on_press(true)
                 .key(PREVIOUS_KEY),
         )
         .child(
@@ -411,8 +415,12 @@ pub fn view<S: 'static>(
                 .control_size(ControlSize::Small)
                 .disabled(no_results && !panel.scan.is_running())
                 .label(crate::i18n::tr("find.next"))
-                .on_press(move |host: &mut S, tx: &mut rune::Tx| next(host, tx))
+                .on_press(move |host: &mut S, tx: &mut rune::Tx| {
+                    focus_find_field(tx, QUERY_KEY);
+                    next(host, tx);
+                })
                 .build(&kit)
+                .preserve_focus_on_press(true)
                 .key(NEXT_KEY),
         )
         .child(toggle_button::<S>(
@@ -568,8 +576,12 @@ pub fn view<S: 'static>(
                     .control_size(ControlSize::Small)
                     .disabled(no_results || panel.scan.is_running())
                     .help(crate::i18n::tr("find.replace_tooltip"))
-                    .on_press(move |host: &mut S, tx: &mut rune::Tx| replace(host, tx))
+                    .on_press(move |host: &mut S, tx: &mut rune::Tx| {
+                        focus_find_field(tx, REPLACEMENT_KEY);
+                        replace(host, tx);
+                    })
                     .build(&kit)
+                    .preserve_focus_on_press(true)
                     .key(REPLACE_KEY),
             )
             .child(
@@ -578,8 +590,12 @@ pub fn view<S: 'static>(
                     .control_size(ControlSize::Small)
                     .disabled(no_results || panel.scan.is_running())
                     .help(crate::i18n::tr("find.replace_all_tooltip"))
-                    .on_press(move |host: &mut S, tx: &mut rune::Tx| replace_all(host, tx))
+                    .on_press(move |host: &mut S, tx: &mut rune::Tx| {
+                        focus_find_field(tx, REPLACEMENT_KEY);
+                        replace_all(host, tx);
+                    })
                     .build(&kit)
+                    .preserve_focus_on_press(true)
                     .key(REPLACE_ALL_KEY),
             )
     });
@@ -603,6 +619,14 @@ pub fn view<S: 'static>(
         )
 }
 
+// A click may originate in the editor with the panel still open. In that
+// case typing after changing a search option belongs to the query, too.
+fn focus_find_field(tx: &mut rune::Tx, fallback: &'static str) {
+    if !matches!(tx.focused(), Some(QUERY_KEY | REPLACEMENT_KEY)) {
+        tx.focus(fallback, false);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn toggle_button<S: 'static>(
     key: &'static str,
@@ -620,6 +644,7 @@ fn toggle_button<S: 'static>(
         crate::i18n::tr_fmt!("find.option_off", name => name.clone())
     };
     button_base(key, description, theme)
+        .preserve_focus_on_press(true)
         .help(name)
         .checked(checked)
         .size(26.0, 26.0)
@@ -632,6 +657,7 @@ fn toggle_button<S: 'static>(
         })
         .press(theme.hover)
         .on_press(move |host: &mut S, tx: &mut rune::Tx| {
+            focus_find_field(tx, QUERY_KEY);
             toggle(lens(host));
             search(host, tx);
         })

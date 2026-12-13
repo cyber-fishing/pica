@@ -159,6 +159,46 @@ fn reading_search_shows_matched_fields_even_in_a_folded_header() {
 }
 
 #[test]
+fn typing_after_a_search_control_never_inserts_into_the_document() {
+    let original = "abc abc\n";
+    let mut rt = runtime(original);
+    let id = rt.active_doc();
+    rt.focus_editor();
+    rt.press_cmd('f');
+    rt.settle();
+    rt.click_settle(REGEX_KEY);
+    rt.press_key(Key::Text("a".into()));
+    assert_eq!(rt.doc_text(id), original);
+    assert_eq!(rt.main_win().find.query(), "a");
+    rt.click_settle(REGEX_KEY);
+    assert_eq!(rt.main_win().find.total(), 2);
+    for key in [CASE_KEY, NEXT_KEY, PREVIOUS_KEY, WORD_KEY, WORD_KEY] {
+        rt.click_settle(key);
+        assert!(rt.element(QUERY_KEY).focused, "lost query focus on {key}");
+    }
+    rt.press_key(Key::Text("bc".into()));
+    assert_eq!(rt.main_win().find.total(), 2);
+    rt.click_settle(REPLACE_TOGGLE_KEY);
+    for key in [CASE_KEY, NEXT_KEY, PREVIOUS_KEY] {
+        rt.click_settle(key);
+        assert!(
+            rt.element(REPLACEMENT_KEY).focused,
+            "lost replacement focus on {key}"
+        );
+    }
+    rt.press_key(Key::Text("X".into()));
+    assert_eq!(rt.doc_text(id), original);
+    rt.click_settle(REPLACE_KEY);
+    assert!(rt.element(REPLACEMENT_KEY).focused);
+    assert!(rt.doc_text(id).contains('X'));
+    rt.click_settle(REPLACE_ALL_KEY);
+    assert_eq!(rt.doc_text(id), "X X\n");
+    assert!(rt.element(REPLACEMENT_KEY).focused);
+    rt.press_key(Key::Text("Y".into()));
+    assert_eq!(rt.doc_text(id), "X X\n");
+}
+
+#[test]
 fn a_refined_query_keeps_the_first_hit_and_escape_releases_matches() {
     let mut rt = runtime("湖泊 水质 湖泊");
     let id = rt.active_doc();
