@@ -133,6 +133,17 @@ pub(super) fn open_document_then(
         restore_scroll,
         tx,
     )?;
+    after_document_open(state, window_key, target, tx, after);
+    Ok(())
+}
+
+pub(super) fn after_document_open(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    target: WorkspacePath,
+    tx: &mut Tx,
+    after: impl FnOnce(&mut WorkbenchState, &str, &mut Tx) + 'static,
+) {
     let checked = move |state: &mut WorkbenchState, key: &str, tx: &mut Tx| {
         let current = state
             .windows
@@ -152,7 +163,6 @@ pub(super) fn open_document_then(
     } else {
         checked(state, window_key, tx);
     }
-    Ok(())
 }
 
 /// A reveal supplies its own scroll target. Restoring the saved scroll in

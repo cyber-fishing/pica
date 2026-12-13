@@ -22,6 +22,9 @@ use super::{MAX_ZOOM, SVG_RASTER_TARGET_PT};
 
 impl ResourceTabState {
     pub(super) fn schedule_classify(&mut self, retried: bool) {
+        self.classified_text = None;
+        self.pending_actions
+            .retain(|a| !matches!(a, ResourceAction::ReopenAsText(_)));
         self.generation = self.generation.wrapping_add(1);
         let input = (
             self.generation,
@@ -78,7 +81,8 @@ impl ResourceTabState {
             Ok(classified) => {
                 self.abs_path = classified.real;
                 match classified.class {
-                    ResourceClass::Text(_) => {
+                    ResourceClass::Text(loaded) => {
+                        self.classified_text = Some(loaded);
                         self.probe = None;
                         self.kind = ResourceKind::Unsupported(UnsupportedReason::Changed);
                         self.pending_actions

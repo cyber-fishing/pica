@@ -84,34 +84,6 @@ impl WindowViewMut<'_> {
         Ok(id)
     }
 
-    /// Opens any valid UTF-8 plain-text or source file inside this window in `RawSource` mode.
-    ///
-    /// # Errors
-    /// Returns workspace sandbox, I/O, or UTF-8 decoding errors.
-    pub fn open_text_document(&mut self, relative: &str) -> Result<DocumentId, WorkbenchError> {
-        self.ime_cancel();
-        self.clear_vertical_goal();
-        let id = self.window.pane.open_document(self.workspace, relative)?;
-        self.window.status = None;
-        let primary_pane_id = self.window.pane.pane(id);
-        if let Some(pane) = self.window.sub.dock.active_mut() {
-            if let Some(pid) = primary_pane_id {
-                pane.editor_panes.entry(id).or_insert(pid);
-            }
-            pane.open_tab(crate::dock::PaneTab::Document(id), false, None);
-        }
-        self.window
-            .sub
-            .problems
-            .set_active_document(Some(id), self.workspace);
-        self.window
-            .sub
-            .files_panel
-            .sync_open_documents(self.workspace);
-        self.sync_table_menu(id);
-        Ok(id)
-    }
-
     /// Attaches an already-open workspace document to a pane in this window.
     /// Does not modify `dock` tabs — callers such as `finish_attaching_markdown_doc`
     /// open the `PaneTab` with the requested `preview` flag.

@@ -970,3 +970,79 @@ fn leaving_workspace_tools_and_resource_previews_keeps_the_reading_position() {
     }
     assert!(failed.is_empty(), "{failed:?}");
 }
+
+#[test]
+fn plain_text_session_restores_distinct_pane_selections_and_viewports() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path();
+    let source = "# Not a heading\n\nlet raw = true;\n\n".repeat(1200);
+    fs::write(root.join("notes.txt"), &source).unwrap();
+    let mut rt = boot(WorkbenchState::open_for_tests(root).unwrap());
+    rt.with_tx(|s, tx| open_workspace_path(s, MAIN_WINDOW_KEY, "notes.txt", false, tx).unwrap());
+    assert!(rt.settle_until(5000, 1, |r| {
+        r.state.windows[MAIN_WINDOW_KEY]
+            .sub
+            .resource_tabs
+            .is_empty()
+    }));
+    rt.select_range(2..5);
+    set_y(&mut rt, 696.);
+    rt.press_cmd('\\');
+    rt.settle();
+    rt.select_range(17..24);
+    set_y(&mut rt, 1420.);
+    let saved = capture_session_state(&rt.state, MAIN_WINDOW_KEY);
+    assert_eq!(saved.panes.len(), 2);
+    assert_eq!(saved.active_pane, 1);
+    drop(rt);
+    let mut rt = boot(WorkbenchState::open_for_tests(root).unwrap());
+    rt.with_tx(|s, tx| restore_session_state(s, MAIN_WINDOW_KEY, &saved, tx));
+    rt.settle();
+    let id = rt.active_doc();
+    let doc = rt.state.workspace.document(id).unwrap();
+    assert_eq!(doc.pane_ids().count(), 2);
+    assert!(rt.main_win().sub.resource_tabs.is_empty());
+    let dock = &rt.main_win().sub.dock;
+    for (slot, (a, b, y)) in dock
+        .pane_order()
+        .iter()
+        .zip([(2, 5, 696.), (17, 24, 1420.)])
+    {
+        let pane = &dock.panes[slot];
+        let editor = doc.pane(pane.editor_panes[&id]).unwrap();
+        assert_eq!(
+            editor.projection(),
+            pica_editor::ProjectionPolicy::RawSource
+        );
+        let primary = editor.selections().primary();
+        assert_eq!((primary.anchor.get(), primary.head.get()), (a, b));
+        assert!((pane.scroll_y.get() - y).abs() < 3.);
+    }
+}
+
+#[test]
+fn navigating_back_to_closed_source_keeps_the_destination_even_after_a_truncation() {
+    let (temp, mut rt) = navigation_fixture();
+    for (file, offset, expected) in [("example.txt", 7, 7), ("short.txt", 200, 12)] {
+        fs::write(temp.path().join(file), "abcdef ghijk").unwrap();
+        rt.update(|s, tx| {
+            super::commands_nav::navigate_to_place(
+                s,
+                MAIN_WINDOW_KEY,
+                crate::dock::NavPlace::Document {
+                    path: file.to_owned(),
+                    offset,
+                },
+                tx,
+            );
+        });
+        let id = rt.active_doc();
+        assert_eq!(rt.state.workspace.document_path(id).unwrap().as_str(), file);
+        let pane = rt.state.document_and_pane(id).unwrap().1;
+        assert_eq!(pane.projection(), ProjectionPolicy::RawSource);
+        assert_eq!(
+            pane.selections().primary().head,
+            BufferOffset::new(expected)
+        );
+    }
+}

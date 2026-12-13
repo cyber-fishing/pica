@@ -193,6 +193,28 @@ impl DockPane {
             .and_then(|handle| self.entries.get(&handle))
     }
 
+    /// Replace a loading resource in place. Preserve the handle (order,
+    /// pin, preview, active tab) and any return link to the old placeholder.
+    pub(crate) fn accept_source(&mut self, path: &WorkspacePath, id: DocumentId) {
+        let from = PaneTab::Resource(path.clone());
+        let to = PaneTab::Document(id);
+        if self.return_origin == Some(ReturnOrigin::Tab(from.clone())) {
+            self.return_origin = Some(ReturnOrigin::Tab(to.clone()));
+        }
+        let Some(handle) = self.handle_of(&from) else {
+            return;
+        };
+        if let Some(existing) = self.handle_of(&to) {
+            let active = self.strip.active() == Some(handle);
+            self.close_tab(&from);
+            if active {
+                self.strip.activate(existing);
+            }
+        } else {
+            self.entries.insert(handle, to);
+        }
+    }
+
     /// Closes `tab` in this pane; clears preview flag if it was the preview tab.
     pub(crate) fn close_tab(&mut self, tab: &PaneTab) -> bool {
         let Some(handle) = self.handle_of(tab) else {

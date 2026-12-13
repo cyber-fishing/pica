@@ -79,6 +79,7 @@ mod pending_open;
 mod poll;
 pub(crate) mod preview;
 mod session_recovery;
+mod source_text;
 mod studio;
 mod subsystems_dispatch;
 mod workspace_panels;

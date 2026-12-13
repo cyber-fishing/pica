@@ -184,3 +184,90 @@ fn opening_a_resource_activates_its_slot_when_the_previous_preview_was_inactive(
     assert!(matches!(pane.active_tab(), Some(PaneTab::Resource(p)) if p.as_str() == "b.bin"));
     assert_eq!(rt.main_win().sub.resource_tabs.len(), 1);
 }
+
+#[test]
+fn classifying_text_in_the_background_preserves_the_preview_handle_and_typing_target() {
+    let mut rt = TestWorkbench::new()
+        .unwatched()
+        .with_file("keep.md", "Keep")
+        .with_file("notes.txt", "# Plain text\n")
+        .with_file("other.md", "Other")
+        .open_markdown("keep.md")
+        .live()
+        .boot_strict((1250., 720.), false);
+    let kept = rt.active_doc();
+    let path = rt.state.workspace.resolve("notes.txt").unwrap();
+    let mut handle = None;
+    rt.with_tx(|s, tx| {
+        open_workspace_path(s, MAIN_WINDOW_KEY, "notes.txt", true, tx).unwrap();
+        handle = s.windows[MAIN_WINDOW_KEY]
+            .sub
+            .dock
+            .active()
+            .unwrap()
+            .strip
+            .active();
+        open_workspace_path(s, MAIN_WINDOW_KEY, "keep.md", false, tx).unwrap();
+    });
+    rt.place_caret(3);
+    assert!(rt.settle_until(5000, 1, |r| {
+        r.state.windows[MAIN_WINDOW_KEY]
+            .sub
+            .resource_tabs
+            .is_empty()
+    }));
+    assert_eq!(rt.active_doc(), kept);
+    assert_eq!(rt.selection(kept), (3, 3));
+    let id = rt
+        .state
+        .workspace
+        .open_documents()
+        .find(|(_, p)| *p == &path)
+        .unwrap()
+        .0;
+    let tab = PaneTab::Document(id);
+    let pane = rt.main_win().sub.dock.active().unwrap();
+    assert!(handle.is_some());
+    assert_eq!(pane.handle_of(&tab), handle);
+    assert!(pane.is_preview(&tab));
+    assert_eq!(pane.tab_count(), 2);
+    let source = rt.state.workspace.document(id).unwrap();
+    assert_eq!(
+        source.pane(pane.editor_panes[&id]).unwrap().projection(),
+        pica_editor::ProjectionPolicy::RawSource
+    );
+    open(&mut rt, "other.md", true);
+    assert!(rt.state.workspace.document(id).is_none());
+    assert_eq!(rt.state.workspace.open_documents().count(), 2);
+}
+
+#[test]
+fn source_reopen_reuses_the_editor_and_never_displaces_an_unrelated_preview() {
+    let mut rt = TestWorkbench::new()
+        .unwatched()
+        .with_file("notes.txt", "# Source\n")
+        .with_file("other.md", "Other")
+        .live()
+        .boot_strict((1250., 720.), false);
+    open(&mut rt, "notes.txt", false);
+    assert!(rt.settle_until(5000, 1, |r| {
+        r.state.windows[MAIN_WINDOW_KEY]
+            .sub
+            .resource_tabs
+            .is_empty()
+    }));
+    let doc = rt.active_doc();
+    rt.place_caret(1);
+    rt.with_tx(|s, _| {
+        assert!(s.insert_text("edited"));
+    });
+    open(&mut rt, "other.md", true);
+    let other = rt.active_doc();
+    open(&mut rt, "notes.txt", true);
+    assert_eq!(rt.active_doc(), doc);
+    assert_eq!(rt.active_text(), "#edited Source\n");
+    let pane = rt.main_win().sub.dock.active().unwrap();
+    assert_eq!(pane.preview(), Some(&PaneTab::Document(other)));
+    assert_eq!(rt.state.workspace.open_documents().count(), 2);
+    assert!(rt.main_win().sub.resource_tabs.is_empty());
+}

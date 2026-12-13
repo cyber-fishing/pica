@@ -286,58 +286,22 @@ pub(super) fn open_workspace_path_inner(
     }
     let applied = state.applied_settings(window_key);
 
-    if resolved.is_markdown() {
-        let already_in_window = state
+    if resolved.is_markdown()
+        || state
             .workspace
             .open_documents()
-            .find_map(|(doc_id, path)| (path == &resolved).then_some(doc_id))
-            .is_some_and(|doc_id| {
-                state
-                    .with_window(window_key, |w| w.pane.tabs().contains(doc_id))
-                    .unwrap_or(false)
-            });
-        match state.workspace.begin_open(&resolved)? {
-            OpenStart::Ready(id) => {
-                return finish_attaching_markdown_doc(
-                    state,
-                    window_key,
-                    id,
-                    &resolved,
-                    preview,
-                    already_in_window,
-                    reuse_existing_pane,
-                    restore_scroll,
-                    tx,
-                );
-            }
-            OpenStart::Load(staged) => {
-                let large = staged.byte_len() >= STAGED_OPEN_THRESHOLD_BYTES;
-                if large || prefer_async_markdown {
-                    state.with_window_mut(window_key, |window| {
-                        window.sub.stage_document(
-                            staged,
-                            preview,
-                            reuse_existing_pane,
-                            restore_scroll,
-                        );
-                    });
-                    return Ok(());
-                }
-                let loaded = staged.load()?;
-                let id = state.workspace.finish_open(loaded)?;
-                return finish_attaching_markdown_doc(
-                    state,
-                    window_key,
-                    id,
-                    &resolved,
-                    preview,
-                    already_in_window,
-                    reuse_existing_pane,
-                    restore_scroll,
-                    tx,
-                );
-            }
-        }
+            .any(|(_, path)| path == &resolved)
+    {
+        return source_text::open_known_text(
+            state,
+            window_key,
+            &resolved,
+            preview,
+            prefer_async_markdown,
+            reuse_existing_pane,
+            restore_scroll,
+            tx,
+        );
     }
 
     let pdf = resolved.is_pdf() && applied.plugins.enabled(plugin_ids::PDF_READER);
@@ -1056,19 +1020,7 @@ pub(super) fn navigate_to_place(
     state.with_window_mut(window_key, |w| w.sub.navigating_history = true);
     match place {
         NavPlace::Document { path, offset } => {
-            let _ = open_workspace_path_for_reveal(
-                state,
-                window_key,
-                &path,
-                tx,
-                move |state, window_key, tx| {
-                    let pos = pica_buffer::BufferOffset::new(offset);
-                    state.route(window_key, |w| {
-                        w.select_buffer_range(pos..pos, false);
-                    });
-                    crate::view::scroll_to_caret_center_always(state, window_key, tx);
-                },
-            );
+            let _ = source_text::revisit(state, window_key, &path, offset, tx);
         }
         NavPlace::Pdf { path, page } => {
             if open_workspace_path(state, window_key, &path, false, tx).is_ok()
@@ -1453,7 +1405,7 @@ pub(crate) fn dispatch_resource_action(
             let _ = open_workspace_path(state, window_key, path.as_str(), false, tx);
         }
         ResourceAction::ReopenAsText(path) => {
-            if let Err(err) = open_source_text_path(state, window_key, &path, false, tx) {
+            if let Err(err) = source_text::accept_classification(state, window_key, &path, tx) {
                 state.toast_error(window_key, err.to_string(), tx);
             }
         }
@@ -1467,8 +1419,8 @@ pub(crate) fn dispatch_resource_action(
     }
 }
 
-/// Opens a validated UTF-8 non-Markdown source/text file in the editor in `RawSource` mode,
-/// retiring any temporary [`ResourceTabState`] tab created during async classification.
+/// Opens known text, including a recovery target, using staged I/O for
+/// large documents. New resource tabs instead reuse their classifier result.
 pub(crate) fn open_source_text_path(
     state: &mut WorkbenchState,
     window_key: &str,
@@ -1477,79 +1429,16 @@ pub(crate) fn open_source_text_path(
     tx: &mut Tx,
 ) -> Result<(), WorkbenchError> {
     state.with_window_mut(window_key, |w| w.sub.begin_navigation());
-    let abs = state.workspace.absolute(resolved);
-    let (target_slot, outgoing_doc) = state
-        .with_window(window_key, |window| {
-            let slot = window.sub.dock.active_pane;
-            let outgoing = match window
-                .sub
-                .dock
-                .panes
-                .get(&slot)
-                .and_then(|p| p.active_tab())
-            {
-                Some(PaneTab::Document(out_id)) => Some(*out_id),
-                _ => None,
-            };
-            (slot, outgoing)
-        })
-        .unwrap_or((crate::dock::PaneSlotId(1), None));
-    let id = state
-        .route(window_key, |window| {
-            window.open_text_document(resolved.as_str())
-        })
-        .ok_or_else(|| WorkbenchError::Host("unknown window".to_owned()))??;
-    if let Some(out_id) = outgoing_doc
-        && out_id != id
-    {
-        capture_outgoing_doc_scroll(state, window_key, target_slot, out_id, tx);
-    }
-    state.route(window_key, |window| {
-        window.set_projection(pica_editor::ProjectionPolicy::RawSource);
-    });
-    state.with_window_ctx(window_key, |ctx| {
-        ctx.window.sub.resource_tabs.remove(resolved);
-        for pane in ctx.window.sub.dock.panes.values_mut() {
-            pane.close_tab(&PaneTab::Resource(resolved.clone()));
-        }
-        ctx.window.settings_panel.set_open(false);
-        ctx.window.sub.active_surface = ActiveSurface::Document;
-        if let Some(pane) = ctx.window.sub.dock.active_mut() {
-            pane.open_tab(PaneTab::Document(id), preview, None);
-        }
-        if !ctx.window.sub.navigating_history {
-            ctx.window
-                .sub
-                .dock
-                .history
-                .visit(crate::dock::NavPlace::Document {
-                    path: resolved.as_str().to_owned(),
-                    offset: 0,
-                });
-        }
-        ctx.window
-            .sub
-            .session_persistence
-            .record_recent(abs, RecentKind::File);
-        ctx.window
-            .sub
-            .files_panel
-            .follow_active(Some(resolved), ctx.workspace);
-        ctx.window
-            .sub
-            .problems
-            .set_active_document(Some(id), ctx.workspace);
-        ctx.window.settings_panel.persist_layout(
-            ctx.window.sub.sidebar_width,
-            ctx.window.sub.sidebar_collapsed,
-        );
-        ctx.window.sub.sync_visibility(ctx.workspace);
-    });
-    if outgoing_doc != Some(id) {
-        restore_incoming_doc_scroll(state, window_key, target_slot, id, tx);
-    }
-    tx.focus(crate::view::EDITOR_KEY, false);
-    Ok(())
+    source_text::open_known_text(
+        state,
+        window_key,
+        resolved,
+        preview,
+        !state.isolated && !rune::is_headless(),
+        true,
+        true,
+        tx,
+    )
 }
 
 /// Opens the anchored code-block language picker for the fenced code block containing

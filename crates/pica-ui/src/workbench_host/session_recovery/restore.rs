@@ -170,25 +170,24 @@ pub(in crate::workbench_host) fn restore_session_state_skipping(
             }
             let make_active = desired_active.as_deref() == Some(tab.path.as_str());
             match tab.view {
-                ViewPosition::Text(pos) if resolved.is_markdown() => {
-                    match state.workspace.begin_open(&resolved) {
-                        Ok(OpenStart::Ready(id)) => {
-                            let _ = finish_attaching_restored_markdown_doc(
-                                state,
-                                window_key,
-                                id,
-                                &resolved,
-                                slot,
-                                pos,
-                                &pane_tab_order,
-                                make_active,
-                                is_active_pane && make_active,
-                                tx,
-                            );
-                        }
-                        Ok(OpenStart::Load(staged)) => {
-                            if staged.byte_len() >= STAGED_OPEN_THRESHOLD_BYTES {
-                                state.with_window_mut(window_key, |window| {
+                ViewPosition::Text(pos) => match state.workspace.begin_open(&resolved) {
+                    Ok(OpenStart::Ready(id)) => {
+                        let _ = finish_attaching_restored_markdown_doc(
+                            state,
+                            window_key,
+                            id,
+                            &resolved,
+                            slot,
+                            pos,
+                            &pane_tab_order,
+                            make_active,
+                            is_active_pane && make_active,
+                            tx,
+                        );
+                    }
+                    Ok(OpenStart::Load(staged)) => {
+                        if staged.byte_len() >= STAGED_OPEN_THRESHOLD_BYTES {
+                            state.with_window_mut(window_key, |window| {
                                     let title = crate::i18n::tr_fmt!("documents.opening_tab", name => resolved.file_name());
                                     let tok = window.sub.tasks.begin(
                                         TaskKind::Open,
@@ -230,51 +229,45 @@ pub(in crate::workbench_host) fn restore_session_state_skipping(
                                     );
                                     queued_gens.push(gen_id);
                                 });
-                            } else {
-                                match staged
-                                    .load()
-                                    .and_then(|loaded| state.workspace.finish_open(loaded))
-                                {
-                                    Ok(id) => {
-                                        let _ = finish_attaching_restored_markdown_doc(
-                                            state,
-                                            window_key,
-                                            id,
-                                            &resolved,
-                                            slot,
-                                            pos,
-                                            &pane_tab_order,
-                                            make_active,
-                                            is_active_pane && make_active,
-                                            tx,
-                                        );
-                                    }
-                                    Err(err) => report_restore_open_error(
+                        } else {
+                            match staged
+                                .load()
+                                .and_then(|loaded| state.workspace.finish_open(loaded))
+                            {
+                                Ok(id) => {
+                                    let _ = finish_attaching_restored_markdown_doc(
                                         state,
                                         window_key,
+                                        id,
                                         &resolved,
-                                        &err.to_string(),
-                                        now,
+                                        slot,
+                                        pos,
+                                        &pane_tab_order,
+                                        make_active,
+                                        is_active_pane && make_active,
                                         tx,
-                                    ),
+                                    );
                                 }
+                                Err(err) => report_restore_open_error(
+                                    state,
+                                    window_key,
+                                    &resolved,
+                                    &err.to_string(),
+                                    now,
+                                    tx,
+                                ),
                             }
                         }
-                        Err(err) => report_restore_open_error(
-                            state,
-                            window_key,
-                            &resolved,
-                            &err.to_string(),
-                            now,
-                            tx,
-                        ),
                     }
-                }
-                ViewPosition::Text(_) => {
-                    let _ = open_workspace_path_inner(
-                        state, window_key, &tab.path, false, false, false, true, tx,
-                    );
-                }
+                    Err(err) => report_restore_open_error(
+                        state,
+                        window_key,
+                        &resolved,
+                        &err.to_string(),
+                        now,
+                        tx,
+                    ),
+                },
                 ViewPosition::Pdf(_) | ViewPosition::Resource(_) => {
                     if open_workspace_path_inner(
                         state, window_key, &tab.path, false, false, false, true, tx,

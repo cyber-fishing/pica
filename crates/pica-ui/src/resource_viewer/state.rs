@@ -65,6 +65,9 @@ pub(crate) struct ResourceTabState {
     pub(super) audio_worker: Latest<AudioOpenOutcome>,
     pub(super) svg_worker: Latest<SvgRenderOutcome>,
     pub(super) pending_actions: Vec<ResourceAction>,
+    // Owned exactly until the shell accepts this classification or a new
+    // generation supersedes it. Avoid a second synchronous read and parse.
+    pub(super) classified_text: Option<Box<pica_workspace::LoadedDocument>>,
     pub(super) prefer_silent_audio: bool,
 }
 
@@ -186,6 +189,7 @@ impl ResourceTabState {
             audio_worker: Latest::default(),
             svg_worker: Latest::default(),
             pending_actions: Vec::new(),
+            classified_text: None,
             prefer_silent_audio: false,
         }
     }
@@ -283,6 +287,10 @@ impl ResourceTabState {
     #[must_use]
     pub(crate) fn take_action(&mut self) -> Option<ResourceAction> {
         (!self.pending_actions.is_empty()).then(|| self.pending_actions.remove(0))
+    }
+
+    pub(crate) fn take_classified_text(&mut self) -> Option<pica_workspace::LoadedDocument> {
+        self.classified_text.take().map(|doc| *doc)
     }
 
     /// Drains all queued shell actions emitted during classification or polling.

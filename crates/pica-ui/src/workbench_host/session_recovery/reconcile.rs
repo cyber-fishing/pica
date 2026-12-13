@@ -279,8 +279,17 @@ pub(crate) fn restore_recovery_draft(
             },
         )
     } else {
+        let rel = rel_path.to_owned();
         open_source_text_path(state, window_key, &path, false, tx).map(|()| {
-            apply_attached_draft(state, window_key, rel_path, tx);
+            pending_open::after_document_open(
+                state,
+                window_key,
+                path,
+                tx,
+                move |state, key, tx| {
+                    apply_attached_draft(state, key, &rel, tx);
+                },
+            );
         })
     };
     if let Err(err) = opened {

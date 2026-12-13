@@ -77,7 +77,11 @@ pub(in crate::workbench_host) fn finish_attaching_markdown_doc(
     tx: &mut Tx,
 ) -> Result<(), WorkbenchError> {
     let abs = state.workspace.absolute(resolved);
-    let default_policy = default_markdown_projection(state, window_key, None);
+    let default_policy = if resolved.is_markdown() {
+        default_markdown_projection(state, window_key, None)
+    } else {
+        pica_editor::ProjectionPolicy::RawSource
+    };
     let (target_slot, outgoing_doc) = state
         .with_window_mut(window_key, |window| {
             let tab = PaneTab::Document(id);
@@ -112,7 +116,7 @@ pub(in crate::workbench_host) fn finish_attaching_markdown_doc(
         window_key,
         target_slot,
         id,
-        (!already_in_window).then_some(default_policy),
+        (!already_in_window || !resolved.is_markdown()).then_some(default_policy),
     )?;
     state.with_window_mut(window_key, |window| {
         window.settings_panel.set_open(false);
@@ -156,7 +160,11 @@ pub(in crate::workbench_host) fn finish_attaching_restored_markdown_doc(
     tx: &mut Tx,
 ) -> Result<(), WorkbenchError> {
     let abs = state.workspace.absolute(resolved);
-    let default_policy = default_markdown_projection(state, window_key, position.markdown_view);
+    let default_policy = if resolved.is_markdown() {
+        default_markdown_projection(state, window_key, position.markdown_view)
+    } else {
+        pica_editor::ProjectionPolicy::RawSource
+    };
 
     let (slot, prev_active_doc, prev_active_slot, slot_was_empty) = state
         .with_window(window_key, |window| {
