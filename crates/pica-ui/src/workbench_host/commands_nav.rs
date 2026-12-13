@@ -62,7 +62,7 @@ pub(crate) fn build_menu_snapshot(
         can_go_forward: window.sub.dock.history.has_next(),
         has_active_tab: window.sub.dock.active_tab().is_some(),
         has_closed_tab: !window.sub.dock.closed.is_empty(),
-        can_split: window.sub.dock.can_split(),
+        can_split: window.sub.dock.can_split_active(),
         can_close_pane: window.sub.dock.pane_count() > 1,
         sidebar_visible: (window.sub.session_mode.is_workspace() && !window.sub.sidebar_collapsed)
             || (window.sub.session_mode.is_quick_note() && !window.sub.inbox_sidebar_collapsed),
@@ -160,7 +160,7 @@ fn live_menu_signature(state: &WorkbenchState, window_key: &str) -> u64 {
             window.sub.dock.history.has_next(),
             window.sub.dock.active_tab().is_some(),
             !window.sub.dock.closed.is_empty(),
-            window.sub.dock.can_split(),
+            window.sub.dock.can_split_active(),
             window.sub.dock.pane_count() > 1,
             (is_ws && !window.sub.sidebar_collapsed)
                 || (is_qn && !window.sub.inbox_sidebar_collapsed),
@@ -784,66 +784,12 @@ pub(crate) fn dispatch_command_effect(
     }
 }
 
-fn dispatch_split_right(state: &mut WorkbenchState, window_key: &str, tx: &mut Tx) {
-    let source_info = state.with_window(window_key, |w| {
-        let current_tab = w
-            .sub
-            .dock
-            .active_tab()
-            .cloned()
-            .or_else(|| w.pane.tabs().active().map(PaneTab::Document));
-        let active_slot = w.sub.dock.active_pane;
-        let source_proj = match &current_tab {
-            Some(PaneTab::Document(id)) => w
-                .pane_id_for_slot(Some(active_slot), *id)
-                .and_then(|pid| state.workspace.document(*id)?.pane(pid))
-                .map(|p| p.projection()),
-            _ => None,
-        };
-        (active_slot, current_tab, source_proj)
-    });
-    let Some((active_slot, current_tab, source_proj)) = source_info else {
-        return;
-    };
-    let new_slot = state
-        .with_window_mut(window_key, |w| {
-            w.sub
-                .dock
-                .split_pane(active_slot, rune_kit::DockEdge::Right)
-        })
-        .flatten();
-    let Some(new_slot) = new_slot else {
-        state.toast_info(window_key, crate::i18n::tr("shell.pane_limit"), tx);
-        return;
-    };
-    if let Some(tab) = current_tab
-        && !tab.is_singleton()
+fn dispatch_split_right(state: &mut WorkbenchState, key: &str, tx: &mut Tx) {
+    if let Some(w) = state.windows.get(key)
+        && let Some(tab) = w.sub.dock.active_tab().cloned()
     {
-        match &tab {
-            PaneTab::Document(doc_id) => {
-                let _ = attach_document_in_slot(state, window_key, new_slot, *doc_id, source_proj);
-            }
-            PaneTab::Pdf(pdf_path) => {
-                let root = state.workspace.root().to_path_buf();
-                let budget = state.app.islands.budget.clone();
-                state.with_window_mut(window_key, |w| {
-                    w.sub
-                        .split_pdf_to_slot(active_slot, new_slot, root, pdf_path.clone(), &budget);
-                });
-            }
-            _ => {}
-        }
-        state.with_window_ctx(window_key, |ctx| {
-            if let Some(pane) = ctx.window.sub.dock.panes.get_mut(&new_slot) {
-                pane.open_tab(tab, false, None);
-            }
-            ctx.window.sub.begin_navigation();
-            restore_shown_pane_scroll(ctx.window, active_slot, tx);
-            sync_active_surface_from_dock(ctx.window);
-            ctx.window.sub.sync_visibility(ctx.workspace);
-        });
+        split_tab_right(state, key, w.sub.dock.active_pane, &tab, tx);
     }
-    mark_session_dirty(state, window_key);
 }
 
 const fn menu_to_command_effect(command: &MenuCommand) -> Option<CommandEffect> {

@@ -80,15 +80,7 @@ pub(super) fn render_dock_pane(
                                 Some(&tab_drop),
                             );
                         } else if from_slot != slot {
-                            crate::workbench_host::move_or_split_tab(
-                                s,
-                                k,
-                                from_slot,
-                                dragged_tab,
-                                slot,
-                                None,
-                                tx,
-                            );
+                            crate::workbench_host::move_tab(s, k, from_slot, dragged_tab, slot, tx);
                         }
                         return;
                     }

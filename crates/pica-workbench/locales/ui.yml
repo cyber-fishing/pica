@@ -2981,6 +2981,12 @@ command_palette:
   no_match_hint:
     en: "Try a command name, alias or exact ID."
     zh-CN: "请尝试命令名称、别名或完整 ID。"
+  single_pane:
+    en: Open another pane first
+    zh-CN: 请先打开另一个分栏
+  no_closed_tabs:
+    en: No closed tabs to reopen
+    zh-CN: 暂无可恢复的标签页
   reason_no_doc:
     en: "Open a Markdown document first."
     zh-CN: "请先打开一篇 Markdown 文档。"

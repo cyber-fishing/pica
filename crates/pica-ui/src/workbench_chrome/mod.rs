@@ -132,7 +132,7 @@ pub(crate) fn menubar_section(
             can_go_forward: window.sub.dock.history.has_next(),
             has_active_tab: window.sub.dock.active_tab().is_some(),
             has_closed_tab: !window.sub.dock.closed.is_empty(),
-            can_split: window.sub.dock.can_split(),
+            can_split: window.sub.dock.can_split_active(),
             can_close_pane: window.sub.dock.pane_count() > 1,
             sidebar_visible: if window.sub.session_mode.is_quick_note() {
                 !window.sub.inbox_sidebar_collapsed

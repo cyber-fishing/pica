@@ -1064,87 +1064,8 @@ pub(crate) fn reorder_tab_before(
     moved
 }
 
-impl WindowSubsystems {
-    /// Transfer the tab, its viewer and remembered viewport together.
-    pub(super) fn transfer_tab(
-        &mut self,
-        tab: &PaneTab,
-        from: crate::dock::PaneSlotId,
-        to: crate::dock::PaneSlotId,
-    ) -> bool {
-        if !self.dock.move_tab(tab.clone(), from, to) {
-            return false;
-        }
-        match tab {
-            PaneTab::Pdf(path) => self.move_pdf_tab(from, to, path),
-            PaneTab::Document(id) => {
-                if let Some(saved) = self.saved_doc_scroll_anchors.remove(&(from, *id)) {
-                    self.saved_doc_scroll_anchors.insert((to, *id), saved);
-                }
-            }
-            _ => {}
-        }
-        true
-    }
-}
-
-/// Moves `tab` from `from_slot` to `to_slot` (or splits `to_slot` on `edge` when `Some(edge)`).
-pub(crate) fn move_or_split_tab(
-    state: &mut WorkbenchState,
-    window_key: &str,
-    from_slot: crate::dock::PaneSlotId,
-    tab: PaneTab,
-    to_slot: crate::dock::PaneSlotId,
-    edge: Option<rune_kit::DockEdge>,
-    tx: &mut Tx,
-) -> bool {
-    let Some(w) = state.windows.get(window_key) else {
-        return false;
-    };
-    let dock = &w.sub.dock;
-    if !dock.panes.get(&from_slot).is_some_and(|p| p.contains(&tab))
-        || !dock.panes.contains_key(&to_slot)
-    {
-        return false;
-    }
-    if edge.is_none() && dock.panes[&to_slot].contains(&tab) {
-        if from_slot != to_slot {
-            activate_pane_tab(state, window_key, to_slot, &tab, tx);
-        }
-        return false;
-    }
-    let dest_slot = if let Some(split_edge) = edge {
-        if tab.is_singleton() {
-            return false;
-        }
-        let Some(new_slot) = state
-            .with_window_mut(window_key, |w| w.sub.dock.split_pane(to_slot, split_edge))
-            .flatten()
-        else {
-            state.toast_info(window_key, crate::i18n::tr("shell.pane_limit"), tx);
-            return false;
-        };
-        new_slot
-    } else {
-        to_slot
-    };
-
-    let moved = state
-        .with_window_ctx(window_key, |ctx| {
-            let moved = ctx.window.sub.transfer_tab(&tab, from_slot, dest_slot);
-            if moved {
-                ctx.window.sub.begin_navigation();
-                sync_active_surface_from_dock(ctx.window);
-                ctx.window.sub.sync_visibility(ctx.workspace);
-            }
-            moved
-        })
-        .unwrap_or(false);
-    if moved {
-        mark_session_dirty(state, window_key);
-    }
-    moved
-}
+mod panes;
+pub(crate) use panes::{move_tab, split_tab_right};
 
 /// Opens the Export dialog for a specific document (e.g. from the tab context menu).
 pub(crate) fn open_export_for_document(

@@ -264,6 +264,10 @@ impl WindowDock {
         self.panes.len() < MAX_PANES
     }
 
+    pub(crate) fn can_split_active(&self) -> bool {
+        self.can_split() && self.active_tab().is_some_and(|tab| !tab.is_singleton())
+    }
+
     /// Active pane read handle.
     #[must_use]
     pub(crate) fn active(&self) -> Option<&DockPane> {

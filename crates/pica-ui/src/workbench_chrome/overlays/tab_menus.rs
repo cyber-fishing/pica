@@ -189,15 +189,7 @@ pub(super) fn mount_tab_context_menu_overlay(
             false,
             theme,
             move |s, k, tx| {
-                let _ = crate::workbench_host::move_or_split_tab(
-                    s,
-                    k,
-                    slot,
-                    t.clone(),
-                    slot,
-                    Some(rune_kit::DockEdge::Right),
-                    tx,
-                );
+                crate::workbench_host::split_tab_right(s, k, slot, &t, tx);
             },
         ));
     }
