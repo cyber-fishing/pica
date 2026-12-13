@@ -19,6 +19,9 @@ desk:
   copy_prompt:
     en: "Copy instruction and excerpt"
     zh-CN: "复制指令与摘录"
+  prompt_copied:
+    en: "Instruction and excerpt copied"
+    zh-CN: "已复制指令和摘录"
   return_actions:
     en: "Back to actions"
     zh-CN: "返回操作"

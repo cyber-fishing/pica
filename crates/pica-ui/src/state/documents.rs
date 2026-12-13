@@ -155,6 +155,10 @@ impl WindowViewMut<'_> {
                 doc.detach_pane(pid);
             }
         }
+        self.window.agent_instructions.remove(&id);
+        if self.window.agent_draft.as_ref().is_some_and(|d| d.id == id) {
+            self.window.agent_draft = None;
+        }
         self.window.virtual_height_table.borrow_mut().remove_doc(id);
         self.window
             .snapshot_cache

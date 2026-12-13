@@ -104,7 +104,6 @@ pub(crate) fn show(w: &mut WindowState, tab: Tab) {
     }
     w.outline_inspector_open = true;
     w.right_inspector_tab = tab;
-    w.agent_draft = None;
     w.action_filter = commands::Palette::default();
 }
 pub(crate) fn available_commands(s: &WorkbenchState, k: &str) -> commands::Palette {
@@ -119,6 +118,7 @@ pub(crate) fn invoke(s: &mut WorkbenchState, k: &str, tx: &mut Tx) {
     let palette = available_commands(s, k);
     if let Some(w) = s.windows.get_mut(k) {
         if writing(w) && w.sub.viewport_width >= OUTLINE_INSPECTOR_MIN_VIEWPORT {
+            w.agent_draft = None;
             show(w, Tab::Actions);
             tx.focus(QUERY, false);
         } else {

@@ -87,7 +87,7 @@ impl WinKey {
     /// Builds a mutable lens `&mut WorkbenchState -> &mut T` scoped to this window.
     pub(crate) fn lens<T: 'static>(
         &self,
-        proj: fn(&mut WindowState) -> &mut T,
+        proj: impl Fn(&mut WindowState) -> &mut T + Clone + 'static,
     ) -> impl for<'a> Fn(&'a mut WorkbenchState) -> &'a mut T + Clone + 'static {
         let key = self.clone();
         move |s: &mut WorkbenchState| {

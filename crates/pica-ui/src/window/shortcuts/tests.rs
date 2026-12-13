@@ -340,3 +340,39 @@ fn comment_binding_preserves_the_selection_and_follows_rebind_and_disable() {
     assert!(!rt.has_key("comments-composer-input"));
     assert_eq!(rt.active_text(), "# First");
 }
+
+#[test]
+fn switching_notes_never_shares_the_agent_instruction_or_an_old_excerpt() {
+    let mut rt = note();
+    let first = rt.active_doc();
+    rt.select_range(2..7);
+    rt.click_settle("agent-prepare");
+    rt.press_key(Key::Text("For first only".into()));
+    rt.click_settle("agent-back");
+    rt.press_cmd('p');
+    rt.settle();
+    rt.press_key(Key::Text("second.md".into()));
+    rt.press_key(Key::Enter);
+    assert!(rt.settle_until(5000, 10, |r| {
+        r.state
+            .active_doc_id(crate::state::MAIN_WINDOW_KEY)
+            .is_some_and(|id| id != first)
+    }));
+    let second = rt.active_doc();
+    rt.select_range(2..8);
+    rt.click_settle("agent-prepare");
+    assert_eq!(rt.main_win().agent_instructions[&second].text, "");
+    assert_eq!(
+        rt.main_win().agent_instructions[&first].text,
+        "For first only"
+    );
+    rt.press_key(Key::Text("For second".into()));
+    rt.click_settle("agent-copy");
+    let req = rt.take_copy_request().unwrap();
+    assert!(req.content().text().starts_with("For second\n\n"));
+    assert!(req.content().text().ends_with("\nSecond"));
+    assert_eq!(
+        rt.main_win().agent_instructions[&first].text,
+        "For first only"
+    );
+}

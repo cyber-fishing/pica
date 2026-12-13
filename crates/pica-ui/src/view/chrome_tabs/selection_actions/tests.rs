@@ -192,6 +192,26 @@ fn active_syntax_resolves_every_builtin_style_from_the_note() {
     }
 }
 
+fn copy_excerpt(rt: &mut TestRuntime) -> String {
+    let id = rt.active_doc();
+    rt.main_win_mut()
+        .agent_instructions
+        .get_mut(&id)
+        .unwrap()
+        .text = "Check this excerpt".into();
+    rt.step();
+    rt.click_settle("agent-copy");
+    let copy = rt
+        .take_copy_request()
+        .expect("the preview copies on request");
+    copy.content()
+        .text()
+        .splitn(4, '\n')
+        .nth(3)
+        .unwrap()
+        .to_owned()
+}
+
 #[test]
 fn agent_preview_limits_the_excerpt_to_the_current_object() {
     let md = "# Private\n\n![图示](private.svg)\n\n| A | B |\n|---|---|\n| 123 | secret |\n";
@@ -199,24 +219,17 @@ fn agent_preview_limits_the_excerpt_to_the_current_object() {
     for (needle, expected) in [("图示", "图示"), ("123", "123")] {
         rt.place_caret_at(needle);
         rt.click_settle("agent-prepare");
-        assert_eq!(
-            rt.main_win().agent_draft.as_ref().unwrap().excerpt,
-            expected
-        );
         audit_runtime(&rt).assert_clean("agent draft");
-        rt.click_settle("agent-back");
+        assert_eq!(copy_excerpt(&mut rt), expected);
     }
     let at = md.find("123").unwrap();
     rt.select_range(at..at + 2);
     rt.click_settle("agent-prepare");
-    assert_eq!(rt.main_win().agent_draft.as_ref().unwrap().excerpt, "12");
-    rt.click_settle("agent-back");
+    assert_eq!(copy_excerpt(&mut rt), "12");
     rt.select_range(2..9);
     rt.click_settle("agent-prepare");
-    assert_eq!(
-        rt.main_win().agent_draft.as_ref().unwrap().excerpt,
-        "Private"
-    );
+    assert_eq!(copy_excerpt(&mut rt), "Private");
+    rt.click_settle("agent-prepare");
     rt.place_caret_at("secret");
     assert!(!rt.has_key("agent-excerpt"));
 }
@@ -287,4 +300,29 @@ fn nested_formatting_marks_both_toggles_without_changing_the_style_target() {
     assert_eq!(ctx.style, Some(SyntaxStyleTarget::Emphasis));
     assert!(ctx.inline.contains(&SyntaxStyleTarget::Strong));
     assert!(ctx.inline.contains(&SyntaxStyleTarget::Emphasis));
+}
+
+#[test]
+fn large_agent_preview_preserves_instruction_when_switching_tabs_and_copies_exact_selection() {
+    let content = "多次测量 🙂 和 e\u{301} 的数据。\n\n".repeat(1600);
+    let md = format!("# Top\n\n{content}unselected");
+    let mut rt = note(&md);
+    rt.select_range(7..7 + content.len());
+    rt.click_settle("agent-prepare");
+    let visible = rt.keys_with_prefix("agent-excerpt-row-");
+    assert!(!visible.is_empty() && visible.len() < 20, "{visible:?}");
+    audit_runtime(&rt).assert_clean("large agent excerpt");
+    let id = rt.active_doc();
+    rt.press_key(rune::Key::Text("Check this excerpt".into()));
+    rt.click_settle("desk-outline");
+    rt.click_settle("inspector-tab-actions");
+    assert!(rt.has_key("agent-instruction"));
+    assert_eq!(
+        rt.main_win().agent_instructions[&id].text,
+        "Check this excerpt"
+    );
+    assert!(rt.take_copy_request().is_none());
+    assert_eq!(copy_excerpt(&mut rt), content);
+    assert!(!rt.main_win().agent_instructions.contains_key(&id));
+    assert_eq!(rt.active_text(), md);
 }

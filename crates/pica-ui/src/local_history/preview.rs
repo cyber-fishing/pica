@@ -8,8 +8,7 @@ use pica_buffer::{Revision, Rope};
 use pica_workspace::DocumentId;
 
 const SYNC_BYTES: usize = 8 * 1024;
-const ROW_BYTES: usize = 1536;
-const ROW_LINES: usize = 16;
+use crate::preview_text::chunks;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct HistoryTarget {
@@ -33,40 +32,6 @@ pub(crate) struct Prepared {
     pub(super) pieces: Vec<Piece>,
     pub(super) live_len: usize,
     pub(super) live_hash: u64,
-}
-
-/// Prefer whole lines and keep the original byte ranges even for mixed CRLF,
-/// CJK and a single long unbroken line. Empty slices denote absent diff sides.
-fn chunks(mut text: &str) -> Vec<Range<usize>> {
-    let mut out = Vec::new();
-    let mut offset = 0;
-    while !text.is_empty() {
-        let end = text.floor_char_boundary(ROW_BYTES.min(text.len()));
-        let mut splits = text[..end]
-            .match_indices('\n')
-            .map(|(i, _)| i + 1)
-            .take(ROW_LINES);
-        let mut take = splits.by_ref().nth(ROW_LINES - 1).unwrap_or_else(|| {
-            if end == text.len() {
-                end
-            } else {
-                text[..end].rfind('\n').map_or(end, |i| i + 1)
-            }
-        });
-        if take < text.len() && !text[..take].ends_with('\n') {
-            // Keep common combining runs and emoji sequences on one row.
-            use unicode_segmentation::UnicodeSegmentation as _;
-            if let Some((at, _)) = text[..take].grapheme_indices(true).next_back()
-                && at > 0
-            {
-                take = at;
-            }
-        }
-        out.push(offset..offset + take);
-        offset += take;
-        text = &text[take..];
-    }
-    out
 }
 
 impl Prepared {
@@ -222,27 +187,5 @@ impl LocalHistoryUiState {
             }
         }
         true
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn snapshot_fragments_are_lossless_and_bounded_for_long_lines_emoji_and_crlf() {
-        for s in [
-            "🌊x👩‍💻e\u{301}".repeat(2400),
-            "\n".repeat(50_000),
-            "第一行\r\n第二行\r\n".repeat(3000),
-            "a".repeat(ROW_BYTES - 1) + "\r\n界",
-        ] {
-            let spans = chunks(&s);
-            assert!(
-                spans.iter().all(|r| r.len() <= ROW_BYTES
-                    && !r.is_empty()
-                    && !s[r.clone()].ends_with('\r'))
-            );
-            assert_eq!(spans.iter().map(|r| &s[r.clone()]).collect::<String>(), s);
-        }
     }
 }
