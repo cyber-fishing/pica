@@ -172,7 +172,10 @@ impl Request {
             return Err(err);
         }
         let tab = PaneTab::Document(id);
-        state.with_window_mut(key, |w| w.comparison = Some(pair));
+        state.with_window_mut(key, |w| {
+            w.comparison = Some(pair);
+            w.search_host.search_mut().did_compare();
+        });
         if let Some((slot, old)) = previous
             && old != id
         {

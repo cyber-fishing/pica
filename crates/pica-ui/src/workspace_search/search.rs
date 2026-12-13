@@ -1,5 +1,10 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
+use std::sync::Arc;
+
+mod display;
+use display::DisplayRows;
+pub(super) use display::Item;
 
 use pica_buffer::{BufferOffset, Revision};
 use pica_editor::FindOptions;
@@ -127,7 +132,8 @@ pub struct WorkspaceSearch {
     options: FindOptions,
     limit: usize,
     phase: SearchPhase,
-    rows: Vec<SearchRow>,
+    pub(super) display: Arc<DisplayRows>,
+    compared_selection: bool,
     pub(super) selected_hit: Option<usize>,
     expanded: std::collections::BTreeSet<WorkspacePath>,
     truncated: bool,
@@ -152,7 +158,8 @@ impl WorkspaceSearch {
             options: FindOptions::default(),
             limit: DEFAULT_SEARCH_LIMIT,
             phase: SearchPhase::Idle,
-            rows: Vec::new(),
+            display: Arc::default(),
+            compared_selection: false,
             selected_hit: None,
             expanded: Default::default(),
             truncated: false,
@@ -231,11 +238,7 @@ impl WorkspaceSearch {
     /// The grouped rows of the last applied result.
     #[must_use]
     pub fn rows(&self) -> &[SearchRow] {
-        &self.rows
-    }
-
-    pub(super) fn expanded(&self, path: &WorkspacePath) -> bool {
-        self.expanded.contains(path)
+        &self.display.rows
     }
 
     pub(super) fn toggle_group(&mut self, path: &WorkspacePath) {
@@ -243,6 +246,11 @@ impl WorkspaceSearch {
         if !self.expanded.remove(path) {
             self.expanded.insert(path.clone());
         }
+        self.display = Arc::new(DisplayRows::new(
+            Arc::clone(&self.display.rows),
+            &self.expanded,
+            self.display.version.wrapping_add(1),
+        ));
     }
 
     /// Whether the hit limit cut the last result short.
@@ -265,44 +273,34 @@ impl WorkspaceSearch {
     }
 
     pub(super) fn step_hit(&mut self, down: bool) -> Option<String> {
-        let mut visible = Vec::new();
-        let mut first = false;
-        for (index, row) in self.rows.iter().enumerate() {
-            match row {
-                SearchRow::File { .. } => first = true,
-                SearchRow::Hit { path, .. } => {
-                    if first || self.expanded(path) {
-                        visible.push(index);
-                    }
-                    first = false;
-                }
-            }
-        }
-        let len = visible.len();
-        if len == 0 {
+        let hits = &self.display.hits;
+        if hits.is_empty() {
             return None;
         }
         let pos = self
             .selected_hit
-            .and_then(|i| visible.iter().position(|v| *v == i));
-        let n = match (pos, down) {
-            (Some(i), true) => (i + 1) % len,
-            (Some(i), false) => (i + len - 1) % len,
+            .and_then(|i| hits.binary_search_by_key(&i, |&(source, _)| source).ok());
+        let next = match (pos, down) {
+            (Some(i), true) => (i + 1) % hits.len(),
+            (Some(i), false) => (i + hits.len() - 1) % hits.len(),
             (None, true) => 0,
-            (None, false) => len - 1,
+            (None, false) => hits.len() - 1,
         };
-        let index = visible[n];
-        self.selected_hit = Some(index);
-        if let SearchRow::Hit { path, range, .. } = &self.rows[index] {
-            Some(super::search_hit_key(path, range))
-        } else {
-            None
-        }
+        let (source, item) = hits[next];
+        self.selected_hit = Some(source);
+        self.compared_selection = false;
+        Some(self.display.items[item].key())
+    }
+
+    /// Keep the keyboard highlight for return, but only honor an explicit
+    /// pick once when cycling through the companion pane.
+    pub(crate) fn did_compare(&mut self) {
+        self.compared_selection = true;
     }
 
     pub(crate) fn selected_request(&self) -> Option<OpenRequest> {
         if let Some(SearchRow::Hit { path, range, .. }) =
-            self.selected_hit.and_then(|i| self.rows.get(i))
+            self.selected_hit.and_then(|i| self.rows().get(i))
         {
             Some(OpenRequest::new(path.clone(), Some(range.clone())))
         } else {
@@ -320,6 +318,7 @@ impl WorkspaceSearch {
         peer: Option<(&WorkspacePath, Range<BufferOffset>)>,
     ) -> Option<OpenRequest> {
         if self.selected_hit.is_some()
+            && (peer.is_none() || !self.compared_selection)
             && let Some(request) = self.selected_request()
             && !peer.as_ref().is_some_and(|(path, range)| {
                 *path == &request.path && Some(range) == request.range.as_ref()
@@ -332,7 +331,7 @@ impl WorkspaceSearch {
         let current = peer.as_ref().map(|(path, _)| *path);
         let mut first = None;
         let mut after = current.is_none();
-        for row in &self.rows {
+        for row in self.rows() {
             let SearchRow::Hit { path, range, .. } = row else {
                 continue;
             };
@@ -359,7 +358,7 @@ impl WorkspaceSearch {
     /// First hit when there is no keyboard selection.
     #[must_use]
     pub fn first_open_request(&self) -> Option<OpenRequest> {
-        self.rows.iter().find_map(|row| match row {
+        self.rows().iter().find_map(|row| match row {
             SearchRow::Hit { path, range, .. } => {
                 Some(OpenRequest::new(path.clone(), Some(range.clone())))
             }
@@ -376,7 +375,8 @@ impl WorkspaceSearch {
         if let Some(cancel) = self.cancel.take() {
             cancel.cancel();
         }
-        self.rows.clear();
+        self.display = Arc::default();
+        self.compared_selection = false;
         self.selected_hit = None;
         self.expanded.clear();
         self.truncated = false;
@@ -408,7 +408,8 @@ impl WorkspaceSearch {
             cancel.cancel();
         }
         self.phase = SearchPhase::Idle;
-        self.rows.clear();
+        self.display = Arc::default();
+        self.compared_selection = false;
         self.selected_hit = None;
         self.expanded.clear();
         self.truncated = false;
@@ -454,12 +455,16 @@ impl WorkspaceSearch {
             self.phase = SearchPhase::Searching;
             return SearchPublish::Stale;
         }
-        self.rows = group_search_results(&results);
+        self.display = Arc::new(DisplayRows::new(
+            Arc::new(group_search_results(&results)),
+            &self.expanded,
+            self.generation,
+        ));
         self.truncated = results.truncated;
         self.skipped = results.skipped;
         self.open_revisions = results.open_revisions;
         let files = self
-            .rows
+            .rows()
             .iter()
             .filter(|row| matches!(row, SearchRow::File { .. }))
             .count();

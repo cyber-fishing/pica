@@ -117,7 +117,7 @@ where
         }
         (Some(_), true, _) => body = body.child(no_headings(palette)),
         (Some(path), false, _) if count > 64 => {
-            let entries: Rc<Vec<OutlineEntry>> = Rc::new(outline.entries().to_vec());
+            let document = std::sync::Arc::clone(&outline.document);
             let path_owned = path.clone();
             let math_owned =
                 math_ctx.map(|m| (m.rope.clone(), m.tree.clone(), m.math.clone(), m.scale));
@@ -128,12 +128,13 @@ where
                 .key("outline-virtual-rows")
                 .w_full()
                 .growth(rune::GrowthSpec::default())
+                .virtual_rows_version((path, outline.revision(), count))
                 .virtual_rows(
                     count,
                     26.0,
                     |_s: &S, index: usize| std::borrow::Cow::Owned(format!("outline-vrow-{index}")),
                     move |_s: &S, index: usize| {
-                        let Some(entry) = entries.get(index) else {
+                        let Some(entry) = document.entries().get(index) else {
                             return col().w_full();
                         };
                         let mctx = math_owned.as_ref().map(|(rope, tree, math, scale)| {

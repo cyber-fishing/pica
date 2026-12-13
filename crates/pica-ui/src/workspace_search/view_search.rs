@@ -1,3 +1,4 @@
+mod results;
 use std::fmt;
 use std::rc::Rc;
 
@@ -144,16 +145,6 @@ where
             }
         });
 
-    // Keep every source reachable without rendering hundreds of matching lines
-    // from the first document. Expansion only changes presentation.
-    let total = search
-        .rows()
-        .iter()
-        .map(|item| match item {
-            SearchRow::File { path, count } => 1 + if search.expanded(path) { *count } else { 1 },
-            SearchRow::Hit { .. } => 0,
-        })
-        .sum();
     let mut body = col().w_full().min_w(0.).gap(6.);
     match search.phase() {
         SearchPhase::Idle => body = body.child(idle_guidance(palette)),
@@ -162,59 +153,8 @@ where
         }
         _ => {}
     }
-    let mut cursor = 0;
-    let mut visible = 0;
-    while let Some(SearchRow::File { path, count }) = search.rows().get(cursor) {
-        let expanded = search.expanded(path);
-        let mut group = col().w_full().min_w(0.).radius(9.).py(3.);
-        let shown = if expanded { *count } else { 1 };
-        for (offset, item) in search.rows()[cursor..=cursor + shown].iter().enumerate() {
-            let mut result = result_row(
-                item,
-                visible,
-                total,
-                palette,
-                Rc::clone(&open),
-                Rc::clone(&report),
-            );
-            if search.selected_hit == Some(cursor + offset) {
-                group = group.fill(palette.accent.alpha(0.09));
-                result = result.a11y_selected(true).fill(palette.accent.alpha(0.07));
-            }
-            group = group.child(result);
-            visible += 1;
-        }
-        if *count > 1 {
-            let lens = Rc::clone(&lens);
-            let target = path.clone();
-            let title = if expanded {
-                crate::i18n::tr("search.collapse_hits")
-            } else {
-                crate::i18n::tr_fmt!("search.more_hits", count => count - 1)
-            };
-            group = group.child(
-                row()
-                    .key(format!("search-more-{}", path.as_str()))
-                    .role("button")
-                    .label(title.clone())
-                    .focusable(true)
-                    .min_h(26.0)
-                    .px(10.0)
-                    .items_center()
-                    .radius(5.0)
-                    .hover(palette.hover)
-                    .focus_ring(1.5, 1.0, palette.accent)
-                    .on_press(move |s: &mut S| lens(s).toggle_group(&target))
-                    .child(
-                        text(title)
-                            .font(palette.detail)
-                            .color(palette.accent)
-                            .a11y_hidden(),
-                    ),
-            );
-        }
-        body = body.child(group);
-        cursor += count + 1;
+    if !search.display.items.is_empty() {
+        body = results::view(search, palette, Rc::clone(&lens), open, report);
     }
 
     let opts = search.options();

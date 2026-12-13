@@ -57,8 +57,7 @@ impl OutlineEntry {
 /// One document's outline built from `WorkspaceIndex`'s CST-derived outline.
 pub struct Outline {
     path: Option<WorkspacePath>,
-    revision: Option<Revision>,
-    entries: Vec<OutlineEntry>,
+    pub(super) document: std::sync::Arc<OutlineDocument>,
     phase: OutlinePhase,
     generation: u64,
     cancel: Option<SearchCancel>,
@@ -76,8 +75,7 @@ impl Outline {
     pub fn new() -> Self {
         Self {
             path: None,
-            revision: None,
-            entries: Vec::new(),
+            document: Default::default(),
             phase: OutlinePhase::Idle,
             generation: 0,
             cancel: None,
@@ -94,13 +92,13 @@ impl Outline {
     /// a disk-only document.
     #[must_use]
     pub fn revision(&self) -> Option<Revision> {
-        self.revision
+        self.document.revision()
     }
 
     /// Headings in document order.
     #[must_use]
     pub fn entries(&self) -> &[OutlineEntry] {
-        &self.entries
+        self.document.entries()
     }
 
     /// The lifecycle of the last build.
@@ -123,8 +121,7 @@ impl Outline {
             cancel.cancel();
         }
         if self.path.as_ref() != Some(&path) {
-            self.entries.clear();
-            self.revision = None;
+            self.document = Default::default();
         }
         self.path = Some(path.clone());
         self.phase = OutlinePhase::Loading;
@@ -153,8 +150,7 @@ impl Outline {
             cancel.cancel();
         }
         if self.path.as_ref() != Some(&path) {
-            self.entries.clear();
-            self.revision = None;
+            self.document = Default::default();
         }
         self.path = Some(path.clone());
         self.phase = OutlinePhase::Loading;
@@ -175,8 +171,7 @@ impl Outline {
             cancel.cancel();
         }
         self.path = None;
-        self.revision = None;
-        self.entries.clear();
+        self.document = Default::default();
         self.phase = OutlinePhase::Idle;
     }
 
@@ -213,8 +208,7 @@ impl Outline {
             self.phase = OutlinePhase::Loading;
             return OutlinePublish::Stale;
         }
-        self.revision = document.revision();
-        self.entries = document.entries().to_vec();
+        self.document = std::sync::Arc::new(document);
         self.phase = OutlinePhase::Ready;
         OutlinePublish::Applied
     }
@@ -355,6 +349,7 @@ pub struct OutlineRun {
 }
 
 /// One document's extracted headings.
+#[derive(Default)]
 pub struct OutlineDocument {
     revision: Option<Revision>,
     entries: Vec<OutlineEntry>,

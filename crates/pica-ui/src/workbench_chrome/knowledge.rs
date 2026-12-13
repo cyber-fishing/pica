@@ -86,6 +86,9 @@ pub(super) fn view(
 }
 
 #[cfg(test)]
+mod navigation_tests;
+
+#[cfg(test)]
 mod tests {
     use crate::state::WorkbenchRead;
     use crate::test_support::{TestWorkbench, cmd_key};
@@ -144,6 +147,10 @@ mod tests {
         rt.settle();
         rt.key(Key::Text("tide".to_owned()).into());
         assert!(rt.settle_until(3000, 2, |r| r.find("knowledge-compare").is_some()));
+        // Choose b once. Its highlighted row should not hijack every later
+        // comparison after the user continues through c and d.
+        rt.press_key(Key::Down);
+        rt.press_key(Key::Down);
         for n in ["two", "three", "four", "two"] {
             rt.click_settle("knowledge-compare");
             assert_eq!(rt.active_text(), format!("tide {n}"));
