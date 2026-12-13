@@ -2,6 +2,7 @@
 
 mod canvas;
 mod chrome;
+mod heights;
 mod popovers;
 mod semantic;
 mod virtualized;

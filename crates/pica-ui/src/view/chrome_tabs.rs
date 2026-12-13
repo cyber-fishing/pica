@@ -80,19 +80,7 @@ pub(crate) fn scroll_to_caret_smooth<S: WindowHost>(
 ) {
     let vrow = state
         .route(window_key, |w| {
-            let doc_id = w.active_document()?;
-            let doc = w.workspace.document(doc_id)?;
-            if doc.syntax().top_level_count() > VIRTUALIZE_BLOCK_THRESHOLD {
-                let pane_id = w.window.active_pane_id(doc_id)?;
-                let caret = doc.pane(pane_id)?.selections().primary().head;
-                let blk = doc
-                    .syntax()
-                    .top_level_index_at(caret)
-                    .unwrap_or_else(|| doc.syntax().top_level_count().saturating_sub(1));
-                Some(format!("vrow-{}-{blk}", document_key(doc_id)))
-            } else {
-                None
-            }
+            crate::editor_motion::active_caret_vrow_key(w)
         })
         .flatten();
     if let Some(vrow_key) = vrow {
@@ -128,7 +116,6 @@ pub(crate) fn scroll_to_hunk_center<S: WindowHost>(
             let doc = w.workspace.document(doc_id)?;
             let pane_id = w.window.active_pane_id(doc_id)?;
             let pane = doc.pane(pane_id)?;
-            let caret = pane.selections().primary().head;
             let leaf_key = if pane.projection().is_read_only() {
                 hunk_id
                     .map(|id| format!("agent-hunk-card-{id}"))
@@ -136,14 +123,7 @@ pub(crate) fn scroll_to_hunk_center<S: WindowHost>(
             } else {
                 EDITOR_CARET.to_owned()
             };
-            let vrow_key =
-                (doc.syntax().top_level_count() > VIRTUALIZE_BLOCK_THRESHOLD).then(|| {
-                    let blk = doc
-                        .syntax()
-                        .top_level_index_at(caret)
-                        .unwrap_or_else(|| doc.syntax().top_level_count().saturating_sub(1));
-                    format!("vrow-{}-{blk}", document_key(doc_id))
-                });
+            let vrow_key = crate::editor_motion::active_caret_vrow_key(w);
             Some((vrow_key, leaf_key))
         })
         .flatten();
@@ -157,91 +137,6 @@ pub(crate) fn scroll_to_hunk_center<S: WindowHost>(
         tx.scroll_center_in("document-scroll", leaf_key);
     } else {
         tx.scroll_center_in("document-scroll", EDITOR_CARET);
-    }
-}
-
-/// Fast O(1) per-block height estimate for `El::virtual_row_estimates`, calibrated
-/// from CST block kind, UTF-8 byte length, available text measure, and the active
-/// `DocumentStyleSheet` so scrollbar thumb size and continuous glide velocity stay
-/// rock-solid from frame 1 without laying out offscreen blocks.
-pub(super) fn estimate_virtual_block_height(
-    doc: &pica_editor::DocumentSession,
-    index: usize,
-    avail_width: f32,
-    policy: pica_editor::ProjectionPolicy,
-    sheet: &DocumentStyleSheet,
-) -> f32 {
-    use pica_markdown::SyntaxKind;
-    let top_range = doc.syntax().top_level_range(index);
-    let bytes = top_range
-        .as_ref()
-        .map_or(0, |r| r.end.get().saturating_sub(r.start.get()));
-    let kind = doc.syntax().top_level_kind(index);
-    let body_lh = sheet.paragraph.font.line_px();
-    let para_gap = sheet.paragraph.margin_bottom;
-    let measure = (avail_width - 16.0).max(240.0);
-    // Average logical width per UTF-8 byte across mixed CJK (~font_size/3) and
-    // Latin (~0.54*font_size) prose is ~0.46 * font_size.
-    let px_per_byte = (sheet.paragraph.font.size * 0.46).max(5.5);
-    match kind {
-        Some(SyntaxKind::BlankLines) => {
-            let newlines = top_range
-                .map(|r| {
-                    let capped_end = pica_buffer::BufferOffset::new(
-                        r.end.get().min(r.start.get().saturating_add(4096)),
-                    );
-                    doc.text()
-                        .slice(r.start..capped_end)
-                        .as_bytes()
-                        .iter()
-                        .filter(|&&b| b == b'\n')
-                        .count()
-                })
-                .unwrap_or(1);
-            if policy.is_read_only() {
-                (newlines.saturating_sub(1) as f32) * 14.0
-            } else {
-                (newlines.max(1) as f32) * body_lh
-            }
-        }
-        Some(SyntaxKind::Heading) => {
-            let hb = sheet.h2;
-            let lines = ((bytes as f32 * (hb.font.size * 0.46)) / measure)
-                .ceil()
-                .clamp(1.0, 3.0);
-            hb.margin_top + lines * hb.font.line_px() + hb.margin_bottom
-        }
-        Some(SyntaxKind::ThematicBreak) => 28.0 + para_gap,
-        Some(SyntaxKind::MathBlock) => 92.0 + para_gap,
-        Some(SyntaxKind::FencedCodeBlock | SyntaxKind::IndentedCodeBlock) => {
-            let approx_lines = (bytes as f32 / 36.0).ceil().clamp(2.0, 44.0);
-            42.0 + approx_lines * sheet.code_block.font.line_px() + para_gap
-        }
-        Some(SyntaxKind::Table) => {
-            let approx_rows = (bytes as f32 / 48.0).ceil().clamp(2.0, 36.0);
-            40.0 + approx_rows * 34.0 + para_gap
-        }
-        Some(SyntaxKind::Frontmatter) => 84.0 + para_gap,
-        Some(SyntaxKind::BlockQuote | SyntaxKind::Callout) => {
-            let lines = ((bytes as f32 * px_per_byte) / (measure - 32.0).max(180.0))
-                .ceil()
-                .clamp(1.0, 18.0);
-            24.0 + lines * body_lh + para_gap
-        }
-        Some(SyntaxKind::Paragraph)
-            if !policy.is_read_only() && !sheet.paragraph_margin_bottom_explicit =>
-        {
-            let lines = ((bytes as f32 * px_per_byte) / measure)
-                .ceil()
-                .clamp(1.0, 24.0);
-            lines * body_lh
-        }
-        _ => {
-            let lines = ((bytes as f32 * px_per_byte) / measure)
-                .ceil()
-                .clamp(1.0, 24.0);
-            lines * body_lh + para_gap
-        }
     }
 }
 

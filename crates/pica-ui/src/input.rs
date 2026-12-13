@@ -51,7 +51,7 @@ pub fn key<S: WindowHost>(state: &mut S, event: &KeyEvent, tx: &mut Tx) -> bool 
                     })
                     .unwrap_or(false);
                 if escaped {
-                    reveal_caret(tx);
+                    state.route(&key, |window| reveal_after_edit(window, tx));
                     return true;
                 }
             }
@@ -82,7 +82,7 @@ pub fn key<S: WindowHost>(state: &mut S, event: &KeyEvent, tx: &mut Tx) -> bool 
                 .flatten()
                 .unwrap_or(false);
             if table_handled {
-                reveal_caret(tx);
+                state.route(&key, |window| reveal_after_edit(window, tx));
                 return true;
             }
         }
@@ -200,7 +200,7 @@ pub fn paste_content<S: WindowHost>(state: &mut S, content: &ClipboardContent, t
                     .push_error(err.to_string(), tx.clock(), Some(tx));
             }
         }
-        reveal_caret(tx);
+        reveal_after_edit(state, tx);
     });
 }
 
@@ -249,8 +249,9 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
             'v' => false,
             _ => false,
         };
-        if handled {
-            reveal_caret(tx);
+        // Copy, save and select-all must leave the current reading position intact.
+        if handled && !matches!(command, 'a' | 'c' | 's') {
+            reveal_after_edit(state, tx);
         }
         return handled;
     }
@@ -270,7 +271,7 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
             state.toggle_task_at_caret()
         };
         if handled {
-            reveal_caret(tx);
+            reveal_after_edit(state, tx);
             return true;
         }
     }
@@ -282,7 +283,7 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
             state.set_heading_level(level)
         };
         if handled {
-            reveal_caret(tx);
+            reveal_after_edit(state, tx);
             return true;
         }
     }
@@ -306,7 +307,7 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
                 }
             };
             if handled {
-                reveal_caret(tx);
+                reveal_after_edit(state, tx);
                 return true;
             }
         }
@@ -354,7 +355,7 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
                 && !tx.key_repeat()
                 && state.leave_trailing_block(pica_editor::commands::TrailingEscape::Right)
             {
-                reveal_caret(tx);
+                reveal_after_edit(state, tx);
                 return true;
             }
             Some(Motion::Right)
@@ -373,7 +374,7 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
     };
     let handled = if let Some(motion) = motion {
         state.apply_key_motion(motion, event.mods.shift);
-        reveal_caret(tx);
+        reveal_after_edit(state, tx);
         return true;
     } else {
         match &event.key {
@@ -422,8 +423,8 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
         }
     };
     state.clear_vertical_goal();
-    if handled {
-        reveal_caret(tx);
+    if handled && !matches!(event.key, Key::Escape) {
+        reveal_after_edit(state, tx);
     }
     handled
 }
@@ -474,7 +475,7 @@ fn ime_window(state: &mut WindowViewMut<'_>, event: &Ime, tx: &mut Tx) -> bool {
         Ime::Select(_) => false,
     };
     if handled && matches!(event, Ime::Commit(_)) {
-        reveal_caret(tx);
+        reveal_after_edit(state, tx);
     }
     handled
 }
@@ -486,12 +487,19 @@ fn paste_window(state: &mut WindowViewMut<'_>, text: &str, tx: &mut Tx) {
         return;
     }
     if state.insert_text(text) {
-        reveal_caret(tx);
+        reveal_after_edit(state, tx);
     }
 }
 
+fn reveal_after_edit(window: &WindowViewMut<'_>, tx: &mut Tx) {
+    if let Some(row) = crate::editor_motion::offscreen_caret_vrow_key(window) {
+        tx.scroll_into_view_in("document-scroll", row);
+    }
+    reveal_caret(tx);
+}
+
 pub(crate) fn reveal_caret(tx: &mut Tx) {
-    tx.scroll_into_view(crate::view::EDITOR_CARET);
+    tx.scroll_into_view_in("document-scroll", crate::view::EDITOR_CARET);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

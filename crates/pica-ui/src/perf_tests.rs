@@ -75,6 +75,55 @@ fn open_live_runtime(content: &str, size: (f32, f32)) -> TestRuntime {
 }
 
 #[test]
+fn virtual_document_jumps_land_on_screen_through_reflow_and_edits() {
+    let edge = |key| rune::KeyEvent {
+        key,
+        mods: crate::test_support::platform_primary_mods(),
+    };
+    let assert_visible = |rt: &TestRuntime| {
+        let [_, top, _, height] = rt.element_rect("document-scroll");
+        assert!(
+            rt.has_key(crate::view::EDITOR_CARET),
+            "caret row was never mounted"
+        );
+        let [_, y, _, line] = rt.element_rect(crate::view::EDITOR_CARET);
+        assert!(
+            y >= top - 1.0 && y + line <= top + height + 1.0,
+            "caret {y}+{line} outside viewport {top}+{height}"
+        );
+        assert!(rt.keys_with_prefix("block-").len() < 80);
+    };
+    for suffix in ["End", "末行\n"] {
+        let md = format!(
+            "# Start\n\n{}{suffix}",
+            "用一组中英文段落测试滚动与排版。 Scroll and reflow.\n\n".repeat(1400)
+        );
+        let mut rt = open_live_runtime(&md, (1096., 720.));
+        let id = rt.active_doc();
+        rt.focus_editor();
+        rt.press(edge(Key::Down));
+        rt.settle_frames(12);
+        assert_eq!(rt.caret_head(id), md.len());
+        assert_visible(&rt);
+        rt.press_key(Key::Enter);
+        rt.press_key(Key::Text("附录".into()));
+        rt.settle_frames(8);
+        assert!(rt.doc_text(id).ends_with("附录"));
+        assert_visible(&rt);
+        rt.set_viewport((808., 590.), 1.);
+        rt.settle_frames(5);
+        rt.press_key(Key::Left);
+        rt.settle_frames(8);
+        assert_visible(&rt);
+        rt.press(edge(Key::Up));
+        rt.settle_frames(10);
+        assert_eq!(rt.caret_head(id), 0);
+        assert_visible(&rt);
+        assert!(rt.live_only_warnings().is_empty());
+    }
+}
+
+#[test]
 fn large_40k_word_document_stays_virtualized_with_bounded_nodes_and_smooth_scroll() {
     let md = build_large_40k_markdown();
     assert!(

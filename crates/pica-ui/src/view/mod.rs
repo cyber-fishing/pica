@@ -1068,11 +1068,7 @@ pub(crate) fn virtual_row_key(
     if block_count <= VIRTUALIZE_BLOCK_THRESHOLD {
         return None;
     }
-    if block_index >= block_count {
-        Some("document-trailing-caret-row".to_owned())
-    } else {
-        Some(format!("vrow-{}-{block_index}", document_key(id)))
-    }
+    Some(format!("vrow-{}-{block_index}", document_key(id)))
 }
 fn tab_item_key(id: DocumentId) -> String {
     format!("tab-item-{}", document_key(id))

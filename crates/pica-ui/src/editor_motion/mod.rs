@@ -67,6 +67,7 @@ pub use self::logical::{
     snap_to_grapheme, snap_to_grapheme_ceil, snap_to_nearest_grapheme, vertical_steps_target,
     vertical_target,
 };
+pub(crate) use self::visual_land::{active_caret_vrow_key, offscreen_caret_vrow_key};
 #[allow(unused_imports)]
 pub(crate) use self::visual_probe::visual_line_edge_motion;
 #[allow(unused_imports)]

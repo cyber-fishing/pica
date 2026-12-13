@@ -218,19 +218,45 @@ pub(super) fn fenced_legacy_visual<S: WindowHost>(
 
 /// Returns the focused-pane virtual row key holding the active caret, when the
 /// active document is virtualized.
-pub(super) fn active_caret_vrow_key(window: &WindowViewMut<'_>) -> Option<String> {
+pub(crate) fn active_caret_vrow_key(window: &WindowViewMut<'_>) -> Option<String> {
+    caret_vrow_key(window, false)
+}
+
+/// Editing within a tall visible row should reveal just its caret. A jump
+/// outside the mounted viewport needs the row before the caret can exist.
+pub(crate) fn offscreen_caret_vrow_key(window: &WindowViewMut<'_>) -> Option<String> {
+    caret_vrow_key(window, true)
+}
+
+fn caret_vrow_key(window: &WindowViewMut<'_>, offscreen_only: bool) -> Option<String> {
     let id = window.active_document()?;
     let (doc, pane) = window.document_and_pane(id)?;
     let block_count = doc.syntax().top_level_count();
-    let head = pane.selections().primary().head;
-    let trailing = crate::document::has_trailing_empty_line(doc.text(), pane.projection());
-    let block_idx = if trailing && head == doc.text().end() {
+    if block_count <= crate::view::VIRTUALIZE_BLOCK_THRESHOLD {
+        return None;
+    }
+    let head = pane
+        .marked_range()
+        .map_or(pane.selections().primary().head, |range| range.start);
+    let block_idx = if head == doc.text().end()
+        && crate::document::has_trailing_empty_line(doc.text(), pane.projection())
+    {
         block_count
     } else {
         doc.syntax()
             .top_level_index_at(head)
             .unwrap_or_else(|| block_count.saturating_sub(1))
     };
+    if offscreen_only
+        && window
+            .window
+            .sub
+            .last_visible_row_range
+            .as_ref()
+            .is_some_and(|range| range.contains(&block_idx))
+    {
+        return None;
+    }
     crate::view::virtual_row_key(id, block_idx, block_count)
 }
 
