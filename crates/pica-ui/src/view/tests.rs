@@ -53,7 +53,7 @@ fn cached_doc_meta(rt: &TestRuntime, id: DocumentId) -> crate::state::CachedDocM
     let pid = w.active_pane_id(id).expect("active pane");
     w.snapshot_cache
         .borrow()
-        .get(&pid)
+        .get(&(id, pid))
         .expect("snapshot cache entry")
         .doc_meta
         .borrow()

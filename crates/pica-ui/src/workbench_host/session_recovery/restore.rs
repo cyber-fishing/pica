@@ -58,7 +58,10 @@ pub(crate) fn apply_restored_text_position(
         pica_buffer::Selection::new(anchor, head),
     ));
     state.with_window_mut(window_key, |window| {
-        window.snapshot_cache.borrow_mut().remove(&pane_id);
+        window
+            .snapshot_cache
+            .borrow_mut()
+            .remove(&(doc_id, pane_id));
         if pos.scroll_y.is_finite() && pos.scroll_y >= 0.0 {
             let is_active_in_slot = window
                 .sub

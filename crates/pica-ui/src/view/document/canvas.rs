@@ -156,13 +156,13 @@ pub(crate) fn document_view(
             let mut cache_map = state.window.snapshot_cache.borrow_mut();
             let effective_oversized_caret = if pointer_gesture_active {
                 cache_map
-                    .get(&pane_id)
+                    .get(&(id, pane_id))
                     .filter(|c| c.id == id && c.revision == rev && c.policy == projection)
                     .map_or(Some(caret_buffer), |c| c.oversized_caret)
             } else {
                 Some(caret_buffer)
             };
-            let cache_hit = cache_map.get(&pane_id).is_some_and(|c| {
+            let cache_hit = cache_map.get(&(id, pane_id)).is_some_and(|c| {
                 c.id == id
                     && c.revision == rev
                     && c.policy == projection
@@ -173,7 +173,7 @@ pub(crate) fn document_view(
                                 || c.oversized_caret == effective_oversized_caret)))
             });
             if !cache_hit {
-                let prev_entry = cache_map.get(&pane_id);
+                let prev_entry = cache_map.get(&(id, pane_id));
                 let prev_viewport = prev_entry
                     .filter(|c| c.id == id && c.policy == projection)
                     .map(|c| c.viewport.clone());
@@ -247,7 +247,7 @@ pub(crate) fn document_view(
                     }
                 }
                 cache_map.insert(
-                    pane_id,
+                    (id, pane_id),
                     CachedSnapshot {
                         id,
                         revision: rev,
@@ -283,7 +283,7 @@ pub(crate) fn document_view(
         } else {
             let cache_map = state.window.snapshot_cache.borrow();
             let cached = cache_map
-                .get(&pane_id)
+                .get(&(id, pane_id))
                 .unwrap_or_else(|| unreachable!("populated"));
             let snap = cached
                 .snapshot

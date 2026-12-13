@@ -35,7 +35,7 @@ pub(in crate::view) fn virtualized_document(
     let (shared_meta, needs_trailing_caret, caret_on_trailing) = {
         let cache = state.window.snapshot_cache.borrow();
         let cached = cache
-            .get(&pane_id)
+            .get(&(id, pane_id))
             .unwrap_or_else(|| unreachable!("populated"));
         let shared = Rc::new(SharedDocMeta::build(
             host,
@@ -87,7 +87,7 @@ pub(in crate::view) fn virtualized_document(
         let runs: Vec<pica_editor::Run> = block_idx
             .and_then(|idx| {
                 cache
-                    .get(&pane_id)
+                    .get(&(id, pane_id))
                     .and_then(|c| block_snapshot_projected(document, &c.viewport, idx))
             })
             .and_then(|b| {
@@ -172,7 +172,7 @@ pub(in crate::view) fn virtualized_document(
         && blk_idx < block_count
     {
         let cache = state.window.snapshot_cache.borrow();
-        let blk_and_reveal = cache.get(&pane_id).and_then(|c| {
+        let blk_and_reveal = cache.get(&(id, pane_id)).and_then(|c| {
             let b = block_snapshot_projected(document, &c.viewport, blk_idx)?;
             Some((b, c.reveal.clone()))
         });
@@ -361,7 +361,7 @@ pub(in crate::view) fn virtualized_document(
                 };
                 let cache = wv.window.snapshot_cache.borrow();
                 let Some(cached) = cache
-                    .get(&pid)
+                    .get(&(id, pid))
                     .filter(|c| c.id == id && c.revision == revision)
                 else {
                     return col().w_full();

@@ -435,16 +435,13 @@ pub(super) fn poll_visible_media_and_math(
         {
             visible_doc_panes.push((id, pane_id));
         }
-        let visible_pane_ids: BTreeSet<pica_editor::PaneId> =
-            visible_doc_panes.iter().map(|&(_, pid)| pid).collect();
-        if ctx.window.snapshot_cache.borrow().len() > visible_pane_ids.len() {
-            ctx.window
-                .snapshot_cache
-                .borrow_mut()
-                .retain(|pid, _| visible_pane_ids.contains(pid));
-        }
     }
-
+    // A same-sized tab switch can change every visible (document, pane)
+    // pair. Hidden views must not pin their old syntax and block caches.
+    ctx.window
+        .snapshot_cache
+        .borrow_mut()
+        .retain(|pair, _| visible_doc_panes.contains(pair));
     ctx.window.sub.media_viewports.retain(&visible_doc_panes);
     if note_media_enabled && doc_surface_visible {
         let decode_box_pt =

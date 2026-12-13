@@ -897,7 +897,7 @@ fn resolve_rendered_block(
     let cached_block = {
         let cache = window_state.snapshot_cache.borrow();
         pane_id
-            .and_then(|pid| cache.get(&pid))
+            .and_then(|pid| cache.get(&(id, pid)))
             .filter(|c| c.id == id && c.revision == document.revision().get() && c.policy == policy)
             .and_then(|c| {
                 c.rendered_oversized
@@ -964,7 +964,7 @@ fn resolve_custom_inline_context(
     if let Some(pane_id) = window_state.active_pane_id(id) {
         let cache = window_state.snapshot_cache.borrow();
         if let Some(entry) = cache
-            .get(&pane_id)
+            .get(&(id, pane_id))
             .filter(|c| c.id == id && c.revision == rev)
             && let Some(meta) = entry
                 .doc_meta
@@ -1017,7 +1017,7 @@ fn resolve(
         let pane_id = window.window.active_pane_id(id);
         let cache = window.window.snapshot_cache.borrow();
         pane_id
-            .and_then(|pid| cache.get(&pid))
+            .and_then(|pid| cache.get(&(id, pid)))
             .filter(|c| c.id == id && c.revision == document.revision().get() && c.policy == policy)
             .map(|c| c.reveal.clone())
     }

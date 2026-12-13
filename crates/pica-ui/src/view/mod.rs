@@ -656,7 +656,7 @@ impl SharedDocMeta {
         let cached_meta = pane_id_opt.and_then(|pid| {
             let map = state.window.snapshot_cache.borrow();
             let entry = map
-                .get(&pid)
+                .get(&(id, pid))
                 .filter(|c| c.id == id && c.revision == rev_u64)?;
             let existing = entry
                 .doc_meta

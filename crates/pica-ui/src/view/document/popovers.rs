@@ -47,7 +47,7 @@ pub(in crate::view) fn open_definition_popover(
         let cached_glossary = w.active_pane_id(doc_id).and_then(|pid| {
             let map = w.snapshot_cache.borrow();
             let entry = map
-                .get(&pid)
+                .get(&(doc_id, pid))
                 .filter(|c| c.id == doc_id && c.revision == rev)?;
             entry
                 .doc_meta

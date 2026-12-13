@@ -381,9 +381,9 @@ pub(crate) struct WindowState {
         Option<(DocumentId, std::ops::Range<pica_buffer::BufferOffset>, f32)>,
     /// Independent Syntax Studio canonical draft and UI state.
     pub(crate) syntax_studio: crate::syntax_studio::SyntaxStudioState,
-    /// Cached derived document snapshots & `ViewportProjection`s keyed by `PaneId` so
-    /// split panes showing the same document each maintain independent cache hits.
-    pub(crate) snapshot_cache: RefCell<BTreeMap<PaneId, CachedSnapshot>>,
+    /// Pane numbers are assigned independently by each document. Keep a
+    /// separate projection for each visible document and editor pane.
+    pub(crate) snapshot_cache: RefCell<BTreeMap<(DocumentId, PaneId), CachedSnapshot>>,
     /// Number of non-virtualized snapshot cache misses (for regression testing).
     pub(crate) snapshot_rebuild_count: std::cell::Cell<u64>,
     /// Total top-level blocks re-projected on non-virtualized cache misses.

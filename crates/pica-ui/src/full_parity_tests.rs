@@ -796,6 +796,55 @@ fn m2_staged_open_loads_large_markdown_async_and_supports_cancellation() {
 // ============================================================================
 
 #[test]
+fn split_panes_keep_both_virtual_documents_visible_when_pane_numbers_repeat() {
+    let a = "Alpha paragraphs\n\n".repeat(160);
+    let b = "Beta paragraphs\n\n".repeat(220);
+    let mut rt = TestWorkbench::new()
+        .with_files(&[("a.md", &a), ("b.md", &b)])
+        .open_markdown("a.md")
+        .live()
+        .boot_strict((1280., 800.), false);
+    let first = rt.active_doc();
+    rt.with_tx(|s, tx| {
+        crate::workbench_host::dispatch_command_effect(
+            s,
+            MAIN_WINDOW_KEY,
+            crate::commands::CommandEffect::SplitRight,
+            tx,
+        );
+    });
+    let slots = rt.main_win().sub.dock.pane_order();
+    let second = rt.state.open_markdown("b.md").unwrap();
+    rt.settle();
+    let window = rt.main_win();
+    let left = window.pane_id_for_slot(Some(slots[0]), first).unwrap();
+    let right = window.pane_id_for_slot(Some(slots[1]), second).unwrap();
+    assert_eq!(left, right, "PaneId is local to each document");
+    assert!(rt.has_text("Alpha paragraphs"), "left pane was blank");
+    assert!(rt.has_text("Beta paragraphs"), "right pane was blank");
+    assert_eq!(window.snapshot_cache.borrow().len(), 2);
+    rt.focus_editor();
+    rt.press_key(rune::Key::Text("改".into()));
+    rt.settle();
+    assert!(rt.has_text("Alpha paragraphs") && rt.has_text("Beta paragraphs"));
+    assert_eq!(rt.doc_text(first), a);
+    assert!(rt.doc_text(second).contains('改'));
+    rt.with_tx(|s, tx| {
+        crate::workbench_host::activate_pane_tab(
+            s,
+            MAIN_WINDOW_KEY,
+            slots[1],
+            &crate::dock::PaneTab::Document(first),
+            tx,
+        )
+    });
+    rt.settle();
+    let cache = rt.main_win().snapshot_cache.borrow();
+    assert_eq!(cache.len(), 2);
+    assert!(cache.values().all(|entry| entry.id == first));
+}
+
+#[test]
 fn m3_split_pane_has_independent_pane_id_caret_projection_and_non_colliding_keys() {
     let mut rt = boot_parity((1280.0, 800.0));
     let doc_id = rt.active_doc();
