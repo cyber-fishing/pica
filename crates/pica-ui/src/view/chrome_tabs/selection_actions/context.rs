@@ -17,6 +17,7 @@ pub(super) struct Context {
     pub image: Option<ExtractedCstEmbed>,
     pub table: bool,
     pub literal: bool,
+    pub frontmatter: bool,
     pub code: Option<RedNode>,
 }
 
@@ -43,6 +44,13 @@ pub(super) fn resolve(doc: &DocumentSession, selection: &Range<BufferOffset>) ->
     let Some(block) = doc.syntax().top_level_block_at(at) else {
         return result;
     };
+    if block.kind() == K::Frontmatter {
+        // Even a selection that extends into the body still contains
+        // structured metadata. Wrapping it would invalidate the fence.
+        result.literal = true;
+        result.frontmatter = true;
+        return result;
+    }
     let Some(token) = block.token_at_offset(at) else {
         return result;
     };

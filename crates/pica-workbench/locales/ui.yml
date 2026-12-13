@@ -572,6 +572,9 @@ history:
     zh-CN: "当前正文"
 
 frontmatter:
+  back_to_body:
+    en: "Return to body"
+    zh-CN: "回到正文"
   title:
     en: "Metadata"
     zh-CN: "元数据"

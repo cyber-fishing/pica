@@ -27,7 +27,7 @@ pub(super) const fn view_mode_from_projection(
     }
 }
 
-pub(super) fn default_markdown_projection(
+pub(crate) fn default_markdown_projection(
     state: &WorkbenchState,
     window_key: &str,
     override_mode: Option<MarkdownViewMode>,

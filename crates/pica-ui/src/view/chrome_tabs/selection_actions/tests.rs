@@ -15,6 +15,69 @@ fn note(md: &str) -> TestRuntime {
 }
 
 #[test]
+fn frontmatter_new_live_notes_start_in_the_body_and_restore_source_intent() {
+    use crate::state::MAIN_WINDOW_KEY;
+    for (header, body) in [
+        (
+            "---\ntitle: 海洋\ndraft: true\n---\n",
+            "# 记录\n".to_owned(),
+        ),
+        (
+            "+++\r\ntitle = '海洋'\r\n+++\r\n",
+            "\r\n记录\r\n".repeat(82),
+        ),
+        ("---\ntitle: 海洋\n---\n", String::new()),
+    ] {
+        let md = format!("{header}{body}");
+        let mut rt = TestWorkbench::new()
+            .unwatched()
+            .with_file("study.md", &md)
+            .with_file("other.md", "第二篇\n")
+            .enable_all_plugins()
+            .boot_strict((1300., 730.), false);
+        let open = |rt: &mut TestRuntime, path: &str| {
+            rt.with_tx(|s, tx| {
+                crate::workbench_host::open_workspace_path(s, MAIN_WINDOW_KEY, path, false, tx)
+                    .unwrap()
+            });
+            rt.settle_frames(4);
+        };
+        open(&mut rt, "study.md");
+        let id = rt.active_doc();
+        assert_eq!(rt.caret_head(id), header.len());
+        assert!(rt.has_key("frontmatter-card"), "{header}");
+        rt.press_key(rune::Key::Text("N".into()));
+        assert_eq!(rt.active_text(), format!("{header}N{body}"));
+        rt.press_cmd('z');
+        assert_eq!(rt.active_text(), md);
+        rt.click_settle("frontmatter-header");
+        rt.click_settle("frontmatter-edit-source");
+        assert!(rt.has_key("inspector-return-to-body"));
+        assert!(!rt.has_key("selection-bold"));
+        let value = md.find("海洋").unwrap();
+        rt.select_range(value..value + "海洋".len());
+        assert!(!rt.has_key("frontmatter-card"));
+        assert!(!rt.has_key("selection-bold"));
+        assert!(rt.has_key("inspector-return-to-body"));
+        rt.press_key(rune::Key::Text("陆地".into()));
+        assert_eq!(rt.active_text(), md.replacen("海洋", "陆地", 1));
+        rt.press_cmd('z');
+        rt.select_range(value..md.len());
+        assert!(!rt.has_key("selection-bold"));
+        rt.place_caret_at("海洋");
+        let at = rt.caret_head(id);
+        open(&mut rt, "other.md");
+        open(&mut rt, "study.md");
+        assert_eq!(rt.caret_head(id), at);
+        assert!(!rt.has_key("frontmatter-card"));
+        rt.click_settle("inspector-return-to-body");
+        assert_eq!(rt.caret_head(id), header.len());
+        assert!(rt.has_key("frontmatter-card"));
+        assert_eq!(rt.active_text(), md);
+    }
+}
+
+#[test]
 fn repeated_image_width_and_reset_are_scoped_and_undoable() {
     let md = "# 图\n\n![对照](chart.png) 和 ![实验](chart.png)\n";
     let mut rt = note(md);

@@ -25,7 +25,7 @@ pub(super) struct Target {
 }
 
 impl Target {
-    fn current(self, host: &WorkbenchState, key: &str) -> bool {
+    pub(super) fn current(self, host: &WorkbenchState, key: &str) -> bool {
         host.active_doc_id(key) == Some(self.id)
             && host
                 .windows

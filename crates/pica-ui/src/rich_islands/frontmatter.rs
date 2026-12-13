@@ -70,6 +70,20 @@ impl FrontmatterToggleError {
     }
 }
 
+/// The first insertion point after a *closed* file header. Do not land
+/// inside the closing fence when a metadata-only file lacks its final newline.
+/// Checking the CST marker avoids parsing or copying a large metadata map.
+pub(crate) fn body_start(document: &DocumentSession) -> Option<pica_buffer::BufferOffset> {
+    if !has_frontmatter(document.syntax()) {
+        return None;
+    }
+    let block = document.syntax().top_level_block(0)?;
+    pica_markdown::cst::child_of_kind(&block, pica_markdown::SyntaxKind::CloseFence)?;
+    let end = block.range().end;
+    (end < document.text().end() || crate::document::ends_with_line_ending(document.text()))
+        .then_some(end)
+}
+
 /// Inspects the leading frontmatter block of `document` via `pica-editor`.
 ///
 /// Returns `None` when the document has no leading frontmatter or when the block
@@ -189,7 +203,7 @@ pub(crate) fn frontmatter_card_view<S: 'static>(
                 .color(theme.muted)
                 .a11y_hidden(),
         )
-        .children(restricted.then(|| {
+        .children((restricted && !expanded).then(|| {
             text(status.clone())
                 .font(theme.detail)
                 .color(status_color)

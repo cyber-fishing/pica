@@ -15,7 +15,7 @@ use crate::i18n::tr;
 use crate::menus::MenuCommand;
 use crate::rich_islands::media::MediaSlot;
 use crate::state::{
-    RightInspectorTab, WinKey, WindowState, WindowView, WorkbenchRead, WorkbenchState,
+    RightInspectorTab, WinKey, WindowHost, WindowState, WindowView, WorkbenchRead, WorkbenchState,
 };
 use crate::style_customizer::SyntaxStyleTarget;
 use crate::syntax_studio::StudioLaunchTarget;
@@ -176,6 +176,33 @@ pub(crate) fn context_controls(
         return Some((Some("desk.image"), block));
     }
     let mut kind = None;
+    if ctx.frontmatter
+        && live
+        && let Some(start) = crate::rich_islands::frontmatter::body_start(doc)
+    {
+        kind = Some("frontmatter.title");
+        block = block.child(
+            actions::item(
+                "inspector-return-to-body",
+                tr("frontmatter.back_to_body"),
+                &rune_kit::glyphs::CHEVRON_DOWN,
+                "",
+                theme,
+            )
+            .on_press(wk.on_tx(move |s, k, tx| {
+                if target.current(s, k) {
+                    s.route(k, |w| {
+                        if w.window.find.is_open() {
+                            w.close_find();
+                        }
+                        w.select_buffer_range(start..start, false);
+                    });
+                    tx.focus(crate::view::EDITOR_KEY, false);
+                    crate::input::reveal_caret(tx);
+                }
+            })),
+        );
+    }
     if live && let Some(ref node) = ctx.code {
         kind = Some("desk.code");
         block = block.children(crate::view::leaves::code_actions::inspector(

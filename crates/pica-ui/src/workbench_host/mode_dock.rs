@@ -652,6 +652,7 @@ pub(crate) fn attach_document_in_slot(
         pid
     };
 
+    state.route(window_key, |w| w.initialize_body_caret(doc_id, pane_id));
     state.with_window_ctx(window_key, |ctx| {
         if let Some(dock_pane) = ctx.window.sub.dock.panes.get_mut(&slot) {
             dock_pane.editor_panes.insert(doc_id, pane_id);

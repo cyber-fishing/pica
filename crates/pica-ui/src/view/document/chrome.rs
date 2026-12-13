@@ -447,7 +447,22 @@ pub(in crate::view) fn available_frontmatter(
         return None;
     }
     let header = document.syntax().top_level_range(0)?;
-    if (!read_only && range_touches_reveal(&header, reveal))
+    // A caret at the start of the first body line is outside the header.
+    // The generic inline delimiter check intentionally treats both ends as inside.
+    // Nonempty selections normally suppress inline delimiter reveal. Keep
+    // selected metadata visible so replacing a value never edits a hidden line.
+    let selected = document.pane(target.1).is_some_and(|pane| {
+        pane.selections()
+            .iter()
+            .any(|s| !s.is_empty() && s.start() < header.end)
+    });
+    if (!read_only
+        && (selected
+            || reveal.iter().any(|r| {
+                r.start < header.end
+                    || (r.start == header.end
+                        && crate::rich_islands::frontmatter::body_start(document).is_none())
+            })))
         || hits
             .active_range()
             .is_some_and(|hit| hit.start < header.end)
