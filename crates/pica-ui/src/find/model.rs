@@ -29,7 +29,9 @@ impl FindPanel {
         revision: Revision,
         caret: BufferOffset,
     ) -> Option<Range<BufferOffset>> {
-        self.refresh_matches(pane, text, revision);
+        if self.is_stale(pane, revision) || self.error.is_some() {
+            self.refresh_matches(pane, text, revision);
+        }
         if self.error.is_some() {
             return None;
         }
@@ -141,7 +143,7 @@ impl FindPanel {
 
     /// Whether the pane's matches were produced by another query or another
     /// text revision.
-    fn is_stale(&self, pane: &PaneState, revision: Revision) -> bool {
+    pub(super) fn is_stale(&self, pane: &PaneState, revision: Revision) -> bool {
         let find = pane.find();
         find.query() != self.query.text
             || find.options() != self.options
@@ -150,7 +152,12 @@ impl FindPanel {
 
     /// Compiles the query and installs freshly scanned matches without
     /// changing the active match.
-    fn refresh_matches(&mut self, pane: &mut PaneState, text: &Rope, revision: Revision) {
+    pub(super) fn refresh_matches(
+        &mut self,
+        pane: &mut PaneState,
+        text: &Rope,
+        revision: Revision,
+    ) {
         let query = self.query.text.clone();
         let options = self.options;
         let find = pane.find_mut();
@@ -172,7 +179,7 @@ impl FindPanel {
         self.sync_counts(find);
     }
 
-    fn sync_counts(&mut self, find: &FindState) {
+    pub(super) fn sync_counts(&mut self, find: &FindState) {
         self.total = find.matches().len();
         self.active = find.active().map(|index| index + 1);
     }

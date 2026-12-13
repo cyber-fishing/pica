@@ -14,6 +14,10 @@ pub const EXPORT_DOCUMENT_ID: &str = "document.export";
 pub const INSERT_MEDIA_ID: &str = "editor.insert_media";
 /// Stable identifier for the active document’s local versions.
 pub const LOCAL_HISTORY_ID: &str = "document.local_history";
+/// Search this document (or the active PDF or Settings panel).
+pub const FIND_DOCUMENT_ID: &str = "editor.find";
+/// Show the replacement field for the active editable note.
+pub const REPLACE_DOCUMENT_ID: &str = "editor.replace";
 /// Stable identifier for commenting on the selection or current line.
 pub const ADD_COMMENT_ID: &str = "editor.add_comment";
 /// Stable identifier for showing and hiding the comment inspector.

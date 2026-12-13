@@ -464,7 +464,8 @@ fn build_menu_specs(snapshot: &MenuSnapshot) -> Vec<MenuSpec> {
                     item "native-insert-hr", tr("menu.insert_horizontal_rule"), S::None, can_edit_md => C::InsertHorizontalRule;
                 ];
                 sep;
-                item "native-edit-find", tr("menu.find"), S::Mod("F"), has_doc || is_pdf => C::Find;
+                item "native-edit-find", tr("menu.find"), S::Action(actions::FIND_DOCUMENT_ID), has_doc || is_pdf => C::Find;
+                item "native-edit-replace", tr("menu.replace"), S::Action(actions::REPLACE_DOCUMENT_ID), editable => C::Action(actions::REPLACE_DOCUMENT_ID);
                 item "native-edit-add-comment", tr("menu.add_comment"), S::Action(actions::ADD_COMMENT_ID), snapshot.target.is_markdown() => C::AddComment;
                 plugins MenuSection::Edit;
             ],

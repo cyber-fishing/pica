@@ -59,6 +59,8 @@ pub enum CommandEffect {
     WorkspaceSearch,
     /// Show find for the active document.
     Find,
+    /// Find and replace in the active editable document.
+    Replace,
     /// Show the settings page.
     Settings,
     /// Show the independent Syntax Studio page.
@@ -239,7 +241,8 @@ registry![
     Redo: "edit.redo", "Redo", "重做 redo", ("⇧⌘Z", "Ctrl+Shift+Z"), Some("menu.redo"), NO_RO, None, None;
     SelectAll: "edit.select_all", "Select all", "全选 select all", ("⌘A", "Ctrl+A"), Some("menu.select_all"), 0, None, None;
     WorkspaceSearch: "workbench.search_workspace", "Search workspace", "工作区搜索 搜索 search", ("", ""), Some("menu.search_workspace"), WS_ONLY | NO_DOC, None, Some(CommandEffect::WorkspaceSearch);
-    Find: "editor.find", "Find in document", "查找 find search", ("⌘F", "Ctrl+F"), Some("menu.find"), 0, None, Some(CommandEffect::Find);
+    Find: wb_actions::FIND_DOCUMENT_ID, "Find in document", "查找 find search", ("⌘F", "Ctrl+F"), Some("menu.find"), 0, None, Some(CommandEffect::Find);
+    Replace: wb_actions::REPLACE_DOCUMENT_ID, "Replace in document", "替换 查找替换 查找和替换 find replace", ("⌥⌘F", "Ctrl+H"), Some("menu.replace"), NO_RO, None, Some(CommandEffect::Replace);
     Settings: "workbench.settings", "Settings", "设置 偏好 settings preferences", ("⌘,", "Ctrl+,"), Some("settings.title"), NO_WS | NO_DOC, None, Some(CommandEffect::Settings);
     LocalHistory: wb_actions::LOCAL_HISTORY_ID, "Local history", "本地历史 版本 快照 还原 local history versions snapshots restore", ("", ""), Some("desk.history"), 0, None, Some(CommandEffect::LocalHistory);
     OpenSyntaxStudio: "workbench.syntax_studio", "Syntax Studio", "语法工作台 语法样式 自定义语法 syntax style studio", ("", ""), Some("syntax_studio.title"), NO_WS | NO_DOC, None, Some(CommandEffect::OpenSyntaxStudio);

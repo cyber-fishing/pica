@@ -44,7 +44,7 @@ pub(super) fn find_view<S: WindowHost>(state: &WindowView<'_>, cx: &mut Cx<S>) -
     }
     fn close<S: WindowHost>(state: &mut S, tx: &mut rune::Tx) {
         let key = S::event_key(tx).to_owned();
-        state.route(&key, |state| state.window.find.close());
+        state.route(&key, |state| state.close_find());
         tx.focus(EDITOR_KEY, false);
     }
     crate::find::view(

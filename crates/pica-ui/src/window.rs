@@ -955,24 +955,6 @@ fn command_key_capture(state: &mut WorkbenchState, event: &KeyEvent, tx: &mut Tx
                 }
                 return true;
             }
-            ('f', false) => {
-                if let Some(w) = state.windows.get_mut(&key)
-                    && w.settings_panel.is_open()
-                    && !w.palette.is_open()
-                    && !w.sub.quick_open.is_open()
-                {
-                    let search = w.settings_panel.search_edit();
-                    search.set_selection(0, search.text.len());
-                    tx.focus("settings-search", false);
-                    return true;
-                }
-                if shortcuts::action_available(state, &key, crate::commands::CommandId::Find.id()) {
-                    if !tx.key_repeat() {
-                        dispatch_command_effect(state, &key, CommandEffect::Find, tx);
-                    }
-                    return true;
-                }
-            }
             ('b', true) => {
                 if !tx.key_repeat() {
                     dispatch_command_effect(state, &key, CommandEffect::ToggleSidebar, tx);

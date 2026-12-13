@@ -501,7 +501,6 @@ pub fn builtin_fixed_bindings(platform: ShortcutPlatform) -> Vec<FixedBinding> {
         ("Close Pane", format!("{primary}-shift-w"), None),
         ("Split Right", format!("{primary}-\\"), None),
         ("Quick Open", format!("{primary}-p"), None),
-        ("Find", format!("{primary}-f"), None),
         ("Toggle Sidebar", format!("{primary}-shift-b"), None),
         ("Notifications", format!("{primary}-shift-n"), None),
         ("Reopen Closed Tab", format!("{primary}-shift-t"), None),

@@ -190,6 +190,9 @@ menu:
   find:
     en: "Find…"
     zh-CN: "查找…"
+  replace:
+    en: "Find and Replace…"
+    zh-CN: "查找和替换…"
   search_selection:
     en: "Find selection in workspace"
     zh-CN: "查找选中内容"
@@ -892,6 +895,24 @@ search:
     zh-CN: "%{path} · 第 %{line} 行"
 
 find:
+  invalid:
+    en: "Invalid pattern"
+    zh-CN: "正则表达式有误"
+  option_on:
+    en: "%{name}, on"
+    zh-CN: "%{name}，已开启"
+  option_off:
+    en: "%{name}, off"
+    zh-CN: "%{name}，已关闭"
+  show_replace:
+    en: "Show replacement field"
+    zh-CN: "展开替换"
+  hide_replace:
+    en: "Hide replacement field"
+    zh-CN: "收起替换"
+  scanning:
+    en: "Searching…"
+    zh-CN: "查找中…"
   placeholder_find:
     en: "Find"
     zh-CN: "查找"
@@ -914,8 +935,8 @@ find:
     en: "Replace (Enter)"
     zh-CN: "替换 (Enter)"
   replace_all_tooltip:
-    en: "Replace All"
-    zh-CN: "全部替换"
+    en: "Replace all in this document (Shift+Enter)"
+    zh-CN: "替换当前文档中的所有匹配项 (Shift+Enter)"
   previous:
     en: "Previous Match (Shift+Enter)"
     zh-CN: "上一个匹配 (Shift+Enter)"

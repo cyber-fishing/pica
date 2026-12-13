@@ -52,7 +52,7 @@ use std::rc::Rc;
 
 use pica_buffer::{BufferOffset, Revision, Rope, Transaction};
 use pica_editor::{FindOptions, FindState, PaneState};
-use rune::{Color, El, InputMode, TextEdit, col, el, icon, row, text, text_input};
+use rune::{Color, El, InputMode, TextEdit, col, icon, row, text, text_input};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, glyphs};
 
 use crate::theme::WorkbenchTheme;
@@ -76,6 +76,8 @@ pub const CASE_KEY: &str = "find-case";
 pub const WORD_KEY: &str = "find-whole-word";
 /// Key of the regular-expression toggle.
 pub const REGEX_KEY: &str = "find-regex";
+/// Key of the disclosure for editable documents.
+pub const REPLACE_TOGGLE_KEY: &str = "find-toggle-replace";
 /// Key of the replace-active-match button.
 pub const REPLACE_KEY: &str = "find-replace";
 /// Key of the replace-all button.
@@ -113,6 +115,8 @@ pub enum FindStep {
 #[derive(Default)]
 pub struct FindPanel {
     visible: bool,
+    expanded: bool,
+    scan: scan::Search,
     query: TextEdit,
     replacement: TextEdit,
     options: FindOptions,
@@ -133,10 +137,14 @@ impl FindPanel {
         self.visible = true;
     }
 
-    /// Hides the panel and drops a stale compile error. Matches stay in the
-    /// pane's `FindState` until the next search.
+    /// Dismisses the overlay and cancels any pending search. The typed
+    /// query and replacement remain available when the panel is reopened.
     pub fn close(&mut self) {
+        self.scan.reset();
         self.visible = false;
+        self.expanded = false;
+        self.total = 0;
+        self.active = None;
         self.error = None;
     }
 
@@ -217,6 +225,9 @@ impl FindPanel {
         if self.query.text.is_empty() {
             return crate::i18n::tr("find.type_to_find");
         }
+        if self.scan.is_running() {
+            return crate::i18n::tr("find.scanning");
+        }
         match (self.total, self.active) {
             (0, _) => crate::i18n::tr("find.no_results"),
             (total, Some(active)) => {
@@ -228,6 +239,8 @@ impl FindPanel {
 }
 
 mod model;
+mod scan;
+pub(crate) use scan::open;
 
 type FindLens<S> = Rc<dyn for<'a> Fn(&'a mut S) -> &'a mut FindPanel>;
 type Action<S> = Rc<dyn Fn(&mut S, &mut rune::Tx)>;
@@ -349,64 +362,21 @@ pub fn view<S: 'static>(
         .child(icon(&glyphs::SEARCH, 13.0).color(theme.muted).a11y_hidden())
         .child(query_input);
 
-    let replacement_input = text_input(&panel.replacement, theme.ui)
-        .key(REPLACEMENT_KEY)
-        .role("textbox")
-        .label(crate::i18n::tr("find.placeholder_replace"))
-        .help(crate::i18n::tr("find.replace_tooltip"))
-        .placeholder(
-            crate::i18n::tr("find.placeholder_replace_with"),
-            theme.muted,
-        )
-        .single_line()
-        .input_mode(InputMode::Text)
-        .spellcheck(!panel.options.regex)
-        .color(theme.ink)
-        .caret(theme.accent, theme.selection)
-        .grow(1.0)
-        .min_w(0.0)
-        .py(5.0)
-        .on_edit({
-            let lens = Rc::clone(&lens);
-            move |host| lens(host).replacement_edit()
-        })
-        .on_input_key({
-            let replace_all = Rc::clone(&replace_all);
-            let close = Rc::clone(&close);
-            move |host, event: &rune::KeyEvent, tx| match &event.key {
-                _ if matches!(&event.key, rune::Key::Escape) => {
-                    close(host, tx);
-                    true
-                }
-                rune::Key::Enter if event.mods.shift => {
-                    replace_all(host, tx);
-                    true
-                }
-                _ => false,
-            }
-        })
-        .on_submit({
-            let replace = Rc::clone(&replace);
-            move |host, tx| replace(host, tx)
-        });
-    let replacement = row()
-        .grow(1.0)
-        .min_w(0.0)
-        .h(30.0)
-        .px(9.0)
-        .items_center()
-        .radius(6.0)
-        .fill(theme.paper)
-        .border(1.0, theme.rule)
-        .child(replacement_input);
-
-    let status = panel.status_text();
+    let detail = panel.status_text();
+    let status = if panel.error.is_some() {
+        crate::i18n::tr("find.invalid")
+    } else {
+        detail.clone()
+    };
     let status_color = if panel.error().is_some() {
         theme.error
     } else {
         theme.muted
     };
     let options = panel.options();
+    let no_results = panel.total == 0 || panel.error.is_some();
+    let toggle_lens = Rc::clone(&lens);
+    let expanded = panel.expanded && !read_only;
 
     let find_row = row()
         .w_full()
@@ -417,8 +387,8 @@ pub fn view<S: 'static>(
             text(status.clone())
                 .key(STATUS_KEY)
                 .role("status")
-                .help(status.clone())
-                .label(status)
+                .help(detail.clone())
+                .label(detail)
                 .font(theme.detail)
                 .color(status_color)
                 .px(4.0)
@@ -429,6 +399,7 @@ pub fn view<S: 'static>(
             IconButton::new(&glyphs::CHEVRON_UP)
                 .variant(IconButtonVariant::GhostMuted)
                 .control_size(ControlSize::Small)
+                .disabled(no_results && !panel.scan.is_running())
                 .label(crate::i18n::tr("find.previous"))
                 .on_press(move |host: &mut S, tx: &mut rune::Tx| previous(host, tx))
                 .build(&kit)
@@ -438,12 +409,12 @@ pub fn view<S: 'static>(
             IconButton::new(&glyphs::CHEVRON_DOWN)
                 .variant(IconButtonVariant::GhostMuted)
                 .control_size(ControlSize::Small)
+                .disabled(no_results && !panel.scan.is_running())
                 .label(crate::i18n::tr("find.next"))
                 .on_press(move |host: &mut S, tx: &mut rune::Tx| next(host, tx))
                 .build(&kit)
                 .key(NEXT_KEY),
         )
-        .child(el().w(1.0).h(16.0).mx(2.0).fill(theme.rule).a11y_hidden())
         .child(toggle_button::<S>(
             CASE_KEY,
             "Aa",
@@ -474,6 +445,56 @@ pub fn view<S: 'static>(
             Rc::clone(&search),
             FindPanel::toggle_regex,
         ))
+        .children((!read_only).then(|| {
+            let label = crate::i18n::tr(if expanded {
+                "find.hide_replace"
+            } else {
+                "find.show_replace"
+            });
+            button_base(REPLACE_TOGGLE_KEY, label.clone(), theme)
+                .help(label)
+                .checked(expanded)
+                .shrink_by(0.0)
+                .h(27.)
+                .px(6.)
+                .gap(3.)
+                .items_center()
+                .radius(6.)
+                .fill(if expanded {
+                    theme.active_tab
+                } else {
+                    Color::TRANSPARENT
+                })
+                .on_press(move |host: &mut S, tx: &mut rune::Tx| {
+                    let p = toggle_lens(host);
+                    p.expanded = !p.expanded;
+                    tx.focus_when_shown(
+                        if p.expanded {
+                            REPLACEMENT_KEY
+                        } else {
+                            QUERY_KEY
+                        },
+                        false,
+                    );
+                })
+                .child(
+                    text(crate::i18n::tr("find.replace"))
+                        .font(theme.detail)
+                        .color(if expanded { theme.accent } else { theme.ink }),
+                )
+                .child(
+                    icon(
+                        if expanded {
+                            &glyphs::CHEVRON_UP
+                        } else {
+                            &glyphs::CHEVRON_DOWN
+                        },
+                        11.,
+                    )
+                    .color(theme.muted)
+                    .a11y_hidden(),
+                )
+        }))
         .child(
             IconButton::new(&glyphs::CLOSE)
                 .variant(IconButtonVariant::GhostMuted)
@@ -484,29 +505,84 @@ pub fn view<S: 'static>(
                 .key(CLOSE_KEY),
         );
 
-    let replace_row = row()
-        .w_full()
-        .items_center()
-        .gap(6.0)
-        .child(replacement)
-        .child(
-            Button::new(crate::i18n::tr("find.replace"))
-                .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
-                .help(crate::i18n::tr("find.replace_tooltip"))
-                .on_press(move |host: &mut S, tx: &mut rune::Tx| replace(host, tx))
-                .build(&kit)
-                .key(REPLACE_KEY),
-        )
-        .child(
-            Button::new(crate::i18n::tr("find.replace_all_label"))
-                .variant(ButtonVariant::Ghost)
-                .control_size(ControlSize::Small)
-                .help(crate::i18n::tr("find.replace_all_tooltip"))
-                .on_press(move |host: &mut S, tx: &mut rune::Tx| replace_all(host, tx))
-                .build(&kit)
-                .key(REPLACE_ALL_KEY),
-        );
+    let replace_row = expanded.then(|| {
+        let replacement_input = text_input(&panel.replacement, theme.ui)
+            .key(REPLACEMENT_KEY)
+            .role("textbox")
+            .label(crate::i18n::tr("find.placeholder_replace"))
+            .help(crate::i18n::tr("find.replace_tooltip"))
+            .placeholder(
+                crate::i18n::tr("find.placeholder_replace_with"),
+                theme.muted,
+            )
+            .single_line()
+            .input_mode(InputMode::Text)
+            .spellcheck(!panel.options.regex)
+            .color(theme.ink)
+            .caret(theme.accent, theme.selection)
+            .grow(1.0)
+            .min_w(0.0)
+            .py(5.0)
+            .on_edit({
+                let lens = Rc::clone(&lens);
+                move |host| lens(host).replacement_edit()
+            })
+            .on_input_key({
+                let replace_all = Rc::clone(&replace_all);
+                let close = Rc::clone(&actions.close);
+                move |host, event: &rune::KeyEvent, tx| match &event.key {
+                    _ if matches!(&event.key, rune::Key::Escape) => {
+                        close(host, tx);
+                        true
+                    }
+                    rune::Key::Enter if event.mods.shift => {
+                        replace_all(host, tx);
+                        true
+                    }
+                    _ => false,
+                }
+            })
+            .on_submit({
+                let replace = Rc::clone(&replace);
+                move |host, tx| replace(host, tx)
+            });
+        let replacement = row()
+            .grow(1.0)
+            .min_w(0.0)
+            .h(30.0)
+            .px(9.0)
+            .items_center()
+            .radius(6.0)
+            .fill(theme.paper)
+            .border(1.0, theme.rule)
+            .child(replacement_input);
+
+        row()
+            .w_full()
+            .items_center()
+            .gap(6.0)
+            .child(replacement)
+            .child(
+                Button::new(crate::i18n::tr("find.replace"))
+                    .variant(ButtonVariant::Neutral)
+                    .control_size(ControlSize::Small)
+                    .disabled(no_results || panel.scan.is_running())
+                    .help(crate::i18n::tr("find.replace_tooltip"))
+                    .on_press(move |host: &mut S, tx: &mut rune::Tx| replace(host, tx))
+                    .build(&kit)
+                    .key(REPLACE_KEY),
+            )
+            .child(
+                Button::new(crate::i18n::tr("find.replace_all_label"))
+                    .variant(ButtonVariant::Ghost)
+                    .control_size(ControlSize::Small)
+                    .disabled(no_results || panel.scan.is_running())
+                    .help(crate::i18n::tr("find.replace_all_tooltip"))
+                    .on_press(move |host: &mut S, tx: &mut rune::Tx| replace_all(host, tx))
+                    .build(&kit)
+                    .key(REPLACE_ALL_KEY),
+            )
+    });
 
     row()
         .key(FIND_PANEL_KEY)
@@ -517,14 +593,13 @@ pub fn view<S: 'static>(
         .py(8.0)
         .justify_center()
         .fill(theme.canvas)
-        .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule)
         .child(
             col()
                 .w_full()
                 .max_w(720.0)
                 .gap(6.0)
                 .child(find_row)
-                .children((!read_only).then_some(replace_row)),
+                .children(replace_row),
         )
 }
 
@@ -539,8 +614,13 @@ fn toggle_button<S: 'static>(
     search: Action<S>,
     toggle: fn(&mut FindPanel) -> bool,
 ) -> El {
-    let description = format!("{name}, {}", if checked { "on" } else { "off" });
+    let description = if checked {
+        crate::i18n::tr_fmt!("find.option_on", name => name.clone())
+    } else {
+        crate::i18n::tr_fmt!("find.option_off", name => name.clone())
+    };
     button_base(key, description, theme)
+        .help(name)
         .checked(checked)
         .size(26.0, 26.0)
         .center()
@@ -550,14 +630,6 @@ fn toggle_button<S: 'static>(
         } else {
             Color::TRANSPARENT
         })
-        .border(
-            1.0,
-            if checked {
-                theme.accent.alpha(0.45)
-            } else {
-                Color::TRANSPARENT
-            },
-        )
         .press(theme.hover)
         .on_press(move |host: &mut S, tx: &mut rune::Tx| {
             toggle(lens(host));

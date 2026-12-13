@@ -186,6 +186,17 @@ pub(crate) fn poll_all(
         );
     }
 
+    if state
+        .windows
+        .get(window_key)
+        .is_some_and(|w| w.find.is_open())
+        && let Some((updated, reveal)) = state.route(window_key, |view| view.poll_find())
+    {
+        changed |= updated;
+        if reveal {
+            crate::view::scroll_to_caret_smooth(state, window_key, tx);
+        }
+    }
     changed |= poll_disk_backup(state, window_key, tx);
     if let Some(action) = state
         .with_window_mut(window_key, |w| w.sub.quick_open.take_ready_action())

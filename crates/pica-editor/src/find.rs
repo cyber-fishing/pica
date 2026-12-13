@@ -386,6 +386,19 @@ impl FindState {
         self.activate(index)
     }
 
+    /// Marks a hit active only when the editor selection exactly covers it.
+    /// Moving the caret away therefore disarms a pending single replacement.
+    pub fn sync_selection(&mut self, range: &Range<BufferOffset>) {
+        self.hits.active = if range.is_empty() {
+            None
+        } else {
+            self.matches()
+                .binary_search_by_key(&range.start, |m| m.start)
+                .ok()
+                .filter(|&i| self.matches()[i].end == range.end)
+        };
+    }
+
     fn activate(&mut self, index: usize) -> Option<Range<BufferOffset>> {
         let range = self.matches().get(index)?.clone();
         self.hits.active = Some(index);

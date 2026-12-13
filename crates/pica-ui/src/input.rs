@@ -205,13 +205,6 @@ pub fn paste_content<S: WindowHost>(state: &mut S, content: &ClipboardContent, t
 }
 
 fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> bool {
-    if event.edit_command() == Some('f') {
-        if !tx.key_repeat() {
-            state.window.find.open();
-            tx.focus(crate::find::QUERY_KEY, false);
-        }
-        return true;
-    }
     if state.active_document().is_none() || tx.text_focused() {
         return false;
     }
@@ -420,6 +413,11 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
                 true
             }
             Key::Escape if state.window.sub.spell.close_popover() => true,
+            Key::Escape if state.window.find.is_open() => {
+                state.close_find();
+                tx.focus(crate::view::EDITOR_KEY, false);
+                true
+            }
             _ => false,
         }
     };

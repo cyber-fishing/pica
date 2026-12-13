@@ -110,6 +110,38 @@ pub const ACTIONS: &[ActionSpec] = &[
         command_palette: true,
         rebindable: true,
     },
+    ActionSpec {
+        id: FIND_DOCUMENT_ID,
+        title_key: "menu.find",
+        accessibility_key: "menu.find",
+        default_binding: Some(DefaultBinding {
+            mac: "cmd-f",
+            other: "ctrl-f",
+            context: None,
+        }),
+        target: ANY_TARGET,
+        unavailable: UnavailablePolicy::Disable,
+        unavailable_key: None,
+        menu_section: None,
+        command_palette: true,
+        rebindable: true,
+    },
+    ActionSpec {
+        id: REPLACE_DOCUMENT_ID,
+        title_key: "menu.replace",
+        accessibility_key: "menu.replace",
+        default_binding: Some(DefaultBinding {
+            mac: "cmd-alt-f",
+            other: "ctrl-h",
+            context: Some("EditorView"),
+        }),
+        target: ANY_TARGET,
+        unavailable: UnavailablePolicy::Disable,
+        unavailable_key: None,
+        menu_section: None,
+        command_palette: true,
+        rebindable: true,
+    },
     // The inspector and native menu use explicit positions for both entries.
     ActionSpec {
         id: ADD_COMMENT_ID,

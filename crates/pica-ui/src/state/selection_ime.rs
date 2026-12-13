@@ -199,44 +199,6 @@ impl WindowViewMut<'_> {
         changed
     }
 
-    /// Searches the active document and selects the next match.
-    pub fn find(&mut self, step: FindStep) -> bool {
-        let Some(id) = self.active_document() else {
-            return false;
-        };
-        self.ime_cancel();
-        let Some(pane_id) = self.window.active_pane_id(id) else {
-            return false;
-        };
-        let Some(document) = self.workspace.document_mut(id) else {
-            return false;
-        };
-        let text = document.text().clone();
-        let revision = document.revision();
-        let Some(pane) = document.pane_mut(pane_id) else {
-            return false;
-        };
-        let range = match step {
-            FindStep::Search => {
-                self.window
-                    .find
-                    .search(pane, &text, revision, pane.selections().primary().head)
-            }
-            FindStep::Next => {
-                self.window
-                    .find
-                    .next(pane, &text, revision, pane.selections().primary().end())
-            }
-            FindStep::Previous => self.window.find.previous(
-                pane,
-                &text,
-                revision,
-                pane.selections().primary().start(),
-            ),
-        };
-        range.is_some_and(|range| self.select_buffer_range(range, false))
-    }
-
     /// Applies a replacement transaction to the shared document with its revision guard.
     pub fn replace_match(&mut self, all: bool) -> bool {
         if self.is_read_only() {
@@ -259,6 +221,15 @@ impl WindowViewMut<'_> {
         let Some(pane) = document.pane_mut(pane_id) else {
             return false;
         };
+        // A stale button or Enter pressed while scanning must never mutate
+        // another document or replace an old match after the caret moved.
+        if !self
+            .window
+            .find
+            .can_replace(id, pane_id, pane, revision, all)
+        {
+            return self.find(FindStep::Search);
+        }
         let edit = if all {
             self.window.find.replace_all(pane, &text, revision)
         } else {

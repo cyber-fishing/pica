@@ -544,20 +544,8 @@ pub(crate) fn dispatch_command_effect(
 ) {
     match effect {
         CommandEffect::NewWindow => crate::window::open_workspace_window(state, tx),
-        CommandEffect::Find => {
-            let find_input_key = state
-                .with_window_mut(window_key, |window| {
-                    let pdf = window.sub.active_pdf_tab_mut()?;
-                    pdf.open_find(Some(tx));
-                    Some(pdf.find_input_key())
-                })
-                .flatten();
-            if let Some(find_key) = find_input_key {
-                tx.focus_when_shown(find_key, false);
-            } else {
-                state.route(window_key, |window| window.window.find.open());
-                tx.focus(crate::find::QUERY_KEY, false);
-            }
+        CommandEffect::Find | CommandEffect::Replace => {
+            crate::find::open(state, window_key, effect == CommandEffect::Replace, tx);
         }
         CommandEffect::Quit => crate::window::request_workspace_quit(state, tx),
         CommandEffect::WorkspaceSearch => state.open_workspace_search(window_key, tx),
@@ -1198,6 +1186,8 @@ const ACTION_EFFECT_TABLE: &[(&str, CommandEffect)] = {
     &[
         (actions::OPEN_SETTINGS_ID, CommandEffect::Settings),
         (actions::LOCAL_HISTORY_ID, CommandEffect::LocalHistory),
+        (actions::FIND_DOCUMENT_ID, CommandEffect::Find),
+        (actions::REPLACE_DOCUMENT_ID, CommandEffect::Replace),
         (actions::ADD_COMMENT_ID, CommandEffect::AddComment),
         (actions::TOGGLE_COMMENTS_ID, CommandEffect::ToggleComments),
         (actions::NEW_WINDOW_ID, CommandEffect::NewWindow),

@@ -685,6 +685,16 @@ fn option_toggle_researches_and_replace_buttons_commit() {
         Some("Match Case, on")
     );
 
+    assert!(
+        !runtime
+            .elements()
+            .iter()
+            .any(|e| e.key.as_deref() == Some(REPLACEMENT_KEY))
+    );
+    runtime.click(REPLACE_TOGGLE_KEY);
+    runtime.frame(1.0 / 60.0);
+    runtime.frame(1.0 / 60.0);
+    assert!(element(&runtime, REPLACEMENT_KEY).focused);
     runtime.click(REPLACE_KEY);
     runtime.frame(1.0 / 60.0);
     let document = runtime

@@ -114,6 +114,14 @@ pub(super) fn overlay_key(
 pub(crate) fn action_available(state: &WorkbenchState, key: &str, action: &str) -> bool {
     use crate::commands::{CommandId, availability};
     use pica_workbench::actions;
+    if action == actions::FIND_DOCUMENT_ID
+        && state
+            .windows
+            .get(key)
+            .is_some_and(|w| w.settings_panel.is_open())
+    {
+        return true;
+    }
     let command = match action {
         actions::TOGGLE_PROJECTION_ID => CommandId::LiveProjection,
         actions::WORKSPACE_SEARCH_ID => CommandId::WorkspaceSearch,
