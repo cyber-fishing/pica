@@ -14,6 +14,7 @@ pub(super) struct PendingOpen {
     pub from_history: bool,
     pub after: Option<AfterOpen>,
     pub search_request: Option<comparison::Request>,
+    pub reopen: Option<ReopenText>,
 }
 
 impl PendingOpen {
@@ -26,6 +27,9 @@ impl PendingOpen {
         preview: bool,
         tx: &mut Tx,
     ) -> Result<(), WorkbenchError> {
+        if let Some(reopen) = &self.reopen {
+            return reopen.attach(state, key, id, path, tx);
+        }
         if let Some(request) = &self.search_request {
             return request.attach(state, key, id, tx);
         }
@@ -103,6 +107,7 @@ impl WindowSubsystems {
             from_history: self.navigating_history,
             after: None,
             search_request: None,
+            reopen: None,
         });
     }
 }

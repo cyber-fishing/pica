@@ -143,21 +143,12 @@ impl Place for NavPlace {
 }
 
 /// Snapshot of a closed tab for `Mod+Shift+T` (`ClosedStack`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ClosedTab {
     /// Original pane slot (falls back to active pane if closed).
     pub pane: PaneSlotId,
-    /// Workspace-relative path or page tag.
-    pub target: ClosedTabTarget,
-    /// Last projection policy if Markdown.
-    pub projection: ProjectionPolicy,
-}
-
-/// Reopenable identity of a closed tab.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum ClosedTabTarget {
-    /// File path (Markdown, text, PDF, or resource).
-    Path(String),
+    /// Cursor, mode and scroll, or a resource position. Never retains a document.
+    pub tab: pica_settings::TabSession,
 }
 
 mod pane;
@@ -499,11 +490,9 @@ impl WindowDock {
             }
         });
 
-        self.closed.edit_items(|closed| match &mut closed.target {
-            ClosedTabTarget::Path(path) => {
-                if let Some(updated) = rewrite_str(path) {
-                    *path = updated;
-                }
+        self.closed.edit_items(|closed| {
+            if let Some(updated) = rewrite_str(&closed.tab.path) {
+                closed.tab.path = updated;
             }
         });
     }

@@ -551,28 +551,16 @@ pub(crate) fn close_pane_tab(
 ) {
     match tab {
         PaneTab::Document(id) => {
-            let id = *id;
-            let closed_info = state.route(window_key, |w| {
-                let path = w.document_path(id).map(|p| p.as_str().to_owned());
-                let proj = w
-                    .projection()
-                    .unwrap_or(pica_editor::ProjectionPolicy::RawSource);
-                w.close(id).ok().map(|_| (path, proj))
-            });
-            if let Some(Some((Some(path), projection))) = closed_info {
-                state.app.islands.remove_document(&path);
-                state.with_window_mut(window_key, |w| {
-                    w.sub.saved_doc_scroll_anchors.remove(&(slot, id));
-                    w.sub.dock.closed.push(crate::dock::ClosedTab {
-                        pane: slot,
-                        target: ClosedTabTarget::Path(path),
-                        projection,
-                    });
-                    sync_active_surface_from_dock(w);
-                });
-            }
+            close_document_in_slot(
+                state,
+                window_key,
+                slot,
+                *id,
+                DocumentClose::User { force: false },
+            );
         }
         PaneTab::Pdf(path) | PaneTab::Resource(path) => {
+            let closed = capture_closed_tab(state, window_key, slot, tab);
             let is_pdf = matches!(tab, PaneTab::Pdf(_));
             state.with_window_mut(window_key, |w| {
                 if let Some(pane) = w.sub.dock.panes.get_mut(&slot) {
@@ -583,11 +571,9 @@ pub(crate) fn close_pane_tab(
                 } else if !w.sub.dock.panes.values().any(|p| p.contains(tab)) {
                     w.sub.resource_tabs.remove(path);
                 }
-                w.sub.dock.closed.push(crate::dock::ClosedTab {
-                    pane: slot,
-                    target: ClosedTabTarget::Path(path.as_str().to_owned()),
-                    projection: pica_editor::ProjectionPolicy::RawSource,
-                });
+                if let Some(closed) = closed {
+                    w.sub.dock.closed.push(closed);
+                }
                 sync_active_surface_from_dock(w);
             });
         }

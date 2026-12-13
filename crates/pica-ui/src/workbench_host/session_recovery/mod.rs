@@ -6,7 +6,12 @@ mod conflict_tests;
 mod dirty_guard;
 mod navigation;
 mod reconcile;
+mod reopen;
 mod restore;
+
+pub(in crate::workbench_host) use self::reopen::{
+    ReopenText, capture_closed_tab, reopen_closed_tab,
+};
 
 #[allow(unused_imports)]
 pub(crate) use self::attach_capture::{

@@ -477,22 +477,20 @@ pub(in crate::workbench_host) fn release_document(
     slot: crate::dock::PaneSlotId,
     reason: DocumentClose,
 ) {
+    let closed = (reason != DocumentClose::ReplacePreview)
+        .then(|| capture_closed_tab(state, window_key, slot, &PaneTab::Document(id)))
+        .flatten();
     let closed_info = state.route(window_key, |w| {
         let path = w.document_path(id).map(|p| p.as_str().to_owned());
-        let proj = w
-            .window
-            .pane_id_for_slot(Some(slot), id)
-            .and_then(|pid| w.workspace.document(id)?.pane(pid))
-            .map_or(pica_editor::ProjectionPolicy::RawSource, |p| p.projection());
         let ok = if reason == (DocumentClose::User { force: true }) {
             w.force_close(id);
             true
         } else {
             w.close(id).is_ok()
         };
-        ok.then_some((path, proj))
+        ok.then_some(path).flatten()
     });
-    if let Some(Some((Some(path), projection))) = closed_info {
+    if let Some(Some(path)) = closed_info {
         if state.workspace.document(id).is_none() {
             state.app.islands.remove_document(&path);
             state.app.islands.highlight.cancel_owner(id);
@@ -510,12 +508,8 @@ pub(in crate::workbench_host) fn release_document(
             for pane in ctx.window.sub.dock.panes.values_mut() {
                 pane.close_tab(&PaneTab::Document(id));
             }
-            if reason != DocumentClose::ReplacePreview {
-                ctx.window.sub.dock.closed.push(crate::dock::ClosedTab {
-                    pane: slot,
-                    target: ClosedTabTarget::Path(path),
-                    projection,
-                });
+            if let Some(closed) = closed {
+                ctx.window.sub.dock.closed.push(closed);
             }
             sync_active_surface_from_dock(ctx.window);
             ctx.window

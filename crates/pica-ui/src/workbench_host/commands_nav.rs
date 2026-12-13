@@ -614,16 +614,7 @@ pub(crate) fn dispatch_command_effect(
                 tx.focus(crate::view::EDITOR_KEY, false);
             }
         }
-        CommandEffect::ReopenClosedTab => {
-            let target = state
-                .with_window_mut(window_key, |w| {
-                    w.sub.dock.closed.pop_usable(|_| true).map(|c| c.target)
-                })
-                .flatten();
-            if let Some(ClosedTabTarget::Path(path)) = target {
-                let _ = open_workspace_path(state, window_key, &path, false, tx);
-            }
-        }
+        CommandEffect::ReopenClosedTab => reopen_closed_tab(state, window_key, tx),
         CommandEffect::ToggleSidebar => {
             if state.is_workspace_session(window_key) {
                 state.with_window_ctx(window_key, |ctx| {

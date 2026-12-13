@@ -62,6 +62,12 @@ pub(crate) fn apply_restored_text_position(
             .snapshot_cache
             .borrow_mut()
             .remove(&(doc_id, pane_id));
+        if let Some(mode) = pos.markdown_view
+            && let Some(slot) = window.sub.dock.panes.get_mut(&target_slot)
+        {
+            slot.projections
+                .insert(doc_id, projection_from_view_mode(mode));
+        }
         if pos.scroll_y.is_finite() && pos.scroll_y >= 0.0 {
             let is_active_in_slot = window
                 .sub
@@ -269,37 +275,14 @@ pub(in crate::workbench_host) fn restore_session_state_skipping(
                         state, window_key, &tab.path, false, false, false, true, tx,
                     );
                 }
-                ViewPosition::Pdf(pdf_pos) => {
+                ViewPosition::Pdf(_) | ViewPosition::Resource(_) => {
                     if open_workspace_path_inner(
                         state, window_key, &tab.path, false, false, false, true, tx,
                     )
                     .is_ok()
+                        && let Some(window) = state.windows.get_mut(window_key)
                     {
-                        state.with_window_mut(window_key, |window| {
-                            if let Some(pdf) = window.sub.pdf_tab_mut(slot, &resolved) {
-                                let mode = match pdf_pos.zoom {
-                                    PdfZoom::FitWidth => PdfZoomMode::FitWidth,
-                                    PdfZoom::FitPage => PdfZoomMode::FitPage,
-                                    PdfZoom::Scale(s) => PdfZoomMode::custom(s),
-                                };
-                                pdf.set_zoom(mode, Some(tx));
-                                let _ = pdf.jump_to_page_tx(pdf_pos.page.max(1) as usize, tx);
-                            }
-                        });
-                    }
-                }
-                ViewPosition::Resource(res_pos) => {
-                    if open_workspace_path_inner(
-                        state, window_key, &tab.path, false, false, false, true, tx,
-                    )
-                    .is_ok()
-                        && let Some(ms) = res_pos.position_ms()
-                    {
-                        state.with_window_mut(window_key, |window| {
-                            if let Some(res) = window.sub.resource_tabs.get_mut(&resolved) {
-                                res.seek_to_secs(ms as f64 / 1000.0, true);
-                            }
-                        });
+                        super::reopen::restore_viewer(window, slot, &resolved, &tab.view, tx);
                     }
                 }
             }

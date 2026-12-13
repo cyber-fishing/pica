@@ -807,19 +807,15 @@ pub(super) fn close_document_in_slot(
         .flatten();
 
     if let Some(surviving_pid) = surviving_pane_id {
+        let closed = (reason != DocumentClose::ReplacePreview)
+            .then(|| capture_closed_tab(state, window_key, slot, &PaneTab::Document(doc_id)))
+            .flatten();
         let removed_pid = state
             .with_window_ctx(window_key, |ctx| {
                 let removed = ctx.window.sub.dock.panes.get_mut(&slot).and_then(|p| {
                     p.close_tab(&PaneTab::Document(doc_id));
                     p.editor_panes.remove(&doc_id)
                 });
-                let path = ctx
-                    .workspace
-                    .document_path(doc_id)
-                    .map(|p| p.as_str().to_owned());
-                let projection = removed
-                    .and_then(|pid| ctx.workspace.document(doc_id)?.pane(pid))
-                    .map_or(pica_editor::ProjectionPolicy::RawSource, |p| p.projection());
                 if ctx.window.pane.pane(doc_id) == removed {
                     ctx.window.pane.replace_pane_id(doc_id, surviving_pid);
                 }
@@ -839,14 +835,8 @@ pub(super) fn close_document_in_slot(
                     .virtual_height_table
                     .borrow_mut()
                     .remove_doc(doc_id);
-                if reason != DocumentClose::ReplacePreview
-                    && let Some(path) = path
-                {
-                    ctx.window.sub.dock.closed.push(crate::dock::ClosedTab {
-                        pane: slot,
-                        target: ClosedTabTarget::Path(path),
-                        projection,
-                    });
+                if let Some(closed) = closed {
+                    ctx.window.sub.dock.closed.push(closed);
                 }
                 sync_active_surface_from_dock(ctx.window);
                 ctx.window.sub.sync_visibility(ctx.workspace);

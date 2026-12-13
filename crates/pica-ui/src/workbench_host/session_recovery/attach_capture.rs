@@ -283,6 +283,62 @@ pub(super) fn capture_doc_cursor_and_mode(
         .unwrap_or((0, 0, MarkdownViewMode::Source))
 }
 
+pub(super) fn capture_tab(
+    state: &WorkbenchState,
+    window: &crate::state::WindowState,
+    slot: &crate::dock::PaneSlotId,
+    tab: &PaneTab,
+) -> Option<pica_settings::TabSession> {
+    let dock_pane = window.sub.dock.panes.get(slot)?;
+    let active_tab = dock_pane.active_tab();
+    match tab {
+        PaneTab::Document(id) => state.workspace.document_path(*id).map(|path| {
+            let (anchor, head, view_mode) = capture_doc_cursor_and_mode(
+                &state.workspace,
+                *id,
+                window.pane_id_for_slot(Some(*slot), *id),
+            );
+            let scroll_y = if active_tab == Some(tab) {
+                dock_pane.scroll_y.get()
+            } else {
+                window
+                    .sub
+                    .saved_doc_scroll_anchors
+                    .get(&(*slot, *id))
+                    .map_or(0., |pos| pos.fallback_y)
+            };
+            make_tab_session(
+                path.as_str().to_owned(),
+                text_tab_position(anchor, head, 0, scroll_y, view_mode),
+            )
+        }),
+        PaneTab::Pdf(path) => window.sub.pdf_tab(*slot, path).map(|pdf| {
+            let zoom = match pdf.zoom() {
+                PdfZoomMode::FitWidth => PdfZoom::FitWidth,
+                PdfZoomMode::FitPage => PdfZoom::FitPage,
+                PdfZoomMode::Custom(scale) => PdfZoom::Scale(scale),
+            };
+            make_tab_session(
+                path.as_str().to_owned(),
+                pdf_tab_position(pdf.current_page().max(1) as u32, zoom),
+            )
+        }),
+        PaneTab::Resource(path) => window.sub.resource_tabs.get(path).map(|res| {
+            let pos_ms = res
+                .position()
+                .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+            make_tab_session(path.as_str().to_owned(), resource_tab_position(pos_ms))
+        }),
+        PaneTab::Folders
+        | PaneTab::Problems
+        | PaneTab::Tasks
+        | PaneTab::Review
+        | PaneTab::Artifacts
+        | PaneTab::Settings
+        | PaneTab::SyntaxStudio => None,
+    }
+}
+
 /// Captures the full persistable [`SessionState`] (panes, tabs, cursor/selection,
 /// Live/Source view mode, scroll offset, PDF page/zoom, resource playback hint, and
 /// Files tree gitignore visibility) for `window_key`.
@@ -304,52 +360,7 @@ pub(crate) fn capture_session_state(state: &WorkbenchState, window_key: &str) ->
         let mut tabs = Vec::new();
         let mut active_tab_idx = None;
         for (_handle, tab) in dock_pane.ordered_tabs() {
-            let entry = match tab {
-                PaneTab::Document(id) => state.workspace.document_path(*id).map(|path| {
-                    let (anchor, head, view_mode) = capture_doc_cursor_and_mode(
-                        &state.workspace,
-                        *id,
-                        window.pane_id_for_slot(Some(*slot), *id),
-                    );
-                    let scroll_y = if active_tab == Some(tab) {
-                        dock_pane.scroll_y.get()
-                    } else {
-                        window
-                            .sub
-                            .saved_doc_scroll_anchors
-                            .get(&(*slot, *id))
-                            .map_or(0., |pos| pos.fallback_y)
-                    };
-                    make_tab_session(
-                        path.as_str().to_owned(),
-                        text_tab_position(anchor, head, 0, scroll_y, view_mode),
-                    )
-                }),
-                PaneTab::Pdf(path) => window.sub.pdf_tab(*slot, path).map(|pdf| {
-                    let zoom = match pdf.zoom() {
-                        PdfZoomMode::FitWidth => PdfZoom::FitWidth,
-                        PdfZoomMode::FitPage => PdfZoom::FitPage,
-                        PdfZoomMode::Custom(scale) => PdfZoom::Scale(scale),
-                    };
-                    make_tab_session(
-                        path.as_str().to_owned(),
-                        pdf_tab_position(pdf.current_page().max(1) as u32, zoom),
-                    )
-                }),
-                PaneTab::Resource(path) => window.sub.resource_tabs.get(path).map(|res| {
-                    let pos_ms = res
-                        .position()
-                        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-                    make_tab_session(path.as_str().to_owned(), resource_tab_position(pos_ms))
-                }),
-                PaneTab::Folders
-                | PaneTab::Problems
-                | PaneTab::Tasks
-                | PaneTab::Review
-                | PaneTab::Artifacts
-                | PaneTab::Settings
-                | PaneTab::SyntaxStudio => None,
-            };
+            let entry = capture_tab(state, window, slot, tab);
             if let Some(tab_sess) = entry {
                 if active_tab == Some(tab) {
                     active_tab_idx = Some(tabs.len());

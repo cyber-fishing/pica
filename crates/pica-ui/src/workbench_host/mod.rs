@@ -25,7 +25,7 @@ use rune::{Tx, Waker};
 
 use crate::commands::CommandEffect;
 use crate::comparison::{ComparisonDialog, ComparisonKind, ComparisonResolution};
-use crate::dock::{ClosedTabTarget, PaneTab, ReturnOrigin, WindowDock};
+use crate::dock::{PaneTab, ReturnOrigin, WindowDock};
 use crate::document_location::LocationAction;
 use crate::editor_decorations::{AgentDecorationStore, QuickFixPopover};
 use crate::export_panel::{ExportPanel, ExportTarget, ExportTerminalEvent};
