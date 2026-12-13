@@ -150,22 +150,20 @@ pub(in crate::workbench_host) fn jump_active_document_to_heading(
             .range
             .start;
         let block_count = doc.syntax().top_level_count();
-        let vrow_key = doc
-            .syntax()
-            .top_level_index_at(offset)
-            .and_then(|blk| crate::view::virtual_row_key(id, blk, block_count));
-        Some((offset, vrow_key))
+        let block = doc.syntax().top_level_index_at(offset)?;
+        Some((
+            offset,
+            crate::view::scrollable_block_key(id, block, block_count),
+        ))
     });
-    if let Some((offset, vrow_key)) = target {
+    if let Some((offset, row_key)) = target {
         state.route(window_key, |w| {
             w.select_buffer_range(offset..offset, false);
         });
         tx.focus(crate::view::EDITOR_KEY, false);
-        if let Some(row_key) = vrow_key {
-            tx.scroll_key_to(row_key, 24.0);
-        } else {
-            crate::view::scroll_to_caret_smooth(state, window_key, tx);
-        }
+        // A following link opens a new canvas. Position the destination in
+        // the first frame rather than animating from the previous scroll.
+        tx.scroll_key_to(row_key, 24.0);
         true
     } else {
         let msg = crate::i18n::tr_fmt!("links.no_heading", fragment => fragment);

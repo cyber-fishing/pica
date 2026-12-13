@@ -2725,7 +2725,7 @@ fn issue_525_opening_new_file_from_scrolled_doc_resets_scroll_and_restores_outgo
 
 #[test]
 fn issue_525_following_link_with_heading_fragment_scrolls_to_target_heading() {
-    for is_virtual in [false, true] {
+    for (is_virtual, reading) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut target = String::from("# Target Overview\n\n");
         let filler = if is_virtual { 75 } else { 24 };
         for i in 0..filler {
@@ -2742,7 +2742,11 @@ fn issue_525_following_link_with_heading_fragment_scrolls_to_target_heading() {
             )
             .with_file("target.md", &target)
             .open_markdown("index.md")
-            .live()
+            .projection(if reading {
+                ProjectionPolicy::Reading
+            } else {
+                ProjectionPolicy::LiveWysiwyg
+            })
             .boot_view((960.0, 520.0), false);
         rt.settle();
 

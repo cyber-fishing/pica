@@ -1083,6 +1083,10 @@ pub(crate) fn virtual_row_key(
     }
     Some(format!("vrow-{}-{block_index}", document_key(id)))
 }
+/// Address a block even when reading mode has no editable caret to scroll to.
+pub(crate) fn scrollable_block_key(id: DocumentId, index: usize, count: usize) -> String {
+    virtual_row_key(id, index, count).unwrap_or_else(|| block_key(id, index))
+}
 fn tab_item_key(id: DocumentId) -> String {
     format!("tab-item-{}", document_key(id))
 }

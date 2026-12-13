@@ -88,8 +88,7 @@ pub(crate) fn scroll_to_caret_smooth<S: WindowHost>(
         {
             // In Reading there is no insertion bar. Resolve the selected text
             // inside its row, including a match deep in one wrapped paragraph.
-            let row = virtual_row_key(id, index, doc.syntax().top_level_count())
-                .unwrap_or_else(|| block_key(id, index));
+            let row = scrollable_block_key(id, index, doc.syntax().top_level_count());
             tx.scroll_center_highlight_unless_visible_in("document-scroll", row, SELECTION_MARK);
             return;
         }
