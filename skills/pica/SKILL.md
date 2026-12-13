@@ -20,6 +20,8 @@ pica ui context --live --workspace "$WS" --json
 - For “this paragraph”, use `path`, `revision`, `selected_text`, `selection`, `surrounding_blocks` and `section_slug`. An empty selection means a caret. Clarify ambiguous edit targets before changing anything.
 - Keep `--live` for desktop work, including reads of unsaved text. If the desktop disconnects, stop the edit. If disk-only research is appropriate, use `pica doc … --headless --workspace "$WS" --json` and disclose that unsaved text is excluded. Never silently retry a failed live write on disk. A warm daemon and disk fallback cannot supply a live selection.
 
+The desktop’s action panel can prepare a selection and instructions for copying. A pasted excerpt is a snapshot. Re-read the live context before an edit, especially after a tab switch or a split-pane change. Use the returned path and revision together. A pane number can recur in a different note.
+
 ## Find the shortest path to evidence
 
 For a local question, inspect the current section first. For cross-note questions, search a short literal phrase from the selection or question. Set `QUERY` accordingly. For each promising hit set `NOTE` to its workspace-relative `path` and `LINE` to its returned `line`.
@@ -64,5 +66,7 @@ pica proposal list --live --workspace "$WS" --json
 
 4. Verify the path, author and intended change. For inline edits re-read the live revision. Report the file, heading and review state, including whether the edit is still unsaved. Leave Keep/Undo, acceptance and saving to the user unless explicitly delegated. Never resolve another client's changes.
 5. On `REVISION_CONFLICT`, re-read and re-anchor, then preview again. On timeout, inspect changes and the live document before retrying to prevent a duplicate append. If the anchor is ambiguous, stop and identify the conflict.
+
+When a user asks for a comment on a repeated passage, check the surrounding text and the thread list before posting. Keep the intended quote exact, including Unicode and line endings. If the available selector leaves several plausible locations, explain which matches remain and avoid posting on the wrong one. Read back the saved thread by ID.
 
 For comments, style, diagnostics, media, exports, backup, publishing or explicit metadata requests, consult [the command reference](references/commands.md). Its examples assume the intended workspace is the working directory. Check command-specific preview support and side effects. External publication, sync, cleanup and destructive changes require explicit user intent.

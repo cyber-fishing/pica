@@ -221,10 +221,13 @@ pica call doc_edit_table --dry-run --workspace . --json --args-json '{
 ```
 
 ### 7. Unified Media Vault, Backup, Formatting, Cleanup & Publishing
+
+The desktop defaults to keeping originals during collection. On the CLI pass `--keep-originals` explicitly for that behavior, including the preview. Compare affected paths and skipped references with the requested scope. Inspect the result for files that changed or could not be checked. Undoing a link edit cannot bring a moved original back from the trash. Treat disposal and vault garbage collection as separate operations.
+
 ```bash
 # Inspect `.pica-assets/{images,audio,video}/` vault health, consolidate media, gc orphans, attach CDN URLs
 pica media status --workspace . --json
-pica media collect --dry-run --workspace . --json
+pica media collect --keep-originals --dry-run --workspace . --json
 pica media gc --dry-run --workspace . --json
 pica media set-url --workspace . --hash sha256:... --profile default --url https://cdn.example.com/a.png --json
 
