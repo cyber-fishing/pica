@@ -252,8 +252,8 @@ registry![
     FocusNextPane: "pane.focus_next", "Focus next pane", "切换分屏 next pane", ("⌥⌘→", "Ctrl+Alt+Right"), Some("menu.focus_next_pane"), 0, None, Some(CommandEffect::FocusNextPane);
     ReopenClosedTab: "tab.reopen_closed", "Reopen closed tab", "恢复标签 reopen tab", ("⇧⌘T", "Ctrl+Shift+T"), Some("menu.reopen_closed_tab"), NO_DOC, None, Some(CommandEffect::ReopenClosedTab);
     ToggleSidebar: "workbench.toggle_sidebar", "Toggle sidebar", "侧边栏 sidebar", ("⇧⌘B", "Ctrl+Shift+B"), Some("menu.toggle_sidebar"), WS_ONLY | NO_DOC, None, Some(CommandEffect::ToggleSidebar);
-    ToggleComments: "workbench.toggle_comments", "Toggle comments", "批注 评论 侧栏 comments sidebar", ("", ""), Some("menu.toggle_comments"), NO_DOC, None, Some(CommandEffect::ToggleComments);
-    AddComment: "editor.add_comment", "Add comment", "添加批注 新建批注 评论 add comment annotate", ("", ""), Some("menu.add_comment"), MD_ONLY, None, Some(CommandEffect::AddComment);
+    ToggleComments: wb_actions::TOGGLE_COMMENTS_ID, "Toggle comments", "批注 评论 侧栏 comments sidebar", ("", ""), Some("menu.toggle_comments"), NO_DOC, None, Some(CommandEffect::ToggleComments);
+    AddComment: wb_actions::ADD_COMMENT_ID, "Add comment", "添加批注 新建批注 评论 add comment annotate", ("⇧⌘M", "Ctrl+Shift+M"), Some("menu.add_comment"), MD_ONLY, None, Some(CommandEffect::AddComment);
     ToggleNotifications: "workbench.notifications", "Notifications", "通知中心 notifications", ("⇧⌘N", "Ctrl+Shift+N"), Some("menu.view_notifications"), NO_DOC, None, Some(CommandEffect::ToggleNotifications);
     OpenFolders: "workbench.folders", "Browse folders", "目录画廊 browse gallery", ("", ""), Some("activity.folders"), WS_ONLY | NO_DOC, None, Some(CommandEffect::OpenFolders);
     OpenProblems: "workbench.problems", "Problems", "问题 诊断 lints problems", ("", ""), Some("problems.title"), WS_ONLY | NO_DOC, Some(plugin_ids::MARKDOWN_CHECKS), Some(CommandEffect::OpenProblems);

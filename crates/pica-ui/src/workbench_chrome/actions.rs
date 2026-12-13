@@ -208,6 +208,28 @@ pub(crate) fn item(
         )
         .children((!hint.is_empty()).then(|| text(hint).font(t.micro).color(t.muted).shrink_by(0.)))
 }
+pub(crate) fn comment_item(
+    key: &'static str,
+    host: &WorkbenchState,
+    w: &WindowState,
+    t: WorkbenchTheme,
+) -> El {
+    let label = tr("menu.add_comment");
+    let hint = host
+        .app
+        .keybindings
+        .borrow()
+        .label(Cmd::AddComment.id())
+        .unwrap_or_default();
+    let show = right_inspector_width(w) >= 250. && hint.chars().count() <= 14;
+    let help = if hint.is_empty() {
+        label.clone()
+    } else {
+        format!("{label} ({hint})")
+    };
+    item(key, label, &COMMENT, if show { &hint } else { "" }, t).help(help)
+}
+
 pub(crate) fn group(label: &str, t: WorkbenchTheme) -> El {
     row()
         .w_full()
@@ -437,7 +459,7 @@ pub(super) fn panel(
         body = body.child(group(&tr("desk.common"), t));
         if commands::availability(v, Cmd::AddComment).is_ok() {
             body = body.child(
-                item("desk-comment", tr("menu.add_comment"), &COMMENT, "", t)
+                comment_item("desk-comment", host, w, t)
                     .on_press(wk.on_tx(|s, k, tx| run(s, k, Cmd::AddComment, tx))),
             );
         }

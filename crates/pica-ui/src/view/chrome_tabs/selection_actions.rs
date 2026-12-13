@@ -139,14 +139,7 @@ pub(crate) fn context_controls(
         .py(6.)
         .gap(2.);
     let comment = || {
-        actions::item(
-            "selection-comment",
-            tr("menu.add_comment"),
-            &actions::COMMENT,
-            "",
-            theme,
-        )
-        .on_press(
+        actions::comment_item("selection-comment", host, state.window, theme).on_press(
             wk.on_tx(|s, k, tx| actions::run(s, k, crate::commands::CommandId::AddComment, tx)),
         )
     };

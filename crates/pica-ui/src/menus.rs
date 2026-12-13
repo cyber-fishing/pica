@@ -465,7 +465,7 @@ fn build_menu_specs(snapshot: &MenuSnapshot) -> Vec<MenuSpec> {
                 ];
                 sep;
                 item "native-edit-find", tr("menu.find"), S::Mod("F"), has_doc || is_pdf => C::Find;
-                item "native-edit-add-comment", tr("menu.add_comment"), S::None, snapshot.target.is_markdown() => C::AddComment;
+                item "native-edit-add-comment", tr("menu.add_comment"), S::Action(actions::ADD_COMMENT_ID), snapshot.target.is_markdown() => C::AddComment;
                 plugins MenuSection::Edit;
             ],
         },
@@ -475,7 +475,7 @@ fn build_menu_specs(snapshot: &MenuSnapshot) -> Vec<MenuSpec> {
             title: tr("menu.view"),
             entries: menu_entries![
                 check "native-view-sidebar", tr("menu.toggle_sidebar"), S::ModShift("B"), true, snapshot.sidebar_visible => C::ToggleSidebar;
-                check "native-view-comments", tr("menu.toggle_comments"), S::None, true, snapshot.comments_visible => C::ToggleComments;
+                check "native-view-comments", tr("menu.toggle_comments"), S::Action(actions::TOGGLE_COMMENTS_ID), true, snapshot.comments_visible => C::ToggleComments;
                 item "native-view-notifications", tr("menu.view_notifications"), S::ModShift("N"), true => C::ToggleNotifications;
                 item "native-view-palette", tr("command_palette.title"), S::Action(actions::SHOW_COMMAND_PALETTE_ID), true => C::Action(actions::SHOW_COMMAND_PALETTE_ID);
                 sep;

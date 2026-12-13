@@ -1198,6 +1198,8 @@ const ACTION_EFFECT_TABLE: &[(&str, CommandEffect)] = {
     &[
         (actions::OPEN_SETTINGS_ID, CommandEffect::Settings),
         (actions::LOCAL_HISTORY_ID, CommandEffect::LocalHistory),
+        (actions::ADD_COMMENT_ID, CommandEffect::AddComment),
+        (actions::TOGGLE_COMMENTS_ID, CommandEffect::ToggleComments),
         (actions::NEW_WINDOW_ID, CommandEffect::NewWindow),
         (actions::WORKSPACE_SEARCH_ID, CommandEffect::WorkspaceSearch),
         (actions::INSERT_MEDIA_ID, CommandEffect::InsertMedia),

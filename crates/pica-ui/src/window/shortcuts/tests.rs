@@ -282,3 +282,61 @@ fn rebound_history_shortcut_opens_the_read_only_timeline_without_exposing_restor
     rt.press_key(Key::Escape);
     assert_eq!(rt.active_text(), before);
 }
+
+#[test]
+fn comment_binding_preserves_the_selection_and_follows_rebind_and_disable() {
+    use pica_workbench::{actions::ADD_COMMENT_ID, keybindings::KeyChord};
+    let mut rt = note();
+    rt.select_range(2..7);
+    let mut event = cmd_key('m');
+    event.mods.shift = true;
+    let label = rt
+        .state
+        .app
+        .keybindings
+        .borrow()
+        .label(ADD_COMMENT_ID)
+        .unwrap();
+    rt.settle();
+    assert!(rt.has_text(&label));
+    rt.press(event.clone());
+    rt.settle();
+    let panel = &rt.main_win().sub.comments_panel;
+    assert_eq!(
+        panel.composer_anchor.as_ref().unwrap().selector.exact,
+        "First"
+    );
+    assert!(rt.element("comments-composer-input").focused);
+    rt.click_settle("comments-composer-cancel");
+    rt.click_settle("inspector-tab-actions");
+    let alt = if cfg!(target_os = "macos") {
+        "cmd-alt-y"
+    } else {
+        "ctrl-alt-y"
+    };
+    rt.state
+        .app
+        .keybindings
+        .borrow_mut()
+        .rebind(ADD_COMMENT_ID, KeyChord::parse(alt).unwrap(), false)
+        .unwrap();
+    rt.press(event);
+    rt.settle();
+    assert!(!rt.has_key("comments-composer-input"));
+    let mut replacement = cmd_key('y');
+    replacement.mods.alt = true;
+    rt.press(replacement.clone());
+    rt.settle();
+    assert!(rt.has_key("comments-composer-input"));
+    rt.click_settle("comments-composer-cancel");
+    rt.state
+        .app
+        .keybindings
+        .borrow_mut()
+        .unbind(ADD_COMMENT_ID)
+        .unwrap();
+    rt.press(replacement);
+    rt.settle();
+    assert!(!rt.has_key("comments-composer-input"));
+    assert_eq!(rt.active_text(), "# First");
+}

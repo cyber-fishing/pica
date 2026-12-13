@@ -14,6 +14,10 @@ pub const EXPORT_DOCUMENT_ID: &str = "document.export";
 pub const INSERT_MEDIA_ID: &str = "editor.insert_media";
 /// Stable identifier for the active document’s local versions.
 pub const LOCAL_HISTORY_ID: &str = "document.local_history";
+/// Stable identifier for commenting on the selection or current line.
+pub const ADD_COMMENT_ID: &str = "editor.add_comment";
+/// Stable identifier for showing and hiding the comment inspector.
+pub const TOGGLE_COMMENTS_ID: &str = "workbench.toggle_comments";
 /// Stable identifier of the Format Document command.
 pub const FORMAT_DOCUMENT_ID: &str = "editor.format_document";
 /// Stable identifier of the live table operations menu command.
