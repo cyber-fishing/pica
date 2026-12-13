@@ -81,12 +81,20 @@ fn call_leaf_display<'a>(
     theme: WorkbenchTheme,
     sheet: &crate::layout_engine::DocumentStyleSheet,
 ) -> LeafDisplay {
+    let mut search = pica_editor::FindState::new();
+    let revision = pica_buffer::Revision::new(1);
+    let mut ranges: Vec<_> = find.iter().map(|(r, _)| r.clone()).collect();
+    ranges.sort_by_key(|r| r.start);
+    search.publish(ranges, revision);
+    if let Some((range, _)) = find.iter().find(|(_, a)| *a) {
+        search.select_next(range.start);
+    }
     leaf_display(
         leaf,
         caret,
         policy,
         selection,
-        find,
+        &search.highlights(revision),
         agent,
         &[],
         diagnostics,

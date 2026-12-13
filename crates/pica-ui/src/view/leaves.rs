@@ -11,7 +11,7 @@ pub(super) fn leaf_display(
     caret_buffer: Option<BufferOffset>,
     policy: ProjectionPolicy,
     selection: &Range<BufferOffset>,
-    find_matches: &[(Range<BufferOffset>, bool)],
+    find_matches: &FindHighlights,
     agent_ranges: &[Range<BufferOffset>],
     comment_highlights: &[crate::sidecar_host::CommentHighlight],
     leaf_diags: &[(
@@ -96,10 +96,11 @@ pub(super) fn leaf_display(
                     r.start < rep_range.end && r.end > rep_range.start
                 };
                 let tint = find_matches
-                    .iter()
-                    .find(|(mr, _)| overlaps(mr))
-                    .map(|(_, active)| {
-                        if *active {
+                    .overlapping(rep_range)
+                    .map(|(_, active)| active)
+                    .reduce(|a, b| a || b)
+                    .map(|active| {
+                        if active {
                             theme.find_active
                         } else {
                             theme.find_match
@@ -438,11 +439,11 @@ pub(super) fn leaf_display(
         {
             highlights.push((sel, theme.selection));
         }
-        for (match_range, is_active) in find_matches {
+        for (match_range, is_active) in find_matches.overlapping(&run.range) {
             if let Some(m) = map_buf_range(match_range, &content) {
                 highlights.push((
                     m,
-                    if *is_active {
+                    if is_active {
                         theme.find_active
                     } else {
                         theme.find_match

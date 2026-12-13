@@ -150,11 +150,11 @@ pub(in crate::view) fn build_active_table_cell(
         {
             highlights.push((sel, ctx.theme.selection));
         }
-        for (match_range, is_active) in ctx.find_matches {
+        for (match_range, is_active) in ctx.find_matches.overlapping(&(ov_start..ov_end)) {
             if let Some(m) = map_buf_range(match_range) {
                 highlights.push((
                     m,
-                    if *is_active {
+                    if is_active {
                         ctx.theme.find_active
                     } else {
                         ctx.theme.find_match

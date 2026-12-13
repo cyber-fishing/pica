@@ -462,3 +462,36 @@ fn long_fragmented_lines_can_be_cancelled_before_they_are_joined() {
     assert!(!job.visit_line_matches(chunks, || reads.get() > 4, |_| panic!("no complete row")));
     assert!(reads.get() < 10);
 }
+
+#[test]
+fn paint_uses_only_the_visible_current_matches_and_an_immutable_active_index() {
+    let mut state = FindState::new();
+    let rev = Revision::new(7);
+    let span = |start, end| BufferOffset::new(start)..BufferOffset::new(end);
+    state.publish((0..80_000).map(|i| span(i * 4, i * 4 + 3)).collect(), rev);
+    let tail = span(319990, 319996);
+    state.select_next(BufferOffset::new(319992));
+    let before = state.highlights(rev);
+    assert_eq!(
+        before
+            .overlapping(&tail)
+            .map(|(r, a)| (r.start.get(), a))
+            .collect::<Vec<_>>(),
+        vec![(319988, false), (319992, true)]
+    );
+    state.select_next(BufferOffset::new(0));
+    assert!(state.highlights(rev).overlapping(&tail).all(|(_, a)| !a));
+    assert!(before.overlapping(&tail).any(|(_, a)| a));
+    assert_eq!(before.overlapping(&span(1, 1)).count(), 0);
+    assert_eq!(before.overlapping(&span(3, 4)).count(), 0);
+    assert_eq!(
+        state
+            .highlights(Revision::new(8))
+            .overlapping(&tail)
+            .count(),
+        0
+    );
+    state.begin_query("other", FindOptions::default()).unwrap();
+    assert_eq!(state.highlights(rev).overlapping(&tail).count(), 0);
+    assert_eq!(before.overlapping(&tail).count(), 2);
+}

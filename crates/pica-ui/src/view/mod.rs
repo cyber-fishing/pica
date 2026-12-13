@@ -14,8 +14,8 @@ use std::rc::Rc;
 
 use pica_buffer::{BufferOffset, TextSource as _};
 use pica_editor::{
-    Container, LeafKind, ListMarker, ProjectionPolicy, RunStyle, TableView, TokenClass,
-    ViewportProjection,
+    Container, FindHighlights, LeafKind, ListMarker, ProjectionPolicy, RunStyle, TableView,
+    TokenClass, ViewportProjection,
 };
 use pica_workbench::plugins::ids as plugin_ids;
 use pica_workspace::DocumentId;
@@ -535,7 +535,7 @@ struct BlockRenderCtx<'a> {
     caret: CaretDisplay,
     selection_buffer: Range<BufferOffset>,
     preedit: Option<&'a str>,
-    find_matches: &'a [(Range<BufferOffset>, bool)],
+    find_matches: &'a FindHighlights,
     agent_ranges: &'a [Range<BufferOffset>],
     comment_highlights: &'a [crate::sidecar_host::CommentHighlight],
     inline_hunks: &'a [crate::agent_inline_review::InlineHunkSnapshot],
@@ -566,7 +566,7 @@ struct SharedDocMeta {
     sheet: DocumentStyleSheet,
     caret_buffer: BufferOffset,
     selection_buffer: Range<BufferOffset>,
-    find_matches: Vec<(Range<BufferOffset>, bool)>,
+    find_matches: FindHighlights,
     agent_ranges: Vec<Range<BufferOffset>>,
     comment_highlights: Vec<crate::sidecar_host::CommentHighlight>,
     inline_hunks: Vec<crate::agent_inline_review::InlineHunkSnapshot>,
@@ -592,7 +592,6 @@ struct SharedDocMeta {
     math_epoch: u64,
     mermaid_epoch: u64,
     highlight_epoch: u64,
-    find_sig: u64,
     agent_sig: u64,
     inline_review_gen: u64,
     sidecar_tables_sig: u64,
@@ -639,15 +638,7 @@ impl SharedDocMeta {
             .map_or(selection.head, |range| range.start);
         let selection_buffer = selection.range();
 
-        let find_matches: Vec<(Range<BufferOffset>, bool)> = {
-            let find = pane.find();
-            let active_idx = find.active();
-            find.matches()
-                .iter()
-                .enumerate()
-                .map(|(i, m)| (m.clone(), active_idx == Some(i)))
-                .collect()
-        };
+        let find_matches = state.window.find.highlights(pane, document.revision());
         let inline_hunks = host.app.inline_review.snapshots_for_doc(id, document);
         let inline_review_gen = host.app.inline_review.generation();
         let ws_glossary = &state.window.sub.workspace_glossary;
@@ -837,14 +828,6 @@ impl SharedDocMeta {
                     .as_ref()
                     .is_some_and(|r| range_touches_reveal(r, reveal)));
 
-        let mut find_sig: u64 = 0xcbf2_9ce4_8422_2325 ^ (find_matches.len() as u64);
-        for (r, is_active) in &find_matches {
-            find_sig ^= (r.start.get() as u64)
-                .wrapping_shl(16)
-                .wrapping_add(r.end.get() as u64)
-                ^ if *is_active { 0x9e37_79b9_7f4a_7c15 } else { 0 };
-            find_sig = find_sig.wrapping_mul(0x0100_0000_01b3);
-        }
         let mut agent_sig: u64 = 0xcbf2_9ce4_8422_2325 ^ (agent_ranges.len() as u64);
         for r in &agent_ranges {
             agent_sig ^= (r.start.get() as u64)
@@ -929,7 +912,6 @@ impl SharedDocMeta {
             math_epoch: host.app.islands.math.ready_epoch(),
             mermaid_epoch: host.app.islands.mermaid.ready_epoch(),
             highlight_epoch: host.app.islands.highlight.ready_epoch(),
-            find_sig,
             agent_sig,
             inline_review_gen,
             sidecar_tables_sig,

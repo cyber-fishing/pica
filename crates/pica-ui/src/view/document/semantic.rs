@@ -101,10 +101,18 @@ pub(super) fn memoized_block_row(
             r.diagnostic.span.start < block_range.end && r.diagnostic.span.end > block_range.start
         })
         .count();
-    let has_find_overlap = shared
+    // Only the two affected rows need new highlights when stepping between hits.
+    let find_sig = shared
         .find_matches
-        .iter()
-        .any(|(r, _)| r.start < block_range.end && r.end > block_range.start);
+        .overlapping(block_range)
+        .fold(None, |hash, (r, active)| {
+            let h = hash.unwrap_or(0xcbf2_9ce4_8422_2325_u64);
+            let hit = (r.start.get() as u64)
+                .wrapping_shl(16)
+                .wrapping_add(r.end.get() as u64)
+                ^ if active { 0x9e37_79b9_7f4a_7c15 } else { 0 };
+            Some((h ^ hit).wrapping_mul(0x0100_0000_01b3))
+        });
     let has_agent_overlap = shared
         .agent_ranges
         .iter()
@@ -127,7 +135,7 @@ pub(super) fn memoized_block_row(
     let offset_dep = (is_table
         || is_code_block
         || diag_count > 0
-        || has_find_overlap
+        || find_sig.is_some()
         || has_agent_overlap
         || has_comment_overlap)
         .then_some(block_range.start.get());
@@ -199,7 +207,7 @@ pub(super) fn memoized_block_row(
             has_comment_overlap.then_some(shared.sidecar_comments_sig),
         ),
         (diag_count, spell_sig),
-        has_find_overlap.then_some(shared.find_sig),
+        find_sig,
         has_agent_overlap.then_some((shared.agent_sig, shared.inline_review_gen)),
         (
             scale.to_bits(),

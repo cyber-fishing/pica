@@ -10,6 +10,7 @@
 
 use std::borrow::Cow;
 use std::ops::Range;
+use std::sync::Arc;
 
 use pica_buffer::{BufferOffset, Revision, Rope, TextEdit, TextSource, Transaction, UndoPolicy};
 use regex::Regex;
@@ -39,9 +40,39 @@ pub struct FindState {
     query: String,
     options: FindOptions,
     pattern: Option<Regex>,
-    matches: Vec<Range<BufferOffset>>,
-    active: Option<usize>,
+    hits: FindHighlights,
     searched: Option<Revision>,
+}
+
+/// Cheap immutable snapshot of the matches and active index for a frame.
+/// Clones share the ordered ranges, including across selection changes.
+#[derive(Clone, Debug, Default)]
+pub struct FindHighlights {
+    ranges: Option<Arc<Vec<Range<BufferOffset>>>>,
+    active: Option<usize>,
+}
+
+impl FindHighlights {
+    fn ranges(&self) -> &[Range<BufferOffset>] {
+        self.ranges.as_deref().map_or(&[], Vec::as_slice)
+    }
+
+    /// Returns only nonempty matches intersecting `span`, in order, along
+    /// with whether each one is active. O(log n + visible matches).
+    pub fn overlapping(
+        &self,
+        span: &Range<BufferOffset>,
+    ) -> impl Iterator<Item = (&Range<BufferOffset>, bool)> {
+        let ranges = self.ranges();
+        let start = ranges.partition_point(|m| m.end <= span.start);
+        let end = span.end;
+        let nonempty = !span.is_empty();
+        ranges[start..]
+            .iter()
+            .take_while(move |m| nonempty && m.start < end)
+            .enumerate()
+            .map(move |(i, m)| (m, self.active == Some(start + i)))
+    }
 }
 
 fn is_word_char(c: char) -> bool {
@@ -234,8 +265,7 @@ impl FindState {
         self.query = query.to_owned();
         self.options = options;
         self.pattern = pattern;
-        self.matches.clear();
-        self.active = None;
+        self.hits = FindHighlights::default();
         self.searched = None;
         Ok(())
     }
@@ -274,8 +304,7 @@ impl FindState {
         self.pattern.clone_from(&pattern);
         self.searched = None;
         if pattern.is_none() {
-            self.matches.clear();
-            self.active = None;
+            self.hits = FindHighlights::default();
         }
         Ok(FindJob { pattern })
     }
@@ -292,8 +321,10 @@ impl FindState {
     /// Installs the `matches` a [`FindJob`] found in the text at `revision`
     /// and clears the active match.
     pub fn publish(&mut self, matches: Vec<Range<BufferOffset>>, revision: Revision) {
-        self.matches = matches;
-        self.active = None;
+        self.hits = FindHighlights {
+            ranges: (!matches.is_empty()).then(|| Arc::new(matches)),
+            active: None,
+        };
         self.searched = Some(revision);
     }
 
@@ -314,36 +345,50 @@ impl FindState {
     /// Returns the matches in document order.
     #[must_use]
     pub fn matches(&self) -> &[Range<BufferOffset>] {
-        &self.matches
+        self.hits.ranges()
+    }
+
+    /// A snapshot for rendering only when the current query has completed for `revision`.
+    #[must_use]
+    pub fn highlights(&self, revision: Revision) -> FindHighlights {
+        if self.searched == Some(revision) {
+            self.hits.clone()
+        } else {
+            FindHighlights::default()
+        }
     }
 
     /// Returns the index of the active match.
     #[must_use]
     pub fn active(&self) -> Option<usize> {
-        self.active
+        self.hits.active
     }
 
     /// Activates the first match starting at or after `from`, wrapping to the
     /// first match of the document, and returns its range.
     pub fn select_next(&mut self, from: BufferOffset) -> Option<Range<BufferOffset>> {
-        let after = self.matches.partition_point(|m| m.start < from);
-        let index = if after < self.matches.len() { after } else { 0 };
+        let after = self.matches().partition_point(|m| m.start < from);
+        let index = if after < self.matches().len() {
+            after
+        } else {
+            0
+        };
         self.activate(index)
     }
 
     /// Activates the last match ending at or before `from`, wrapping to the
     /// last match of the document, and returns its range.
     pub fn select_previous(&mut self, from: BufferOffset) -> Option<Range<BufferOffset>> {
-        let before = self.matches.partition_point(|m| m.end <= from);
+        let before = self.matches().partition_point(|m| m.end <= from);
         let index = before
             .checked_sub(1)
-            .or_else(|| self.matches.len().checked_sub(1))?;
+            .or_else(|| self.matches().len().checked_sub(1))?;
         self.activate(index)
     }
 
     fn activate(&mut self, index: usize) -> Option<Range<BufferOffset>> {
-        let range = self.matches.get(index)?.clone();
-        self.active = Some(index);
+        let range = self.matches().get(index)?.clone();
+        self.hits.active = Some(index);
         Some(range)
     }
 
@@ -352,7 +397,7 @@ impl FindState {
     /// [`FindState::replace_all`] for how `replacement` is read.
     #[must_use]
     pub fn replace_active(&self, text: &Rope, replacement: &str) -> Option<Transaction> {
-        let range = self.matches.get(self.active?)?;
+        let range = self.matches().get(self.hits.active?)?;
         let (line, content) = row_containing(text, range)?;
         let edit = self.edit_for(range, &line, &content, replacement)?;
         Some(Transaction::new(vec![edit]))
@@ -374,7 +419,7 @@ impl FindState {
         // Matches are in ascending order, so one row is sliced once and reused
         // for all consecutive matches on it.
         let mut row: Option<(Range<BufferOffset>, Cow<'_, str>)> = None;
-        for range in &self.matches {
+        for range in self.matches() {
             let cached = row
                 .as_ref()
                 .is_some_and(|(line, _)| line.start <= range.start && range.end <= line.end);
