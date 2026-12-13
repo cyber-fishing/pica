@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 use pica_buffer::{
-    BufferMetadata, BufferOffset, DecodeError, EditSpan, InputEdit, Revision, Rope, SelectionSet,
+    BufferMetadata, BufferOffset, BulkEdit, DecodeError, InputEdit, Revision, Rope, SelectionSet,
     TextEdit, Timestamp, Transaction, TransactionError, TransactionOrigin, UndoHistory, UndoPolicy,
 };
 use pica_markdown::{
@@ -72,6 +72,31 @@ pub struct DocumentSession {
     next_pane: u64,
     tracked: BTreeMap<TrackId, SelectionSet>,
     next_track: u64,
+}
+
+/// A replacement and its incremental parse, prepared on an immutable snapshot.
+/// Publishing it only updates the current selection, history and attached panes.
+pub struct PreparedBulk {
+    change: BulkEdit,
+    base: SyntaxId,
+    syntax: SyntaxTree,
+    blocks: (Range<usize>, Range<usize>),
+}
+
+impl PreparedBulk {
+    /// Parses the prepared text. The original syntax tree and all its panes
+    /// remain in use until [`DocumentSession::commit_bulk`] succeeds.
+    #[must_use]
+    pub fn new(original: &SyntaxTree, change: BulkEdit) -> Self {
+        let syntax = original.reparse(&change.text().reader(), change.hull());
+        let blocks = changed_blocks(original, &syntax);
+        Self {
+            change,
+            base: original.id(),
+            syntax,
+            blocks,
+        }
+    }
 }
 
 impl DocumentSession {
@@ -333,20 +358,14 @@ impl DocumentSession {
         expected_revision: Option<Revision>,
         at: Timestamp,
     ) -> Result<DocumentChange, SessionError> {
-        let current = self.history.revision();
-        if let Some(expected) = expected_revision.filter(|&expected| expected != current) {
-            return Err(SessionError::RevisionConflict { expected, current });
-        }
-        self.check_pane(pane)?;
-        let before = match pane.and_then(|id| self.panes.get(&id)) {
-            Some(state) => state.selections.clone(),
-            None => SelectionSet::caret(
-                transaction
-                    .edits
-                    .first()
-                    .map_or(BufferOffset::ZERO, |edit| edit.range.start),
-            ),
-        };
+        let before = self.before_commit(
+            pane,
+            expected_revision,
+            transaction
+                .edits
+                .first()
+                .map_or(BufferOffset::ZERO, |edit| edit.range.start),
+        )?;
         let revision = self.history.apply(transaction, &before, at)?;
         let selection = self.history.current().selection().clone();
         let committing = pane.map(|id| (id, selection));
@@ -378,6 +397,54 @@ impl DocumentSession {
         })
     }
 
+    /// Publishes a prepared edit in one undo step against its original
+    /// immutable document revision and syntax tree.
+    ///
+    /// # Errors
+    ///
+    /// Like [`Self::commit`], stale results leave the document untouched.
+    pub fn commit_bulk(
+        &mut self,
+        pane: Option<PaneId>,
+        prepared: PreparedBulk,
+        expected_revision: Revision,
+    ) -> Result<DocumentChange, SessionError> {
+        let edit = prepared.change.hull();
+        let before = self.before_commit(pane, Some(expected_revision), edit.start)?;
+        if prepared.base != self.syntax.id() {
+            return Err(TransactionError::SnapshotMismatch.into());
+        }
+        let revision = self.history.apply_bulk(&prepared.change, &before)?;
+        self.syntax = prepared.syntax;
+        let owner = pane.map(|id| (id, self.history.current().selection().clone()));
+        self.remap(&Mapping::Bulk(prepared.change.positions()), owner);
+        let (old_blocks, new_blocks) = prepared.blocks;
+        Ok(DocumentChange {
+            revision,
+            input_edit: Some(edit),
+            origin: TransactionOrigin::User,
+            old_blocks,
+            new_blocks,
+        })
+    }
+
+    fn before_commit(
+        &self,
+        pane: Option<PaneId>,
+        expected: Option<Revision>,
+        start: BufferOffset,
+    ) -> Result<SelectionSet, SessionError> {
+        let current = self.history.revision();
+        if let Some(expected) = expected.filter(|&expected| expected != current) {
+            return Err(SessionError::RevisionConflict { expected, current });
+        }
+        self.check_pane(pane)?;
+        Ok(match pane.and_then(|id| self.panes.get(&id)) {
+            Some(state) => state.selections.clone(),
+            None => SelectionSet::caret(start),
+        })
+    }
+
     /// Undoes the last step. `pane` takes the restored selection; every other
     /// pane maps its positions through the change. `Ok(None)` when there is
     /// nothing to undo.
@@ -386,18 +453,7 @@ impl DocumentSession {
     ///
     /// Returns [`SessionError::UnknownPane`] for a pane that is not attached.
     pub fn undo(&mut self, pane: Option<PaneId>) -> Result<Option<DocumentChange>, SessionError> {
-        self.check_pane(pane)?;
-        let Some(change) = self.history.undo() else {
-            return Ok(None);
-        };
-        let (edit, spans, selection) = (
-            change.edit,
-            change.edits.to_vec(),
-            change.snapshot.selection().clone(),
-        );
-        Ok(Some(
-            self.finish_history_change(pane, edit, &spans, selection),
-        ))
+        self.restore(pane, false)
     }
 
     /// Redoes the last undone step; see [`DocumentSession::undo`].
@@ -406,37 +462,38 @@ impl DocumentSession {
     ///
     /// Returns [`SessionError::UnknownPane`] for a pane that is not attached.
     pub fn redo(&mut self, pane: Option<PaneId>) -> Result<Option<DocumentChange>, SessionError> {
-        self.check_pane(pane)?;
-        let Some(change) = self.history.redo() else {
-            return Ok(None);
-        };
-        let (edit, spans, selection) = (
-            change.edit,
-            change.edits.to_vec(),
-            change.snapshot.selection().clone(),
-        );
-        Ok(Some(
-            self.finish_history_change(pane, edit, &spans, selection),
-        ))
+        self.restore(pane, true)
     }
 
-    fn finish_history_change(
+    fn restore(
         &mut self,
         pane: Option<PaneId>,
-        edit: InputEdit,
-        spans: &[EditSpan],
-        selection: SelectionSet,
-    ) -> DocumentChange {
-        let committing = pane.map(|id| (id, selection.clip(self.history.text())));
-        let (old_blocks, new_blocks) = self.integrate(&Mapping::Spans(spans), edit, committing);
+        redo: bool,
+    ) -> Result<Option<DocumentChange>, SessionError> {
+        self.check_pane(pane)?;
+        let change = if redo {
+            self.history.redo()
+        } else {
+            self.history.undo()
+        };
+        let Some(change) = change else {
+            return Ok(None);
+        };
+        let edit = change.edit;
+        let committing =
+            pane.map(|id| (id, change.snapshot.selection().clip(change.snapshot.text())));
+        let bulk = change.bulk.cloned();
+        let spans = change.edits.to_vec();
+        let mapping = bulk.as_ref().map_or(Mapping::Spans(&spans), Mapping::Bulk);
+        let (old_blocks, new_blocks) = self.integrate(&mapping, edit, committing);
         self.local_edit_baseline = self.syntax.id();
-        DocumentChange {
+        Ok(Some(DocumentChange {
             revision: self.history.revision(),
             input_edit: Some(edit),
             origin: TransactionOrigin::User,
             old_blocks,
             new_blocks,
-        }
+        }))
     }
 
     fn check_pane(&self, pane: Option<PaneId>) -> Result<(), SessionError> {
@@ -457,6 +514,11 @@ impl DocumentSession {
         let reparsed = self.syntax.reparse(&self.history.text().reader(), hull);
         let (old_blocks, new_blocks) = changed_blocks(&self.syntax, &reparsed);
         self.syntax = reparsed;
+        self.remap(mapping, committing);
+        (old_blocks, new_blocks)
+    }
+
+    fn remap(&mut self, mapping: &Mapping<'_>, committing: Option<(PaneId, SelectionSet)>) {
         let text = self.history.text();
         for selections in self.tracked.values_mut() {
             *selections = mapping.selections(selections).clip(text);
@@ -470,6 +532,5 @@ impl DocumentSession {
                 pane.selections = selection.clone();
             }
         }
-        (old_blocks, new_blocks)
     }
 }

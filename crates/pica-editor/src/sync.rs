@@ -5,7 +5,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use pica_buffer::{
-    Bias, BufferOffset, EditSpan, Rope, SelectionSet, TextEdit, transform_offset,
+    Bias, BufferOffset, BulkPositions, EditSpan, Rope, SelectionSet, TextEdit, transform_offset,
     transform_offset_spans,
 };
 use pica_markdown::{GreenNode, SyntaxTree};
@@ -20,6 +20,8 @@ pub(crate) enum Mapping<'a> {
     Edits(&'a [TextEdit]),
     /// The exact coordinate spans of an undo or redo.
     Spans(&'a [EditSpan]),
+    /// Logical boundaries inside coalesced replacement writes.
+    Bulk(&'a BulkPositions),
 }
 
 impl Mapping<'_> {
@@ -27,6 +29,7 @@ impl Mapping<'_> {
         match self {
             Self::Edits(edits) => transform_offset(offset, bias, edits),
             Self::Spans(spans) => transform_offset_spans(offset, bias, spans),
+            Self::Bulk(positions) => positions.transform(offset, bias),
         }
     }
 
@@ -34,6 +37,7 @@ impl Mapping<'_> {
         match self {
             Self::Edits(edits) => selections.transform(edits),
             Self::Spans(spans) => selections.transform_spans(spans),
+            Self::Bulk(positions) => selections.transform_bulk(positions),
         }
     }
 

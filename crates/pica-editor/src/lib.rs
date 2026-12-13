@@ -20,7 +20,10 @@ mod syntax_query;
 mod table;
 
 pub use display_map::{Direction, Fold, FoldKind, FoldSource, ViewportProjection, caret_step};
-pub use find::{FindError, FindHighlights, FindJob, FindOptions, FindState, LineMatch};
+pub use find::{
+    FindError, FindHighlights, FindJob, FindOptions, FindState, LineMatch, ReplaceError,
+    ReplaceScope,
+};
 pub use frontmatter::{
     FRONTMATTER_SUMMARY_LIMIT, FrontmatterDraft, FrontmatterError, FrontmatterField,
     FrontmatterPublication, FrontmatterSummary, frontmatter_draft, frontmatter_metadata,
@@ -33,7 +36,7 @@ pub use presentation::{
     TokenClass, present_block,
 };
 pub use projection::ProjectionPolicy;
-pub use session::{DocumentChange, DocumentSession, SessionError, TrackId};
+pub use session::{DocumentChange, DocumentSession, PreparedBulk, SessionError, TrackId};
 pub use spell_plan::{
     BlockCheckPriority, DEFAULT_SPELL_MAX_BLOCKS, DEFAULT_SPELL_OVERSCAN_BLOCKS, PlannedSpellBlock,
     SpellCheckPlan, SpellCheckWindow,
