@@ -26,6 +26,7 @@ fn verified_stream_is_published_once_and_reused_only_if_identical() {
     let path = asset
         .save_with(
             directory.path(),
+            &DownloadControl::default(),
             |p| {
                 steps.push(p);
                 true
@@ -48,13 +49,23 @@ fn verified_stream_is_published_once_and_reused_only_if_identical() {
 
     let offline = || -> Result<&'static [u8], DownloadError> { panic!("unexpected request") };
     assert_eq!(
-        asset.save_with(directory.path(), |_| true, offline),
+        asset.save_with(
+            directory.path(),
+            &DownloadControl::default(),
+            |_| true,
+            offline
+        ),
         Ok(path.clone())
     );
     let existing = vec![0; data.len()];
     fs::write(&path, &existing).unwrap();
     assert_eq!(
-        asset.save_with(directory.path(), |_| true, offline),
+        asset.save_with(
+            directory.path(),
+            &DownloadControl::default(),
+            |_| true,
+            offline
+        ),
         Err(DownloadError::Conflict)
     );
     assert_eq!(fs::read(&path).unwrap(), existing);
@@ -93,17 +104,28 @@ fn wrong_length_digest_cancellation_and_network_failure_remove_partial_files() {
         vec![0xaa; data.len() + 1],
     ] {
         assert_eq!(
-            asset.save_with(dir, |_| true, || Ok(body.as_slice())),
+            asset.save_with(
+                dir,
+                &DownloadControl::default(),
+                |_| true,
+                || Ok(body.as_slice())
+            ),
             Err(DownloadError::Integrity)
         );
     }
     assert_eq!(
-        asset.save_with(dir, |n| n < BLOCK_BYTES as u64, || Ok(data.as_slice())),
+        asset.save_with(
+            dir,
+            &DownloadControl::default(),
+            |n| n < BLOCK_BYTES as u64,
+            || Ok(data.as_slice())
+        ),
         Err(DownloadError::Cancelled),
     );
     assert_eq!(
         asset.save_with(
             dir,
+            &DownloadControl::default(),
             |_| false,
             || -> Result<&[u8], _> { panic!("cancelled before fetch") }
         ),
@@ -112,6 +134,7 @@ fn wrong_length_digest_cancellation_and_network_failure_remove_partial_files() {
     assert_eq!(
         asset.save_with(
             dir,
+            &DownloadControl::default(),
             |_| true,
             || -> Result<&[u8], _> { Err(DownloadError::Network) }
         ),
@@ -128,6 +151,7 @@ fn a_destination_created_during_transfer_is_never_overwritten() {
     assert_eq!(
         asset.save_with(
             directory.path(),
+            &DownloadControl::default(),
             |_| true,
             || {
                 fs::write(&path, b"other").unwrap();
@@ -150,7 +174,12 @@ fn a_symlink_to_an_identical_file_is_not_a_verified_package() {
     fs::write(&original, b"data").unwrap();
     std::os::unix::fs::symlink(&original, &path).unwrap();
     assert_eq!(
-        asset.save_with(directory.path(), |_| true, || Ok(&b"data"[..])),
+        asset.save_with(
+            directory.path(),
+            &DownloadControl::default(),
+            |_| true,
+            || Ok(&b"data"[..])
+        ),
         Err(DownloadError::Conflict),
     );
     assert!(path.is_symlink());
@@ -188,4 +217,42 @@ fn only_github_release_storage_is_accepted_for_a_single_redirect() {
         assert_eq!(fetch_with(&agent, url).unwrap_err(), error);
     }
     assert_eq!(server.seen().len(), 3);
+}
+
+#[test]
+fn window_exit_unlinks_the_partial_file_without_waiting_for_the_network() {
+    use std::sync::mpsc;
+    let dir = tempfile::tempdir().unwrap();
+    let directory = dir.path();
+    let asset = package(b"data");
+    let control = DownloadControl::default();
+    let other = directory.join(".pica-unrelated.part");
+    fs::write(&other, b"never touch").unwrap();
+    let (started, ready) = mpsc::channel();
+    let (resume, paused) = mpsc::channel();
+    std::thread::scope(|scope| {
+        let asset = &asset;
+        let token = &control;
+        let download = scope.spawn(move || {
+            asset.save_with(
+                directory,
+                token,
+                |_| true,
+                || {
+                    started.send(()).unwrap();
+                    paused.recv_timeout(Duration::from_secs(5)).unwrap();
+                    Ok(&b"data"[..])
+                },
+            )
+        });
+        ready.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(fs::read_dir(directory).unwrap().count(), 2);
+        control.cancel();
+        assert_eq!(fs::read_dir(directory).unwrap().count(), 1);
+        resume.send(()).unwrap();
+        assert_eq!(download.join().unwrap(), Err(DownloadError::Cancelled));
+    });
+    assert_eq!(fs::read_dir(directory).unwrap().count(), 1);
+    assert_eq!(fs::read(&other).unwrap(), b"never touch");
+    assert!(control.is_cancelled());
 }

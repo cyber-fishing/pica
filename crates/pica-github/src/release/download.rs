@@ -4,12 +4,15 @@
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 use ureq::http::{Response, Uri};
 
 use super::{RELEASE_USER_AGENT, ReleasePackage};
+use crate::lock_or_recover;
 
 const ASSET_HOST: &str = "release-assets.githubusercontent.com";
 const BLOCK_BYTES: usize = 64 * 1024;
@@ -37,6 +40,53 @@ pub enum DownloadError {
     Storage,
 }
 
+/// Shared by one download and the window that owns it. The owner can unlink
+/// its own partial file on exit even if the worker is blocked in a network read.
+#[derive(Default)]
+pub struct DownloadControl {
+    cancelled: AtomicBool,
+    partial: Mutex<Option<tempfile::TempPath>>,
+}
+
+impl DownloadControl {
+    /// Cancel this transfer and release its temporary name, never the destination.
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+        let partial = lock_or_recover(&self.partial).take();
+        drop(partial);
+    }
+
+    /// Whether the user or the owning window has cancelled the transfer.
+    #[must_use]
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+
+    fn stage(
+        &self,
+        path: tempfile::TempPath,
+        write: impl FnOnce() -> Result<(), DownloadError>,
+    ) -> Result<tempfile::TempPath, DownloadError> {
+        {
+            let mut slot = lock_or_recover(&self.partial);
+            if self.is_cancelled() {
+                return Err(DownloadError::Cancelled);
+            }
+            if slot.is_some() {
+                return Err(DownloadError::Storage);
+            }
+            *slot = Some(path);
+        }
+        // Never hold the lock across I/O or progress callbacks.
+        let result = write();
+        let path = lock_or_recover(&self.partial)
+            .take()
+            .ok_or(DownloadError::Cancelled)?;
+        result?;
+        Ok(path)
+    }
+}
+
 impl ReleasePackage {
     /// Streams a package into an existing directory. An identical existing file
     /// can be reused after verification. Different files are never overwritten.
@@ -50,7 +100,21 @@ impl ReleasePackage {
         directory: &Path,
         progress: impl FnMut(u64) -> bool,
     ) -> Result<PathBuf, DownloadError> {
-        self.save_with(directory, progress, || {
+        self.download_cancellable(directory, &DownloadControl::default(), progress)
+    }
+
+    /// Download with an externally cancellable staging file. Use a separate
+    /// [`DownloadControl`] per transfer and cancel it before the window exits.
+    ///
+    /// # Errors
+    /// As for [`Self::download_to`], including cancellation by the owner.
+    pub fn download_cancellable(
+        &self,
+        directory: &Path,
+        control: &DownloadControl,
+        progress: impl FnMut(u64) -> bool,
+    ) -> Result<PathBuf, DownloadError> {
+        self.save_with(directory, control, progress, || {
             let response = fetch_package(&self.url)?;
             Ok(response.into_body().into_reader())
         })
@@ -59,9 +123,11 @@ impl ReleasePackage {
     fn save_with<R: Read>(
         &self,
         directory: &Path,
+        control: &DownloadControl,
         mut progress: impl FnMut(u64) -> bool,
         fetch: impl FnOnce() -> Result<R, DownloadError>,
     ) -> Result<PathBuf, DownloadError> {
+        let mut progress = |bytes| !control.is_cancelled() && progress(bytes);
         if !progress(0) {
             return Err(DownloadError::Cancelled);
         }
@@ -70,17 +136,18 @@ impl ReleasePackage {
             return Ok(destination);
         }
 
-        let mut tmp = tempfile::Builder::new()
+        let tmp = tempfile::Builder::new()
             .prefix(".pica-")
             .suffix(".part")
             .tempfile_in(directory)
             .map_err(|_| DownloadError::Storage)?;
-        let body = fetch()?;
-        self.verify(body, tmp.as_file_mut(), &mut progress)?;
-        tmp.as_file()
-            .sync_all()
-            .map_err(|_| DownloadError::Storage)?;
-        let path = tmp.into_temp_path();
+        let (mut file, path) = tmp.into_parts();
+        let path = control.stage(path, || {
+            let body = fetch()?;
+            self.verify(body, &mut file, &mut progress)?;
+            file.sync_all().map_err(|_| DownloadError::Storage)
+        })?;
+        drop(file);
         mark_internet_origin(&path).map_err(|_| DownloadError::Storage)?;
         if !progress(self.bytes) {
             return Err(DownloadError::Cancelled);

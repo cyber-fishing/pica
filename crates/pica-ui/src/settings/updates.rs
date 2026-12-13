@@ -5,10 +5,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
-use pica_github::release::{self, DownloadError, ReleasePackage, UpdateCheck, UpdateError};
+use pica_github::release::{
+    self, DownloadControl, DownloadError, ReleasePackage, UpdateCheck, UpdateError,
+};
 
 use super::SettingsPanel;
 use crate::async_slot::{ProgressTaskSlot, TaskSlot, WakerSlot};
@@ -51,7 +52,7 @@ pub(super) struct Updates {
     notice: Option<UpdateNotice>,
     download: DownloadState,
     transfer: ProgressTaskSlot<u8, Result<PathBuf, DownloadError>>,
-    cancel: Option<Arc<AtomicBool>>,
+    cancel: Option<Arc<DownloadControl>>,
     action_error: Option<&'static str>,
 }
 
@@ -158,7 +159,7 @@ impl Updates {
 
     fn cancel_transfer(&mut self) {
         if let Some(cancel) = self.cancel.take() {
-            cancel.store(true, Ordering::Release);
+            cancel.cancel();
             self.transfer.cancel();
             self.download = DownloadState::Idle;
         }
@@ -256,7 +257,7 @@ impl SettingsPanel {
             return;
         }
         let asset = expected.clone();
-        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel = Arc::new(DownloadControl::default());
         updates.notice = None;
         updates.cancel = Some(Arc::clone(&cancel));
         updates.action_error = None;
@@ -265,10 +266,7 @@ impl SettingsPanel {
             .transfer
             .start("pica-update-download", Some(0), move |reporter| {
                 let mut previous = 0;
-                asset.download_to(&directory, |bytes| {
-                    if cancel.load(Ordering::Acquire) {
-                        return false;
-                    }
+                asset.download_cancellable(&directory, &cancel, |bytes| {
                     let percent = (100 * bytes / asset.size()).min(99) as u8;
                     if percent > previous {
                         reporter.report(percent);

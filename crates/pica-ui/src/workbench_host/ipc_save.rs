@@ -464,7 +464,7 @@ pub(crate) fn handle_cli_command_tracked(
     match command {
         "daemon_stop" | "ui_quit" | "shutdown" | "stop" => {
             flush_session_now(state, window_key);
-            tx.quit();
+            crate::window::quit_app(state, tx);
             return (
                 Ok(serde_json::json!({
                     "stopped": true,

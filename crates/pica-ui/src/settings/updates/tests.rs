@@ -138,12 +138,12 @@ fn about_only_offers_actions_that_match_the_current_step() {
         rt.state.updates.state = UpdateCheckState::Done(Ok(checked()));
         check_actions(&mut rt, &["download", "open-release"]);
         rt.state.updates.download = DownloadState::Downloading(49);
-        let flag = Arc::new(AtomicBool::new(false));
+        let flag = Arc::new(DownloadControl::default());
         rt.state.updates.cancel = Some(Arc::clone(&flag));
         check_actions(&mut rt, &["cancel-download"]);
         rt.click("settings-about-cancel-download");
         check_actions(&mut rt, &["download", "open-release"]);
-        assert!(flag.load(Ordering::Acquire));
+        assert!(flag.is_cancelled());
         rt.state.updates.download = DownloadState::Failed(DownloadError::Integrity);
         check_actions(&mut rt, &["download", "open-release"]);
         rt.state.updates.download = DownloadState::Ready("verified".into());
@@ -228,4 +228,32 @@ fn cancelled_and_visible_downloads_do_not_duplicate_notifications() {
     assert!(panel.poll());
     assert_eq!(panel.take_update_notice(), Some(UpdateNotice::Failed));
     assert!(panel.take_update_notice().is_none());
+}
+
+#[test]
+fn dropping_the_window_cancels_an_active_package_transfer() {
+    let control = Arc::new(DownloadControl::default());
+    let mut panel = new_panel();
+    panel.updates.cancel = Some(Arc::clone(&control));
+    panel.set_open(false);
+    assert!(
+        !control.is_cancelled(),
+        "the editor keeps the download running"
+    );
+    drop(panel);
+    assert!(control.is_cancelled());
+}
+
+#[test]
+fn an_explicit_quit_cancels_the_transfer_before_state_is_dropped() {
+    let (_dir, mut state, _) = crate::test_support::TestWorkbench::new()
+        .with_file("note.md", "hello")
+        .open_markdown("note.md")
+        .into_state_and_ids();
+    let control = Arc::new(DownloadControl::default());
+    state.with_window_mut(crate::state::MAIN_WINDOW_KEY, |window| {
+        window.settings_panel.updates.cancel = Some(Arc::clone(&control));
+    });
+    crate::window::request_workspace_quit(&mut state, &mut rune::Tx::default());
+    assert!(control.is_cancelled());
 }

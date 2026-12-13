@@ -6,7 +6,7 @@
 mod download;
 mod package;
 
-pub use download::DownloadError;
+pub use download::{DownloadControl, DownloadError};
 use package::Asset;
 pub use package::{PackageKind, ReleasePackage};
 

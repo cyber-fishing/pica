@@ -477,7 +477,7 @@ pub(crate) fn primary_window_closed(state: &mut WorkbenchState, tx: &mut Tx) {
             }),
         );
     } else {
-        tx.quit();
+        quit_app(state, tx);
     }
 }
 
@@ -1174,11 +1174,26 @@ fn close_window(state: &mut WorkbenchState, tx: &mut Tx) {
     }
 }
 
+// Rune can exit before detached transfer workers or window destructors run.
+// Only release partial files once all save/quit prompts have been accepted.
+fn cancel_update_downloads(state: &mut WorkbenchState) {
+    for window in state.windows.values_mut() {
+        window.settings_panel.cancel_update_download();
+    }
+}
+
+/// Final step for explicit exits, which bypass Rune's native quit hook.
+pub(crate) fn quit_app(state: &mut WorkbenchState, tx: &mut Tx) {
+    cancel_update_downloads(state);
+    tx.quit();
+}
+
 fn quit_request(state: &mut WorkbenchState, reason: QuitReason, tx: &mut Tx) -> QuitResponse {
     // Do not cancel an OS logout or shutdown; Rune provides no later consent
     // path after a deferred session-end request.
     if reason == QuitReason::SessionEnd {
         crate::workbench_host::flush_session_now(state, MAIN_WINDOW_KEY);
+        cancel_update_downloads(state);
         return QuitResponse::Quit;
     }
     if cfg!(target_os = "macos") && reason == QuitReason::User {
@@ -1202,6 +1217,7 @@ fn quit_request(state: &mut WorkbenchState, reason: QuitReason, tx: &mut Tx) -> 
     autosave_window_before_prompt(state, MAIN_WINDOW_KEY, true);
     let Some(key) = state.refuse_unsaved_workspace_close() else {
         crate::workbench_host::flush_session_now(state, MAIN_WINDOW_KEY);
+        cancel_update_downloads(state);
         return QuitResponse::Quit;
     };
     open_unsaved_modal_for_dirty(
@@ -1228,7 +1244,7 @@ pub(crate) fn request_workspace_quit(state: &mut WorkbenchState, tx: &mut Tx) {
         tx.focus_window(dirty);
     } else {
         crate::workbench_host::flush_session_now(state, MAIN_WINDOW_KEY);
-        tx.quit();
+        quit_app(state, tx);
     }
 }
 

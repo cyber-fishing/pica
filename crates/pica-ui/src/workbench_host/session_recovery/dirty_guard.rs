@@ -259,7 +259,7 @@ pub(in crate::workbench_host) fn execute_pending_dirty_action(
                 }
             }
             if window_key == crate::state::MAIN_WINDOW_KEY {
-                tx.quit();
+                crate::window::quit_app(state, tx);
             } else {
                 tx.close_window();
             }
@@ -454,7 +454,7 @@ pub(in crate::workbench_host) fn execute_pending_dirty_action(
         PendingDirtyAction::QuitApp => {
             cleanup_untouched_quick_note(state, crate::state::MAIN_WINDOW_KEY);
             flush_session_now(state, crate::state::MAIN_WINDOW_KEY);
-            tx.quit();
+            crate::window::quit_app(state, tx);
         }
     }
 }
