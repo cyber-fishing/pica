@@ -237,6 +237,10 @@ impl InlineReviewStore {
         self.hunks.is_empty()
     }
 
+    pub(crate) fn has_pending_for(&self, id: DocumentId) -> bool {
+        self.docs_pending_save.contains(&id) || self.hunks.iter().any(|h| h.document == id)
+    }
+
     /// Total number of pending hunks across all files.
     #[must_use]
     pub(crate) fn total_count(&self) -> usize {

@@ -113,14 +113,8 @@ fn compare(s: &mut WorkbenchState, k: &str, request: &OpenRequest, tx: &mut Tx) 
         return;
     }
     let tab = PaneTab::Document(id);
-    s.with_window_mut(k, |w| {
-        w.comparison_slot = Some(slot);
-        if let Some(pane) = w.sub.dock.panes.get_mut(&slot) {
-            // Let the dock retire only a clean preview. Edited or pinned tabs stay open.
-            let evicted = pane.open_tab(tab.clone(), true, None);
-            crate::workbench_host::cleanup_evicted_tab(w, slot, evicted);
-        }
-    });
+    s.with_window_mut(k, |w| w.comparison_slot = Some(slot));
+    crate::workbench_host::preview::open_tab(s, k, slot, tab.clone(), true);
     activate_pane_tab(s, k, slot, &tab, tx);
     if let Some(range) = &request.range {
         s.route(k, |ctx| ctx.select_buffer_range(range.clone(), false));

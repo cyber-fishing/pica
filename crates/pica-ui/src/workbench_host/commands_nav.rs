@@ -229,31 +229,6 @@ pub(crate) fn sync_native_menu(state: &mut WorkbenchState, window_key: &str) {
     let _ = handle.set_menu(items);
 }
 
-/// Cleans up per-pane PDF or Mermaid zoom caches when opening a tab evicts a preview tab.
-pub(crate) fn cleanup_evicted_tab(
-    window: &mut crate::state::WindowState,
-    slot: crate::dock::PaneSlotId,
-    evicted: Option<PaneTab>,
-) {
-    match evicted {
-        Some(PaneTab::Pdf(old_pdf)) => window.sub.remove_pdf_tab(slot, &old_pdf),
-        Some(PaneTab::Document(old_doc)) => {
-            let evicted_pid = window
-                .sub
-                .dock
-                .panes
-                .get(&slot)
-                .and_then(|p| p.editor_panes.get(&old_doc).copied());
-            if let Some(pid) = evicted_pid {
-                window.sub.mermaid_zoom.remove_pane(old_doc, pid);
-            } else {
-                window.sub.mermaid_zoom.remove_document(old_doc);
-            }
-        }
-        _ => {}
-    }
-}
-
 /// Smart workspace path router: opens directories in Folder Browser, Markdown
 /// in the editor, PDFs in `PdfTabState`, and media/other files in `ResourceTabState`.
 pub(crate) fn open_workspace_path(
@@ -365,29 +340,31 @@ pub(super) fn open_workspace_path_inner(
         }
     }
 
-    if resolved.is_pdf() && applied.plugins.enabled(plugin_ids::PDF_READER) {
+    let pdf = resolved.is_pdf() && applied.plugins.enabled(plugin_ids::PDF_READER);
+    let tab = if pdf {
+        PaneTab::Pdf(resolved.clone())
+    } else {
+        PaneTab::Resource(resolved.clone())
+    };
+    let target_slot = state
+        .with_window_mut(window_key, |w| {
+            if reuse_existing_pane && let Some(slot) = w.sub.dock.pane_containing(&tab) {
+                w.sub.dock.active_pane = slot;
+            }
+            w.sub.dock.active_pane
+        })
+        .ok_or_else(|| WorkbenchError::Host("unknown window".to_owned()))?;
+    preview::open_tab(state, window_key, target_slot, tab, preview);
+
+    if pdf {
         let root = state.workspace.root().to_path_buf();
         let pdf_budget = state.app.islands.budget.clone();
         state.with_window_ctx(window_key, |ctx| {
-            let tab = PaneTab::Pdf(resolved.clone());
-            if reuse_existing_pane
-                && let Some(existing_slot) = ctx.window.sub.dock.pane_containing(&tab)
-            {
-                ctx.window.sub.dock.active_pane = existing_slot;
-            }
-            let target_slot = ctx.window.sub.dock.active_pane;
             ctx.window
                 .sub
                 .open_pdf_in_slot(target_slot, root, resolved.clone(), &pdf_budget);
             ctx.window.settings_panel.set_open(false);
             ctx.window.sub.active_surface = ActiveSurface::Pdf(resolved.clone());
-            let evicted = ctx
-                .window
-                .sub
-                .dock
-                .active_mut()
-                .and_then(|pane| pane.open_tab(tab, preview, None));
-            cleanup_evicted_tab(ctx.window, target_slot, evicted);
             if !ctx.window.sub.navigating_history {
                 ctx.window
                     .sub
@@ -413,12 +390,6 @@ pub(super) fn open_workspace_path_inner(
     let ws_cfg = *state.workspace.config();
     let media_enabled = applied.plugins.enabled(plugin_ids::MEDIA_PREVIEW);
     state.with_window_ctx(window_key, |ctx| {
-        let res_tab = PaneTab::Resource(resolved.clone());
-        if reuse_existing_pane
-            && let Some(existing_slot) = ctx.window.sub.dock.pane_containing(&res_tab)
-        {
-            ctx.window.sub.dock.active_pane = existing_slot;
-        }
         let waker = ctx.window.sub.waker.clone();
         let tab = ctx
             .window
@@ -438,14 +409,6 @@ pub(super) fn open_workspace_path_inner(
         tab.set_media_preview_enabled(media_enabled);
         ctx.window.settings_panel.set_open(false);
         ctx.window.sub.active_surface = ActiveSurface::Resource(resolved.clone());
-        let target_slot = ctx.window.sub.dock.active_pane;
-        let evicted = ctx
-            .window
-            .sub
-            .dock
-            .active_mut()
-            .and_then(|pane| pane.open_tab(res_tab, preview, None));
-        cleanup_evicted_tab(ctx.window, target_slot, evicted);
         if !ctx.window.sub.navigating_history {
             ctx.window
                 .sub

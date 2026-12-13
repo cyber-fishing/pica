@@ -270,13 +270,25 @@ impl DockPane {
             if let Some(old_handle) = self.preview_tab.take() {
                 self.entries.insert(handle, tab);
                 self.strip.replace(old_handle, handle);
+                // Replacement preserves the old position, even if the user
+                // had switched to another tab before previewing again.
+                self.strip.activate(handle);
                 evicted_preview = self.entries.remove(&old_handle);
+                if let Some(PaneTab::Document(id)) = &evicted_preview {
+                    self.projections.remove(id);
+                }
             } else {
                 self.entries.insert(handle, tab);
                 self.strip.open(handle);
             }
             self.preview_tab = Some(handle);
-            self.return_origin = origin.or_else(|| previous_active.map(ReturnOrigin::Tab));
+            self.return_origin = origin.or_else(|| {
+                if previous_active == evicted_preview {
+                    self.return_origin.take()
+                } else {
+                    previous_active.map(ReturnOrigin::Tab)
+                }
+            });
         } else {
             self.entries.insert(handle, tab);
             self.strip.open(handle);
@@ -332,8 +344,12 @@ impl DockPane {
     /// Whether `tab` is currently the temporary preview tab of this pane.
     #[must_use]
     pub(crate) fn is_preview(&self, tab: &PaneTab) -> bool {
-        self.handle_of(tab)
-            .is_some_and(|h| self.preview_tab == Some(h))
+        self.preview() == Some(tab)
+    }
+
+    pub(crate) fn preview(&self) -> Option<&PaneTab> {
+        self.preview_tab
+            .and_then(|handle| self.entries.get(&handle))
     }
 
     /// Closes `tab` in this pane; clears preview flag if it was the preview tab.

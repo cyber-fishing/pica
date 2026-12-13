@@ -1,0 +1,185 @@
+use crate::dock::PaneTab;
+use crate::state::MAIN_WINDOW_KEY;
+use crate::test_support::{TestRuntime, TestWorkbench};
+use crate::workbench_host::open_workspace_path;
+
+fn open(rt: &mut TestRuntime, path: &str, preview: bool) {
+    rt.with_tx(|s, tx| open_workspace_path(s, MAIN_WINDOW_KEY, path, preview, tx).unwrap());
+    rt.settle_frames(2);
+}
+
+#[test]
+fn cycling_previews_releases_documents_resources_and_snapshots() {
+    let mut wb = TestWorkbench::new()
+        .unwatched()
+        .with_file("keep.md", "Keep")
+        .open_markdown("keep.md")
+        .live();
+    let profile = std::env::var_os("PICA_PREVIEW_PROFILE").is_some();
+    let text = "阅读笔记与实验记录，比较多次实验里的差异和随机因素对最终结果的影响。\n\n"
+        .repeat(if profile { 1000 } else { 4 });
+    let count = if profile { 48 } else { 12 };
+    for i in 0..count {
+        wb = wb
+            .with_file(&format!("note-{i}.md"), &text)
+            .with_file(&format!("data-{i}.bin"), [0, 1, 2]);
+    }
+    let mut rt = wb.boot_strict((1280., 760.), false);
+    let kept = rt.active_doc();
+    for i in 0..count {
+        open(&mut rt, &format!("note-{i}.md"), true);
+        assert_eq!(rt.active_text(), text);
+    }
+    if profile {
+        eprintln!(
+            "stats: bytes={} docs={} tabs={} panes={} snapshots={}",
+            text.len(),
+            rt.state.workspace.open_documents().count(),
+            rt.main_win().pane.tabs().tabs().len(),
+            rt.main_win().sub.dock.active().unwrap().editor_panes.len(),
+            rt.main_win().snapshot_cache.borrow().len()
+        );
+    }
+    let last = rt.active_doc();
+    assert_ne!(last, kept);
+    assert_eq!(rt.state.workspace.open_documents().count(), 2);
+    assert_eq!(rt.main_win().pane.tabs().tabs().len(), 2);
+    assert_eq!(
+        rt.main_win().sub.dock.active().unwrap().editor_panes.len(),
+        2
+    );
+    assert!(rt.main_win().snapshot_cache.borrow().len() <= 2);
+    for i in 0..count {
+        open(&mut rt, &format!("data-{i}.bin"), true);
+    }
+    assert_eq!(rt.state.workspace.open_documents().count(), 1);
+    assert_eq!(rt.main_win().sub.resource_tabs.len(), 1);
+    assert!(rt.state.workspace.document(last).is_none());
+    open(&mut rt, "note-0.md", true);
+    assert!(rt.main_win().sub.resource_tabs.is_empty());
+    assert!(rt.main_win().sub.dock.closed.is_empty());
+    assert_eq!(rt.doc_text(kept), "Keep");
+}
+
+#[test]
+fn preview_replacement_activates_the_requested_file_and_preserves_modified_tabs() {
+    let mut rt = TestWorkbench::new()
+        .unwatched()
+        .with_file("keep.md", "Keep")
+        .with_file("first.md", "First")
+        .with_file("second.md", "Second")
+        .with_file("third.md", "Third")
+        .open_markdown("keep.md")
+        .live()
+        .boot_strict((1250., 720.), false);
+    open(&mut rt, "first.md", true);
+    open(&mut rt, "keep.md", false);
+    open(&mut rt, "second.md", true);
+    let second = rt.active_doc();
+    assert_eq!(rt.active_text(), "Second");
+    assert_eq!(
+        rt.main_win().sub.dock.active_tab(),
+        Some(&PaneTab::Document(second))
+    );
+    rt.press_key(rune::Key::Text("Edited ".into()));
+    open(&mut rt, "third.md", true);
+    let pane = rt.main_win().sub.dock.active().unwrap();
+    assert!(pane.contains(&PaneTab::Document(second)));
+    assert!(!pane.is_preview(&PaneTab::Document(second)));
+    assert_eq!(rt.doc_text(second), "Edited Second");
+    assert_eq!(rt.active_text(), "Third");
+}
+
+#[test]
+fn switching_preview_preserves_unsent_comments_even_from_a_background_tab() {
+    let mut rt = TestWorkbench::new()
+        .unwatched()
+        .with_file("first.md", "First")
+        .with_file("second.md", "Second")
+        .with_file("keep.md", "Keep")
+        .open_markdown("keep.md")
+        .live()
+        .boot_strict((1250., 720.), false);
+    open(&mut rt, "first.md", true);
+    let first = rt.active_doc();
+    rt.select_range(0..5);
+    rt.click_settle("selection-comment");
+    rt.press_key(rune::Key::Text("请再检查这里".into()));
+    open(&mut rt, "keep.md", false);
+    open(&mut rt, "second.md", true);
+    let pane = rt.main_win().sub.dock.active().unwrap();
+    assert!(pane.contains(&PaneTab::Document(first)));
+    assert!(!pane.is_preview(&PaneTab::Document(first)));
+    open(&mut rt, "first.md", false);
+    let panel = &rt.main_win().sub.comments_panel;
+    assert_eq!(panel.composer_body.text, "请再检查这里");
+    assert_eq!(panel.composer_anchor.as_ref().unwrap().doc_id, first);
+    assert_eq!(rt.active_text(), "First");
+}
+
+#[test]
+fn replacement_detaches_only_the_preview_pane_even_when_it_owned_the_first_caret() {
+    use crate::commands::CommandEffect;
+    let mut rt = TestWorkbench::new()
+        .unwatched()
+        .with_file("first.md", "First")
+        .with_file("second.md", "Second")
+        .with_file("data.bin", [0, 1])
+        .boot_strict((1250., 720.), false);
+    open(&mut rt, "first.md", true);
+    let first = rt.active_doc();
+    rt.press_cmd('\\');
+    rt.settle();
+    rt.place_caret(4);
+    let surviving = rt.main_win().active_pane_id(first).unwrap();
+    rt.with_tx(|s, tx| {
+        crate::workbench_host::dispatch_command_effect(
+            s,
+            MAIN_WINDOW_KEY,
+            CommandEffect::FocusNextPane,
+            tx,
+        );
+    });
+    rt.settle();
+    assert_ne!(rt.main_win().active_pane_id(first), Some(surviving));
+    open(&mut rt, "data.bin", true);
+    assert!(matches!(
+        rt.main_win().sub.dock.active_tab(),
+        Some(PaneTab::Resource(_))
+    ));
+    assert_eq!(rt.main_win().pane.pane(first), Some(surviving));
+    assert_eq!(
+        rt.state
+            .workspace
+            .document(first)
+            .unwrap()
+            .pane_ids()
+            .count(),
+        1
+    );
+    open(&mut rt, "second.md", true);
+    assert!(rt.main_win().sub.resource_tabs.is_empty());
+    assert!(rt.main_win().sub.dock.closed.is_empty());
+    open(&mut rt, "first.md", false);
+    assert_eq!(rt.caret_head(first), 4);
+    assert_eq!(rt.active_text(), "First");
+}
+
+#[test]
+fn opening_a_resource_activates_its_slot_when_the_previous_preview_was_inactive() {
+    let mut rt = TestWorkbench::new()
+        .unwatched()
+        .with_file("keep.md", "Keep")
+        .with_file("a.bin", [0, 1])
+        .with_file("b.bin", [0, 2])
+        .open_markdown("keep.md")
+        .live()
+        .boot_strict((1200., 720.), false);
+    open(&mut rt, "a.bin", true);
+    open(&mut rt, "keep.md", false);
+    open(&mut rt, "b.bin", true);
+    let pane = rt.main_win().sub.dock.active().unwrap();
+    assert_eq!(pane.preview(), pane.active_tab());
+    assert!(matches!(pane.active_tab(), Some(PaneTab::Resource(p)) if p.as_str() == "b.bin"));
+    assert_eq!(rt.main_win().sub.resource_tabs.len(), 1);
+}

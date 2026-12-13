@@ -18,7 +18,9 @@ pub(super) use self::attach_capture::{
     finish_attaching_markdown_doc, finish_attaching_restored_markdown_doc,
 };
 #[allow(unused_imports)]
-pub(super) use self::dirty_guard::{close_document_cleanly, execute_pending_dirty_action};
+pub(super) use self::dirty_guard::{
+    close_document_cleanly, execute_pending_dirty_action, release_document,
+};
 #[allow(unused_imports)]
 pub(crate) use self::dirty_guard::{request_dirty_guarded_action, resolve_unsaved_prompt};
 #[allow(unused_imports)]

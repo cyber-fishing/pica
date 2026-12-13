@@ -7,6 +7,12 @@ pub(super) enum Draft {
 }
 
 impl CommentsPanelState {
+    pub(crate) fn has_draft_for(&self, id: DocumentId, active: Option<DocumentId>) -> bool {
+        self.drafts.contains_key(&id)
+            || (self.writing().is_some()
+                && self.composer_anchor.as_ref().map(|a| a.doc_id).or(active) == Some(id))
+    }
+
     pub(crate) fn writing(&self) -> Option<&'static str> {
         if self.composer_open && !self.composer_body.text.trim().is_empty() {
             Some(COMMENTS_COMPOSER_INPUT_KEY)

@@ -207,7 +207,7 @@ pub(in crate::workbench_host) fn execute_pending_dirty_action(
             let slot = state
                 .with_window(window_key, |w| w.sub.dock.active_pane)
                 .unwrap_or(crate::dock::PaneSlotId(1));
-            close_document_in_slot(state, window_key, slot, id, force);
+            close_document_in_slot(state, window_key, slot, id, DocumentClose::User { force });
             refresh_inbox_panel(state, window_key);
             return_to_launcher_if_standalone_empty(state, window_key, tx);
         }
@@ -456,12 +456,26 @@ pub(in crate::workbench_host) fn close_document_cleanly(
     id: DocumentId,
     force: bool,
 ) {
+    if let Some(slot) = state.with_window(window_key, |w| w.sub.dock.active_pane) {
+        release_document(state, window_key, id, slot, DocumentClose::User { force });
+    }
+}
+
+pub(in crate::workbench_host) fn release_document(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    id: DocumentId,
+    slot: crate::dock::PaneSlotId,
+    reason: DocumentClose,
+) {
     let closed_info = state.route(window_key, |w| {
         let path = w.document_path(id).map(|p| p.as_str().to_owned());
         let proj = w
-            .projection()
-            .unwrap_or(pica_editor::ProjectionPolicy::RawSource);
-        let ok = if force {
+            .window
+            .pane_id_for_slot(Some(slot), id)
+            .and_then(|pid| w.workspace.document(id)?.pane(pid))
+            .map_or(pica_editor::ProjectionPolicy::RawSource, |p| p.projection());
+        let ok = if reason == (DocumentClose::User { force: true }) {
             w.force_close(id);
             true
         } else {
@@ -487,11 +501,13 @@ pub(in crate::workbench_host) fn close_document_cleanly(
             for pane in ctx.window.sub.dock.panes.values_mut() {
                 pane.close_tab(&PaneTab::Document(id));
             }
-            ctx.window.sub.dock.closed.push(crate::dock::ClosedTab {
-                pane: ctx.window.sub.dock.active_pane,
-                target: ClosedTabTarget::Path(path),
-                projection,
-            });
+            if reason != DocumentClose::ReplacePreview {
+                ctx.window.sub.dock.closed.push(crate::dock::ClosedTab {
+                    pane: slot,
+                    target: ClosedTabTarget::Path(path),
+                    projection,
+                });
+            }
             sync_active_surface_from_dock(ctx.window);
             ctx.window
                 .sub

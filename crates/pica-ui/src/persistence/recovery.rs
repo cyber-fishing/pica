@@ -215,7 +215,6 @@ impl RecoveryController {
     }
 
     /// Returns whether `document` has a pending debounced crash-recovery draft.
-    #[cfg(test)]
     #[must_use]
     pub(crate) fn has_pending(&self, document: DocumentId) -> bool {
         self.pending.contains_key(&document)

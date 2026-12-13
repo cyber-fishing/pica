@@ -76,6 +76,7 @@ mod ipc_save;
 mod mode_dock;
 mod pending_open;
 mod poll;
+pub(crate) mod preview;
 mod session_recovery;
 mod studio;
 mod subsystems_dispatch;

@@ -759,6 +759,14 @@ pub(crate) fn close_split_pane_guarded(
         request_dirty_guarded_action(state, window_key, PendingDirtyAction::ClosePane(slot), tx);
 }
 
+/// Replacing an untouched preview can never force a discard and must not
+/// displace a deliberately closed tab from the reopen stack.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DocumentClose {
+    User { force: bool },
+    ReplacePreview,
+}
+
 /// Closes `doc_id` inside `slot` only: if another split pane in the same window still displays
 /// `doc_id`, detaches only `slot`'s `PaneId` and leaves the other split pane untouched.
 pub(super) fn close_document_in_slot(
@@ -766,7 +774,7 @@ pub(super) fn close_document_in_slot(
     window_key: &str,
     slot: crate::dock::PaneSlotId,
     doc_id: DocumentId,
-    force: bool,
+    reason: DocumentClose,
 ) {
     let surviving_pane_id = state
         .with_window(window_key, |w| {
@@ -811,7 +819,9 @@ pub(super) fn close_document_in_slot(
                     .virtual_height_table
                     .borrow_mut()
                     .remove_doc(doc_id);
-                if let Some(path) = path {
+                if reason != DocumentClose::ReplacePreview
+                    && let Some(path) = path
+                {
                     ctx.window.sub.dock.closed.push(crate::dock::ClosedTab {
                         pane: slot,
                         target: ClosedTabTarget::Path(path),
@@ -831,7 +841,7 @@ pub(super) fn close_document_in_slot(
         }
         mark_session_dirty(state, window_key);
     } else {
-        close_document_cleanly(state, window_key, doc_id, force);
+        release_document(state, window_key, doc_id, slot, reason);
     }
 }
 
@@ -843,7 +853,9 @@ pub(super) fn close_tab_in_slot_unchecked(
     force: bool,
 ) {
     match tab {
-        PaneTab::Document(id) => close_document_in_slot(state, window_key, slot, *id, force),
+        PaneTab::Document(id) => {
+            close_document_in_slot(state, window_key, slot, *id, DocumentClose::User { force })
+        }
         _ => {
             close_pane_tab(state, window_key, slot, tab);
             state.with_window_ctx(window_key, |ctx| {

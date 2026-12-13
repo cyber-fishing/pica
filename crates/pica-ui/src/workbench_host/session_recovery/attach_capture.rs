@@ -117,14 +117,14 @@ pub(in crate::workbench_host) fn finish_attaching_markdown_doc(
     state.with_window_mut(window_key, |window| {
         window.settings_panel.set_open(false);
         window.sub.active_surface = ActiveSurface::Document;
-        let evicted = window
-            .sub
-            .dock
-            .panes
-            .get_mut(&target_slot)
-            .and_then(|pane| pane.open_tab(PaneTab::Document(id), preview, None));
-        cleanup_evicted_tab(window, target_slot, evicted);
     });
+    preview::open_tab(
+        state,
+        window_key,
+        target_slot,
+        PaneTab::Document(id),
+        preview,
+    );
     // Explicitly switch `window.pane` even when already attached in `target_slot`.
     let _ = state.route(window_key, |w| w.activate(id));
     finalize_attached_markdown_doc(state, window_key, id, resolved, abs, true, true, true, tx);
