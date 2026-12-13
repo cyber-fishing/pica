@@ -266,6 +266,9 @@ fn the_live_summary_is_bounded_and_does_not_serialize_large_containers() {
             .clone()
     };
     assert_eq!(shown(json!("  标题\n🙂  ")), "标题 🙂");
+    assert_eq!(shown(json!("  🌳\u{3000}\t\r\n🍂 ")), "🌳 🍂");
+    let boundary = format!("{}\n   新", "界".repeat(239));
+    assert_eq!(shown(json!(boundary)), format!("{} ", "界".repeat(239)));
     assert_eq!(shown(json!(["one", "two"])), "one, two");
     assert_eq!(shown(json!({"large": ["do not flatten"]})), "{…}");
     assert_eq!(shown(json!("界🙂".repeat(200))).chars().count(), 240);

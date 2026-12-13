@@ -113,10 +113,12 @@ pub enum FrontmatterPublication {
 pub fn frontmatter_publication(metadata: &Map<String, Value>) -> FrontmatterPublication {
     let mut unclear = false;
     for (name, value) in metadata {
-        let hides_on = match name.to_lowercase().as_str() {
-            "publish" => false,
-            "draft" => true,
-            _ => continue,
+        let hides_on = if name.eq_ignore_ascii_case("draft") {
+            true
+        } else if name.eq_ignore_ascii_case("publish") {
+            false
+        } else {
+            continue;
         };
         match boolean_flag(value) {
             Some(set) if set == hides_on => return FrontmatterPublication::Hidden,
@@ -159,34 +161,27 @@ pub const FRONTMATTER_SUMMARY_LIMIT: usize = 5;
 /// Builds the compact, bounded Live presentation of valid metadata.
 #[must_use]
 pub fn frontmatter_summary(metadata: &Map<String, Value>) -> FrontmatterSummary {
-    let ordinary: Vec<_> = metadata
-        .iter()
-        .filter(|(key, _)| {
-            !key.eq_ignore_ascii_case("draft") && !key.eq_ignore_ascii_case("publish")
-        })
-        .collect();
+    let mut ordinary = metadata.iter().filter(|(key, _)| {
+        !key.eq_ignore_ascii_case("draft") && !key.eq_ignore_ascii_case("publish")
+    });
     FrontmatterSummary {
         fields: ordinary
-            .iter()
+            .by_ref()
             .take(FRONTMATTER_SUMMARY_LIMIT)
             .map(|(key, value)| FrontmatterField {
-                key: display_key(key),
+                key: inline_display(key),
                 value: display_value(value),
             })
             .collect(),
-        omitted: ordinary.len().saturating_sub(FRONTMATTER_SUMMARY_LIMIT),
+        omitted: ordinary.count(),
         draft: frontmatter_draft(metadata),
         publication: frontmatter_publication(metadata),
     }
 }
 
-fn display_key(value: &str) -> String {
-    inline_display(value)
-}
-
 fn display_value(value: &Value) -> String {
     let text = match value {
-        Value::String(value) => value.clone(),
+        Value::String(value) => return inline_display(value),
         Value::Array(items)
             if items.iter().all(|item| {
                 matches!(
@@ -209,13 +204,31 @@ fn display_value(value: &Value) -> String {
 }
 
 fn inline_display(value: &str) -> String {
-    value
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .take(240)
-        .collect()
+    // Stop even in a long unbroken scalar. A summary should never allocate
+    // a normalized copy of the complete metadata value.
+    let mut out = String::new();
+    let mut space = false;
+    let mut remaining = 240;
+    for ch in value.chars() {
+        if ch.is_whitespace() {
+            space = !out.is_empty();
+            continue;
+        }
+        if space {
+            out.push(' ');
+            space = false;
+            remaining -= 1;
+            if remaining == 0 {
+                break;
+            }
+        }
+        out.push(ch);
+        remaining -= 1;
+        if remaining == 0 {
+            break;
+        }
+    }
+    out
 }
 
 /// Whether the document opens with a front matter block, closed or not.
