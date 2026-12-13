@@ -6,6 +6,7 @@
 //! are persistent `SumTree`s, so splicing that changed range costs
 //! `O(log N + M)` instead of rebuilding every top-level array.
 
+mod lineage;
 mod spans;
 
 use std::ops::Range;
@@ -84,6 +85,7 @@ impl BlockChange {
 struct LineageStep {
     from: SyntaxId,
     change: BlockChange,
+    edit: Option<InputEdit>,
 }
 
 impl From<TopBlock> for BlockMeta {
@@ -227,7 +229,7 @@ impl SyntaxTree {
         let resume_at = probe.synced.unwrap_or(count);
         let references_touched =
             parsed.iter().any(|block| block.refs.is_some()) || self.has_refs_in(keep..resume_at);
-        self.assemble_splice(parsed, keep, resume_at, !references_touched)
+        self.assemble_splice(parsed, keep, resume_at, !references_touched, edit)
     }
 
     fn is_block_clean(&self, index: usize) -> bool {
@@ -264,9 +266,14 @@ impl SyntaxTree {
             }
         }
         let blocks: SumTree<BlockMeta> = top.into_iter().map(BlockMeta::from).collect();
-        let change = previous.map(|previous| BlockChange {
-            old: 0..previous.top_level_count(),
-            new: 0..blocks.summary().count as usize,
+        let change = previous.map(|previous| LineageStep {
+            from: previous.id,
+            change: BlockChange {
+                old: 0..previous.top_level_count(),
+                new: 0..blocks.summary().count as usize,
+            },
+            // Full reassembly may have been triggered by an inconsistent edit.
+            edit: None,
         });
         Self::finish(
             blocks,
@@ -287,6 +294,7 @@ impl SyntaxTree {
         keep: usize,
         resume_at: usize,
         same_references: bool,
+        edit: InputEdit,
     ) -> Self {
         let new_len = parsed.len();
         let old_len = resume_at.saturating_sub(keep);
@@ -309,7 +317,11 @@ impl SyntaxTree {
             unclean_blocks,
             self.dialect,
             Some(self),
-            Some(change),
+            Some(LineageStep {
+                from: self.id,
+                change,
+                edit: Some(edit),
+            }),
             same_references,
             Arc::clone(&self.block_cache),
         )
@@ -322,18 +334,15 @@ impl SyntaxTree {
         unclean_blocks: Arc<[usize]>,
         dialect: DialectFlags,
         previous: Option<&Self>,
-        change: Option<BlockChange>,
+        change: Option<LineageStep>,
         same_references: bool,
         block_cache: Arc<BlockCache>,
     ) -> Self {
         let lineage = match (previous, change) {
-            (Some(previous), Some(change)) => std::iter::once(LineageStep {
-                from: previous.id,
-                change,
-            })
-            .chain(previous.lineage.iter().cloned())
-            .take(LINEAGE_DEPTH)
-            .collect(),
+            (Some(previous), Some(change)) => std::iter::once(change)
+                .chain(previous.lineage.iter().cloned())
+                .take(LINEAGE_DEPTH)
+                .collect(),
             _ => Arc::default(),
         };
         let (references, reference_epoch) = match previous {
@@ -563,39 +572,6 @@ impl SyntaxTree {
 
     fn child(&self, index: usize) -> Option<&Arc<GreenNode>> {
         self.top_level_green(index)
-    }
-
-    /// Identifies this tree for [`changed_blocks_since`](Self::changed_blocks_since).
-    #[must_use]
-    pub fn id(&self) -> SyntaxId {
-        self.id
-    }
-
-    /// The top-level blocks that differ between the tree `older` identifies
-    /// and this one, composed from the reparses in between; `None` when
-    /// `older` is not among this tree's recent ancestors. Blocks outside the
-    /// returned ranges are the same green nodes. O(depth), independent of the
-    /// document size.
-    #[must_use]
-    pub fn changed_blocks_since(&self, older: SyntaxId) -> Option<BlockChange> {
-        if self.id == older {
-            return Some(BlockChange {
-                old: 0..0,
-                new: 0..0,
-            });
-        }
-        let mut composed: Option<BlockChange> = None;
-        for step in self.lineage.iter() {
-            let change = match &composed {
-                Some(later) => step.change.then(later),
-                None => step.change.clone(),
-            };
-            if step.from == older {
-                return Some(change);
-            }
-            composed = Some(change);
-        }
-        None
     }
 
     /// Whether the block's first line started with only the document open.

@@ -247,3 +247,48 @@ fn hostile_nesting_is_capped() {
     // Ordinary nesting is unaffected.
     assert_eq!(depth(&pica(&"> ".repeat(40)).root()), 42);
 }
+
+#[test]
+fn byte_lineage_composes_across_utf8_and_stops_at_unknown_or_aged_out_steps() {
+    let base = pica("alpha\n\nend");
+    let insert = InputEdit {
+        start: at(5),
+        old_end: at(5),
+        new_end: at(8),
+    };
+    let a = base.reparse("alpha字\n\nend", insert);
+    let trim = InputEdit {
+        start: at(1),
+        old_end: at(4),
+        new_end: at(1),
+    };
+    let b = a.reparse("aa字\n\nend", trim);
+    assert_eq!(
+        b.changed_bytes_since(base.id()),
+        Some(InputEdit {
+            start: at(1),
+            old_end: at(5),
+            new_end: at(5),
+        })
+    );
+    assert_eq!(b.changed_bytes_since(a.id()), Some(trim));
+    assert_eq!(b.changed_bytes_since(b.id()).unwrap().old_end, at(0));
+    assert_eq!(b.changed_bytes_since(pica("alpha\n\nend").id()), None);
+    assert_eq!(
+        a.reparse("unrelated", insert).changed_bytes_since(a.id()),
+        None
+    );
+    let mut tree = a.clone();
+    for _ in 0..40 {
+        tree = tree.reparse(
+            "alpha字\n\nend",
+            InputEdit {
+                start: at(1),
+                old_end: at(2),
+                new_end: at(2),
+            },
+        );
+    }
+    assert_eq!(tree.changed_bytes_since(a.id()), None);
+    assert_eq!(tree.changed_blocks_since(a.id()), None);
+}
