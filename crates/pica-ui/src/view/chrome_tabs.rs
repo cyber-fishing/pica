@@ -78,17 +78,26 @@ pub(crate) fn scroll_to_caret_smooth<S: WindowHost>(
     window_key: &str,
     tx: &mut rune::Tx,
 ) {
-    let vrow = state
-        .route(window_key, |w| {
-            crate::editor_motion::active_caret_vrow_key(w)
-        })
-        .flatten();
-    if let Some(vrow_key) = vrow {
-        // First ensure the offscreen virtual row is mounted, then center the
-        // exact live `EDITOR_CARET` element inside it (ignoring intermediate keyed wrappers).
-        tx.scroll_center_unless_visible_in("document-scroll", vrow_key);
-    }
-    tx.scroll_center_unless_visible_in("document-scroll", EDITOR_CARET);
+    state.route(window_key, |w| {
+        if let Some(id) = w.active_document()
+            && let Some((doc, pane)) = w.document_and_pane(id)
+            && (pane.projection().is_read_only() || !pane.selections().primary().is_empty())
+            && let Some(index) = doc
+                .syntax()
+                .top_level_index_at(pane.selections().primary().start())
+        {
+            // In Reading there is no insertion bar. Resolve the selected text
+            // inside its row, including a match deep in one wrapped paragraph.
+            let row = virtual_row_key(id, index, doc.syntax().top_level_count())
+                .unwrap_or_else(|| block_key(id, index));
+            tx.scroll_center_highlight_unless_visible_in("document-scroll", row, SELECTION_MARK);
+            return;
+        }
+        if let Some(row) = crate::editor_motion::active_caret_vrow_key(w) {
+            tx.scroll_center_unless_visible_in("document-scroll", row);
+        }
+        tx.scroll_center_unless_visible_in("document-scroll", EDITOR_CARET);
+    });
 }
 
 /// Unconditionally centers the active caret (mounting its virtual row first on

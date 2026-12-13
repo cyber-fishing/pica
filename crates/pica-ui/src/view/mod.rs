@@ -83,6 +83,7 @@ use crate::document::range_touches_reveal;
 
 pub(crate) const EDITOR_KEY: &str = "editor";
 pub(crate) const EDITOR_CARET: &str = "editor-caret";
+pub(crate) const SELECTION_MARK: &str = "document-selection-start";
 pub(crate) const TRAILING_CARET_KEY: &str = "document-trailing-caret";
 pub(crate) const VIRTUALIZE_BLOCK_THRESHOLD: usize = 64;
 
@@ -824,7 +825,14 @@ impl SharedDocMeta {
 
         let frontmatter = if is_live && plugins.enabled(plugin_ids::WORKSPACE_TOOLS) {
             pane_id_opt.and_then(|pid| {
-                document::available_frontmatter(state, document, (id, pid), is_read_only, reveal)
+                document::available_frontmatter(
+                    state,
+                    document,
+                    (id, pid),
+                    is_read_only,
+                    reveal,
+                    &find_matches,
+                )
             })
         } else {
             None
@@ -1052,6 +1060,7 @@ struct LeafDisplay {
     span_boxes: Vec<(Range<usize>, rune::SpanBox)>,
     caret_at: Option<usize>,
     highlights: Vec<(Range<usize>, Color)>,
+    selection_mark: Option<usize>,
     inline_widgets: Vec<(usize, f32, f32, f32, El)>,
     inline_images: Vec<(Range<usize>, rune::InlineImage)>,
 }

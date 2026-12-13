@@ -466,8 +466,17 @@ pub(super) fn build_cell<S: 'static>(
             if !strikes.is_empty() {
                 t = t.strikes(strikes);
             }
-            if inactive_sel.is_some() && !display_text.is_empty() {
-                t = t.text_highlight(TextHighlight::new(0..display_text.len(), theme.selection));
+            if let Some(sel) = inactive_sel
+                && !display_text.is_empty()
+            {
+                let mut highlight = TextHighlight::new(0..display_text.len(), theme.selection);
+                if let Some(cell) = cell_buf_range.filter(|range| range.contains(&sel.start)) {
+                    if let Some(part) = selected_bytes(&display_text, cell, sel, &remapped_spans) {
+                        highlight = TextHighlight::new(part, theme.selection);
+                    }
+                    highlight = highlight.key(crate::view::SELECTION_MARK);
+                }
+                t = t.text_highlight(highlight);
             }
             for (at, slot, widget) in inline_boxes {
                 t = t.inline(at, slot, widget);
@@ -496,4 +505,28 @@ pub(super) fn build_cell<S: 'static>(
         );
     }
     cell
+}
+
+/// Map a selection within one unchanged run. Widgets, escapes and markup
+/// may change byte lengths, in which case the cell remains the safe target.
+fn selected_bytes(
+    text: &str,
+    cell: &Range<BufferOffset>,
+    selection: &Range<BufferOffset>,
+    spans: &[CellRunSpan],
+) -> Option<Range<usize>> {
+    let (source, display) = if let Some(span) = spans
+        .iter()
+        .find(|span| span.buf_range.contains(&selection.start))
+    {
+        (&span.buf_range, span.range.clone())
+    } else {
+        (cell, 0..text.len())
+    };
+    if source.end.get() - source.start.get() != display.len() || selection.end > source.end {
+        return None;
+    }
+    let start = display.start + (selection.start.get() - source.start.get());
+    let end = display.start + (selection.end.get() - source.start.get());
+    text.get(start..end).map(|_| start..end)
 }

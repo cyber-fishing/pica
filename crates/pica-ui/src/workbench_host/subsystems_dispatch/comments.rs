@@ -207,7 +207,7 @@ pub(crate) fn dispatch_comment_action(
                     w.select_buffer_range(buf_range, false);
                 });
                 tx.focus(crate::view::EDITOR_KEY, false);
-                tx.scroll_into_view(crate::view::EDITOR_CARET);
+                crate::view::scroll_to_caret_smooth(state, window_key, tx);
             }
         }
         CommentPanelAction::Refresh => {

@@ -164,7 +164,7 @@ pub(in crate::workbench_host) fn jump_active_document_to_heading(
         if let Some(row_key) = vrow_key {
             tx.scroll_key_to(row_key, 24.0);
         } else {
-            tx.scroll_into_view(crate::view::EDITOR_CARET);
+            crate::view::scroll_to_caret_smooth(state, window_key, tx);
         }
         true
     } else {

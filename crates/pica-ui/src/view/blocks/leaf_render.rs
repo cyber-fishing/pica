@@ -81,12 +81,11 @@ pub(super) fn render_default_leaf(
         None
     };
     let code_overlay = if is_live && matches!(leaf.kind, LeafKind::CodeBlock { .. }) {
-        Some(code_actions::overlay(
-            ctx.state.window,
-            ctx.id,
-            block.index,
-            &leaf.range,
-        ))
+        let mut overlay = code_actions::overlay(ctx.state.window, ctx.id, block.index, &leaf.range);
+        if ctx.active_find_in(&leaf.range) {
+            overlay.folded = false;
+        }
+        Some(overlay)
     } else {
         None
     };

@@ -37,6 +37,7 @@ pub(super) fn render_semantic_leaf(
     if is_live
         && !leaf_revealed
         && leaf_count == 1
+        && !ctx.active_find_in(&leaf.range)
         && let Some(gl_block) = ctx.glossary.glossary_block_at(block.index)
     {
         return LeafRenderOutcome::BlankSpacer(render_glossary_leaf_card(ctx, gl_block));

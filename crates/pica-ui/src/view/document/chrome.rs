@@ -441,9 +441,16 @@ pub(in crate::view) fn available_frontmatter(
     target: (DocumentId, pica_editor::PaneId),
     read_only: bool,
     reveal: &[Range<BufferOffset>],
+    hits: &FindHighlights,
 ) -> Option<Rc<FrontmatterCard>> {
-    if !pica_editor::has_frontmatter(document.syntax())
-        || (!read_only && range_touches_reveal(&document.syntax().top_level_range(0)?, reveal))
+    if !pica_editor::has_frontmatter(document.syntax()) {
+        return None;
+    }
+    let header = document.syntax().top_level_range(0)?;
+    if (!read_only && range_touches_reveal(&header, reveal))
+        || hits
+            .active_range()
+            .is_some_and(|hit| hit.start < header.end)
     {
         return None;
     }

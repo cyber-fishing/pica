@@ -28,6 +28,137 @@ fn replace_key() -> KeyEvent {
 }
 
 #[test]
+fn reading_search_reveals_short_notes_wrapped_paragraphs_and_virtual_rows() {
+    use pica_editor::ProjectionPolicy;
+    // Under 64 top-level blocks, one very tall paragraph, and a virtual list.
+    for lead in [
+        "前言\n\n".repeat(27),
+        "连续的中文长段落滚动与重排测试。".repeat(180),
+        "前言\n\n".repeat(1600),
+    ] {
+        let md = format!("{lead}找到这里\n\n尾声\n");
+        let mut rt = runtime(&md);
+        let doc = rt.active_doc();
+        rt.with_tx(|s, _| {
+            s.set_projection(ProjectionPolicy::Reading);
+        });
+        rt.focus_editor();
+        rt.press_cmd('f');
+        rt.press_key(Key::Text("找到这里".into()));
+        rt.settle_frames(35);
+        assert_eq!(
+            rt.selection(doc),
+            (lead.len(), lead.len() + "找到这里".len())
+        );
+        let top = rt.main_win().editor_scroll_y.get();
+        assert!(
+            top > 100.,
+            "read-only result remained off screen, lead={} bytes, scroll={top}",
+            lead.len()
+        );
+        assert!(!rt.has_key(crate::view::EDITOR_CARET));
+        assert!(rt.element(QUERY_KEY).focused);
+        let [_, y, _, h] = rt.element_rect("document-scroll");
+        let (_, hit_y) = rt
+            .find(crate::view::SELECTION_MARK)
+            .expect("selection marker is mounted");
+        assert!(hit_y >= y && hit_y <= y + h, "hit {hit_y} outside {y}+{h}");
+    }
+}
+
+#[test]
+fn reading_search_temporarily_opens_hidden_bodies_without_changing_fold_preferences() {
+    for (header, code) in [
+        ("> [!NOTE]- 资料\n> 时间戳标记\n", false),
+        (
+            "<details><summary>资料</summary>\n\n时间戳标记\n\n</details>\n",
+            false,
+        ),
+        (
+            "<details><summary>资料</summary>时间戳标记</details>\n",
+            false,
+        ),
+        ("```text\n时间戳标记\n```\n", true),
+    ] {
+        let mut rt = TestWorkbench::new()
+            .with_file("note.md", &format!("{header}\n# 继续\n"))
+            .enable_all_plugins()
+            .open_markdown("note.md")
+            .projection(pica_editor::ProjectionPolicy::Reading)
+            .boot_strict((920., 720.), false);
+        let id = rt.active_doc();
+        if code {
+            rt.with_tx(|s, _| {
+                s.windows
+                    .get_mut(MAIN_WINDOW_KEY)
+                    .unwrap()
+                    .sub
+                    .ephemeral_folded_code
+                    .insert((id, 0));
+            });
+        }
+        rt.focus_editor();
+        assert!(!rt.has_text("时间戳标记"), "initial {header}");
+        rt.press_cmd('f');
+        rt.press_key(Key::Text("时间戳标记".into()));
+        rt.settle();
+        assert!(
+            rt.find(crate::view::SELECTION_MARK).is_some(),
+            "hit still hidden in {header}"
+        );
+        rt.press_key(Key::Escape);
+        rt.settle();
+        assert!(!rt.has_text("时间戳标记"), "after {header}");
+    }
+}
+
+#[test]
+fn reading_search_scrolls_to_the_selected_table_cell() {
+    let source = format!(
+        "| 日期 | 样本 |\n| --- | --- |\n{}| 08 | 近岸样本 |\n\n# 结尾\n",
+        "| 07 | 水位 |\n".repeat(55)
+    );
+    let mut rt = TestWorkbench::new()
+        .with_file("note.md", &source)
+        .enable_all_plugins()
+        .open_markdown("note.md")
+        .projection(pica_editor::ProjectionPolicy::Reading)
+        .boot_strict((920., 720.), false);
+    rt.focus_editor();
+    rt.press_cmd('f');
+    rt.press_key(Key::Text("近岸".into()));
+    rt.settle_frames(32);
+    assert_eq!(rt.main_win().find.total(), 1);
+    let [_, y, _, height] = rt.element_rect("document-scroll");
+    let (_, hit_y) = rt
+        .find(crate::view::SELECTION_MARK)
+        .expect("table selection marker is mounted");
+    assert!((y..=y + height).contains(&hit_y));
+    assert!(!rt.has_key(crate::view::EDITOR_CARET));
+}
+
+#[test]
+fn reading_search_shows_matched_fields_even_in_a_folded_header() {
+    let text = "---\ntitle: 潮汐记录\n---\n\n# 正文\n";
+    let mut rt = TestWorkbench::new()
+        .with_file("note.md", text)
+        .enable_all_plugins()
+        .open_markdown("note.md")
+        .projection(pica_editor::ProjectionPolicy::Reading)
+        .boot_strict((820., 620.), false);
+    rt.focus_editor();
+    assert!(rt.has_key("frontmatter-card"));
+    rt.press_cmd('f');
+    rt.press_key(Key::Text("潮汐记录".into()));
+    rt.settle();
+    assert!(rt.find(crate::view::SELECTION_MARK).is_some());
+    assert!(!rt.has_key("frontmatter-card"));
+    rt.press_key(Key::Escape);
+    rt.settle();
+    assert!(rt.has_key("frontmatter-card"));
+}
+
+#[test]
 fn a_refined_query_keeps_the_first_hit_and_escape_releases_matches() {
     let mut rt = runtime("湖泊 水质 湖泊");
     let id = rt.active_doc();

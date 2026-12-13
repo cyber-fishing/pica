@@ -57,6 +57,12 @@ impl FindHighlights {
         self.ranges.as_deref().map_or(&[], Vec::as_slice)
     }
 
+    /// The currently selected match, if this snapshot has one.
+    #[must_use]
+    pub fn active_range(&self) -> Option<&Range<BufferOffset>> {
+        self.ranges().get(self.active?)
+    }
+
     /// Returns only nonempty matches intersecting `span`, in order, along
     /// with whether each one is active. O(log n + visible matches).
     pub fn overlapping(

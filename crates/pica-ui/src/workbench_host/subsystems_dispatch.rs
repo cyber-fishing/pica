@@ -124,7 +124,7 @@ pub(crate) fn dispatch_problems_command(
                         state.route(window_key, |w| {
                             w.select_buffer_range(range, false);
                         });
-                        tx.scroll_into_view(crate::view::EDITOR_CARET);
+                        crate::view::scroll_to_caret_smooth(state, window_key, tx);
                     },
                 );
             }
@@ -178,7 +178,7 @@ pub(crate) fn dispatch_review_command(
                                     .add_ranges(doc, &client, [range]);
                             }
                         });
-                        tx.scroll_into_view(crate::view::EDITOR_CARET);
+                        crate::view::scroll_to_caret_smooth(state, window_key, tx);
                     },
                 );
             }

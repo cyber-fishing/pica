@@ -44,6 +44,7 @@ pub(super) fn leaf_display(
     let mut fallback_caret_after: Option<usize> = None;
     let mut fallback_caret_before: Option<usize> = None;
     let mut highlights: Vec<(Range<usize>, Color)> = Vec::new();
+    let mut selection_mark = None;
     let mut inline_widgets: Vec<(usize, f32, f32, f32, El)> = Vec::new();
     let mut pending_inline: Vec<_> = inline_replacements
         .into_iter()
@@ -437,6 +438,9 @@ pub(super) fn leaf_display(
         if preedit.is_none()
             && let Some(sel) = map_buf_range(selection, &content)
         {
+            if run.range.contains(&selection.start) {
+                selection_mark = Some(highlights.len());
+            }
             highlights.push((sel, theme.selection));
         }
         for (match_range, is_active) in find_matches.overlapping(&run.range) {
@@ -558,6 +562,7 @@ pub(super) fn leaf_display(
         span_boxes,
         caret_at,
         highlights,
+        selection_mark,
         inline_widgets,
         inline_images: resolved_inline_images,
     }
@@ -696,6 +701,7 @@ pub(super) fn leaf_element(
         span_boxes,
         caret_at,
         highlights,
+        selection_mark,
         inline_widgets,
         inline_images,
     } = display;
@@ -826,8 +832,12 @@ pub(super) fn leaf_element(
             caret_slot_with_offset(theme, font, blink_on, &live_fill, onscreen, offset_xy);
         element = element.inline(visual_at, slot, bar);
     }
-    for (range, color) in highlights {
-        element = element.text_highlight(TextHighlight::new(range, color));
+    for (index, (range, color)) in highlights.into_iter().enumerate() {
+        let mut highlight = TextHighlight::new(range, color);
+        if selection_mark == Some(index) {
+            highlight = highlight.key(format!("{key_prefix}{SELECTION_MARK}"));
+        }
+        element = element.text_highlight(highlight);
     }
 
     let mut out = if is_live && let LeafKind::CodeBlock { language } = &leaf.kind {

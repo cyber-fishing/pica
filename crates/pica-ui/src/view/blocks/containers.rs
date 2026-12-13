@@ -155,6 +155,16 @@ pub(super) fn render_media_embed_card(
     (card, is_player)
 }
 
+impl BlockRenderCtx<'_> {
+    /// A search temporarily reveals its matching block, leaving stored fold
+    /// preferences untouched. Ordinary selections do not expand every block.
+    pub(super) fn active_find_in(&self, span: &Range<BufferOffset>) -> bool {
+        self.find_matches
+            .active_range()
+            .is_some_and(|hit| hit.start < span.end && span.start < hit.end)
+    }
+}
+
 pub(super) fn try_render_custom_block(
     ctx: &BlockRenderCtx<'_>,
     block: &BlockSnapshot,
@@ -171,7 +181,7 @@ pub(super) fn try_render_custom_block(
     let custom_revealed = !ctx.policy.is_read_only()
         && (range_touches_reveal(&cb_buf_range, ctx.reveal)
             || (ctx.caret_buffer >= cb_buf_range.start && ctx.caret_buffer < cb_buf_range.end));
-    if custom_revealed {
+    if custom_revealed || ctx.active_find_in(&cb_buf_range) {
         return None;
     }
     let root_block_key = format!("{}{}", ctx.key_prefix, block_key(ctx.id, block.index));
@@ -277,16 +287,16 @@ pub(super) fn try_render_html_details_block(
         .sub
         .toggled_details_blocks
         .contains(&(ctx.id, details.start_block_index));
-    let expanded = details.default_open ^ toggled;
+    let full_range =
+        BufferOffset::new(details.byte_range.start)..BufferOffset::new(details.byte_range.end);
+    let expanded = (details.default_open ^ toggled) || ctx.active_find_in(&full_range);
     let range_revealed = |range: &Range<BufferOffset>| -> bool {
-        !ctx.policy.is_read_only()
-            && (range_touches_reveal(range, ctx.reveal)
-                || (ctx.caret_buffer >= range.start && ctx.caret_buffer < range.end))
+        ctx.active_find_in(range)
+            || (!ctx.policy.is_read_only()
+                && (range_touches_reveal(range, ctx.reveal) || range.contains(&ctx.caret_buffer)))
     };
 
     if !details.is_multi_block() {
-        let full_range =
-            BufferOffset::new(details.byte_range.start)..BufferOffset::new(details.byte_range.end);
         if !range_revealed(&full_range) {
             let card = render_html_details_card(ctx, details, expanded);
             return DetailsBlockAction::Render(
@@ -397,10 +407,11 @@ pub(super) fn detect_outermost_container(
             .iter()
             .all(|l| matches!(l.containers.first(), Some(Container::Quote)));
     let callout_body_touched = (callout_fold.is_some() || persisted_callout_fold.is_some())
-        && !ctx.policy.is_read_only()
         && block.leaves.iter().skip(1).any(|l| {
-            leaf_touches_reveal(&l.range, ctx.document.text(), ctx.reveal)
-                || (ctx.caret_buffer >= l.range.start && ctx.caret_buffer < l.range.end)
+            ctx.active_find_in(&l.range)
+                || (!ctx.policy.is_read_only()
+                    && (leaf_touches_reveal(&l.range, ctx.document.text(), ctx.reveal)
+                        || l.range.contains(&ctx.caret_buffer)))
         });
     let callout_is_collapsed = if let Some(default_collapsed) = callout_fold {
         let toggled = ctx
