@@ -283,10 +283,10 @@ menu:
     zh-CN: "打开文件…"
   open_recent:
     en: "Open Recent"
-    zh-CN: "打开最近使用"
+    zh-CN: "最近打开"
   clear_recents:
     en: "Clear Menu"
-    zh-CN: "清除菜单"
+    zh-CN: "清空最近记录"
   undo:
     en: "Undo"
     zh-CN: "撤销"

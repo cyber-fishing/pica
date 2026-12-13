@@ -54,9 +54,13 @@ pub(crate) fn activity_visible(w: &WindowState) -> bool {
 pub(crate) fn leading(w: &WindowState, wk: &WinKey, sidebar_open: bool, t: WorkbenchTheme) -> El {
     let mut lead = row().items_center().gap(5.).shrink_by(0.);
     if !cfg!(target_os = "macos") {
+        let mut toggle = button_base("workbench-menu-toggle", tr("desk.menu"), t);
+        // The tooltip would otherwise cover File while the menu is expanded.
+        if !w.menu_expanded {
+            toggle = toggle.help(format!("{}  F10", tr("desk.menu")));
+        }
         lead = lead.child(
-            button_base("workbench-menu-toggle", tr("desk.menu"), t)
-                .help(format!("{}  F10", tr("desk.menu")))
+            toggle
                 .expanded(w.menu_expanded)
                 .items_center()
                 .gap(5.)

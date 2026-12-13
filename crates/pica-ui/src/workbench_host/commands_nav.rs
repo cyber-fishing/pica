@@ -211,11 +211,15 @@ pub(crate) fn menu_snapshot_signature(
 /// Rebuilds the native OS menu bar via [`rune::AppHandle::set_menu`] whenever
 /// language, keybindings, plugins, recents, or active document capabilities change.
 pub(crate) fn sync_native_menu(state: &mut WorkbenchState, window_key: &str) {
+    // No menu was installed at startup. Avoid hashing recents on every poll.
+    let Some(previous) = state.app.last_menu_signature else {
+        return;
+    };
     let Some(handle) = state.app.app_handle.borrow().clone() else {
         return;
     };
     let sig = live_menu_signature(state, window_key);
-    if state.app.last_menu_signature == Some(sig) {
+    if previous == sig {
         return;
     }
     let snapshot = build_menu_snapshot(state, window_key);

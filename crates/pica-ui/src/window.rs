@@ -333,13 +333,20 @@ pub(crate) fn app(mut state: WorkbenchState) -> App<WorkbenchState> {
         state.app.main_window_visible = false;
         state.app.dock_icon_visible = false;
     }
-    let keybindings = state.app.keybindings.borrow().clone();
-    let initial_snapshot = crate::workbench_host::build_menu_snapshot(&state, MAIN_WINDOW_KEY);
-    state.app.last_menu_signature = Some(crate::workbench_host::menu_snapshot_signature(
-        &state,
-        MAIN_WINDOW_KEY,
-        &initial_snapshot,
-    ));
+    // Linux uses the in-window menu. Rune only accepts a native application
+    // menu on macOS and Windows, plus scripted headless runs.
+    let menu_items = if cfg!(any(target_os = "macos", target_os = "windows")) || rune::is_headless()
+    {
+        let snapshot = crate::workbench_host::build_menu_snapshot(&state, MAIN_WINDOW_KEY);
+        state.app.last_menu_signature = Some(crate::workbench_host::menu_snapshot_signature(
+            &state,
+            MAIN_WINDOW_KEY,
+            &snapshot,
+        ));
+        crate::menus::native_menu_items(&snapshot, &state.app.keybindings.borrow())
+    } else {
+        Vec::new()
+    };
     let initial_profile = desired_window_size_profile(&state, MAIN_WINDOW_KEY);
     let (initial_size, initial_min_size) = match initial_profile {
         WindowSizeProfile::Launcher => (
@@ -407,7 +414,7 @@ pub(crate) fn app(mut state: WorkbenchState) -> App<WorkbenchState> {
             handle_global_quick_note,
         );
     }
-    for item in crate::menus::native_menu_items(&initial_snapshot, &keybindings) {
+    for item in menu_items {
         app = app.menu_item(item);
     }
     let handle = app.handle();

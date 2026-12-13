@@ -556,6 +556,17 @@ pub(crate) fn menubar_view<S: 'static>(
         })
     };
 
+    let submenu = |id: &'static str, title: String, entries: Vec<_>| {
+        let on_sub = on_submenu_change.clone();
+        KitMenuItem::new(title)
+            .key(id)
+            .disabled(entries.is_empty())
+            .submenu(entries, open_sub == Some(id))
+            .on_submenu(move |state: &mut S, is_open| {
+                on_sub(state, is_open.then(|| id.to_owned()));
+            })
+    };
+
     let mut bar = Menubar::new("workbench-menubar")
         .control_size(ControlSize::Small)
         .open(open)
@@ -598,37 +609,38 @@ pub(crate) fn menubar_view<S: 'static>(
                             _ => {}
                         }
                     }
-                    let on_sub = on_submenu_change.clone();
-                    let sub_id = id.to_owned();
-                    menu = menu.item(
-                        KitMenuItem::new(title)
-                            .key(id)
-                            .submenu(sub_entries, open_sub == Some(id))
-                            .on_submenu(move |state: &mut S, is_open| {
-                                on_sub(state, is_open.then(|| sub_id.clone()));
-                            }),
-                    );
+                    menu = menu.item(submenu(id, title, sub_entries));
                 }
                 MenuEntrySpec::Separator(_) => menu = menu.separator(),
                 MenuEntrySpec::Recents => {
-                    menu = menu.separator();
-                    for recent in snapshot.recents.iter().take(6) {
+                    // Keep About and Check for Updates reachable in a short
+                    // window, independent of how many files have been opened.
+                    let mut entries = Vec::new();
+                    for recent in snapshot.recents.iter().take(10) {
                         let (label, path) = recent_label(recent);
-                        menu = menu.item(make_item(
+                        entries.push(MenuEntry::item(make_item(
                             label,
                             None,
                             true,
                             None,
                             MenuCommand::OpenRecent(path),
-                        ));
+                        )));
                     }
-                    menu = menu
-                        .item(make_item(
+                    if !entries.is_empty() {
+                        entries.push(MenuEntry::Separator);
+                        entries.push(MenuEntry::item(make_item(
                             tr("menu.clear_recents"),
                             None,
-                            !snapshot.recents.is_empty(),
+                            true,
                             None,
                             MenuCommand::ClearRecents,
+                        )));
+                    }
+                    menu = menu
+                        .item(submenu(
+                            "native-file-open-recent",
+                            tr("menu.open_recent"),
+                            entries,
                         ))
                         .separator();
                 }

@@ -135,3 +135,53 @@ fn edit_menu_exposes_markdown_formatting_submenus_and_respects_read_only() {
         }
     }
 }
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_full_recent_list_does_not_push_updates_below_the_file_menu() {
+    use crate::state::MAIN_WINDOW_KEY;
+    use crate::test_support::TestWorkbench;
+
+    let _guard = crate::i18n::lock_global_locale_for_test();
+    let mut rt = TestWorkbench::new()
+        .with_file("note.md", "hello")
+        .open_markdown("note.md")
+        .boot((1024.0, 720.0), false);
+    rt.with_tx(|state, _| {
+        state.with_window_mut(MAIN_WINDOW_KEY, |window| {
+            window.menu_expanded = true;
+            window.sub.open_menu = Some("menu-file".into());
+            for index in 0..10 {
+                window.sub.session_persistence.app_state.push_recent(
+                    std::env::temp_dir().join(format!("recent-{index}.md")),
+                    pica_settings::RecentKind::File,
+                );
+            }
+        });
+    });
+    rt.settle_all();
+    rt.frame(0.016);
+    assert!(rt.has_text(&tr("menu.open_recent")));
+    assert!(!rt.has_text("recent-9.md"));
+    let label = tr("settings.about_check_updates");
+    assert!(
+        rt.elements().iter().any(|el| {
+            let [_, top, _, height] = el.rect;
+            !el.exiting
+                && el.text.as_deref() == Some(label.as_str())
+                && top > 0.
+                && top + height <= 720.
+        }),
+        "the update action must be visible with a full history"
+    );
+    rt.with_tx(|state, _| {
+        state.with_window_mut(MAIN_WINDOW_KEY, |w| {
+            w.sub.open_submenu = Some("native-file-open-recent".into());
+        });
+    });
+    rt.settle_all();
+    rt.frame(0.016);
+    assert!(rt.has_text("recent-9.md"));
+    assert!(rt.has_text("recent-0.md"));
+    assert!(rt.has_text(&tr("menu.clear_recents")));
+}
