@@ -96,7 +96,7 @@ yaml-rust2 = "0.13"
 
 # Read-only PDF resources. hayro is pure Rust and contains no unsafe code;
 # parsing and CPU rasterisation run on the UI host's background executor.
-hayro = "0.9"
+hayro = "0.10"
 
 # LaTeX math: RaTeX typesetting (parse, layout, cached font outlines) + direct tiny-skia rasterizer.
 ab_glyph = "0.2"
