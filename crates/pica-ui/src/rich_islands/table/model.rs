@@ -6,7 +6,7 @@ use pica_buffer::{BufferOffset, Revision, Rope, TextSource};
 use pica_editor::{ColumnAlignment, PaneId, Run, RunStyle, SessionError, TableError, TableView};
 #[cfg(test)]
 use pica_editor::{Leaf, LeafKind};
-use pica_markdown::SyntaxTree;
+use pica_markdown::{RedNode, SyntaxKind, SyntaxTree};
 
 use crate::rich_islands::math::{MathStore, inline_math_spans};
 use crate::rich_islands::media::{MediaIslandStore, extract_table_cell_embeds};
@@ -115,7 +115,7 @@ pub(crate) struct TableModel {
     pub revision: Revision,
     /// Exact source byte range covering the entire table node.
     pub range: Range<BufferOffset>,
-    /// Projected header cell strings, padded to [`Self::columns`].
+    /// Projected cells present in the header. Missing cells stay implicit.
     pub header: Vec<String>,
     /// Inline styles for each header cell, aligned with [`Self::header`].
     pub header_spans: Vec<Vec<CellRunSpan>>,
@@ -125,7 +125,7 @@ pub(crate) struct TableModel {
     pub header_images: Vec<Vec<CellImageSpan>>,
     /// Safe inline HTML style spans for each header cell, aligned with [`Self::header`].
     pub header_safe_html: Vec<Vec<CellSafeHtmlSpan>>,
-    /// Projected body cell strings row-by-row, each padded to [`Self::columns`].
+    /// Projected cells present in each row. Missing cells stay implicit.
     pub body: Vec<Vec<String>>,
     /// Inline styles for each body cell, aligned with [`Self::body`].
     pub body_spans: Vec<Vec<Vec<CellRunSpan>>>,
@@ -142,7 +142,7 @@ pub(crate) struct TableModel {
     /// Number of GFM schema columns (header cell count, used to validate [`TableOp`]s).
     pub schema_columns: usize,
     /// Exact content ranges for each `(row, column)` cell (`0` = header, `1..` = body).
-    pub cell_ranges: Vec<Vec<Option<Range<BufferOffset>>>>,
+    pub cell_ranges: Vec<Vec<Range<BufferOffset>>>,
 }
 
 impl TableModel {
@@ -175,73 +175,68 @@ impl TableModel {
         let schema_columns = table.column_count();
         let table_range = table.range();
         let table_math_spans = inline_math_spans(rope, runs);
-        let table_cst = syntax.top_level_block_at(table_range.start);
-        let cell_rich = |row_idx: usize, col_idx: usize| {
-            table.cell_range(row_idx, col_idx).map_or_else(
-                || {
-                    (
-                        String::new(),
-                        Vec::new(),
-                        Vec::new(),
-                        Vec::new(),
-                        Vec::new(),
-                    )
-                },
-                |content| {
-                    projected_cell_rich(
-                        rope,
-                        syntax,
-                        table_cst.clone(),
-                        &table_range,
-                        runs,
-                        &table_math_spans,
-                        &content,
-                    )
-                },
-            )
-        };
-        let mut header = Vec::with_capacity(columns);
-        let mut header_spans = Vec::with_capacity(columns);
-        let mut header_math = Vec::with_capacity(columns);
-        let mut header_images = Vec::with_capacity(columns);
-        let mut header_safe_html = Vec::with_capacity(columns);
-        for col in 0..columns {
-            let (txt, sp, math, imgs, shtml) = cell_rich(0, col);
-            header.push(txt);
-            header_spans.push(sp);
-            header_math.push(math);
-            header_images.push(imgs);
-            header_safe_html.push(shtml);
-        }
         let body_count = table.body_row_count();
+        let mut header = Vec::new();
+        let mut header_spans = Vec::new();
+        let mut header_math = Vec::new();
+        let mut header_images = Vec::new();
+        let mut header_safe_html = Vec::new();
         let mut body = Vec::with_capacity(body_count);
         let mut body_spans = Vec::with_capacity(body_count);
         let mut body_math = Vec::with_capacity(body_count);
         let mut body_images = Vec::with_capacity(body_count);
         let mut body_safe_html = Vec::with_capacity(body_count);
-        for r in 1..=body_count {
-            let mut row_texts = Vec::with_capacity(columns);
-            let mut row_spans = Vec::with_capacity(columns);
-            let mut row_math = Vec::with_capacity(columns);
-            let mut row_images = Vec::with_capacity(columns);
-            let mut row_safe_html = Vec::with_capacity(columns);
-            for c in 0..columns {
-                let (txt, sp, math, imgs, shtml) = cell_rich(r, c);
-                row_texts.push(txt);
-                row_spans.push(sp);
-                row_math.push(math);
-                row_images.push(imgs);
-                row_safe_html.push(shtml);
+        let mut cell_ranges = Vec::with_capacity(body_count + 1);
+
+        // Run ranges are ordered. Restrict projection to the runs touching
+        // this cell, including any run shared by consecutive cells.
+        for (r, (row, count)) in table.display_rows().enumerate() {
+            let mut texts = Vec::with_capacity(count);
+            let mut styles = Vec::with_capacity(count);
+            let mut math = Vec::with_capacity(count);
+            let mut images = Vec::with_capacity(count);
+            let mut html = Vec::with_capacity(count);
+            let mut ranges = Vec::with_capacity(count);
+            for (c, cell) in row
+                .child_nodes()
+                .filter(|n| n.kind() == SyntaxKind::TableCell)
+                .enumerate()
+            {
+                let Some(content) = table.cell_range(r, c) else {
+                    continue;
+                };
+                let first = runs.partition_point(|run| run.range.end <= content.start);
+                let used = runs[first..].partition_point(|run| run.range.start < content.end);
+                let (txt, sp, formulas, imgs, tags) = projected_cell_rich(
+                    rope,
+                    syntax,
+                    cell,
+                    &runs[first..first + used],
+                    &table_math_spans,
+                    &content,
+                );
+                texts.push(txt);
+                styles.push(sp);
+                math.push(formulas);
+                images.push(imgs);
+                html.push(tags);
+                ranges.push(content);
             }
-            body.push(row_texts);
-            body_spans.push(row_spans);
-            body_math.push(row_math);
-            body_images.push(row_images);
-            body_safe_html.push(row_safe_html);
+            cell_ranges.push(ranges);
+            if r == 0 {
+                header = texts;
+                header_spans = styles;
+                header_math = math;
+                header_images = images;
+                header_safe_html = html;
+            } else {
+                body.push(texts);
+                body_spans.push(styles);
+                body_math.push(math);
+                body_images.push(images);
+                body_safe_html.push(html);
+            }
         }
-        let cell_ranges: Vec<Vec<Option<Range<BufferOffset>>>> = (0..=body_count)
-            .map(|r| (0..columns).map(|c| table.cell_range(r, c)).collect())
-            .collect();
         Self {
             revision,
             range: table_range,
@@ -289,8 +284,7 @@ pub(crate) fn table_element_key(revision: Revision, start: BufferOffset) -> Stri
 pub(super) fn projected_cell_rich(
     rope: &Rope,
     syntax: &SyntaxTree,
-    table_cst: Option<pica_markdown::RedNode>,
-    table_range: &Range<BufferOffset>,
+    cell: RedNode,
     runs: &[Run],
     table_math: &[crate::rich_islands::math::InlineMathSpan],
     content: &Range<BufferOffset>,
@@ -306,10 +300,15 @@ pub(super) fn projected_cell_rich(
     let mut math_spans: Vec<CellMathSpan> = Vec::new();
     let mut safe_html_spans: Vec<CellSafeHtmlSpan> = Vec::new();
     let mut active_math_idx: Option<usize> = None;
+    let math_start = table_math.partition_point(|span| span.body.end <= content.start);
+    let math_len = table_math[math_start..].partition_point(|span| span.body.start < content.end);
+    let table_math = &table_math[math_start..math_start + math_len];
 
-    let mut annotations = table_cst
-        .map(|node| collect_inline_rich_annotations_in_node(syntax, rope, node, content, &[], true))
-        .unwrap_or_default();
+    let mut annotations = if rope.slice(content.clone()).contains(['<', '&']) {
+        collect_inline_rich_annotations_in_node(syntax, rope, cell.clone(), content, &[], true)
+    } else {
+        Default::default()
+    };
 
     // Ensure GFM `<br>` / `<br/>` / `<br />` inside table cells always render as real
     // visual line breaks even if a custom dialect toggled `safe_inline_html` off.
@@ -332,7 +331,7 @@ pub(super) fn projected_cell_rich(
             .sort_by_key(|r| (r.range.start, r.range.end));
     }
 
-    let cell_embeds = extract_table_cell_embeds(rope, syntax, table_range, content);
+    let cell_embeds = extract_table_cell_embeds(rope, syntax, &cell, content);
     let mut embed_ranges: Vec<Option<Range<usize>>> = vec![None; cell_embeds.len()];
     let mut embed_placed: Vec<bool> = vec![false; cell_embeds.len()];
 

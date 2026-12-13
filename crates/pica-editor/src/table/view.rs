@@ -181,6 +181,27 @@ impl TableView {
         self.range.clone()
     }
 
+    /// Header and body nodes with their actual cell counts in display order.
+    /// A renderer can walk each cell subtree once instead of repeatedly
+    /// traversing all preceding rows to resolve inline annotations.
+    pub fn display_rows(&self) -> impl Iterator<Item = (RedNode, usize)> + '_ {
+        self.node
+            .child_nodes()
+            .filter(|row| {
+                matches!(
+                    row.kind(),
+                    SyntaxKind::TableHeaderRow | SyntaxKind::TableBodyRow
+                )
+            })
+            .zip(
+                self.rows
+                    .iter()
+                    .enumerate()
+                    .filter(|(idx, _)| *idx != 1)
+                    .map(|(_, row)| row.cells.len()),
+            )
+    }
+
     /// The number of columns the table has: the header's cell count (GFM
     /// §4.10). This is the contract every [`crate::TableOp`] works against, so
     /// a column added or addressed here always exists in the header and the

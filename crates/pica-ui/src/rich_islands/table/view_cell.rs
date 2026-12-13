@@ -65,11 +65,7 @@ pub(super) fn build_cell<S: 'static>(
         format!("Empty cell, row {}, column {}", row_idx + 1, col_idx + 1)
     };
 
-    let cell_buf_range = model
-        .cell_ranges
-        .get(row_idx)
-        .and_then(|r| r.get(col_idx))
-        .and_then(|o| o.as_ref());
+    let cell_buf_range = model.cell_ranges.get(row_idx).and_then(|r| r.get(col_idx));
     let inactive_sel = selection.filter(|sel| {
         cell_edit.is_none()
             && sel.start < sel.end

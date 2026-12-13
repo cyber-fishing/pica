@@ -402,6 +402,34 @@ fn navigate_table_vertical_blocked_in_raw_source_and_reading_while_live_fill_and
 }
 
 #[test]
+fn table_ragged_and_empty_cells_keep_unicode_spans_without_rectangular_padding() {
+    let mut md = String::from("| **标题** | 结果 |\n| --- | --- |\n");
+    for _ in 0..128 {
+        md.push_str("| 🦊 |\n");
+    }
+    md.push_str("| | $a$ | <kbd>中</kbd> &amp; 文 | ![图](chart.png) | $b$ |\n");
+    let (doc, _) = session(&md);
+    let model = first_table_model(&doc);
+    assert_eq!((model.columns, model.schema_columns), (5, 2));
+    assert_eq!(model.header, ["标题", "结果"]);
+    assert!(model.header_spans[0][0].style.contains(RunStyle::STRONG));
+    assert!(model.body[..128].iter().all(|row| row == &["🦊"]));
+    assert_eq!(model.cell_ranges.iter().map(Vec::len).sum::<usize>(), 135);
+    assert!(model.cell_ranges[129][0].is_empty());
+    assert_eq!(model.body[128][2], "中 & 文");
+    assert_eq!(model.body_safe_html[128][2][0].range, 0.."中".len());
+    assert_eq!(model.body_images[128][3][0].destination, "chart.png");
+    assert_eq!(
+        model.body_math[128]
+            .iter()
+            .map(Vec::len)
+            .collect::<Vec<_>>(),
+        [0, 1, 0, 0, 1]
+    );
+    assert_eq!(doc.text().to_string(), md);
+}
+
+#[test]
 fn table_rich_cells_support_br_multiline_links_images_sup_sub_math_display_and_selection() {
     let md = concat!(
         "| Multiline & Link | Media & Scripts | Math & Term |\n",

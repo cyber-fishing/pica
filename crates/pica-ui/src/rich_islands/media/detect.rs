@@ -215,7 +215,7 @@ pub(super) fn media_embeds_in_cst(
             extract_inline_embeds(rope, syntax, &inline_content, &mut out);
             out
         }
-        LeafKind::Table => extract_table_inline_embeds(rope, syntax, content_range, None),
+        LeafKind::Table => extract_table_inline_embeds(rope, syntax, content_range),
         _ => Vec::new(),
     }
 }
@@ -226,13 +226,20 @@ pub(super) fn media_embeds_in_cst(
 pub(crate) fn extract_table_cell_embeds(
     rope: &Rope,
     syntax: &SyntaxTree,
-    table_range: &Range<BufferOffset>,
+    node: &RedNode,
     cell_range: &Range<BufferOffset>,
 ) -> Vec<ExtractedCstEmbed> {
     if cell_range.start >= cell_range.end || !slice_may_contain_media(rope, cell_range) {
         return Vec::new();
     }
-    let mut out = extract_table_inline_embeds(rope, syntax, table_range, Some(cell_range));
+    let mut out = Vec::new();
+    for inline in node
+        .child_nodes()
+        .filter(|n| n.kind() == SyntaxKind::InlineContent)
+    {
+        extract_inline_embeds(rope, syntax, &inline, &mut out);
+    }
+    out.retain(|e| cell_range.start <= e.node_range.start && e.node_range.end <= cell_range.end);
     out.sort_by_key(|e| e.node_range.start);
     out
 }
@@ -241,7 +248,6 @@ pub(super) fn extract_table_inline_embeds(
     rope: &Rope,
     syntax: &SyntaxTree,
     table_range: &Range<BufferOffset>,
-    clip_range: Option<&Range<BufferOffset>>,
 ) -> Vec<ExtractedCstEmbed> {
     let Some(table) = find_cst_node_at(syntax, table_range, SyntaxKind::Table) else {
         return Vec::new();
@@ -250,27 +256,8 @@ pub(super) fn extract_table_inline_embeds(
     let mut stack: Vec<RedNode> = table.child_nodes().collect();
     stack.reverse();
     while let Some(node) = stack.pop() {
-        if let Some(clip) = clip_range {
-            let r = node.range();
-            if r.end <= clip.start || r.start >= clip.end {
-                continue;
-            }
-        }
         if node.kind() == SyntaxKind::InlineContent {
-            let start_len = out.len();
             extract_inline_embeds(rope, syntax, &node, &mut out);
-            if let Some(clip) = clip_range {
-                let mut keep_idx = start_len;
-                for idx in start_len..out.len() {
-                    if out[idx].node_range.start >= clip.start
-                        && out[idx].node_range.end <= clip.end
-                    {
-                        out.swap(keep_idx, idx);
-                        keep_idx += 1;
-                    }
-                }
-                out.truncate(keep_idx);
-            }
         } else {
             let children: Vec<RedNode> = node.child_nodes().collect();
             stack.extend(children.into_iter().rev());
