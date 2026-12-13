@@ -375,11 +375,9 @@ pub(super) fn valid_merges(
     };
     let mut accepted: Vec<pica_workspace::CellMerge> = Vec::new();
     for m in &pres.merges {
-        if m.row_span == 0
-            || m.col_span == 0
+        if !m.fits_columns(columns)
             || (m.row_span == 1 && m.col_span == 1)
-            || m.row + m.row_span > rows
-            || m.col + m.col_span > columns
+            || m.row.checked_add(m.row_span).is_none_or(|end| end > rows)
         {
             continue;
         }

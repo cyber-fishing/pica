@@ -402,6 +402,45 @@ fn navigate_table_vertical_blocked_in_raw_source_and_reading_while_live_fill_and
 }
 
 #[test]
+fn table_ignores_overflowing_or_overlapping_merge_metadata() {
+    let valid = pica_workspace::CellMerge {
+        row: 1,
+        col: 1,
+        row_span: 2,
+        col_span: 2,
+    };
+    let presentation = pica_workspace::TablePresentation {
+        merges: vec![
+            pica_workspace::CellMerge {
+                row: usize::MAX,
+                ..valid.clone()
+            },
+            pica_workspace::CellMerge {
+                col: usize::MAX,
+                ..valid.clone()
+            },
+            pica_workspace::CellMerge {
+                row_span: usize::MAX,
+                ..valid.clone()
+            },
+            valid.clone(),
+            pica_workspace::CellMerge {
+                row: 2,
+                ..valid.clone()
+            },
+        ],
+        ..Default::default()
+    };
+    let ctx = TablePresentationContext {
+        table_key: "t",
+        presentation: Some(&presentation),
+        live_resize: None,
+        can_persist: false,
+    };
+    assert_eq!(valid_merges(Some(&ctx), 4, 4), [valid]);
+}
+
+#[test]
 fn table_ragged_and_empty_cells_keep_unicode_spans_without_rectangular_padding() {
     let mut md = String::from("| **标题** | 结果 |\n| --- | --- |\n");
     for _ in 0..128 {
