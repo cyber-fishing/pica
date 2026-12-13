@@ -16,6 +16,59 @@ fn note(source: &str) -> TestWorkbench {
 }
 
 #[test]
+fn large_note_media_rechecks_the_last_edit_even_after_input_stops() {
+    let source = format!("![封面](a.png)\n\n{}\n", "正文".repeat(12000));
+    let (_tmp, state) = note(&source)
+        .with_file("a.png", MINIMAL_PNG_BYTES)
+        .with_file("b.png", MINIMAL_PNG_BYTES)
+        .live()
+        .into_state();
+    let mut rt = crate::window::app(state).headless_runtime((1024., 768.), Env::new(false, 1.));
+    rt.frame(0.);
+    let window_key = crate::state::MAIN_WINDOW_KEY;
+    let latest = |s: &crate::state::WorkbenchState| {
+        s.windows[window_key].sub.last_media_sync.as_ref().unwrap()[0].revision
+    };
+    let before = latest(&rt.state);
+    let offset = pica_buffer::BufferOffset::new(source.find("a.png").unwrap());
+    rt.update(|s, _| {
+        assert!(s.select_buffer_range(offset..offset + 1, false));
+        assert!(s.insert_text("b"));
+    });
+    rt.frame(0.05);
+    assert_eq!(
+        latest(&rt.state),
+        before,
+        "revision-only scans should coalesce"
+    );
+    assert!(
+        rt.next_wake()
+            .is_some_and(|delay| delay.as_secs_f64() <= 0.41)
+    );
+    rt.frame(0.45);
+    assert!(
+        latest(&rt.state) > before,
+        "stale media after the last keystroke"
+    );
+    assert!(
+        rt.state
+            .app
+            .islands
+            .media
+            .snapshot("note.md", "a.png")
+            .is_none()
+    );
+    assert!(
+        rt.state
+            .app
+            .islands
+            .media
+            .snapshot("note.md", "b.png")
+            .is_some()
+    );
+}
+
+#[test]
 fn virtual_media_reloads_after_jumping_to_end_and_back_without_dropping_player() {
     let src = format!(
         "# 图文\n\n![封面](first.png)\n\n![播客](music.wav)\n\n{}![结尾](last.png)\n",

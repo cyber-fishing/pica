@@ -857,8 +857,8 @@ pub(crate) struct WindowSubsystems {
     pub(crate) history_ui: crate::local_history::LocalHistoryUiState,
     /// Bounded counters for the active note, its selection and recently used tabs.
     pub(crate) doc_word_stats: crate::usage_stats::DocWordStatsCache,
-    /// Last wall-clock time a large-document media embed scan ran on revision-only edits.
-    pub(crate) last_media_sync_at: Option<Instant>,
+    /// Rune clock of the last media scan, shared with the deferred wake deadline.
+    pub(crate) last_media_sync_at: Option<f64>,
     /// Non-blocking background workspace corpus, media, and disk-size scanner.
     pub(crate) workspace_stats: crate::usage_stats::WorkspaceStatsHost,
     /// True once the user explicitly dismissed the scattered-media consolidation suggestion banner.

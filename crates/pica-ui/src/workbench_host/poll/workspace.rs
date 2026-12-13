@@ -482,13 +482,13 @@ pub(super) fn poll_visible_media_and_math(
             prev.len() == sync_entries.len()
                 && prev.iter().zip(&sync_entries).all(|(a, b)| a.same_view(b))
         });
-        let revision_debounced = any_large_doc
-            && structure_same
-            && ctx
-                .window
-                .sub
-                .last_media_sync_at
-                .is_some_and(|at| at.elapsed() < Duration::from_millis(400));
+        let retry_at = ctx
+            .window
+            .sub
+            .last_media_sync_at
+            .filter(|at| any_large_doc && structure_same && *at <= now)
+            .map(|at| at + 0.4)
+            .filter(|due| *due > now);
         let needs_sync = ctx.window.sub.last_media_sync.as_ref() != Some(&sync_entries);
         // Coalesce fast scrolling until the same deadline used by media commits.
         // Tab and projection changes must still release old slots immediately.
@@ -502,8 +502,12 @@ pub(super) fn poll_visible_media_and_math(
             });
         if needs_sync && moving {
             tx.wake_at(ctx.window.scroll_settle_at + 0.005);
-        } else if needs_sync && !revision_debounced {
-            ctx.window.sub.last_media_sync_at = Some(Instant::now());
+        } else if needs_sync && let Some(due) = retry_at {
+            // The last edit in a burst must reach the media store even when
+            // the window goes idle immediately afterwards.
+            tx.wake_at(due);
+        } else if needs_sync {
+            ctx.window.sub.last_media_sync_at = Some(now);
             changed |= ctx
                 .app
                 .islands
@@ -540,6 +544,7 @@ pub(super) fn poll_visible_media_and_math(
             }
         }
     } else if ctx.window.sub.last_media_sync.take().is_some() {
+        ctx.window.sub.last_media_sync_at = None;
         ctx.window.sub.media_viewports.retain(&[]);
         changed |= ctx
             .app
