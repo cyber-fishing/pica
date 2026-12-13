@@ -51,6 +51,10 @@ fn ensure_macos_malloc_large_cache_disabled(is_help: bool) {
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if matches!(args.as_slice(), [arg] if arg == "--version" || arg == "-V") {
+        println!("pica-desktop {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
     let is_help = args
         .iter()
         .take_while(|a| a.as_os_str() != OsStr::new("--"))
