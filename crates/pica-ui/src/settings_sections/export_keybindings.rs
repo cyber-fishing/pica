@@ -172,7 +172,7 @@ pub(crate) fn keybindings_section<S: 'static>(
     let mut has_overrides = false;
     for action in rebindable_actions() {
         let title = tr(action.title_key);
-        if !SettingsSection::Keybindings.row_matches(&query, &[action.id, &title]) {
+        if !SettingsSection::matches_shortcut(panel, action, &title) {
             continue;
         }
         let action_id = action.id;

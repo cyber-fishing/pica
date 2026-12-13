@@ -543,11 +543,20 @@ fn settings_commands_and_escape_stay_in_the_active_tab() {
     rt.click_settle("settings-clear-search");
     assert!(rt.element("settings-search").focused);
     rt.click_settle("settings-nav-keybindings");
+    // The catalog can extend below the fold. Locate the action just as a
+    // keyboard user would, and keep it visible through unbind / reset.
+    rt.press(command('f'));
+    rt.press_key(Key::Text("format document".into()));
+    rt.settle();
+    assert!(!rt.has_key("settings-kb-row-editor.find"));
     assert!(!rt.has_key("settings-kb-reset-editor.format_document"));
     rt.click_settle("settings-kb-unbind-editor.format_document");
     assert!(rt.has_key("settings-kb-reset-editor.format_document"));
     rt.click_settle("settings-kb-reset-editor.format_document");
     assert!(rt.has_key("settings-kb-unbind-editor.format_document"));
+    rt.click_settle("settings-clear-search");
+    rt.with_tx(|_, tx| tx.scroll_into_view("settings-kb-rec-editor.format_document"));
+    rt.settle();
     rt.click_settle("settings-kb-rec-editor.format_document");
     assert!(rt.main_win().settings_panel.is_recording_shortcut());
     rt.click_settle("settings-nav-files");

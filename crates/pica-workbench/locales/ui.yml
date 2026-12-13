@@ -2670,8 +2670,8 @@ settings:
     en: "Media files are managed automatically under “%{dir}” (images / audio / video); customize the target folder when exporting."
     zh-CN: "媒体资源已由 “%{dir}” 统一分类管理（images / audio / video）；导出 Markdown 时可自定义媒体目录。"
   kb_hint:
-    en: "Click any shortcut box to record a new chord. Escape cancels; Backspace clears."
-    zh-CN: "点击任意快捷键框以录制新组合键。Esc 取消，Backspace 清除。"
+    en: "Search by command or shortcut. Click a binding to change it. Esc cancels and Backspace clears."
+    zh-CN: "可以按操作名称或按键组合搜索。点按快捷键即可修改，Esc 取消，Backspace 清除。"
   kb_clear:
     en: "Clear"
     zh-CN: "清除"

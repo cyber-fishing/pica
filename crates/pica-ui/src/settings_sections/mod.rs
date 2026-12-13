@@ -261,8 +261,31 @@ impl SettingsSection {
         }
     }
 
+    fn matches_shortcut(
+        panel: &SettingsPanel,
+        action: &pica_workbench::actions::ActionSpec,
+        title: &str,
+    ) -> bool {
+        let query = panel.search_query().trim();
+        if query.is_empty() {
+            return true;
+        }
+        let kb = panel.keybindings();
+        let label = kb.label(action.id).unwrap_or_default();
+        let spec = kb.chord(action.id).map(|c| c.to_spec()).unwrap_or_default();
+        Self::Keybindings.row_matches(
+            query,
+            &[action.id, title, &label, &spec, &spec.replace('-', "+")],
+        )
+    }
+
     pub(crate) fn matches_panel(self, panel: &SettingsPanel) -> bool {
         let query = panel.search_query();
+        if self == Self::Keybindings && !query.trim().is_empty() {
+            return rebindable_actions()
+                .into_iter()
+                .any(|action| Self::matches_shortcut(panel, action, &tr(action.title_key)));
+        }
         self.matches_query(query)
             || (self == Self::Plugins
                 && (panel.pack_registry().packs().iter().any(|pack| {

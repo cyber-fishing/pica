@@ -182,3 +182,28 @@ fn long_note_results_follow_the_query_and_revision_and_never_move_a_different_ta
     );
     assert!(!rt.has_key(REPLACEMENT_KEY));
 }
+
+#[test]
+fn settings_search_matches_a_displayed_shortcut_and_the_saved_binding() {
+    let mut rt = runtime("cat cat");
+    rt.press_cmd(',');
+    rt.settle();
+    let (label, spec) = {
+        let kb = rt.state.app.keybindings.borrow();
+        (
+            kb.label(REPLACE_DOCUMENT_ID).unwrap(),
+            kb.chord(REPLACE_DOCUMENT_ID).unwrap().to_spec(),
+        )
+    };
+    for query in [label, spec] {
+        rt.press_cmd('f');
+        rt.settle();
+        assert!(rt.element("settings-search").focused);
+        rt.press_key(Key::Text(query));
+        rt.settle();
+        assert!(rt.has_key("settings-kb-row-editor.replace"));
+        assert!(!rt.has_key("settings-kb-row-editor.find"));
+        assert!(!rt.has_key(FIND_PANEL_KEY));
+        rt.click_settle("settings-clear-search");
+    }
+}
