@@ -200,6 +200,7 @@ impl SettingsPanel {
 
     /// Installs the Rune waker for background health, update, and Feishu probes.
     pub(crate) fn install_waker(&mut self, waker: Waker) {
+        self.session.borrow().install_waker(waker.clone());
         self.waker.install(waker);
     }
 

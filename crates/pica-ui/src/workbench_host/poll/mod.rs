@@ -90,6 +90,15 @@ pub(crate) fn poll_all(
 
     changed |= poll_ipc_and_appearance(state, window_key, tx);
 
+    if state.settings_session().borrow().take_layout_warning() {
+        state.toast_warning(
+            window_key,
+            crate::i18n::tr("settings.layout_write_failed"),
+            tx,
+        );
+        changed = true;
+    }
+
     // 2. Poll window-scoped hosts via a single split-borrowed WindowCtx.
     if let Some(mut ctx) = state.window_ctx(window_key) {
         let now_inst = Instant::now();

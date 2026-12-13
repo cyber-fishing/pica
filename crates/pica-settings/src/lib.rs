@@ -7,6 +7,7 @@ mod custom_syntax;
 /// Static discovery and schema validation for external Layer 1/2 plugins (`plugin.toml`).
 pub mod external_plugins;
 mod frame;
+mod geometry;
 mod glossary;
 mod guard;
 mod keybindings;
@@ -42,6 +43,7 @@ pub use external_plugins::{
     workspace_plugins_dir,
 };
 pub use frame::{Rect, WindowFrame, WindowMode};
+pub use geometry::GeometryUpdate;
 pub use glossary::{GLOSSARY_GLOBAL_DIR_MAX_BYTES, GlossarySettings};
 pub use guard::{
     ENV_ALLOW_USER_DATA, ENV_CONFIG_DIR, ENV_DATA_DIR, GuardTrigger, ProfileGuardConfig,

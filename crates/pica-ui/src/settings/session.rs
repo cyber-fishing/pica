@@ -1,7 +1,11 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use pica_settings::{Settings, SettingsChange, SettingsError, SettingsNotice, SettingsStore};
+use crate::pending_writes::PendingWrites;
+use pica_settings::{
+    GeometryUpdate, Settings, SettingsChange, SettingsError, SettingsNotice, SettingsStore,
+};
+use std::path::PathBuf;
 
 /// The shared handle installed once per application and cloned into panels.
 pub(crate) type SharedSettings = Rc<RefCell<SettingsSession>>;
@@ -36,7 +40,7 @@ pub(crate) struct SettingsSession {
     preview: Option<Preview>,
     revision: u64,
     async_layout_io: bool,
-    layout_writer: Option<std::sync::mpsc::Sender<(std::path::PathBuf, Settings)>>,
+    layout_writer: PendingWrites<(PathBuf, GeometryUpdate)>,
 }
 
 /// One validated preview and the Rune window key that applied it.
@@ -67,7 +71,10 @@ impl SettingsSession {
             preview: None,
             revision: 1,
             async_layout_io: false,
-            layout_writer: None,
+            layout_writer: PendingWrites::new(
+                "pica-settings-layout-io",
+                |(path, edits): (PathBuf, GeometryUpdate)| edits.save(&path).is_ok(),
+            ),
         }
     }
 
@@ -149,6 +156,7 @@ impl SettingsSession {
     ) -> Result<SettingsChange, SettingsError> {
         let mut next = self.store.settings().clone();
         next.ai_prompts = prompts;
+        self.layout_writer.flush();
         let change = self.store.save(next)?;
         if let Some(preview) = &mut self.preview {
             preview.settings.ai_prompts = change.current.ai_prompts.clone();
@@ -165,6 +173,7 @@ impl SettingsSession {
     ///
     /// Returns the store's validation or persistence failure.
     pub(crate) fn save(&mut self, next: Settings) -> Result<SettingsChange, SettingsError> {
+        self.layout_writer.flush();
         let change = self.store.save(next)?;
         self.preview = None;
         self.revision = self.revision.wrapping_add(1);
@@ -177,6 +186,7 @@ impl SettingsSession {
         let Some(path) = self.store.path().map(std::path::Path::to_path_buf) else {
             return Ok(false);
         };
+        self.layout_writer.flush();
         let raw = std::fs::read_to_string(&path).map_err(|source| SettingsError::Io {
             action: "read",
             path: path.clone(),
@@ -208,107 +218,73 @@ impl SettingsSession {
         self.store.path().is_some()
     }
 
-    /// Persists sidebar geometry into `Settings.layout` without discarding any
-    /// unrelated unsaved preview draft. Writes off the main thread in interactive
-    /// sessions so sidebar drag/collapse handlers never stall the UI thread.
-    pub(crate) fn persist_layout(&mut self, sidebar_width: f32, sidebar_collapsed: bool) {
-        let clamped = sidebar_width.clamp(
-            pica_settings::SIDEBAR_WIDTH_MIN,
-            pica_settings::SIDEBAR_WIDTH_MAX,
-        );
-        let current = self.store.settings();
-        if (current.layout.sidebar_width - clamped).abs() < 0.5
-            && current.layout.sidebar_collapsed == sidebar_collapsed
-        {
+    pub(super) fn install_waker(&self, waker: rune::Waker) {
+        self.layout_writer.install_waker(waker);
+    }
+
+    pub(crate) fn take_layout_warning(&self) -> bool {
+        self.layout_writer.take_warning()
+    }
+
+    fn persist_geometry(&mut self, update: GeometryUpdate) {
+        let mut next = self.store.settings().clone();
+        update.apply(&mut next);
+        if self.store.set_runtime(next).is_err() {
             return;
         }
-        let mut next = current.clone();
-        next.layout.sidebar_width = clamped;
-        next.layout.sidebar_collapsed = sidebar_collapsed;
-        if self.async_layout_io
-            && let Some(path) = self.store.path().map(std::path::Path::to_path_buf)
-        {
-            let _ = self.store.set_runtime(next.clone());
-            if self.layout_writer.is_none() {
-                let (tx, rx) = std::sync::mpsc::channel::<(std::path::PathBuf, Settings)>();
-                let _ = rune::task::spawn("pica-settings-layout-io", move || {
-                    while let Ok((dest, latest)) = rx.recv() {
-                        let mut final_dest = dest;
-                        let mut final_settings = latest;
-                        while let Ok((d, s)) = rx.try_recv() {
-                            final_dest = d;
-                            final_settings = s;
-                        }
-                        let mut disk = SettingsStore::load(&final_dest);
-                        let _ = disk.save(final_settings);
-                    }
-                });
-                self.layout_writer = Some(tx);
+        if let Some(path) = self.store.path() {
+            self.layout_writer.submit(|(dest, pending)| {
+                *dest = path.to_owned();
+                pending.merge(update);
+            });
+            if !self.async_layout_io {
+                self.layout_writer.flush();
             }
-            if let Some(tx) = &self.layout_writer {
-                let _ = tx.send((path, next));
-            }
-        } else {
-            let _ = self.store.save(next);
         }
         if let Some(preview) = &mut self.preview {
-            preview.settings.layout.sidebar_width = clamped;
-            preview.settings.layout.sidebar_collapsed = sidebar_collapsed;
+            update.apply(&mut preview.settings);
         }
         self.revision = self.revision.wrapping_add(1);
     }
 
-    /// Persists page margin and reading column width into `Settings.typography` off the
-    /// main thread during interactive sessions so margin-drag handles never block UI frames.
+    /// Sidebar gestures change only the affected keys, never a whole draft.
+    pub(crate) fn persist_layout(&mut self, sidebar_width: f32, sidebar_collapsed: bool) {
+        let width = sidebar_width.clamp(
+            pica_settings::SIDEBAR_WIDTH_MIN,
+            pica_settings::SIDEBAR_WIDTH_MAX,
+        );
+        let current = self.store.settings().layout;
+        let width_changed = (current.sidebar_width - width).abs() >= 0.5;
+        let toggled = current.sidebar_collapsed != sidebar_collapsed;
+        if width_changed || toggled {
+            self.persist_geometry(GeometryUpdate {
+                sidebar_width: width_changed.then_some(width),
+                sidebar_collapsed: toggled.then_some(sidebar_collapsed),
+                ..GeometryUpdate::default()
+            });
+        }
+    }
+
+    /// Commit page geometry independently of other typography previews.
     pub(crate) fn persist_page_geometry(&mut self, page_margin: f32, max_line_width: f32) {
-        let clamped_margin = page_margin.clamp(
+        let margin = page_margin.clamp(
             pica_settings::PAGE_MARGIN_MIN,
             pica_settings::PAGE_MARGIN_MAX,
         );
-        let clamped_width = max_line_width.clamp(
+        let width = max_line_width.clamp(
             pica_settings::MAX_LINE_WIDTH_MIN,
             pica_settings::MAX_LINE_WIDTH_MAX,
         );
-        let current = self.store.settings();
-        if (current.typography.page_margin - clamped_margin).abs() < 0.5
-            && (current.typography.max_line_width - clamped_width).abs() < 0.5
-        {
-            return;
+        let current = &self.store.settings().typography;
+        let margin_changed = (current.page_margin - margin).abs() >= 0.5;
+        let width_changed = (current.max_line_width - width).abs() >= 0.5;
+        if margin_changed || width_changed {
+            self.persist_geometry(GeometryUpdate {
+                page_margin: margin_changed.then_some(margin),
+                max_line_width: width_changed.then_some(width),
+                ..GeometryUpdate::default()
+            });
         }
-        let mut next = current.clone();
-        next.typography.page_margin = clamped_margin;
-        next.typography.max_line_width = clamped_width;
-        if self.async_layout_io
-            && let Some(path) = self.store.path().map(std::path::Path::to_path_buf)
-        {
-            let _ = self.store.set_runtime(next.clone());
-            if self.layout_writer.is_none() {
-                let (tx, rx) = std::sync::mpsc::channel::<(std::path::PathBuf, Settings)>();
-                let _ = rune::task::spawn("pica-settings-layout-io", move || {
-                    while let Ok((dest, latest)) = rx.recv() {
-                        let mut final_dest = dest;
-                        let mut final_settings = latest;
-                        while let Ok((d, s)) = rx.try_recv() {
-                            final_dest = d;
-                            final_settings = s;
-                        }
-                        let mut disk = SettingsStore::load(&final_dest);
-                        let _ = disk.save(final_settings);
-                    }
-                });
-                self.layout_writer = Some(tx);
-            }
-            if let Some(tx) = &self.layout_writer {
-                let _ = tx.send((path, next));
-            }
-        } else {
-            let _ = self.store.save(next);
-        }
-        if let Some(preview) = &mut self.preview {
-            preview.settings.typography.page_margin = clamped_margin;
-            preview.settings.typography.max_line_width = clamped_width;
-        }
-        self.revision = self.revision.wrapping_add(1);
     }
 }
 
@@ -357,5 +333,75 @@ impl super::panel::SettingsPanel {
             }
         }
         latest
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use pica_settings::ThemeSetting;
+
+    #[test]
+    fn gestures_merge_with_the_latest_file_without_saving_a_preview() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        let mut session = SettingsSession::load(&path);
+        let mut preview = session.settings().clone();
+        preview.appearance.theme = ThemeSetting::Dark;
+        session.preview("draft", preview).unwrap();
+        session.async_layout_io = true;
+        std::fs::write(&path, "[typography]\nfont_size = 23.0 # edited outside\n").unwrap();
+        for n in 0..50 {
+            session.persist_layout(300. + n as f32, false);
+        }
+        session.persist_page_geometry(44., 720.);
+        session.layout_writer.flush();
+        assert!(!session.take_layout_warning());
+        assert_eq!(session.applied().appearance.theme, ThemeSetting::Dark);
+        assert_eq!(session.applied().layout.sidebar_width, 349.);
+        assert_eq!(session.applied().typography.page_margin, 44.);
+        let text = std::fs::read_to_string(path).unwrap();
+        assert!(text.contains("23.0 # edited outside"));
+        let disk = Settings::from_toml(&text).unwrap();
+        assert_eq!(disk.appearance.theme, Settings::default().appearance.theme);
+        assert_eq!(disk.layout, session.settings().layout);
+        assert_eq!(disk.typography.max_line_width, 720.);
+    }
+
+    #[test]
+    fn an_explicit_save_follows_all_earlier_layout_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        {
+            let mut session = SettingsSession::load(&path);
+            session.async_layout_io = true;
+            session.persist_layout(392., false);
+            let mut next = session.settings().clone();
+            next.appearance.theme = ThemeSetting::Dark;
+            next.layout.sidebar_width = 427.;
+            session.save(next).unwrap();
+            session.persist_page_geometry(38., 735.);
+        }
+        let text = std::fs::read_to_string(path).unwrap();
+        let disk = Settings::from_toml(&text).unwrap();
+        assert_eq!(disk.appearance.theme, ThemeSetting::Dark);
+        assert_eq!(disk.layout.sidebar_width, 427.);
+        assert_eq!(disk.typography.page_margin, 38.);
+    }
+
+    #[test]
+    fn automatic_changes_leave_future_settings_intact_and_warn_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        let original = "version = 1234\n";
+        std::fs::write(&path, original).unwrap();
+        let mut session = SettingsSession::load(&path);
+        session.persist_layout(392., true);
+        assert_eq!(session.settings().layout.sidebar_width, 392.);
+        assert!(session.take_layout_warning());
+        session.persist_layout(397., true);
+        assert!(!session.take_layout_warning());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), original);
     }
 }

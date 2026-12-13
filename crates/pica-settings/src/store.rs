@@ -304,6 +304,16 @@ fn io(action: &'static str, path: &Path, source: std::io::Error) -> SettingsErro
 /// Returns [`SettingsError::Io`] if creating the parent directory, writing,
 /// syncing, or atomically replacing `path` fails.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), SettingsError> {
+    write_if_current(path, bytes, || Ok(true)).map(|_| ())
+}
+
+/// Check the source after the slower flush, immediately before publishing
+/// an automatic update. A mismatch drops the temporary sibling.
+pub(crate) fn write_if_current(
+    path: &Path,
+    bytes: &[u8],
+    current: impl FnOnce() -> Result<bool, SettingsError>,
+) -> Result<bool, SettingsError> {
     let directory = path.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(directory)
         .map_err(|error| io("create the settings directory for", directory, error))?;
@@ -319,6 +329,9 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), SettingsError> {
         .as_file()
         .sync_all()
         .map_err(|error| io("sync", path, error))?;
+    if !current()? {
+        return Ok(false);
+    }
     temporary
         .persist(path)
         .map_err(|error| io("replace", path, error.error))?;
@@ -329,7 +342,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), SettingsError> {
     if let Ok(directory) = std::fs::File::open(directory) {
         let _ = directory.sync_all();
     }
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]

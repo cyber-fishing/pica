@@ -49,6 +49,7 @@ mod media_import;
 mod menus;
 mod native_export;
 mod pdf_viewer;
+mod pending_writes;
 mod perf_monitor;
 #[cfg(test)]
 mod perf_tests;
