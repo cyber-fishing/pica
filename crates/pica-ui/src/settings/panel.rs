@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use pica_export::{ExportRuntime, RuntimeStatus};
-use pica_github::release::UpdateCheck;
 use pica_lark::{CancelToken as LarkCancelToken, FeishuMarkdownCli, LarkEnv, LarkTransport as _};
 use pica_settings::{Settings, SettingsError};
 use pica_workbench::keybindings::KeyChord;
@@ -19,7 +18,7 @@ use crate::settings_sections::SettingsSection;
 
 use super::forms::{
     CoreSettingsForm, ExportHealthState, FeishuProbeState, PromptEditorForm, SettingsHostRequests,
-    TypographyForm, UpdateCheckState,
+    TypographyForm,
 };
 use super::panel_actions::build_recorders;
 use super::session::SharedSettings;
@@ -59,7 +58,7 @@ pub(crate) struct SettingsPanel {
     // Runtime state can differ from the stored default, especially for sandbox workers.
     pub(super) preview_plugins: BTreeMap<String, bool>,
     pub(super) export_health: ExportHealthState,
-    pub(super) update_check: UpdateCheckState,
+    pub(super) updates: super::updates::Updates,
     pub(super) feishu_probe: FeishuProbeState,
     pub(super) feishu_probe_cancel: Option<LarkCancelToken>,
     pub(super) last_publish_summary: Option<String>,
@@ -69,7 +68,6 @@ pub(crate) struct SettingsPanel {
     pub(super) requests: SettingsHostRequests,
     pub(super) waker: WakerSlot,
     pub(super) export_health_task: TaskSlot<RuntimeStatus>,
-    pub(super) update_check_task: TaskSlot<Result<UpdateCheck, String>>,
     pub(super) feishu_probe_task: TaskSlot<Result<String, String>>,
     pub(super) last_plugin_transition: Option<PluginTransition>,
     pub(super) error: Option<String>,
@@ -135,7 +133,7 @@ impl SettingsPanel {
             plugin_host,
             preview_plugins: BTreeMap::new(),
             export_health: ExportHealthState::Unchecked,
-            update_check: UpdateCheckState::Idle,
+            updates: super::updates::Updates::new(waker.clone()),
             feishu_probe: FeishuProbeState::Idle,
             feishu_probe_cancel: None,
             last_publish_summary: None,
@@ -144,7 +142,6 @@ impl SettingsPanel {
             spell_dict_words: Vec::new(),
             requests: SettingsHostRequests::default(),
             export_health_task: TaskSlot::with_waker(waker.clone()),
-            update_check_task: TaskSlot::with_waker(waker.clone()),
             feishu_probe_task: TaskSlot::with_waker(waker.clone()),
             waker,
             last_plugin_transition: None,
@@ -220,10 +217,7 @@ impl SettingsPanel {
             self.export_health = ExportHealthState::Checked(status);
             changed = true;
         }
-        if let Some(result) = self.update_check_task.poll() {
-            self.update_check = UpdateCheckState::Done(result);
-            changed = true;
-        }
+        changed |= self.updates.poll();
         if let Some(result) = self.feishu_probe_task.poll() {
             self.feishu_probe_cancel = None;
             self.feishu_probe = FeishuProbeState::Done(result);
@@ -625,20 +619,6 @@ impl SettingsPanel {
         self.export_health_task
             .spawn("pica-settings-export-health", || {
                 ExportRuntime::installed().status()
-            });
-    }
-
-    /// Release update check state.
-    pub(crate) fn update_check(&self) -> &UpdateCheckState {
-        &self.update_check
-    }
-
-    /// Starts a user-initiated GitHub latest-release check via `pica-github::release`.
-    pub(crate) fn start_update_check(&mut self) {
-        self.update_check = UpdateCheckState::Checking;
-        self.update_check_task
-            .spawn("pica-settings-update-check", || {
-                pica_github::release::check_latest().map_err(|err| err.to_string())
             });
     }
 

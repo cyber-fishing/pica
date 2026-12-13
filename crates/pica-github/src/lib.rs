@@ -1,11 +1,12 @@
 //! GitHub account and release-check support for Pica: sign-in with the OAuth
 //! device flow, the signed-in session kept in the operating system's credential
 //! store, the REST calls Pica makes (user, repositories, GitHub Pages), and
-//! bounded user-triggered release update checks ([`release`]).
+//! bounded release checks and verified package downloads ([`release`]).
 //!
 //! The crate never depends on UI frameworks and never keeps a token outside a
-//! [`TokenStore`]. It contacts only `https://github.com` and
-//! `https://api.github.com`, over HTTPS with timeouts and size caps and without
+//! [`TokenStore`]. Account calls use only github.com and api.github.com.
+//! Anonymous packages may also come from release-assets.githubusercontent.com.
+//! All requests use HTTPS with timeouts and size caps and without
 //! cookies. Calls block, so callers run them on a background executor. See
 //! `docs/architecture.zh-CN.md` §6.
 

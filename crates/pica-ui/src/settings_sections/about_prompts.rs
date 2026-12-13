@@ -4,104 +4,10 @@ use rune::{El, ScrollSpec, TextEdit, TextStyle, Tx, col, row, text, text_input};
 
 use crate::i18n::{tr, tr_fmt};
 use crate::setting_item::{self, SettingItemMeta, TextItemOptions};
-use crate::settings::{PanelLens, PromptEditorForm, SettingsPanel, UpdateCheckState};
+use crate::settings::{PanelLens, PromptEditorForm, SettingsPanel};
 use crate::theme::{WorkbenchTheme, focus_color};
 
 use super::{section_block, small_button};
-
-/// Builds the About section (version, platform, CLI control-plane info, and manual update check).
-pub(crate) fn about_section<S: 'static>(
-    panel: &SettingsPanel,
-    theme: WorkbenchTheme,
-    lens: PanelLens<S>,
-) -> El {
-    let check_lens = Rc::clone(&lens);
-    let mut actions = row().gap(8.0).items_center().child(small_button(
-        "settings-about-check-updates",
-        tr("settings.about_check_updates"),
-        theme,
-        move |host, _tx| {
-            check_lens(host).start_update_check();
-        },
-    ));
-    let (status_text, status_color) = match panel.update_check() {
-        UpdateCheckState::Idle => (
-            tr_fmt!(
-                "settings.about_host_version",
-                version => env!("CARGO_PKG_VERSION");
-                "Pica"
-            ),
-            theme.muted,
-        ),
-        UpdateCheckState::Checking => (tr("settings.about_update_checking"), theme.info),
-        UpdateCheckState::Done(Ok(check)) => {
-            if check.is_update_available() {
-                let url = check.release_url.clone();
-                actions = actions.child(small_button(
-                    "settings-about-open-release",
-                    tr("settings.about_open_release"),
-                    theme,
-                    move |_host: &mut S, tx| {
-                        let _ = tx.open_url(&url);
-                    },
-                ));
-                (
-                    tr_fmt!(
-                        "settings.about_update_available_pair",
-                        latest => check.latest,
-                        current => check.current;
-                        "Update available"
-                    ),
-                    theme.accent,
-                )
-            } else {
-                (
-                    tr_fmt!(
-                        "settings.about_up_to_date_version",
-                        version => check.current;
-                        "Up to date"
-                    ),
-                    theme.saved,
-                )
-            }
-        }
-        UpdateCheckState::Done(Err(err)) => (err.clone(), theme.error),
-    };
-
-    section_block(tr("settings.section_about"), tr("settings.about"), theme)
-        .child(
-            row()
-                .w_full()
-                .items_center()
-                .justify_between()
-                .gap(12.0)
-                .child(
-                    text(status_text)
-                        .key("settings-about-status")
-                        .font(theme.heading_md)
-                        .color(status_color)
-                        .wrap_anywhere()
-                        .grow(1.0),
-                )
-                .child(actions),
-        )
-        .child(
-            text(format!(
-                "{}: {} / {}",
-                tr("settings.about_platform"),
-                std::env::consts::OS,
-                std::env::consts::ARCH
-            ))
-            .font(theme.detail)
-            .color(theme.muted),
-        )
-        .child(
-            text(tr("settings.cli_control_plane_note"))
-                .font(theme.detail)
-                .color(theme.muted)
-                .wrap_anywhere(),
-        )
-}
 
 /// Builds the AI Publish Templates & Prompts section (`SettingsSection::AiPrompts`).
 ///

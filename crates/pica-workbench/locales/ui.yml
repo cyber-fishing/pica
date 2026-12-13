@@ -2619,8 +2619,89 @@ settings:
     en: "Checking for a stable release…"
     zh-CN: "正在检查稳定版本…"
   about_open_release:
-    en: "Open the release page"
-    zh-CN: "打开发布页"
+    en: "Release notes"
+    zh-CN: "版本说明"
+  update_review:
+    en: "View update"
+    zh-CN: "查看更新"
+  update_notice:
+    en: "Pica v%{version} is available"
+    zh-CN: "发现新版本 Pica v%{version}"
+  update_current:
+    en: "You’re up to date"
+    zh-CN: "已是最新版本"
+  update_auto:
+    en: "Check for updates on startup"
+    zh-CN: "启动时检查更新"
+  update_auto_detail:
+    en: "Ask GitHub for the latest stable version at most once a day. Downloads require your confirmation."
+    zh-CN: "每天最多向 GitHub 查询一次稳定版，经你确认后才下载。"
+  update_download:
+    en: "Download · %{size} MB"
+    zh-CN: "下载更新 · %{size} MB"
+  update_progress:
+    en: "Downloading v%{version} · %{percent}%"
+    zh-CN: "正在下载 v%{version} · %{percent}%"
+  update_verified:
+    en: "v%{version} downloaded · SHA-256 verified"
+    zh-CN: "v%{version} 已下载，SHA-256 校验通过"
+  update_show_package:
+    en: "Show in folder"
+    zh-CN: "显示安装包"
+  update_choose_folder:
+    en: "Choose where to save the Pica update"
+    zh-CN: "选择更新包的保存位置"
+  update_no_release:
+    en: "No stable release is available on GitHub yet."
+    zh-CN: "GitHub 上还没有稳定版。"
+  update_limited:
+    en: "GitHub is limiting requests. Try again later."
+    zh-CN: "GitHub 暂时限制了请求，请稍后再试。"
+  update_offline:
+    en: "Can’t reach GitHub. Check your connection or try again later."
+    zh-CN: "暂时无法连接 GitHub，请检查网络或稍后再试。"
+  update_invalid:
+    en: "Couldn’t verify the release details. Check the release page."
+    zh-CN: "无法确认版本信息，请查看发布页。"
+  update_no_package:
+    en: "No verified package matches this installation. See release notes for other options."
+    zh-CN: "暂时没有与当前安装方式匹配的可校验包，请查看版本说明。"
+  update_download_error:
+    en: "Download interrupted. Check your connection and try again."
+    zh-CN: "下载已中断，请检查网络后重试。"
+  update_write_error:
+    en: "Couldn’t save the package. Check free space or choose a different folder."
+    zh-CN: "无法保存更新包，请检查剩余空间或选择其他文件夹。"
+  update_folder_error:
+    en: "Couldn’t open the folder picker. Try again or use the release page."
+    zh-CN: "无法打开文件夹选择器，请重试或前往发布页。"
+  update_reveal_error:
+    en: "Couldn’t show the package. Check the folder you selected."
+    zh-CN: "无法显示安装包，请检查你选择的下载位置。"
+  update_link_error:
+    en: "Couldn’t open GitHub in your browser."
+    zh-CN: "无法在浏览器中打开 GitHub。"
+  update_conflict:
+    en: "A different file already has this name. Choose another folder."
+    zh-CN: "已有内容不同的同名文件，请选择其他文件夹。"
+  update_integrity:
+    en: "Verification failed. No package was saved. Check the release page."
+    zh-CN: "更新包未通过校验，未保存文件。请查看发布页。"
+  update_install_mac:
+    en: "Save your work and quit Pica. Open the DMG and drag Pica into Applications to replace the previous version."
+    zh-CN: "保存文档并退出 Pica。打开 DMG，将 Pica 拖入“应用程序”并替换旧版。"
+  update_install_windows:
+    en: "Save your work, quit Pica, then open the installer and keep your existing install location."
+    zh-CN: "保存文档并退出 Pica，打开安装程序并沿用原安装位置。"
+  update_install_zip:
+    en: "Save your work and quit Pica. Extract the ZIP to a new folder and run pica-desktop.exe."
+    zh-CN: "保存文档并退出 Pica。将 ZIP 解压到新文件夹，运行 pica-desktop.exe。"
+  update_install_deb:
+    en: "Save your work and quit Pica. Open the DEB in your system package manager to upgrade."
+    zh-CN: "保存文档并退出 Pica，使用系统软件包管理器打开 DEB 完成升级。"
+  update_install_tar:
+    en: "Save your work and quit Pica. Extract the archive, then run ./install.sh with your previous prefix or start bin/pica-desktop directly."
+    zh-CN: "保存文档并退出 Pica。解压后用原安装路径运行 ./install.sh，或直接启动 bin/pica-desktop。"
   about:
     en: "Pica is a lightweight, AI-native Markdown notes workbench."
     zh-CN: "Pica 是一个轻量、AI 原生的 Markdown 笔记工作台。"
@@ -2723,12 +2804,6 @@ settings:
   about_host_version:
     en: "Pica v%{version}"
     zh-CN: "Pica v%{version}"
-  about_update_available_pair:
-    en: "Update available: v%{latest} (current v%{current})"
-    zh-CN: "发现新版本：v%{latest}（当前 v%{current}）"
-  about_up_to_date_version:
-    en: "Up to date (v%{version})"
-    zh-CN: "已是最新版本（v%{version}）"
 
 components:
   cancel:

@@ -22,6 +22,7 @@ mod forms;
 mod panel;
 mod panel_actions;
 mod session;
+mod updates;
 mod view;
 
 use pica_settings::{AUTO_SAVE_DELAY_MAX, AUTO_SAVE_DELAY_MIN, ThemeSetting};
@@ -64,8 +65,7 @@ pub(crate) use self::forms::workbench_theme;
 #[allow(unused_imports)]
 pub(crate) use self::forms::{
     CoreSettingsForm, ExportHealthState, FeishuProbeState, PromptEditorForm, SettingsHostRequests,
-    TypographyField, TypographyForm, UpdateCheckState, resolved_dark,
-    workbench_theme_with_override,
+    TypographyField, TypographyForm, resolved_dark, workbench_theme_with_override,
 };
 #[allow(unused_imports)]
 pub(crate) use self::panel::SettingsPanel;
@@ -74,6 +74,7 @@ pub(crate) use self::panel::SettingsPanel;
 pub(crate) use self::session::session_at;
 #[allow(unused_imports)]
 pub(crate) use self::session::{SettingsSession, SharedSettings, in_memory_session, user_settings};
+pub(crate) use self::updates::{DownloadState, UpdateCheckState};
 #[cfg(test)]
 #[allow(unused_imports)]
 pub(crate) use self::view::view;
@@ -106,7 +107,6 @@ use {
     crate::settings_sections::SettingsSection,
     crate::theme::WorkbenchTheme,
     pica_export::{ExportRuntime, RuntimeStatus},
-    pica_github::release::UpdateCheck,
     pica_settings::{
         AccentPalette, AiPromptsSettings, AutoSaveMode, FONT_SIZE_DEFAULT, FONT_SIZE_MAX,
         FONT_SIZE_MIN, FileOpenGesture, FileOpenLocation, LEAF_SPACING_MAX, LEAF_SPACING_MIN,

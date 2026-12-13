@@ -5,6 +5,7 @@
 //! 100% localized via `crate::i18n::{tr, text}` so English and Simplified Chinese
 //! render cleanly with zero hardcoded UI prose.
 
+mod about;
 mod about_prompts;
 mod core_sections;
 mod export_keybindings;
@@ -22,7 +23,8 @@ use crate::settings::{PanelLens, SettingsPanel};
 use crate::theme::WorkbenchTheme;
 
 #[allow(unused_imports)]
-pub(crate) use self::about_prompts::{about_section, ai_prompts_section, custom_syntax_section};
+pub(crate) use self::about::about_section;
+pub(crate) use self::about_prompts::{ai_prompts_section, custom_syntax_section};
 #[allow(unused_imports)]
 pub(crate) use self::core_sections::{editor_section, files_section, general_section};
 #[allow(unused_imports)]
@@ -203,7 +205,9 @@ impl SettingsSection {
             Self::Statistics => {
                 "statistics stats usage words lines reading time frequency media images videos audio pdf size workspace repository 统计 字数 行数 阅读时间 使用时长 频率 媒体 图片 视频 音频 仓库大小 工作区大小 存储 磁盘 空间 清理 空目录 统计数据 笔记数量 收纳 storage disk clean empty folders vault"
             }
-            Self::About => "about version update release github cli skill 关于 版本 更新 命令行",
+            Self::About => {
+                "about version update release github download automatic cli skill 关于 版本 更新 下载 升级 自动检查 命令行"
+            }
         }
     }
 

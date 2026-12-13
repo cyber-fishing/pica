@@ -314,6 +314,7 @@ impl super::panel::SettingsPanel {
             general.inbox_directory,
             general.show_tray_icon,
             general.keep_running_in_background,
+            general.check_updates_on_startup,
             appearance.theme,
             appearance.accent,
             editor.default_markdown_view,

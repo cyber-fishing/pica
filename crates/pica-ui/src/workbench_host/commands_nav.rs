@@ -857,13 +857,16 @@ pub(crate) fn dispatch_menu_command(
     match command {
         MenuCommand::Action(action_id) => dispatch_action_id(state, window_key, action_id, tx),
         MenuCommand::OpenStatistics => open_statistics_section(state, window_key, tx),
-        MenuCommand::About => {
-            state.with_window_mut(window_key, |window| {
-                window
-                    .settings_panel
-                    .set_active_section(crate::settings_sections::SettingsSection::About);
-            });
+        MenuCommand::About | MenuCommand::CheckUpdates => {
             dispatch_command_effect(state, window_key, CommandEffect::Settings, tx);
+            state.with_window_mut(window_key, |window| {
+                let panel = &mut window.settings_panel;
+                panel.set_active_section(crate::settings_sections::SettingsSection::About);
+                if command == MenuCommand::CheckUpdates {
+                    panel.start_update_check();
+                }
+            });
+            tx.focus_when_shown("settings-nav-about", false);
         }
         MenuCommand::OpenFile => {
             let key = window_key.to_owned();

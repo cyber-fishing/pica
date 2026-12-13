@@ -155,6 +155,9 @@ pub(crate) fn dispatch_result_action(
             ResultAction::OpenDocument(path) => {
                 let _ = open_workspace_path(state, window_key, &path, false, tx);
             }
+            ResultAction::OpenUpdates => {
+                dispatch_menu_command(state, window_key, MenuCommand::About, tx);
+            }
             ResultAction::OpenReview => {
                 dispatch_status_action(state, window_key, StatusAction::ShowReview, tx);
             }

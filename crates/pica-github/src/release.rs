@@ -1,8 +1,14 @@
-//! Bounded, user-triggered checks for a newer stable Pica release.
+//! Anonymous stable-release checks and native packages for Pica.
 //!
-//! The checker never downloads a package. It only reads the fixed GitHub
-//! latest-release endpoint, compares SemVer and returns a validated release
-//! page. Network errors are values, not panics, so a caller can stay offline.
+//! Only the official latest-release endpoint determines the package size,
+//! SHA-256 and URL. Downloading is a separate explicit operation.
+
+mod download;
+mod package;
+
+pub use download::DownloadError;
+use package::Asset;
+pub use package::{PackageKind, ReleasePackage};
 
 use std::time::Duration;
 
@@ -11,13 +17,13 @@ use serde::Deserialize;
 
 use crate::transport;
 
-/// The only endpoint the built-in checker contacts.
+/// The only metadata endpoint the built-in checker contacts.
 pub const LATEST_RELEASE_URL: &str =
     "https://api.github.com/repos/cyber-fishing/pica/releases/latest";
 /// The repository release page a result may link to.
 pub const RELEASES_URL: &str = "https://github.com/cyber-fishing/pica/releases";
 
-const MAX_RESPONSE_BYTES: u64 = 64 * 1024;
+const MAX_RESPONSE_BYTES: u64 = 256 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const RELEASE_URL_PREFIX: &str = "https://github.com/cyber-fishing/pica/releases/tag/";
 const RELEASE_USER_AGENT: &str = concat!("Pica/", env!("CARGO_PKG_VERSION"));
@@ -31,13 +37,15 @@ pub struct UpdateCheck {
     pub latest: Version,
     /// A validated HTTPS GitHub Releases page.
     pub release_url: String,
+    /// A complete, digest-pinned package for this installation, when newer.
+    pub package: Option<ReleasePackage>,
 }
 
 impl UpdateCheck {
     /// Whether the stable release is newer than the running version.
     #[must_use]
     pub fn is_update_available(&self) -> bool {
-        self.latest > self.current
+        self.latest.cmp_precedence(&self.current).is_gt()
     }
 }
 
@@ -66,6 +74,8 @@ struct ReleaseRecord {
     draft: bool,
     #[serde(default)]
     prerelease: bool,
+    #[serde(default)]
+    assets: Vec<Asset>,
 }
 
 /// Checks GitHub for the latest stable release, using the running crate version.
@@ -95,6 +105,14 @@ pub fn check_version(current: &str) -> Result<UpdateCheck, UpdateError> {
 /// Rejects an invalid current version, malformed JSON, drafts, prereleases,
 /// invalid SemVer tags and release URLs outside this repository.
 pub fn evaluate(current: &str, json: &str) -> Result<UpdateCheck, UpdateError> {
+    evaluate_for(current, json, package::native_target())
+}
+
+fn evaluate_for(
+    current: &str,
+    json: &str,
+    target: Option<package::Target>,
+) -> Result<UpdateCheck, UpdateError> {
     let current = parse_version(current)?;
     let record: ReleaseRecord = serde_json::from_str(json)
         .map_err(|error| UpdateError::InvalidMetadata(error.to_string()))?;
@@ -115,7 +133,11 @@ pub fn evaluate(current: &str, json: &str) -> Result<UpdateCheck, UpdateError> {
             "release URL does not match this repository and tag".to_owned(),
         ));
     }
+    let package = target
+        .filter(|_| latest.cmp_precedence(&current).is_gt())
+        .and_then(|target| target.select(&latest, &record.tag_name, &record.assets));
     Ok(UpdateCheck {
+        package,
         current,
         latest,
         release_url: record.html_url,
@@ -140,7 +162,7 @@ fn fetch_latest_from(endpoint: &str) -> Result<String, UpdateError> {
         .header("X-GitHub-Api-Version", "2022-11-28")
         .call()
         .map_err(|error| UpdateError::Transport(error.to_string()))?;
-    if !response.status().is_success() {
+    if response.status() != 200 {
         return Err(UpdateError::HttpStatus(response.status().as_u16()));
     }
     let bytes = response

@@ -129,6 +129,8 @@ pub(crate) enum MenuCommand {
     OpenStatistics,
     /// Open Settings → About.
     About,
+    /// Open Settings → About and run a manual release check.
+    CheckUpdates,
     /// Request guarded workspace quit.
     Quit,
 }
@@ -414,6 +416,7 @@ fn build_menu_specs(snapshot: &MenuSnapshot) -> Vec<MenuSpec> {
                 item "native-file-reopen-tab", tr("menu.reopen_closed_tab"), S::ModShift("T"), snapshot.has_closed_tab => C::ReopenClosedTab;
                 bar_sep;
                 bar tr("menu.about"), S::None, true => C::About;
+                bar tr("settings.about_check_updates"), S::None, true => C::CheckUpdates;
                 bar tr("menu.quit"), S::Mod("Q"), true => C::Quit;
             ],
         },
@@ -724,6 +727,16 @@ pub(crate) fn native_menu_items<S: 'static>(
             about_cb(s, MenuCommand::About, tx);
         })
         .id("native-app-about"),
+    );
+    let update_cb = dispatch.clone();
+    items.push(
+        rune::MenuItem::with_action(
+            tr("settings.about_check_updates"),
+            move |s: &mut S, tx: &mut Tx| {
+                update_cb(s, MenuCommand::CheckUpdates, tx);
+            },
+        )
+        .id("native-app-check-updates"),
     );
     let settings_cb = dispatch.clone();
     let mut app_settings =

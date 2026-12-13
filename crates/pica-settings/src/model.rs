@@ -328,11 +328,10 @@ pub struct GeneralSettings {
     /// Whether to show Pica's quick-access icon in the OS menu bar / system tray.
     #[serde(default = "default_true")]
     pub show_tray_icon: bool,
-    /// Whether closing the last desktop window keeps the single host running in
-    /// the background (hiding the macOS Dock icon) so CLI/MCP stays warm and
-    /// reopening the UI attaches instantly.
-    #[serde(default)]
+    /// Keep the CLI/MCP host alive after closing the last desktop window.
     pub keep_running_in_background: bool,
+    /// Opt into a daily anonymous GitHub release check on desktop startup.
+    pub check_updates_on_startup: bool,
 }
 
 impl Default for GeneralSettings {
@@ -343,6 +342,7 @@ impl Default for GeneralSettings {
             inbox_directory: String::new(),
             show_tray_icon: true,
             keep_running_in_background: false,
+            check_updates_on_startup: false,
         }
     }
 }

@@ -1136,6 +1136,9 @@ pub(super) fn show_disk_comparison(ctx: &mut WindowCtx<'_>, doc_id: DocumentId) 
 /// recovery report — landing with `tx.instant()` so launch stays still.
 pub(crate) fn on_app_ready(state: &mut WorkbenchState, tx: &mut Tx) {
     let key = crate::state::MAIN_WINDOW_KEY;
+    if !state.isolated && !rune::is_headless() {
+        state.with_window_mut(key, |w| w.settings_panel.check_updates_on_startup());
+    }
     if !state.has_workspace {
         sync_window_title(state, key, tx);
         tx.focus_when_shown(crate::view::LAUNCHER_FILTER_KEY, false);

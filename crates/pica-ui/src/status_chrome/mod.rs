@@ -127,6 +127,8 @@ pub(crate) enum ResultAction {
     OpenDocument(String),
     /// Open the Agent Review Center to inspect pending external Agent edits.
     OpenReview,
+    /// Review a new release in Settings without downloading anything.
+    OpenUpdates,
 }
 
 impl ResultAction {
@@ -138,6 +140,7 @@ impl ResultAction {
             Self::OpenUrl(_) => tr("github.docs_open_site"),
             Self::OpenDocument(_) => tr("status.notice_open_document"),
             Self::OpenReview => tr("status.review_short"),
+            Self::OpenUpdates => tr("settings.update_review"),
         }
     }
 
@@ -149,6 +152,7 @@ impl ResultAction {
             Self::OpenUrl(_) => &ICON_EXTERNAL_LINK,
             Self::OpenDocument(_) => &glyphs::FILE_TEXT,
             Self::OpenReview => &ICON_BOT,
+            Self::OpenUpdates => &glyphs::INFO,
         }
     }
 
@@ -178,7 +182,7 @@ impl ResultAction {
                     .map(|()| true)
                     .map_err(|e| e.to_string())
             }
-            Self::OpenDocument(_) | Self::OpenReview => Ok(false),
+            Self::OpenDocument(_) | Self::OpenReview | Self::OpenUpdates => Ok(false),
         }
     }
 }

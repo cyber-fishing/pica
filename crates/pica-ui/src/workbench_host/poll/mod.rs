@@ -105,6 +105,19 @@ pub(crate) fn poll_all(
         ctx.app.usage_tracker.tick_activity(now_inst, false);
         changed |= ctx.window.search_host.drain(ctx.workspace);
         changed |= ctx.window.settings_panel.poll();
+        if let Some(version) = ctx.window.settings_panel.take_update_notice() {
+            ctx.window.sub.toasts.push_with_action(
+                ToastSeverity::Info,
+                crate::i18n::tr_fmt!("settings.update_notice", version => version),
+                None,
+                crate::status_chrome::TaskActionPayload::new(
+                    crate::status_chrome::ResultAction::OpenUpdates,
+                ),
+                tx.clock(),
+                Some(tx),
+            );
+            changed = true;
+        }
         if ctx.window.sub.session_persistence.take_warning() {
             push_simple_toast(
                 &mut deferred.toasts,

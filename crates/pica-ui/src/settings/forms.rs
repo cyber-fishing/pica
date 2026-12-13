@@ -1,5 +1,4 @@
 use pica_export::RuntimeStatus;
-use pica_github::release::UpdateCheck;
 use pica_settings::{
     AiPromptsSettings, FONT_SIZE_DEFAULT, FONT_SIZE_MAX, FONT_SIZE_MIN, LEAF_SPACING_MAX,
     LEAF_SPACING_MIN, LETTER_SPACING_MAX, LETTER_SPACING_MIN, LINE_HEIGHT_MAX, LINE_HEIGHT_MIN,
@@ -407,18 +406,6 @@ pub(crate) enum ExportHealthState {
     Checking,
     /// Verification finished.
     Checked(RuntimeStatus),
-}
-
-/// Manual GitHub release check state (`pica-github::release`).
-#[derive(Clone, Debug, Default)]
-pub(crate) enum UpdateCheckState {
-    /// No check requested yet.
-    #[default]
-    Idle,
-    /// Checking GitHub Releases off-thread.
-    Checking,
-    /// Check finished.
-    Done(Result<UpdateCheck, String>),
 }
 
 /// Feishu `lark-cli` connection probe state.
