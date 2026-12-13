@@ -55,6 +55,19 @@ pub struct FindHighlights {
 }
 
 impl FindHighlights {
+    /// Creates a presentation-only highlight for a workspace search result.
+    /// It does not create a replaceable query in the pane.
+    #[must_use]
+    pub fn single(range: Range<BufferOffset>) -> Self {
+        if range.is_empty() {
+            return Self::default();
+        }
+        Self {
+            ranges: Some(Arc::new(Index::new(vec![range.clone()]))),
+            active: Some((0, range)),
+        }
+    }
+
     fn index(&self) -> &Index {
         static EMPTY: Index = Index::EMPTY;
         self.ranges.as_deref().unwrap_or(&EMPTY)

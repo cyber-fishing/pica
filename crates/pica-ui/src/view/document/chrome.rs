@@ -416,8 +416,7 @@ pub(crate) fn projection_control(
                         if let Some(slot) = target.1
                             && w.sub.dock.active_pane != slot
                         {
-                            w.sub.dock.active_pane = slot;
-                            crate::workbench_host::sync_active_surface_from_dock(w);
+                            w.focus_dock_slot(slot, tx);
                         }
                     }
                     if state.active_doc_id(key) == Some(target.0) {

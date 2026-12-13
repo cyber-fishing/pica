@@ -310,19 +310,50 @@ impl WorkspaceSearch {
         }
     }
 
-    pub(crate) fn comparison_request(&self, active: Option<&WorkspacePath>) -> Option<OpenRequest> {
-        if self.selected_hit.is_some() {
-            return self.selected_request();
-        }
-        self.rows
-            .iter()
-            .find_map(|row| match row {
-                SearchRow::Hit { path, range, .. } if Some(path) != active => {
-                    Some(OpenRequest::new(path.clone(), Some(range.clone())))
-                }
-                _ => None,
+    pub(crate) const fn search_generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub(crate) fn comparison_request(
+        &self,
+        source: Option<&WorkspacePath>,
+        peer: Option<(&WorkspacePath, Range<BufferOffset>)>,
+    ) -> Option<OpenRequest> {
+        if self.selected_hit.is_some()
+            && let Some(request) = self.selected_request()
+            && !peer.as_ref().is_some_and(|(path, range)| {
+                *path == &request.path && Some(range) == request.range.as_ref()
             })
-            .or_else(|| self.first_open_request())
+        {
+            return Some(request);
+        }
+        // Cycle through other sources in result order. Repeatedly choosing
+        // the first match would bounce back to the pinned original.
+        let current = peer.as_ref().map(|(path, _)| *path);
+        let mut first = None;
+        let mut after = current.is_none();
+        for row in &self.rows {
+            let SearchRow::Hit { path, range, .. } = row else {
+                continue;
+            };
+            if Some(path) == current {
+                after = true;
+            } else if Some(path) != source {
+                if after {
+                    return Some(OpenRequest::new(path.clone(), Some(range.clone())));
+                }
+                first.get_or_insert((path, range));
+            }
+        }
+        first
+            .map(|(path, range)| OpenRequest::new(path.clone(), Some(range.clone())))
+            .or_else(|| {
+                if peer.is_none() {
+                    self.first_open_request()
+                } else {
+                    None
+                }
+            })
     }
 
     /// First hit when there is no keyboard selection.

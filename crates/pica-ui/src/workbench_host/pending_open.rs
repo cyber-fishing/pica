@@ -13,12 +13,47 @@ pub(super) struct PendingOpen {
     pub restore_scroll: bool,
     pub from_history: bool,
     pub after: Option<AfterOpen>,
+    pub search_request: Option<comparison::Request>,
+}
+
+impl PendingOpen {
+    pub(super) fn attach(
+        &self,
+        state: &mut WorkbenchState,
+        key: &str,
+        id: DocumentId,
+        path: &WorkspacePath,
+        preview: bool,
+        tx: &mut Tx,
+    ) -> Result<(), WorkbenchError> {
+        if let Some(request) = &self.search_request {
+            return request.attach(state, key, id, tx);
+        }
+        let Some(w) = state.windows.get_mut(key) else {
+            return Ok(());
+        };
+        let previous = std::mem::replace(&mut w.sub.navigating_history, self.from_history);
+        let attached = w.pane.tabs().contains(id);
+        let result = finish_attaching_markdown_doc(
+            state,
+            key,
+            id,
+            path,
+            preview,
+            attached,
+            self.reuse_existing_pane,
+            self.restore_scroll,
+            tx,
+        );
+        state.with_window_mut(key, |w| w.sub.navigating_history = previous);
+        result
+    }
 }
 
 impl WindowSubsystems {
     /// Supersede only the interactive load. Queued session tabs may still
     /// attach in the background without taking focus from this navigation.
-    pub(super) fn begin_navigation(&mut self) {
+    pub(crate) fn begin_navigation(&mut self) {
         self.restore_nav_gen = self.restore_nav_gen.wrapping_add(1);
         self.staged_open.cancel();
         if let Some(token) = self.pending_open.take().and_then(|open| open.token) {
@@ -67,6 +102,7 @@ impl WindowSubsystems {
             restore_scroll,
             from_history: self.navigating_history,
             after: None,
+            search_request: None,
         });
     }
 }

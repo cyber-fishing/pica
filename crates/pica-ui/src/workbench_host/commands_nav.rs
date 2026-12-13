@@ -349,7 +349,7 @@ pub(super) fn open_workspace_path_inner(
     let target_slot = state
         .with_window_mut(window_key, |w| {
             if reuse_existing_pane && let Some(slot) = w.sub.dock.pane_containing(&tab) {
-                w.sub.dock.active_pane = slot;
+                w.focus_dock_slot(slot, tx);
             }
             w.sub.dock.active_pane
         })
@@ -595,9 +595,9 @@ pub(crate) fn dispatch_command_effect(
         CommandEffect::FocusNextPane => {
             let focused_doc = state
                 .with_window_ctx(window_key, |ctx| {
-                    if ctx.window.sub.dock.focus_next_pane() {
-                        ctx.window.sub.begin_navigation();
-                        sync_active_surface_from_dock(ctx.window);
+                    if let Some(slot) = ctx.window.sub.dock.next_pane()
+                        && ctx.window.focus_dock_slot(slot, tx)
+                    {
                         ctx.window.sub.sync_visibility(ctx.workspace);
                         matches!(ctx.window.sub.active_surface, ActiveSurface::Document)
                     } else {
@@ -832,6 +832,8 @@ fn dispatch_split_right(state: &mut WorkbenchState, window_key: &str, tx: &mut T
             if let Some(pane) = ctx.window.sub.dock.panes.get_mut(&new_slot) {
                 pane.open_tab(tab, false, None);
             }
+            ctx.window.sub.begin_navigation();
+            restore_shown_pane_scroll(ctx.window, active_slot, tx);
             sync_active_surface_from_dock(ctx.window);
             ctx.window.sub.sync_visibility(ctx.workspace);
         });

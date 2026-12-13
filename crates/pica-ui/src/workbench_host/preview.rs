@@ -5,7 +5,7 @@ use super::{DocumentId, PaneTab, WorkbenchState};
 use crate::dock::PaneSlotId;
 use crate::state::WindowState;
 
-fn has_work(state: &WorkbenchState, w: &WindowState, id: DocumentId) -> bool {
+pub(super) fn has_work(state: &WorkbenchState, w: &WindowState, id: DocumentId) -> bool {
     let sub = &w.sub;
     state
         .workspace

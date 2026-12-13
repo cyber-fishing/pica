@@ -1,7 +1,9 @@
 use std::fmt;
 use std::rc::Rc;
 
-use pica_workspace::{DocumentId, WorkspacePath};
+#[cfg(test)]
+use pica_workspace::DocumentId;
+use pica_workspace::WorkspacePath;
 use rune::{Color, Cursor, El, ScrollSpec, TextStyle, Tx, col, row, text};
 use rune_kit::ScrollBar as _;
 
@@ -35,7 +37,7 @@ pub fn outline_view_with_palette_dynamic<S, E>(
     palette: SearchPalette,
     math_ctx: Option<OutlineMathContext<'_>>,
     refresh: impl Fn(&mut S, &mut Tx) + 'static,
-    open: impl Fn(&mut S, OpenRequest, &mut Tx) -> Result<DocumentId, E> + 'static,
+    open: impl Fn(&mut S, OpenRequest, &mut Tx) -> Result<(), E> + 'static,
     report: impl Fn(&mut S, String, &mut Tx) + 'static,
     resolve_entry: impl Fn(&S, usize, &Tx) -> Option<OpenRequest> + 'static,
 ) -> El
@@ -62,7 +64,7 @@ fn outline_view_inner_palette<S, E>(
     palette: SearchPalette,
     math_ctx: Option<OutlineMathContext<'_>>,
     refresh: impl Fn(&mut S, &mut Tx) + 'static,
-    open: impl Fn(&mut S, OpenRequest, &mut Tx) -> Result<DocumentId, E> + 'static,
+    open: impl Fn(&mut S, OpenRequest, &mut Tx) -> Result<(), E> + 'static,
     report: impl Fn(&mut S, String, &mut Tx) + 'static,
     resolve_entry: Option<OutlineResolveAny<S>>,
 ) -> El
@@ -522,7 +524,7 @@ where
         SearchPalette::new(dark),
         math_ctx,
         refresh,
-        open,
+        move |s, request, tx| open(s, request, tx).map(drop),
         report,
         resolve_entry,
     )

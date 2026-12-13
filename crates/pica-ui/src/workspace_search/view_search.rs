@@ -1,7 +1,9 @@
 use std::fmt;
 use std::rc::Rc;
 
-use pica_workspace::{DocumentId, WorkspacePath};
+#[cfg(test)]
+use pica_workspace::DocumentId;
+use pica_workspace::WorkspacePath;
 use rune::{Color, El, InputMode, ScrollSpec, Span, TextStyle, Tx, col, row, text, text_input};
 
 use super::search::{OpenRequest, SearchPhase, SearchRow, WorkspaceSearch};
@@ -70,7 +72,7 @@ impl SearchPalette {
 }
 
 type SearchLens<S> = Rc<dyn for<'a> Fn(&'a mut S) -> &'a mut WorkspaceSearch>;
-pub(super) type OpenAny<S> = Rc<dyn Fn(&mut S, OpenRequest, &mut Tx) -> Result<DocumentId, String>>;
+pub(super) type OpenAny<S> = Rc<dyn Fn(&mut S, OpenRequest, &mut Tx) -> Result<(), String>>;
 pub(super) type ReportAny<S> = Rc<dyn Fn(&mut S, String, &mut Tx)>;
 pub(super) type ScheduleAny<S> = Rc<dyn Fn(&mut S, &mut Tx)>;
 
@@ -80,7 +82,7 @@ pub fn search_view_with_palette<S, E>(
     palette: SearchPalette,
     search_lens: impl for<'a> Fn(&'a mut S) -> &'a mut WorkspaceSearch + 'static,
     schedule: impl Fn(&mut S, &mut Tx) + 'static,
-    open: impl Fn(&mut S, OpenRequest, &mut Tx) -> Result<DocumentId, E> + 'static,
+    open: impl Fn(&mut S, OpenRequest, &mut Tx) -> Result<(), E> + 'static,
     report: impl Fn(&mut S, String, &mut Tx) + 'static,
 ) -> El
 where
@@ -621,7 +623,7 @@ where
         SearchPalette::new(dark),
         search_lens,
         schedule,
-        open,
+        move |s, request, tx| open(s, request, tx).map(drop),
         report,
     )
 }

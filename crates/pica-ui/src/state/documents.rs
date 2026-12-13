@@ -4,8 +4,6 @@ use pica_editor::PaneId;
 use pica_workbench::{WorkspacePane, WorkspacePaneError};
 use pica_workspace::DocumentId;
 
-use crate::workspace_search::OpenRequest;
-
 use super::host::*;
 use super::types::*;
 
@@ -237,27 +235,6 @@ impl WindowViewMut<'_> {
             self.window.sub.table_menu.active_cell = None;
         }
         active
-    }
-
-    /// Opens a search hit or outline entry: activate its document and reveal
-    /// the byte range it was captured at.
-    ///
-    /// The range was validated against the revision that produced it; the live
-    /// document may have moved since, in which case the selection is rejected
-    /// and the document simply opens with its caret untouched.
-    ///
-    /// # Errors
-    ///
-    /// Returns the same errors as [`Self::open_markdown`].
-    pub fn open_search_target(
-        &mut self,
-        request: &OpenRequest,
-    ) -> Result<DocumentId, WorkbenchError> {
-        let id = self.open_markdown(request.path.as_str())?;
-        if let Some(range) = &request.range {
-            self.select_buffer_range(range.clone(), false);
-        }
-        Ok(id)
     }
 
     /// Returns the active document, if any tab is open.

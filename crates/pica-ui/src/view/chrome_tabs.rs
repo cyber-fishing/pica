@@ -157,54 +157,46 @@ pub(crate) fn scroll_to_hunk_center<S: WindowHost>(
     }
 }
 
-/// Opens the workspace search's or outline's target: the document activates
-/// and the caret reveals the captured byte range. Focus returns to the editor
-/// on success; failures are left for the view's `report` callback.
-pub(super) fn open_request<S: WindowHost>(
-    state: &mut S,
+/// The outline already addresses the mounted note. Navigating between
+/// headings must not re-open a file, pin a preview or allocate a new pane.
+fn open_heading_request(
+    state: &mut WorkbenchState,
     request: OpenRequest,
     tx: &mut rune::Tx,
-) -> Result<DocumentId, WorkbenchError> {
-    let key = S::event_key(tx).to_owned();
-    match state.route(&key, |window| {
-        window.window.settings_panel.set_open(false);
-        window.window.sub.active_surface = ActiveSurface::Document;
-        window.open_search_target(&request)
-    }) {
-        Some(Ok(id)) => {
-            tx.focus(EDITOR_KEY, false);
-            scroll_to_caret_smooth(state, &key, tx);
-            Ok(id)
+) -> Result<(), WorkbenchError> {
+    let key = WorkbenchState::event_key(tx).to_owned();
+    if let Some(w) = state.windows.get_mut(&key)
+        && w.active_document_id()
+            .and_then(|id| state.workspace.document_path(id))
+            == Some(&request.path)
+    {
+        w.sub.begin_navigation();
+        if let Some(range) = request.range {
+            state.route(&key, |w| w.select_buffer_range(range, false));
         }
-        Some(Err(error)) => Err(error),
-        None => Err(WorkbenchError::Host("unknown Rune window".to_owned())),
+        tx.focus(EDITOR_KEY, false);
+        scroll_to_caret_smooth(state, &key, tx);
     }
+    Ok(())
 }
 
-/// Routes a failed open to the window's status line.
-pub(super) fn report<S: WindowHost>(state: &mut S, message: String, tx: &mut rune::Tx) {
-    let key = S::event_key(tx).to_owned();
-    state.route(&key, |window| {
-        window.report(WorkbenchError::Host(message));
-    });
+fn report(state: &mut WorkbenchState, message: String, tx: &mut rune::Tx) {
+    let key = WorkbenchState::event_key(tx).to_owned();
+    state.toast_error(&key, message, tx);
 }
 
 /// The workspace search section: shown while `search_open` or Search tab active.
-pub(crate) fn search_section<S: WindowHost>(
-    state: &WindowView<'_>,
-    cx: &mut Cx<S>,
-    key: &str,
-) -> El {
+pub(crate) fn search_section(state: &WindowView<'_>, cx: &mut Cx<WorkbenchState>, key: &str) -> El {
     let window_key = key.to_owned();
     el().key("search-section")
         .grow(2.0)
         .min_h(0.0)
         .w_full()
-        .on_key_preview(|state: &mut S, event: &rune::KeyEvent, tx| {
+        .on_key_preview(|state: &mut WorkbenchState, event: &rune::KeyEvent, tx| {
             if event.key != rune::Key::Escape {
                 return false;
             }
-            let key = S::event_key(tx).to_owned();
+            let key = WorkbenchState::event_key(tx).to_owned();
             state.route(&key, |view| {
                 let w = &mut view.window;
                 w.search_open = false;
@@ -230,13 +222,16 @@ pub(crate) fn search_section<S: WindowHost>(
                     .unwrap_or_else(|| unreachable!("view's Rune window exists"))
             },
             |state, tx| {
-                let key = S::event_key(tx).to_owned();
+                let key = WorkbenchState::event_key(tx).to_owned();
                 state.route(&key, |window| {
                     window.window.search_host.schedule_search(window.workspace);
                 });
             },
-            open_request::<S>,
-            report::<S>,
+            |state, request, tx| {
+                let key = WorkbenchState::event_key(tx).to_owned();
+                crate::workbench_host::comparison::open(state, &key, &request, false, tx)
+            },
+            report,
         ))
 }
 
@@ -344,8 +339,8 @@ pub(crate) fn outline_section(
                                 .refresh_outline(window.workspace, active.as_ref());
                         });
                     },
-                    open_request::<WorkbenchState>,
-                    report::<WorkbenchState>,
+                    open_heading_request,
+                    report,
                     |state: &WorkbenchState, index: usize, tx: &rune::Tx| {
                         let key = WorkbenchState::event_key(tx);
                         let w = state.windows.get(key)?;
@@ -446,6 +441,7 @@ pub(super) fn tab_view(
                 );
             }
             state.route(&key, |state| {
+                state.window.sub.begin_navigation();
                 state.window.settings_panel.set_open(false);
                 state.window.sub.active_surface = ActiveSurface::Document;
                 state.activate(id);

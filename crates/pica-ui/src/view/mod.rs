@@ -644,7 +644,9 @@ impl SharedDocMeta {
             .map_or(selection.head, |range| range.start);
         let selection_buffer = selection.range();
 
-        let find_matches = state.window.find.highlights(pane, document.revision());
+        let find_matches = state
+            .window
+            .search_highlights(id, pane_slot, pane, document.revision());
         let inline_hunks = host.app.inline_review.snapshots_for_doc(id, document);
         let inline_review_gen = host.app.inline_review.generation();
         let ws_glossary = &state.window.sub.workspace_glossary;

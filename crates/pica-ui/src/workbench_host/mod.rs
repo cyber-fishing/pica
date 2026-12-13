@@ -71,6 +71,7 @@ use crate::status_chrome::{
 use crate::sync_panel::{SyncHostAction, SyncPanelState};
 
 mod commands_nav;
+pub(crate) mod comparison;
 mod history;
 mod ipc_save;
 mod mode_dock;

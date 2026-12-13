@@ -219,7 +219,13 @@ pub(super) fn render_dock_pane(
         .child(icon_button_tx(
             format!("{}-close-pane", slot.key()),
             "×",
-            tr("menu.close_pane"),
+            tr(
+                if window.comparison_pair().is_some_and(|p| p.peer == slot) {
+                    "search.end_comparison"
+                } else {
+                    "menu.close_pane"
+                },
+            ),
             22.0,
             theme,
             wk.on_tx(move |s, k, tx| {
@@ -296,9 +302,7 @@ pub(super) fn render_dock_pane(
                 && ev.x <= ev.w
                 && ev.y <= ev.h
                 && s.with_window_ctx(&k_focus, |ctx| {
-                    if ctx.window.sub.dock.active_pane != slot {
-                        ctx.window.sub.dock.active_pane = slot;
-                        crate::workbench_host::sync_active_surface_from_dock(ctx.window);
+                    if ctx.window.focus_dock_slot(slot, tx) {
                         ctx.window.sub.sync_visibility(ctx.workspace);
                         true
                     } else {

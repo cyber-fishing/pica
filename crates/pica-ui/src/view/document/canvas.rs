@@ -398,8 +398,7 @@ pub(crate) fn document_view(
                 && let Some(w) = state.windows.get_mut(wk_drop.as_str())
                 && w.sub.dock.active_pane != slot
             {
-                w.sub.dock.active_pane = slot;
-                crate::workbench_host::sync_active_surface_from_dock(w);
+                w.focus_dock_slot(slot, tx);
             }
             handle_editor_file_drop(state, &wk_drop, paths, tx);
         });
@@ -441,7 +440,11 @@ pub(crate) fn document_view(
                 });
             })
             .on_drag(crate::pointer::drag_lifecycle::<WorkbenchState>)
-            .on_key(input::key::<WorkbenchState>);
+            .on_key(|s: &mut WorkbenchState, event, tx| {
+                // IME, popovers and Find take Escape before the comparison.
+                input::key(s, event, tx)
+                    || crate::workbench_host::comparison::editor_escape(s, event, tx)
+            });
     }
     let editor = if main_w >= 580.0 {
         let reading_col = col()
@@ -547,15 +550,19 @@ pub(crate) fn document_view(
         editor.child(reading_col.self_center())
     };
 
-    let scroll_y_cell = pane_slot
-        .and_then(|slot| state.window.sub.dock.panes.get(&slot))
-        .map_or_else(
-            || state.window.editor_scroll_y.clone(),
-            |p| p.scroll_y.clone(),
-        );
-    let scroll_rect_cell = pane_slot
-        .and_then(|slot| state.window.sub.dock.panes.get(&slot))
-        .map(|p| p.scroll_rect.clone());
+    // Keep the dock's per-pane offset current even while only one pane is
+    // visible. Splits and tab switches capture it before the next layout.
+    let scroll_pane = state
+        .window
+        .sub
+        .dock
+        .panes
+        .get(&pane_slot.unwrap_or(state.window.sub.dock.active_pane));
+    let scroll_y_cell = scroll_pane.map_or_else(
+        || state.window.editor_scroll_y.clone(),
+        |p| p.scroll_y.clone(),
+    );
+    let scroll_rect_cell = scroll_pane.map(|p| p.scroll_rect.clone());
     let active_scroll_cell = is_focused_pane.then(|| state.window.editor_scroll_y.clone());
     let scroll_tick_cell = state.window.scroll_tick.clone();
     let doc_key = format!("{key_prefix}document");
@@ -609,8 +616,7 @@ pub(crate) fn document_view(
                     && let Some(w) = s.windows.get_mut(wk_press.as_str())
                     && w.sub.dock.active_pane != slot
                 {
-                    w.sub.dock.active_pane = slot;
-                    crate::workbench_host::sync_active_surface_from_dock(w);
+                    w.focus_dock_slot(slot, tx);
                 }
                 crate::pointer::press::<WorkbenchState>(s, btn, ev, tx);
             });

@@ -468,7 +468,16 @@ pub(super) fn poll_staged_opens(
         if pending_restore.is_none() && interactive.is_none() {
             continue;
         }
-        match outcome.result {
+        let comparison = interactive
+            .as_ref()
+            .and_then(|open| open.search_request.as_ref());
+        let stale = comparison.is_some_and(|request| {
+            !state
+                .windows
+                .get(window_key)
+                .is_some_and(|w| request.current(w))
+        });
+        match if stale { Ok(None) } else { outcome.result } {
             Ok(Some(loaded)) => match state.workspace.finish_open(loaded) {
                 Ok(id) => {
                     let attach_res = if let Some(pending) = pending_restore {
@@ -492,27 +501,7 @@ pub(super) fn poll_staged_opens(
                             tx,
                         )
                     } else if let Some(open) = &interactive {
-                        let previous = state
-                            .with_window_mut(window_key, |w| {
-                                std::mem::replace(&mut w.sub.navigating_history, open.from_history)
-                            })
-                            .unwrap_or(false);
-                        let attached = state
-                            .with_window(window_key, |w| w.pane.tabs().contains(id))
-                            .unwrap_or(false);
-                        let result = finish_attaching_markdown_doc(
-                            state,
-                            window_key,
-                            id,
-                            &outcome.path,
-                            outcome.preview,
-                            attached,
-                            open.reuse_existing_pane,
-                            open.restore_scroll,
-                            tx,
-                        );
-                        state.with_window_mut(window_key, |w| w.sub.navigating_history = previous);
-                        result
+                        open.attach(state, window_key, id, &outcome.path, outcome.preview, tx)
                     } else {
                         continue;
                     };

@@ -49,6 +49,7 @@ fn cycling_previews_releases_documents_resources_and_snapshots() {
         2
     );
     assert!(rt.main_win().snapshot_cache.borrow().len() <= 2);
+    assert!(rt.main_win().sub.saved_doc_scroll_anchors.len() <= 2);
     for i in 0..count {
         open(&mut rt, &format!("data-{i}.bin"), true);
     }

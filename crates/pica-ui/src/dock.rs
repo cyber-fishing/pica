@@ -324,18 +324,14 @@ impl WindowDock {
         Some(removed)
     }
 
-    /// Cycles focus to the next split pane (`Mod+Alt+Right`).
-    pub(crate) fn focus_next_pane(&mut self) -> bool {
+    /// Next slot in visual order for keyboard navigation.
+    pub(crate) fn next_pane(&self) -> Option<PaneSlotId> {
         let order = self.pane_order();
         if order.len() <= 1 {
-            return false;
+            return None;
         }
-        let pos = order
-            .iter()
-            .position(|&id| id == self.active_pane)
-            .unwrap_or(0);
-        self.active_pane = order[(pos + 1) % order.len()];
-        true
+        let pos = order.iter().position(|&id| id == self.active_pane)?;
+        Some(order[(pos + 1) % order.len()])
     }
 
     /// Updates a split ratio inside `rune_kit::DockLayout`.
@@ -396,7 +392,14 @@ impl WindowDock {
         from_pane: PaneSlotId,
         to_pane: PaneSlotId,
     ) -> bool {
-        if from_pane == to_pane {
+        // Validate both ends before taking the source out of its strip. A
+        // document present in both panes has two independent editor handles.
+        if from_pane == to_pane
+            || self
+                .panes
+                .get(&to_pane)
+                .is_none_or(|dest| dest.contains(&tab))
+        {
             return false;
         }
         let Some(source) = self.panes.get_mut(&from_pane) else {
@@ -505,6 +508,24 @@ impl WindowDock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_or_duplicate_moves_leave_both_panes_intact() {
+        let mut dock = WindowDock::new();
+        let source = dock.active_pane;
+        let tab = PaneTab::Tasks;
+        dock.active_mut()
+            .unwrap()
+            .open_tab(tab.clone(), false, None);
+        assert!(!dock.move_tab(tab.clone(), source, PaneSlotId(999)));
+        let dest = dock.split_pane(source, DockEdge::Right).unwrap();
+        dock.active_mut()
+            .unwrap()
+            .open_tab(tab.clone(), false, None);
+        assert!(!dock.move_tab(tab.clone(), source, dest));
+        assert_eq!(dock.panes[&source].active_tab(), Some(&tab));
+        assert_eq!(dock.panes[&dest].active_tab(), Some(&tab));
+    }
 
     #[test]
     fn enforces_max_four_panes_singleton_uniqueness_and_preview_promotion() {

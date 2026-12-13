@@ -1,13 +1,7 @@
 //! Read search matches next to the current document without changing its editor pane.
 use super::*;
-use crate::dock::{PaneSlotId, PaneTab};
-use crate::workbench_host::{activate_pane_tab, attach_document_in_slot, close_split_pane_guarded};
-use crate::workspace_search::OpenRequest;
-
-fn comparison_slot(w: &crate::state::WindowState) -> Option<PaneSlotId> {
-    w.comparison_slot
-        .filter(|slot| w.sub.dock.pane_count() > 1 && w.sub.dock.panes.contains_key(slot))
-}
+use crate::dock::PaneTab;
+use crate::workbench_host::comparison;
 
 pub(super) fn view(
     v: &WindowView<'_>,
@@ -17,8 +11,19 @@ pub(super) fn view(
 ) -> El {
     let w = v.window;
     let search = w.search_host.search();
-    let active = v.active_document().and_then(|id| v.document_path(id));
-    let slot = comparison_slot(w);
+    let pair = w.comparison_pair();
+    let focused = w.active_document_id();
+    let source = pair.map_or(w.sub.dock.active_pane, |p| p.source);
+    let note = |slot| match w.sub.dock.panes.get(&slot)?.active_tab()? {
+        PaneTab::Document(id) => Some(*id),
+        _ => None,
+    };
+    let original = note(source).and_then(|id| v.document_path(id));
+    let peer = pair.and_then(|pair| {
+        let id = note(pair.peer)?;
+        let (_, pane, _) = v.document_and_pane_in_slot(Some(pair.peer), id)?;
+        Some((v.document_path(id)?, pane.selections().primary().range()))
+    });
     let action = |key: &'static str, label: &str| {
         let name = tr(label);
         button_base(key, name.clone(), t)
@@ -44,26 +49,31 @@ pub(super) fn view(
                 w.sub.sidebar_tab = SidebarTab::Files;
             })),
         );
-    if active.is_some()
-        && (slot.is_some() || w.sub.dock.can_split())
-        && let Some(target) = search.comparison_request(active)
+    if focused.is_some()
+        && original.is_some()
+        && (pair.is_some() || w.sub.dock.can_split())
+        && let Some(target) = search.comparison_request(original, peer)
     {
         footer = footer.child(
             action(
                 "knowledge-compare",
-                if slot.is_some() {
+                if pair.is_some() {
                     "search.replace_comparison"
                 } else {
                     "search.compare"
                 },
             )
-            .on_press(wk.on_tx(move |s, k, tx| compare(s, k, &target, tx))),
+            .help(target.path.as_str().to_owned())
+            .on_press(wk.on_tx(move |s, k, tx| {
+                if let Err(err) = comparison::open(s, k, &target, true, tx) {
+                    s.toast_error(k, err.to_string(), tx);
+                }
+            })),
         );
     }
-    if let Some(peer) = slot {
+    if pair.is_some() {
         footer = footer.child(
-            action("knowledge-end", "search.end_comparison")
-                .on_press(wk.on_tx(move |s, k, tx| close_split_pane_guarded(s, k, peer, tx))),
+            action("knowledge-end", "search.end_comparison").on_press(wk.on_tx(comparison::end)),
         );
     }
     col()
@@ -73,53 +83,6 @@ pub(super) fn view(
         .min_w(0.)
         .child(crate::view::search_section(v, cx, wk.as_str()))
         .child(footer)
-}
-
-fn compare(s: &mut WorkbenchState, k: &str, request: &OpenRequest, tx: &mut Tx) {
-    let Some(w) = s.windows.get(k) else {
-        return;
-    };
-    let prior = comparison_slot(w);
-    let origin = w.sub.dock.active_pane;
-    let edge = if w.sub.viewport_width - w.sub.sidebar_width < 900. {
-        rune_kit::DockEdge::Bottom
-    } else {
-        rune_kit::DockEdge::Right
-    };
-    let id = match s.workspace.open_document(&request.path) {
-        Ok(id) => id,
-        Err(err) => {
-            s.toast_error(k, err.to_string(), tx);
-            return;
-        }
-    };
-    let slot = prior.or_else(|| {
-        s.with_window_mut(k, |w| w.sub.dock.split_pane(origin, edge))
-            .flatten()
-    });
-    let Some(slot) = slot else {
-        return;
-    };
-    if let Err(err) =
-        attach_document_in_slot(s, k, slot, id, Some(pica_editor::ProjectionPolicy::Reading))
-    {
-        if prior.is_none() {
-            s.with_window_mut(k, |w| {
-                w.sub.dock.close_pane(slot);
-                w.sub.dock.active_pane = origin;
-            });
-        }
-        s.toast_error(k, err.to_string(), tx);
-        return;
-    }
-    let tab = PaneTab::Document(id);
-    s.with_window_mut(k, |w| w.comparison_slot = Some(slot));
-    crate::workbench_host::preview::open_tab(s, k, slot, tab.clone(), true);
-    activate_pane_tab(s, k, slot, &tab, tx);
-    if let Some(range) = &request.range {
-        s.route(k, |ctx| ctx.select_buffer_range(range.clone(), false));
-        crate::view::scroll_to_caret_center_always(s, k, tx);
-    }
 }
 
 #[cfg(test)]
@@ -149,10 +112,52 @@ mod tests {
             assert_eq!(rt.main_win().sub.dock.pane_count(), 2);
             assert_ne!(rt.active_doc(), origin);
             assert_eq!(rt.state.selected_text().as_deref(), Some("Explore"));
+            assert!(
+                !rt.has_key("knowledge-compare"),
+                "no alternative to the two visible sources"
+            );
             rt.click_frame("knowledge-end");
             rt.settle();
             assert_eq!(rt.main_win().sub.dock.pane_count(), 1);
             assert_eq!(rt.active_doc(), origin);
         }
+    }
+
+    #[test]
+    fn switching_comparisons_visits_other_notes_without_losing_the_original_or_leaking_previews() {
+        let mut rt = TestWorkbench::new()
+            .unwatched()
+            .with_files(&[
+                ("a.md", "tide one"),
+                ("b.md", "tide two"),
+                ("c.md", "tide three"),
+                ("d.md", "tide four"),
+            ])
+            .open_markdown("a.md")
+            .live()
+            .boot_strict((1400., 800.), false);
+        rt.place_caret(6);
+        let source = rt.active_doc();
+        rt.press(cmd_key('k'));
+        rt.press_key(Key::Text("workspace".to_owned()));
+        rt.press_key(Key::Enter);
+        rt.settle();
+        rt.key(Key::Text("tide".to_owned()).into());
+        assert!(rt.settle_until(3000, 2, |r| r.find("knowledge-compare").is_some()));
+        for n in ["two", "three", "four", "two"] {
+            rt.click_settle("knowledge-compare");
+            assert_eq!(rt.active_text(), format!("tide {n}"));
+            assert_eq!(rt.main_win().sub.dock.pane_count(), 2);
+            assert_eq!(rt.state.workspace.open_documents().count(), 2);
+            assert_eq!(rt.state.selected_text().as_deref(), Some("tide"));
+        }
+        rt.click_settle("search-hit-d.md-0");
+        assert_eq!(rt.active_text(), "tide four");
+        assert_eq!(rt.state.workspace.open_documents().count(), 2);
+        rt.click_settle("knowledge-end");
+        assert_eq!(rt.active_doc(), source);
+        assert_eq!(rt.caret_head(source), 6);
+        assert_eq!(rt.main_win().search_host.search().query(), "tide");
+        assert!(rt.has_key("knowledge-compare"));
     }
 }

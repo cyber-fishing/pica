@@ -704,6 +704,17 @@ pub(crate) fn close_pane_tab_guarded(
     tab: &PaneTab,
     tx: &mut Tx,
 ) {
+    if state.windows.get(window_key).is_some_and(|w| {
+        w.comparison_pair().is_some_and(|pair| pair.peer == slot)
+            && w.sub
+                .dock
+                .panes
+                .get(&slot)
+                .is_some_and(|p| p.tab_count() == 1 && p.is_preview(tab))
+    }) {
+        comparison::end(state, window_key, tx);
+        return;
+    }
     if matches!(tab, PaneTab::Settings)
         && state
             .windows
@@ -747,6 +758,15 @@ pub(crate) fn close_split_pane_guarded(
     slot: crate::dock::PaneSlotId,
     tx: &mut Tx,
 ) {
+    if state
+        .windows
+        .get(window_key)
+        .and_then(|w| w.comparison_pair())
+        .is_some_and(|pair| pair.peer == slot)
+    {
+        comparison::end(state, window_key, tx);
+        return;
+    }
     let can_close = state
         .with_window(window_key, |w| {
             w.sub.dock.pane_count() > 1 && w.sub.dock.panes.contains_key(&slot)
@@ -886,6 +906,16 @@ pub(super) fn close_split_pane_unchecked(
     }
     state.with_window_ctx(window_key, |ctx| {
         if ctx.window.sub.dock.close_pane(slot).is_some() {
+            if let Some(pair) = ctx.window.comparison
+                && (slot == pair.peer || slot == pair.source)
+            {
+                // Closing a comparison should return to its source even when the
+                // workspace already had other unrelated splits.
+                ctx.window.comparison = None;
+                if slot == pair.peer && ctx.window.sub.dock.panes.contains_key(&pair.source) {
+                    ctx.window.sub.dock.active_pane = pair.source;
+                }
+            }
             ctx.window.sub.remove_pdf_slot(slot);
             sync_active_surface_from_dock(ctx.window);
             ctx.window.sub.sync_visibility(ctx.workspace);
@@ -926,6 +956,7 @@ fn switch_active_pane_tab(
         if !switched {
             return None;
         }
+        ctx.window.sub.begin_navigation();
         sync_active_surface_from_dock(ctx.window);
         if persist_layout {
             ctx.window.settings_panel.persist_layout(
@@ -1033,6 +1064,30 @@ pub(crate) fn reorder_tab_before(
     moved
 }
 
+impl WindowSubsystems {
+    /// Transfer the tab, its viewer and remembered viewport together.
+    pub(super) fn transfer_tab(
+        &mut self,
+        tab: &PaneTab,
+        from: crate::dock::PaneSlotId,
+        to: crate::dock::PaneSlotId,
+    ) -> bool {
+        if !self.dock.move_tab(tab.clone(), from, to) {
+            return false;
+        }
+        match tab {
+            PaneTab::Pdf(path) => self.move_pdf_tab(from, to, path),
+            PaneTab::Document(id) => {
+                if let Some(saved) = self.saved_doc_scroll_anchors.remove(&(from, *id)) {
+                    self.saved_doc_scroll_anchors.insert((to, *id), saved);
+                }
+            }
+            _ => {}
+        }
+        true
+    }
+}
+
 /// Moves `tab` from `from_slot` to `to_slot` (or splits `to_slot` on `edge` when `Some(edge)`).
 pub(crate) fn move_or_split_tab(
     state: &mut WorkbenchState,
@@ -1043,6 +1098,21 @@ pub(crate) fn move_or_split_tab(
     edge: Option<rune_kit::DockEdge>,
     tx: &mut Tx,
 ) -> bool {
+    let Some(w) = state.windows.get(window_key) else {
+        return false;
+    };
+    let dock = &w.sub.dock;
+    if !dock.panes.get(&from_slot).is_some_and(|p| p.contains(&tab))
+        || !dock.panes.contains_key(&to_slot)
+    {
+        return false;
+    }
+    if edge.is_none() && dock.panes[&to_slot].contains(&tab) {
+        if from_slot != to_slot {
+            activate_pane_tab(state, window_key, to_slot, &tab, tx);
+        }
+        return false;
+    }
     let dest_slot = if let Some(split_edge) = edge {
         if tab.is_singleton() {
             return false;
@@ -1061,15 +1131,9 @@ pub(crate) fn move_or_split_tab(
 
     let moved = state
         .with_window_ctx(window_key, |ctx| {
-            let moved = ctx
-                .window
-                .sub
-                .dock
-                .move_tab(tab.clone(), from_slot, dest_slot);
+            let moved = ctx.window.sub.transfer_tab(&tab, from_slot, dest_slot);
             if moved {
-                if let PaneTab::Pdf(ref pdf_path) = tab {
-                    ctx.window.sub.move_pdf_tab(from_slot, dest_slot, pdf_path);
-                }
+                ctx.window.sub.begin_navigation();
                 sync_active_surface_from_dock(ctx.window);
                 ctx.window.sub.sync_visibility(ctx.workspace);
             }

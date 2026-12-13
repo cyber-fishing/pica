@@ -284,7 +284,7 @@ pub(crate) fn capture_outgoing_doc_scroll(
     outgoing_doc: DocumentId,
     tx: &mut Tx,
 ) {
-    let Some((is_focused_slot, fallback_y)) = state.with_window_mut(window_key, |window| {
+    let Some(is_focused_slot) = state.with_window_mut(window_key, |window| {
         let is_focused = window.sub.dock.active_pane == slot;
         let fallback_y = window
             .sub
@@ -301,7 +301,7 @@ pub(crate) fn capture_outgoing_doc_scroll(
                 virtual_anchor: None,
                 fallback_y,
             });
-        (is_focused, fallback_y)
+        is_focused
     }) else {
         return;
     };
@@ -313,13 +313,15 @@ pub(crate) fn capture_outgoing_doc_scroll(
     let wkey_cb = window_key.to_owned();
     tx.read_anchor(list_key, move |s: &mut WorkbenchState, anchor, tx| {
         s.with_window_mut(&wkey_cb, |w| {
-            w.sub.saved_doc_scroll_anchors.insert(
-                (slot, outgoing_doc),
-                SavedDocScroll {
-                    virtual_anchor: anchor,
-                    fallback_y,
-                },
-            );
+            // Replacing a preview may release its viewer before Rune delivers
+            // this callback. Never recreate an entry for a released document.
+            if let Some(saved) = w
+                .sub
+                .saved_doc_scroll_anchors
+                .get_mut(&(slot, outgoing_doc))
+            {
+                saved.virtual_anchor = anchor;
+            }
         });
         tx.live_only();
     });
@@ -341,6 +343,48 @@ pub(super) fn set_slot_scroll_cells(
     }
 }
 
+impl crate::state::WindowState {
+    /// Both the old and new pane stay on screen, but they exchange focused keys.
+    pub(crate) fn focus_dock_slot(&mut self, slot: crate::dock::PaneSlotId, tx: &mut Tx) -> bool {
+        let old = self.sub.dock.active_pane;
+        if old == slot || !self.sub.dock.panes.contains_key(&slot) {
+            return false;
+        }
+        self.sub.begin_navigation();
+        self.sub.dock.active_pane = slot;
+        self.visual_goal = None;
+        self.vertical_goal = None;
+        self.visual_motion_queue.cancel();
+        sync_active_surface_from_dock(self);
+        restore_shown_pane_scroll(self, old, tx);
+        restore_shown_pane_scroll(self, slot, tx);
+        true
+    }
+}
+
+fn scroll_prefix(window: &crate::state::WindowState, slot: crate::dock::PaneSlotId) -> String {
+    if window.sub.dock.active_pane == slot {
+        String::new()
+    } else {
+        format!("{}-", slot.key())
+    }
+}
+
+/// The focused editor has an unprefixed Rune key. When focus moves, both
+/// scroll viewports remount under new keys, even if their tabs did not change.
+pub(crate) fn restore_shown_pane_scroll(
+    window: &crate::state::WindowState,
+    slot: crate::dock::PaneSlotId,
+    tx: &mut Tx,
+) {
+    if let Some(pane) = window.sub.dock.panes.get(&slot)
+        && matches!(pane.active_tab(), Some(PaneTab::Document(_)))
+    {
+        let scroll_key = format!("{}document-scroll", scroll_prefix(window, slot));
+        tx.scroll_to_instant(scroll_key, 0.0, pane.scroll_y.get());
+    }
+}
+
 /// Restores the incoming document's saved scroll anchor via `Tx::scroll_key_to`
 /// (exact pixel round-trip for virtualized docs) or `Tx::scroll_to_instant`.
 /// When no saved anchor exists for `(slot, incoming_doc)` (such as a newly opened
@@ -355,11 +399,8 @@ pub(crate) fn restore_incoming_doc_scroll(
     let Some(window) = state.windows.get(window_key) else {
         return;
     };
-    let scroll_key = if window.sub.dock.active_pane == slot {
-        "document-scroll".to_owned()
-    } else {
-        format!("pane-{}-document-scroll", slot.0)
-    };
+    let prefix = scroll_prefix(window, slot);
+    let scroll_key = format!("{prefix}document-scroll");
     if let Some(saved) = window
         .sub
         .saved_doc_scroll_anchors
@@ -367,7 +408,12 @@ pub(crate) fn restore_incoming_doc_scroll(
     {
         let fallback_y = saved.fallback_y.max(0.0);
         if let Some((ref row_key, rel_offset)) = saved.virtual_anchor {
-            tx.scroll_key_to(row_key.clone(), rel_offset);
+            // An anchor captured on an inactive pane has a scoped key. It
+            // can be restored on the focused pane or after dragging its tab.
+            let row = row_key
+                .find("vrow-")
+                .map_or(row_key.as_str(), |i| &row_key[i..]);
+            tx.scroll_key_to(format!("{prefix}{row}"), rel_offset);
         } else {
             tx.scroll_to_instant(scroll_key, 0.0, fallback_y);
         }
@@ -386,6 +432,13 @@ pub(crate) fn activate_pane_tab(
     tab: &PaneTab,
     tx: &mut Tx,
 ) {
+    if !state
+        .windows
+        .get(window_key)
+        .is_some_and(|w| w.sub.dock.panes.get(&slot).is_some_and(|p| p.contains(tab)))
+    {
+        return;
+    }
     let outgoing_doc = state
         .with_window(window_key, |w| {
             match w.sub.dock.panes.get(&slot)?.active_tab()? {
@@ -405,7 +458,7 @@ pub(crate) fn activate_pane_tab(
     }
     state.with_window_ctx(window_key, |ctx| {
         ctx.window.sub.begin_navigation();
-        ctx.window.sub.dock.active_pane = slot;
+        let old = std::mem::replace(&mut ctx.window.sub.dock.active_pane, slot);
         ctx.window.vertical_goal = None;
         ctx.window.visual_goal = None;
         ctx.window.visual_motion_queue.cancel();
@@ -415,6 +468,12 @@ pub(crate) fn activate_pane_tab(
             pane.strip.activate(handle);
         }
         sync_active_surface_from_dock(ctx.window);
+        if old != slot {
+            restore_shown_pane_scroll(ctx.window, old, tx);
+            if outgoing_doc == incoming_doc {
+                restore_shown_pane_scroll(ctx.window, slot, tx);
+            }
+        }
         ctx.window.settings_panel.persist_layout(
             ctx.window.sub.sidebar_width,
             ctx.window.sub.sidebar_collapsed,
