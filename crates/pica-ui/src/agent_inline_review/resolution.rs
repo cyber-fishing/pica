@@ -1,0 +1,330 @@
+//! Keep, revert and navigate pending inline changes.
+use super::*;
+
+impl InlineReviewStore {
+    /// Confirms and keeps one hunk (`id`). When that resolves the last pending hunk
+    /// on a document with in-memory Agent edits, persists the document atomically.
+    pub(crate) fn keep_hunk(
+        &mut self,
+        workspace: &mut WorkspaceSession,
+        id: u64,
+    ) -> Option<DocumentId> {
+        let pos = self.hunks.iter().position(|h| h.id == id)?;
+        let hunk = self.hunks.remove(pos);
+        if let Some(doc) = workspace.document_mut(hunk.document) {
+            doc.untrack(hunk.track);
+        }
+        if self.active_hunk_id == Some(id) {
+            self.active_hunk_id = self
+                .hunks
+                .iter()
+                .find(|h| h.document == hunk.document)
+                .or_else(|| self.hunks.first())
+                .map(|h| h.id);
+        }
+        self.flush_saved_if_resolved(workspace, hunk.document);
+        self.generation = self.generation.saturating_add(1);
+        Some(hunk.document)
+    }
+
+    /// Confirms and keeps every pending hunk inside `doc_id`, persisting approved edits.
+    pub(crate) fn keep_file(
+        &mut self,
+        workspace: &mut WorkspaceSession,
+        doc_id: DocumentId,
+    ) -> usize {
+        let mut removed = 0_usize;
+        let mut remaining = Vec::with_capacity(self.hunks.len());
+        for hunk in self.hunks.drain(..) {
+            if hunk.document == doc_id {
+                if let Some(doc) = workspace.document_mut(doc_id) {
+                    doc.untrack(hunk.track);
+                }
+                if self.active_hunk_id == Some(hunk.id) {
+                    self.active_hunk_id = None;
+                }
+                removed += 1;
+            } else {
+                remaining.push(hunk);
+            }
+        }
+        self.hunks = remaining;
+        if removed > 0 {
+            self.flush_saved_if_resolved(workspace, doc_id);
+            if self.active_hunk_id.is_none() {
+                self.active_hunk_id = self.hunks.first().map(|h| h.id);
+            }
+            self.generation = self.generation.saturating_add(1);
+        }
+        removed
+    }
+
+    /// Confirms and keeps every pending hunk across all open documents.
+    pub(crate) fn keep_all(&mut self, workspace: &mut WorkspaceSession) -> usize {
+        let mut touched_docs = HashSet::new();
+        let count = self.hunks.len();
+        for hunk in self.hunks.drain(..) {
+            touched_docs.insert(hunk.document);
+            if let Some(doc) = workspace.document_mut(hunk.document) {
+                doc.untrack(hunk.track);
+            }
+        }
+        self.active_hunk_id = None;
+        for doc_id in touched_docs {
+            self.flush_saved_if_resolved(workspace, doc_id);
+        }
+        if count > 0 {
+            self.generation = self.generation.saturating_add(1);
+        }
+        count
+    }
+
+    /// Reverts one hunk (`id`) cleanly back to its exact `before_text` through a
+    /// canonical undoable `Transaction` on `DocumentSession`.
+    pub(crate) fn revert_hunk(
+        &mut self,
+        workspace: &mut WorkspaceSession,
+        id: u64,
+        timestamp: Timestamp,
+    ) -> Result<Option<DocumentId>, String> {
+        let Some(pos) = self.hunks.iter().position(|h| h.id == id) else {
+            return Ok(None);
+        };
+        let hunk = self.hunks.remove(pos);
+        let Some(doc) = workspace.document_mut(hunk.document) else {
+            self.generation = self.generation.saturating_add(1);
+            return Ok(Some(hunk.document));
+        };
+        if let Some(range) = doc.tracked(hunk.track).map(|s| s.primary().range()) {
+            let tx = Transaction::new(vec![TextEdit::replace(range, hunk.before_text)])
+                .with_undo_policy(UndoPolicy::Boundary)
+                .with_origin(TransactionOrigin::User);
+            doc.commit(None, &tx, None, timestamp)
+                .map_err(|err| err.to_string())?;
+        }
+        doc.untrack(hunk.track);
+        if self.active_hunk_id == Some(id) {
+            self.active_hunk_id = self
+                .hunks
+                .iter()
+                .find(|h| h.document == hunk.document)
+                .or_else(|| self.hunks.first())
+                .map(|h| h.id);
+        }
+        let had_user_draft = self.docs_had_user_draft.contains(&hunk.document);
+        let still_has_hunks = self.hunks.iter().any(|h| h.document == hunk.document);
+        if !still_has_hunks {
+            self.docs_pending_save.remove(&hunk.document);
+            self.docs_had_user_draft.remove(&hunk.document);
+        }
+        // Only write to disk on revert if the Agent's edit had already been written to disk
+        // (`AutoApply`, `!hunk.unsaved_in_memory`), OR if all hunks on this doc were reverted
+        // AND the user did NOT have unsaved hand-written draft edits in the buffer!
+        if !hunk.unsaved_in_memory || (!still_has_hunks && !had_user_draft) {
+            self.try_save_document(workspace, hunk.document);
+        }
+        self.generation = self.generation.saturating_add(1);
+        Ok(Some(hunk.document))
+    }
+
+    /// Reverts every pending hunk inside `doc_id` back to pre-Agent text.
+    ///
+    /// When all hunks in `doc_id` are disjoint (the common case for 20+ section/paragraph
+    /// edits), commits ONE atomic undoable `Transaction` so even reverting a whole batch
+    /// can be undone in a single `Cmd+Z`. Overlapping hunks revert in exact reverse ID order.
+    pub(crate) fn revert_file(
+        &mut self,
+        workspace: &mut WorkspaceSession,
+        doc_id: DocumentId,
+        timestamp: Timestamp,
+    ) -> Result<usize, String> {
+        let mut target_hunks = Vec::new();
+        let mut remaining = Vec::with_capacity(self.hunks.len());
+        for hunk in self.hunks.drain(..) {
+            if hunk.document == doc_id {
+                if self.active_hunk_id == Some(hunk.id) {
+                    self.active_hunk_id = None;
+                }
+                target_hunks.push(hunk);
+            } else {
+                remaining.push(hunk);
+            }
+        }
+        self.hunks = remaining;
+        if target_hunks.is_empty() {
+            return Ok(0);
+        }
+        let count = target_hunks.len();
+        let any_saved_on_disk = target_hunks.iter().any(|h| !h.unsaved_in_memory);
+        let had_user_draft = self.docs_had_user_draft.remove(&doc_id);
+        let reverted = self.apply_reverts_for_doc(workspace, doc_id, target_hunks, timestamp);
+        self.docs_pending_save.remove(&doc_id);
+        if reverted.is_ok()
+            && (any_saved_on_disk || (!had_user_draft && workspace.document(doc_id).is_some()))
+        {
+            self.try_save_document(workspace, doc_id);
+        }
+        if self.active_hunk_id.is_none() {
+            self.active_hunk_id = self.hunks.first().map(|h| h.id);
+        }
+        self.generation = self.generation.saturating_add(1);
+        reverted.map(|()| count)
+    }
+
+    /// Reverts every pending hunk across all files in one action.
+    pub(crate) fn revert_all(
+        &mut self,
+        workspace: &mut WorkspaceSession,
+        timestamp: Timestamp,
+    ) -> Result<usize, String> {
+        let doc_ids: Vec<DocumentId> = {
+            let mut set = Vec::new();
+            for h in &self.hunks {
+                if !set.contains(&h.document) {
+                    set.push(h.document);
+                }
+            }
+            set
+        };
+        let mut total = 0_usize;
+        for doc_id in doc_ids {
+            total += self.revert_file(workspace, doc_id, timestamp)?;
+        }
+        Ok(total)
+    }
+
+    /// Advances (`forward = true`) or rewinds (`forward = false`) across all pending
+    /// hunks across open documents, returning `(hunk_id, document, path, offset)` to reveal.
+    pub(crate) fn navigate(
+        &mut self,
+        workspace: &WorkspaceSession,
+        active_doc: Option<DocumentId>,
+        forward: bool,
+    ) -> Option<(u64, DocumentId, WorkspacePath, BufferOffset)> {
+        let mut all = self.all_snapshots(workspace);
+        if all.is_empty() {
+            self.active_hunk_id = None;
+            return None;
+        }
+        // Keep current document's hunks grouped first so cycling stays local before jumping files.
+        if let Some(cur_doc) = active_doc {
+            all.sort_by(|a, b| {
+                let a_cur = a.document != cur_doc;
+                let b_cur = b.document != cur_doc;
+                a_cur
+                    .cmp(&b_cur)
+                    .then_with(|| a.path.as_str().cmp(b.path.as_str()))
+                    .then_with(|| a.range.start.cmp(&b.range.start))
+                    .then_with(|| a.id.cmp(&b.id))
+            });
+        }
+        let next_idx = match self
+            .active_hunk_id
+            .and_then(|cur| all.iter().position(|h| h.id == cur))
+        {
+            Some(idx) if forward => (idx + 1) % all.len(),
+            Some(idx) => (idx + all.len() - 1) % all.len(),
+            None => 0,
+        };
+        let target = &all[next_idx];
+        self.active_hunk_id = Some(target.id);
+        self.generation = self.generation.saturating_add(1);
+        Some((
+            target.id,
+            target.document,
+            target.path.clone(),
+            target.range.start,
+        ))
+    }
+
+    /// Resolves the currently active hunk inside `active_doc` (falling back to the
+    /// first pending hunk in `active_doc`), returning `(hunk_id, range)`.
+    #[must_use]
+    pub(crate) fn active_hunk_in_doc(
+        &self,
+        workspace: &WorkspaceSession,
+        doc_id: DocumentId,
+    ) -> Option<(u64, Range<BufferOffset>)> {
+        let doc = workspace.document(doc_id)?;
+        let snaps = self.snapshots_for_doc(doc_id, doc);
+        if snaps.is_empty() {
+            return None;
+        }
+        let target = self
+            .active_hunk_id
+            .and_then(|aid| snaps.iter().find(|s| s.id == aid))
+            .unwrap_or(&snaps[0]);
+        Some((target.id, target.range.clone()))
+    }
+
+    fn flush_saved_if_resolved(&mut self, workspace: &mut WorkspaceSession, doc_id: DocumentId) {
+        let still_pending = self.hunks.iter().any(|h| h.document == doc_id);
+        if !still_pending {
+            let had_user_draft = self.docs_had_user_draft.remove(&doc_id);
+            if self.docs_pending_save.remove(&doc_id) && !had_user_draft {
+                self.try_save_document(workspace, doc_id);
+            }
+        }
+    }
+
+    fn try_save_document(&mut self, workspace: &mut WorkspaceSession, doc_id: DocumentId) {
+        if let Err(err) = workspace.save_document(doc_id) {
+            self.pending_save_errors.push((doc_id, err));
+        }
+    }
+
+    fn apply_reverts_for_doc(
+        &self,
+        workspace: &mut WorkspaceSession,
+        doc_id: DocumentId,
+        mut hunks: Vec<InlineChangeHunk>,
+        timestamp: Timestamp,
+    ) -> Result<(), String> {
+        let Some(doc) = workspace.document_mut(doc_id) else {
+            return Ok(());
+        };
+        // Check whether all live tracked ranges are strictly disjoint.
+        let mut indexed: Vec<(Range<BufferOffset>, usize)> = hunks
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, h)| {
+                let r = doc.tracked(h.track)?.primary().range();
+                Some((r, idx))
+            })
+            .collect();
+        indexed.sort_by_key(|(r, idx)| (r.start, r.end, *idx));
+        let all_disjoint = indexed
+            .windows(2)
+            .all(|pair| pair[0].0.end <= pair[1].0.start);
+
+        if all_disjoint && !indexed.is_empty() {
+            let edits: Vec<TextEdit> = indexed
+                .into_iter()
+                .map(|(range, idx)| TextEdit::replace(range, hunks[idx].before_text.clone()))
+                .collect();
+            let tx = Transaction::new(edits)
+                .with_undo_policy(UndoPolicy::Boundary)
+                .with_origin(TransactionOrigin::User);
+            doc.commit(None, &tx, None, timestamp)
+                .map_err(|err| err.to_string())?;
+            for hunk in hunks {
+                doc.untrack(hunk.track);
+            }
+            return Ok(());
+        }
+
+        // Fallback for overlapping hunks: revert in strict reverse chronological order.
+        hunks.sort_by_key(|a| std::cmp::Reverse(a.id));
+        for hunk in hunks {
+            if let Some(range) = doc.tracked(hunk.track).map(|s| s.primary().range()) {
+                let tx = Transaction::new(vec![TextEdit::replace(range, hunk.before_text)])
+                    .with_undo_policy(UndoPolicy::Boundary)
+                    .with_origin(TransactionOrigin::User);
+                doc.commit(None, &tx, None, timestamp)
+                    .map_err(|err| err.to_string())?;
+            }
+            doc.untrack(hunk.track);
+        }
+        Ok(())
+    }
+}
