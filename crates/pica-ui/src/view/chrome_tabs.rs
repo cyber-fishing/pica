@@ -90,6 +90,15 @@ pub(crate) fn scroll_to_caret_smooth<S: WindowHost>(
             // inside its row, including a match deep in one wrapped paragraph.
             let row = scrollable_block_key(id, index, doc.syntax().top_level_count());
             tx.scroll_center_highlight_unless_visible_in("document-scroll", row, SELECTION_MARK);
+            // Revealing a match inside a two-axis table scrolls that grid.
+            // Its last row can still sit under the document's edge fade.
+            if let Some((pica_markdown::SyntaxKind::Table, range)) =
+                doc.syntax().top_level_spans_from(index).next()
+            {
+                let table =
+                    crate::rich_islands::table::table_element_key(doc.revision(), range.start);
+                tx.scroll_center_unless_visible_in("document-scroll", format!("{table}-scroll"));
+            }
             return;
         }
         if let Some(row) = crate::editor_motion::active_caret_vrow_key(w) {

@@ -111,8 +111,8 @@ pub(crate) struct CellSafeHtmlSpan {
 /// Read-only 2D projection of one CST `Table` leaf at a single document revision.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TableModel {
-    /// Session revision this model was built from.
-    pub revision: Revision,
+    /// Precomputed per-pane key shared by the table, its cells and the menu.
+    key: String,
     /// Exact source byte range covering the entire table node.
     pub range: Range<BufferOffset>,
     /// Projected cells present in the header. Missing cells stay implicit.
@@ -159,7 +159,9 @@ impl TableModel {
             return None;
         }
         let table = TableView::at(syntax, leaf.content_range.start)?;
-        Some(Self::from_table(rope, syntax, &table, &leaf.runs, revision))
+        Some(Self::from_table(
+            rope, syntax, &table, &leaf.runs, revision, "",
+        ))
     }
 
     /// Builds a [`TableModel`] directly from a [`TableView`] and its projected `runs`.
@@ -170,6 +172,7 @@ impl TableModel {
         table: &TableView,
         runs: &[Run],
         revision: Revision,
+        key_prefix: &str,
     ) -> Self {
         let columns = table.display_column_count();
         let schema_columns = table.column_count();
@@ -238,7 +241,10 @@ impl TableModel {
             }
         }
         Self {
-            revision,
+            key: format!(
+                "{key_prefix}{}",
+                table_element_key(revision, table_range.start)
+            ),
             range: table_range,
             header,
             header_spans,
@@ -271,8 +277,8 @@ impl TableModel {
 
     /// Stable Rune element key for this table at its revision and start offset.
     #[must_use]
-    pub(crate) fn element_key(&self) -> String {
-        table_element_key(self.revision, self.range.start)
+    pub(crate) fn element_key(&self) -> &str {
+        &self.key
     }
 }
 

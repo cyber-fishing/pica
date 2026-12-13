@@ -246,7 +246,8 @@ fn table_cells_render_inline_math_in_headers_and_body_cells() {
             on_live_resize: None,
         };
         table_island_view_with_edit(
-            &s.model,
+            s.model.clone(),
+            [680., 720.],
             &s.menu,
             WorkbenchTheme::new(true),
             callbacks,
@@ -402,6 +403,152 @@ fn navigate_table_vertical_blocked_in_raw_source_and_reading_while_live_fill_and
 }
 
 #[test]
+fn table_same_position_in_split_panes_has_distinct_grid_and_cell_keys() {
+    use crate::test_support::{TestWorkbench, cmd_key};
+    let mut rt = TestWorkbench::new()
+        .with_file(
+            "table.md",
+            "前言\n\n| A | B |\n| --- | --- |\n| 甲 | 乙 |\n",
+        )
+        .enable_all_plugins()
+        .open_markdown("table.md")
+        .live()
+        .boot_strict((1350., 800.), false);
+    rt.focus_editor();
+    rt.press(cmd_key('\\'));
+    rt.settle_frames(6);
+    assert_eq!(rt.main_win().sub.dock.pane_count(), 2);
+    let mut cells = rt
+        .elements()
+        .into_iter()
+        .filter(|e| !e.exiting)
+        .filter_map(|e| e.key)
+        .filter(|key| key.contains("rich-table-r") && key.ends_with("-r1-c0"))
+        .collect::<Vec<_>>();
+    assert_eq!(cells.len(), 2, "{cells:?}");
+    cells.sort_unstable();
+    assert_ne!(cells[0], cells[1]);
+    rt.place_caret_at("乙");
+    let triggers = |rt: &crate::test_support::TestRuntime| {
+        rt.elements()
+            .into_iter()
+            .filter(|e| !e.exiting)
+            .filter_map(|e| e.key)
+            .filter(|key| key.ends_with("-actions-trigger"))
+            .collect::<Vec<_>>()
+    };
+    let entries = triggers(&rt);
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    rt.click_frame(&entries[0]);
+    assert!(rt.main_win().sub.table_menu.open);
+    let after = triggers(&rt);
+    assert_eq!(after, entries);
+    rt.press_key(rune::Key::Escape);
+    let before = rt.main_win().sub.dock.active_pane;
+    let other = cells.iter().find(|k| !k.starts_with("rich-table")).unwrap();
+    rt.pointer_click(other);
+    assert_ne!(rt.main_win().sub.dock.active_pane, before);
+    rt.press_key(rune::Key::Text("Q".into()));
+    assert!(
+        rt.active_text()
+            .lines()
+            .last()
+            .unwrap()
+            .split('|')
+            .nth(1)
+            .unwrap()
+            .contains('Q'),
+        "{}",
+        rt.active_text()
+    );
+    let snapshots = rt.main_win().snapshot_cache.borrow();
+    assert_eq!(
+        snapshots.values().filter(|s| !s.reveal.is_empty()).count(),
+        1
+    );
+}
+
+#[test]
+fn table_long_rows_mount_near_viewport_and_edit_after_scrolling() {
+    use crate::test_support::TestWorkbench;
+    for virtual_doc in [false, true] {
+        let mut md = String::from("前言\n\n| 日期 | 降雨量 |\n| --- | --- |\n");
+        for i in 1..=400 {
+            md.push_str(&format!("| 第{i}天 | 样本{i} |\n"));
+        }
+        if virtual_doc {
+            md.push_str(&"\n其他观察。\n".repeat(72));
+        }
+        let mut rt = TestWorkbench::new()
+            .with_file("table.md", &md)
+            .enable_all_plugins()
+            .open_markdown("table.md")
+            .live()
+            .boot_strict((1060., 720.), false);
+        rt.focus_editor();
+        rt.settle_frames(4);
+        assert_eq!(rt.has_key("document-virtual-blocks"), virtual_doc);
+        let mounted = |rt: &crate::test_support::TestRuntime| -> Vec<usize> {
+            rt.elements()
+                .into_iter()
+                .filter(|e| !e.exiting)
+                .filter_map(|e| {
+                    let key = e.key.as_deref()?;
+                    key.strip_prefix("rich-table-r")?
+                        .split_once("-row-")?
+                        .1
+                        .parse()
+                        .ok()
+                })
+                .collect()
+        };
+        let first = mounted(&rt);
+        assert!(
+            (3..80).contains(&first.len()),
+            "{virtual_doc}, initial count {}",
+            first.len()
+        );
+        assert!(first.contains(&1));
+        rt.scroll_wheel("document-scroll", 12, -320.);
+        rt.settle_frames(8);
+        let after = mounted(&rt);
+        assert!(
+            (3..80).contains(&after.len()),
+            "{virtual_doc}, scrolled count {}",
+            after.len()
+        );
+        assert!(
+            !after.contains(&1),
+            "{virtual_doc}, still mounted {after:?}"
+        );
+        let [_, y, _, h] = rt.element_rect("document-scroll");
+        let (index, key) = after
+            .iter()
+            .find_map(|&index| {
+                if index < 24 {
+                    return None;
+                }
+                let key = rt.find_key_suffix(&format!("-r{index}-c1"))?;
+                let (_, cy) = rt.find(&key)?;
+                (cy > y + 55. && cy < y + h - 30.).then_some((index, key))
+            })
+            .expect("a visible data row under the pointer");
+        rt.pointer_click(&key);
+        rt.press_key(rune::Key::Text("A".into()));
+        rt.settle_frames(4);
+        let edited = rt.active_text();
+        assert_ne!(edited, md);
+        assert!(
+            edited.lines().nth(index + 3).unwrap().contains('A'),
+            "row {index}"
+        );
+        assert!(mounted(&rt).len() < 80);
+        rt.press_cmd('z');
+        assert_eq!(rt.active_text(), md);
+    }
+}
+
+#[test]
 fn table_ignores_overflowing_or_overlapping_merge_metadata() {
     let valid = pica_workspace::CellMerge {
         row: 1,
@@ -521,7 +668,7 @@ fn table_rich_cells_support_br_multiline_links_images_sup_sub_math_display_and_s
     struct App {
         model: TableModel,
         menu: TableMenuState,
-        glossary: pica_markdown::GlossaryIndex,
+        glossary: Rc<pica_markdown::GlossaryIndex>,
         selection: Option<Range<BufferOffset>>,
         clicked_cells: Vec<(usize, usize)>,
         followed_links: Vec<String>,
@@ -543,7 +690,8 @@ fn table_rich_cells_support_br_multiline_links_images_sup_sub_math_display_and_s
             on_live_resize: None,
         };
         table_island_view_with_edit(
-            &s.model,
+            s.model.clone(),
+            [680., 720.],
             &s.menu,
             WorkbenchTheme::new(false),
             callbacks,
@@ -559,12 +707,12 @@ fn table_rich_cells_support_br_multiline_links_images_sup_sub_math_display_and_s
         )
     }
 
-    let table_key = model.element_key();
+    let table_key = model.element_key().to_owned();
     let mut rt = Runtime::new(
         App {
             model,
             menu: TableMenuState::new(),
-            glossary,
+            glossary: Rc::new(glossary),
             selection: Some(full_selection),
             clicked_cells: Vec::new(),
             followed_links: Vec::new(),

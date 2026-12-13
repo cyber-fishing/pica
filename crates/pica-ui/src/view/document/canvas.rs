@@ -146,10 +146,17 @@ pub(crate) fn document_view(
 
     let body = if let Some((document, pane, pane_id)) = doc_pane {
         let rev = document.revision().get();
-        let frozen_reveal = is_focused_pane
-            .then_some(state.window.pointer_reveal_frozen.as_deref())
-            .flatten();
-        let reveal = crate::document::effective_reveal_ranges(pane, projection, frozen_reveal);
+        // An inactive split retains its insertion point, but exposing its
+        // delimiters or painting an edit box there suggests two input targets.
+        let reveal = if is_focused_pane {
+            crate::document::effective_reveal_ranges(
+                pane,
+                projection,
+                state.window.pointer_reveal_frozen.as_deref(),
+            )
+        } else {
+            Vec::new()
+        };
         let caret_buffer = pane
             .marked_range()
             .as_ref()

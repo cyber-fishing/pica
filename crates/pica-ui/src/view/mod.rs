@@ -542,7 +542,7 @@ struct BlockRenderCtx<'a> {
     agent_ranges: &'a [Range<BufferOffset>],
     comment_highlights: &'a [crate::sidecar_host::CommentHighlight],
     inline_hunks: &'a [crate::agent_inline_review::InlineHunkSnapshot],
-    glossary: &'a pica_markdown::GlossaryIndex,
+    glossary: &'a std::rc::Rc<pica_markdown::GlossaryIndex>,
     math_block_numbers: &'a std::collections::BTreeMap<usize, String>,
     compiled_custom_syntax: &'a pica_markdown::CompiledSyntaxRules,
     custom_blocks: &'a [pica_markdown::CustomBlockMatch],

@@ -75,7 +75,7 @@ pub(super) fn render_semantic_leaf(
             inner,
             theme,
             &ctx.sheet,
-            ctx.glossary,
+            ctx.glossary.as_ref(),
             is_live,
             outer.skip_outermost(),
         )
@@ -125,7 +125,7 @@ pub(super) fn render_semantic_leaf(
         && matches!(leaf.kind, LeafKind::Paragraph)
         && (!ctx.glossary.entries.is_empty() || !ctx.glossary.term_refs.is_empty()))
     .then_some((
-        ctx.glossary,
+        ctx.glossary.as_ref(),
         ctx.id,
         block.index,
         ctx.key_prefix,

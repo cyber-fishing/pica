@@ -214,6 +214,7 @@ pub(super) fn try_render_table_leaf(
         &table_view,
         &proj_runs,
         ctx.document.revision(),
+        ctx.key_prefix,
     );
     let mut callbacks = make_table_callbacks(ctx.wk, ctx.id, ctx.pane_id, ctx.document.revision());
     callbacks.inspector_trigger = object_inspector_visible(ctx.state.window);
@@ -230,6 +231,7 @@ pub(super) fn try_render_table_leaf(
             doc_rel: ctx.doc_rel,
         });
     let table_selection = (!ctx.selection_buffer.is_empty()).then_some(&ctx.selection_buffer);
+    let allow_operations = ctx.table_ops_enabled && ctx.key_prefix.is_empty();
     let table_pres = if ctx.host.is_workspace_session(ctx.wk) {
         ctx.state
             .window
@@ -248,18 +250,31 @@ pub(super) fn try_render_table_leaf(
                     .as_ref()
                     .filter(|(tk, _, _)| tk == lk.table_key)
                     .map(|(_, c, w)| (*c, *w)),
-                can_persist: ctx.table_ops_enabled,
+                can_persist: allow_operations,
             })
     } else {
         None
     };
+    let inactive_menu = crate::rich_islands::TableMenuState::default();
+    let table_menu = if ctx.key_prefix.is_empty() {
+        &ctx.state.window.sub.table_menu
+    } else {
+        &inactive_menu
+    };
     let table_el = table_island_view_with_edit(
-        &model,
-        &ctx.state.window.sub.table_menu,
+        model,
+        [
+            ctx.avail_width,
+            ctx.state
+                .window
+                .last_window_size
+                .map_or(720., |size| size[1]),
+        ],
+        table_menu,
         ctx.theme,
         callbacks,
         overlays.as_deref_mut(),
-        ctx.table_ops_enabled,
+        allow_operations,
         active_cell_edit.as_ref(),
         table_math,
         table_media,

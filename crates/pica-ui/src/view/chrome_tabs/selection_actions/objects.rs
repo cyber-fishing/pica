@@ -186,7 +186,7 @@ pub(super) fn table(
     );
     let open = state.window.sub.table_menu.is_open_for(&range);
     let toggle = callbacks.on_toggle_menu;
-    let trigger = chip(format!("{menu_key}-trigger"), tr("inspector.more"), theme)
+    let trigger = chip(format!("{menu_key}-button"), tr("inspector.more"), theme)
         .help(tr("table.actions"))
         .expanded(open)
         .on_press(wk.on_tx(move |s, k, tx| {

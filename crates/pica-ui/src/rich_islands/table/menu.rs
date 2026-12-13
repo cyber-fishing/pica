@@ -110,7 +110,7 @@ pub(super) fn build_table_menu_trigger<S: 'static>(
             on_toggle(s, toggle_range.clone(), ref_cell, tx);
         })
         .build(&kit)
-        .key(format!("{menu_key}-trigger"));
+        .key(format!("{menu_key}-button"));
 
     Menu::new(menu_key)
         .trigger(trigger_btn)

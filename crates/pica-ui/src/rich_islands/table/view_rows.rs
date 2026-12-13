@@ -3,7 +3,6 @@
 use std::ops::Range;
 use std::rc::Rc;
 
-use pica_buffer::BufferOffset;
 use pica_editor::{RunStyle, TableOp};
 use rune::{Color, El, GridTrack, InlineBox, TextStyle, Tx, col, el, row, text};
 
@@ -12,46 +11,74 @@ use crate::rich_islands::math::inline_math_box_sized_mode;
 use crate::rich_islands::media::MediaSlot;
 use crate::theme::WorkbenchTheme;
 
+use super::body::TableRows;
 use super::menu::*;
 use super::model::*;
 use super::view::*;
 use super::view_cell::*;
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn build_row<S: 'static>(
-    model: &TableModel,
+    rows: &TableRows<S>,
     row_idx: usize,
-    is_header: bool,
-    cells: &[String],
-    row_spans: &[Vec<CellRunSpan>],
-    row_math: &[Vec<CellMathSpan>],
-    row_images: &[Vec<CellImageSpan>],
-    row_safe_html: &[Vec<CellSafeHtmlSpan>],
-    columns: usize,
-    col_widths: &[f32],
-    tracks: &[GridTrack],
-    merges: &[pica_workspace::CellMerge],
-    pres_ctx: Option<&TablePresentationContext<'_>>,
-    font: TextStyle,
-    active_cell: Option<(usize, usize)>,
     active_edit: Option<&ActiveCellDisplay>,
-    preview_op: Option<&TableOp>,
+    pres_ctx: Option<&TablePresentationContext<'_>>,
     reserve_corner_trigger: bool,
-    theme: WorkbenchTheme,
-    sheet: &DocumentStyleSheet,
-    math_ctx: Option<TableMathContext<'_>>,
-    media_ctx: Option<TableMediaContext<'_>>,
-    glossary: Option<&pica_markdown::GlossaryIndex>,
-    selection: Option<&Range<BufferOffset>>,
-    callbacks: &TableCallbacks<S>,
 ) -> El {
+    let model = &rows.model;
+    let is_header = row_idx == 0;
+    let (cells, row_spans, row_math, row_images, row_safe_html, font) = if is_header {
+        (
+            &model.header,
+            &model.header_spans,
+            &model.header_math,
+            &model.header_images,
+            &model.header_safe_html,
+            rows.sheet.table_header_font,
+        )
+    } else {
+        let index = row_idx - 1;
+        (
+            &model.body[index],
+            &model.body_spans[index],
+            &model.body_math[index],
+            &model.body_images[index],
+            &model.body_safe_html[index],
+            rows.sheet.table_body_font,
+        )
+    };
+    let columns = model.columns.max(1);
+    let col_widths = &rows.widths;
+    let tracks = &rows.tracks;
+    let merges = &rows.merges;
+    let active_cell = rows.active;
+    let preview_op = rows.preview.as_ref();
+    let theme = rows.theme;
+    let sheet = &rows.sheet;
+    let math_ctx = rows.math.as_ref().map(|(store, scale)| TableMathContext {
+        store,
+        scale: *scale,
+    });
+    let media_ctx = rows
+        .media
+        .as_ref()
+        .map(|(store, doc_rel)| TableMediaContext { store, doc_rel });
+    let glossary = rows.glossary.as_deref();
+    let selection = rows.selection.as_ref();
+    let callbacks = &rows.callbacks;
     let delete_row_hit = matches!(preview_op, Some(TableOp::DeleteRow { row }) if *row == row_idx);
     let is_last_row = row_idx + 1 == model.rows();
 
     let row_fill = if delete_row_hit {
         theme.error.alpha(if theme.dark { 0.24 } else { 0.16 })
     } else if is_header {
-        theme.ink.alpha(if theme.dark { 0.028 } else { 0.024 })
+        // A sticky header must mask the moving text behind it. Composite
+        // the subtle tint now instead of leaving the row translucent.
+        let paper = sheet.table.background.unwrap_or(theme.paper);
+        theme
+            .paper
+            .mix(paper, paper.a)
+            .mix(theme.ink, if theme.dark { 0.028 } else { 0.024 })
+            .alpha(1.0)
     } else {
         Color::TRANSPARENT
     };
@@ -112,9 +139,7 @@ pub(super) fn build_row<S: 'static>(
             let cell_edit = active_edit.filter(|e| e.cell == (row_idx, col_idx));
             let extra_pr = reserve_corner_trigger && col_idx + span >= columns;
             let cur_w = col_widths.get(col_idx).copied().unwrap_or(120.0);
-            let col_nowrap = pres_ctx
-                .and_then(|p| p.presentation)
-                .is_some_and(|p| p.nowrap.get(col_idx).copied().unwrap_or(false));
+            let col_nowrap = rows.nowrap.get(col_idx).copied().unwrap_or(false);
             row_children.push(build_cell(
                 model,
                 row_idx,

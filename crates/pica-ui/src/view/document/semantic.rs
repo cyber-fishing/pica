@@ -222,6 +222,13 @@ pub(super) fn memoized_block_row(
         (
             scale.to_bits(),
             width_bucket,
+            // Crossing the fit threshold changes the table's scroll container.
+            is_table.then(|| {
+                (
+                    shared.avail_width.to_bits(),
+                    window.last_window_size.map(|[_, h]| h.to_bits()),
+                )
+            }),
             prev_is_first,
             prev_mb.to_bits(),
         ),

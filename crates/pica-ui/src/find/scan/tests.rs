@@ -114,27 +114,57 @@ fn reading_search_temporarily_opens_hidden_bodies_without_changing_fold_preferen
 
 #[test]
 fn reading_search_scrolls_to_the_selected_table_cell() {
-    let source = format!(
-        "| 日期 | 样本 |\n| --- | --- |\n{}| 08 | 近岸样本 |\n\n# 结尾\n",
-        "| 07 | 水位 |\n".repeat(55)
-    );
-    let mut rt = TestWorkbench::new()
-        .with_file("note.md", &source)
-        .enable_all_plugins()
-        .open_markdown("note.md")
-        .projection(pica_editor::ProjectionPolicy::Reading)
-        .boot_strict((920., 720.), false);
-    rt.focus_editor();
-    rt.press_cmd('f');
-    rt.press_key(Key::Text("近岸".into()));
-    rt.settle_frames(32);
-    assert_eq!(rt.main_win().find.total(), 1);
-    let [_, y, _, height] = rt.element_rect("document-scroll");
-    let (_, hit_y) = rt
-        .find(crate::view::SELECTION_MARK)
-        .expect("table selection marker is mounted");
-    assert!((y..=y + height).contains(&hit_y));
-    assert!(!rt.has_key(crate::view::EDITOR_CARET));
+    use pica_editor::ProjectionPolicy;
+    for (extra, width, height, projection) in [
+        (0, 920., 720., ProjectionPolicy::Reading),
+        (14, 920., 720., ProjectionPolicy::Reading),
+        (14, 720., 600., ProjectionPolicy::LiveWysiwyg),
+        (14, 720., 600., ProjectionPolicy::Reading),
+    ] {
+        let source = format!(
+            "# 青海湖沉积物\n\n在湖边停留的时间越长，就越能听出风向和水位的变化。一组数据需要对照当时的气温，另一组需要重新核实测量精度。\n\n| 日期 |{} 样本 |\n| --- |{} --- |\n{}| 08 |{} 近岸样本 |\n\n# 结尾\n",
+            " 水位 |".repeat(extra),
+            " --- |".repeat(extra),
+            format!("| 07 |{} 水位 |\n", " 数据 |".repeat(extra)).repeat(405),
+            " 数据 |".repeat(extra)
+        );
+        let mut rt = TestWorkbench::new()
+            .with_file("note.md", &source)
+            .enable_all_plugins()
+            .open_markdown("note.md")
+            .projection(projection)
+            .boot_strict((width, height), false);
+        rt.focus_editor();
+        rt.press_cmd('f');
+        rt.press_key(Key::Text("近岸".into()));
+        rt.settle_frames(32);
+        assert_eq!(rt.main_win().find.total(), 1);
+        let [x, y, width, height] = rt.element_rect("document-scroll");
+        let (hit_x, hit_y) = rt
+            .find(crate::view::SELECTION_MARK)
+            .expect("table selection marker is mounted");
+        assert!(
+            (y + 24. ..=y + height - 24.).contains(&hit_y) && (x..=x + width).contains(&hit_x),
+            "extra={extra} hit ({hit_x}, {hit_y}) outside [{x},{y},{width},{height}]"
+        );
+        if extra != 0 {
+            let key = rt
+                .elements()
+                .into_iter()
+                .filter(|e| !e.exiting)
+                .filter_map(|e| e.key)
+                .find(|k| k.starts_with("rich-table-r") && k.ends_with("-scroll"))
+                .unwrap();
+            let [sx, sy, sw, sh] = rt.element_rect(&key);
+            assert!(
+                (sy..=sy + sh).contains(&hit_y) && (sx..=sx + sw).contains(&hit_x),
+                "hit ({hit_x},{hit_y}) outside grid [{sx},{sy},{sw},{sh}]"
+            );
+        }
+        if projection.is_read_only() {
+            assert!(!rt.has_key(crate::view::EDITOR_CARET));
+        }
+    }
 }
 
 #[test]

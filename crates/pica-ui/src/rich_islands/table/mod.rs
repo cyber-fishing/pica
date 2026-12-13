@@ -5,6 +5,7 @@
 //! [`pica_editor::TableView`] and projected `Run`s; this module never re-parses
 //! Markdown and never stores editable table text outside `DocumentSession`.
 
+mod body;
 mod menu;
 mod model;
 mod ops;

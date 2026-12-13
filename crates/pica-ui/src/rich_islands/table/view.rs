@@ -11,6 +11,7 @@ use crate::layout_engine::DocumentStyleSheet;
 use crate::theme::WorkbenchTheme;
 
 use super::INSERT_PREVIEW_BAR_PT;
+use super::body::TableRows;
 use super::menu::*;
 use super::model::*;
 use super::ops::*;
@@ -111,7 +112,8 @@ pub(crate) fn table_island_view_configured<S: 'static>(
     show_ops_menu: bool,
 ) -> El {
     table_island_view_with_edit(
-        model,
+        model.clone(),
+        [680., 720.],
         menu_state,
         theme,
         callbacks,
@@ -132,7 +134,8 @@ pub(crate) fn table_island_view_configured<S: 'static>(
 #[must_use]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn table_island_view_with_edit<S: 'static>(
-    model: &TableModel,
+    model: TableModel,
+    viewport: [f32; 2],
     menu_state: &TableMenuState,
     theme: WorkbenchTheme,
     callbacks: TableCallbacks<S>,
@@ -141,7 +144,7 @@ pub(crate) fn table_island_view_with_edit<S: 'static>(
     active_edit: Option<&ActiveCellDisplay>,
     math_ctx: Option<TableMathContext<'_>>,
     media_ctx: Option<TableMediaContext<'_>>,
-    glossary: Option<&pica_markdown::GlossaryIndex>,
+    glossary: Option<&Rc<pica_markdown::GlossaryIndex>>,
     stylesheet: Option<&DocumentStyleSheet>,
     selection: Option<&Range<BufferOffset>>,
     pres_ctx: Option<TablePresentationContext<'_>>,
@@ -160,7 +163,7 @@ pub(crate) fn table_island_view_with_edit<S: 'static>(
     };
     let columns = model.columns.max(1);
     let rows = model.rows();
-    let table_key = model.element_key();
+    let table_key = model.element_key().to_owned();
     let menu_key = format!("{table_key}-actions");
     let is_open = menu_state.is_open_for(&model.range);
     let active_cell = active_edit
@@ -174,17 +177,14 @@ pub(crate) fn table_island_view_with_edit<S: 'static>(
         Color::TRANSPARENT
     };
     let merges = valid_merges(pres_ctx.as_ref(), rows, columns);
-    let (col_widths, tracks, total_min_w, has_custom_sizing) =
-        compute_column_tracks(model, pres_ctx.as_ref(), !merges.is_empty());
-    let show_any_menu = show_ops_menu;
+    let (col_widths, tracks, total_min_w, _) =
+        compute_column_tracks(&model, pres_ctx.as_ref(), !merges.is_empty());
     let inline_corner_trigger =
-        show_any_menu && !callbacks.inspector_trigger && overlay_layer.is_none();
+        show_ops_menu && !callbacks.inspector_trigger && overlay_layer.is_none();
 
-    let header_font = sheet.table_header_font;
-    let body_font = sheet.table_body_font;
-
+    let wide = total_min_w > viewport[0];
     let mut grid = col().w_full();
-    if total_min_w > 680.0 || has_custom_sizing {
+    if wide {
         grid = grid.min_w(total_min_w);
     }
 
@@ -192,117 +192,11 @@ pub(crate) fn table_island_view_with_edit<S: 'static>(
         grid = grid.child(insert_row_bar(&table_key, 0, theme));
     }
 
-    let mut header_row = build_row(
-        model,
-        0,
-        true,
-        &model.header,
-        &model.header_spans,
-        &model.header_math,
-        &model.header_images,
-        &model.header_safe_html,
-        columns,
-        &col_widths,
-        &tracks,
-        &merges,
-        pres_ctx.as_ref(),
-        header_font,
-        active_cell,
-        active_edit,
-        preview_op,
-        inline_corner_trigger,
-        theme,
-        sheet,
-        math_ctx,
-        media_ctx,
-        glossary,
-        selection,
-        &callbacks,
-    );
-    if model.body.len() >= 6 {
-        header_row = header_row.sticky_top(0.0).stuck_shadow(rune::Shadow {
-            x: 0.0,
-            y: 1.0,
-            blur: 4.0,
-            spread: 0.0,
-            color: Color::BLACK.alpha(if theme.dark { 0.28 } else { 0.08 }),
-            inset: false,
-        });
-    }
-    grid = grid.child(header_row);
-
-    for (idx, cells) in model.body.iter().enumerate() {
-        let row_idx = idx + 1;
-        if matches!(preview_op, Some(TableOp::InsertRow { at }) if *at == row_idx) {
-            grid = grid.child(insert_row_bar(&table_key, row_idx, theme));
-        }
-        let row_spans = model.body_spans.get(idx).map_or(&[][..], Vec::as_slice);
-        let row_math = model.body_math.get(idx).map_or(&[][..], Vec::as_slice);
-        let row_images = model.body_images.get(idx).map_or(&[][..], Vec::as_slice);
-        let row_safe_html = model.body_safe_html.get(idx).map_or(&[][..], Vec::as_slice);
-        grid = grid.child(build_row(
-            model,
-            row_idx,
-            false,
-            cells,
-            row_spans,
-            row_math,
-            row_images,
-            row_safe_html,
-            columns,
-            &col_widths,
-            &tracks,
-            &merges,
-            pres_ctx.as_ref(),
-            body_font,
-            active_cell,
-            active_edit,
-            preview_op,
-            false,
-            theme,
-            sheet,
-            math_ctx,
-            media_ctx,
-            glossary,
-            selection,
-            &callbacks,
-        ));
-    }
-
-    if matches!(preview_op, Some(TableOp::InsertRow { at }) if *at >= rows) {
-        grid = grid.child(insert_row_bar(&table_key, rows, theme));
-    }
-
-    if inline_corner_trigger {
-        let ref_cell = active_cell.unwrap_or((0, 0));
-        let trigger =
-            build_table_menu_trigger(model, &menu_key, ref_cell, is_open, theme, &callbacks);
-        grid = grid.child(
-            el().key(format!("{table_key}-corner-ops"))
-                .pin(None, Some(4.0), Some(6.0), None)
-                .child(trigger),
-        );
-    }
-
-    let mut table = col()
-        .key(table_key.clone())
-        .role("table")
-        .label(format!("Table: {rows} rows, {columns} columns"))
-        .row_count(rows)
-        .column_count(columns)
-        .w_full()
-        .fill(sheet.table.background.unwrap_or(theme.paper))
-        .border(if is_open { 1.0 } else { 0.0 }, outline_color)
-        .radius(sheet.table.radius)
-        .clip_rounded(sheet.table.radius);
-
-    table = table.child(el().w_full().min_w(0.0).scroll_x().child(grid));
-
     // Mount floating anchored trigger (`El::anchored_fit`) and `rune_kit::Menu` in `overlay_layer`.
-    if show_any_menu && let Some(layer) = overlay_layer {
+    if show_ops_menu && let Some(layer) = overlay_layer {
         let ref_cell = active_cell.unwrap_or((0, 0));
         mount_table_menu(
-            model,
+            &model,
             &table_key,
             &menu_key,
             ref_cell,
@@ -317,7 +211,96 @@ pub(crate) fn table_island_view_with_edit<S: 'static>(
         );
     }
 
-    table
+    let data = TableRows {
+        model,
+        widths: col_widths,
+        tracks,
+        merges,
+        nowrap: pres_ctx
+            .and_then(|p| p.presentation)
+            .map(|p| p.nowrap.clone())
+            .unwrap_or_default(),
+        active: active_cell,
+        preview: preview_op.cloned(),
+        theme,
+        sheet: *sheet,
+        math: math_ctx.map(|c| (c.store.clone(), c.scale)),
+        media: media_ctx.map(|c| (c.store.clone(), c.doc_rel.to_owned())),
+        glossary: glossary.cloned(),
+        selection: selection.cloned(),
+        callbacks,
+    };
+    let mut header_row = build_row(
+        &data,
+        0,
+        active_edit,
+        pres_ctx.as_ref(),
+        inline_corner_trigger,
+    );
+    if data.model.body.len() >= 6 {
+        header_row = header_row.sticky_top(0.0).stuck_shadow(rune::Shadow {
+            x: 0.0,
+            y: 1.0,
+            blur: 4.0,
+            spread: 0.0,
+            color: Color::BLACK.alpha(if theme.dark { 0.28 } else { 0.08 }),
+            inset: false,
+        });
+    }
+    grid = grid.child(header_row);
+
+    if inline_corner_trigger {
+        let ref_cell = active_cell.unwrap_or((0, 0));
+        let trigger = build_table_menu_trigger(
+            &data.model,
+            &menu_key,
+            ref_cell,
+            is_open,
+            theme,
+            &data.callbacks,
+        );
+        grid = grid.child(
+            el().key(format!("{table_key}-corner-ops"))
+                .pin(None, Some(4.0), Some(6.0), None)
+                .child(trigger),
+        );
+    }
+
+    grid = data.append(grid, active_edit);
+
+    if matches!(preview_op, Some(TableOp::InsertRow { at }) if *at >= rows) {
+        grid = grid.child(insert_row_bar(&table_key, rows, theme));
+    }
+
+    // The closest scroll container supplies Rune's virtual viewport. An
+    // x-only wrapper around every grid would mount the entire list. Let
+    // ordinary tables flow with the page and give oversized grids both axes.
+    let grid = if wide {
+        let scroll = el().key(format!("{table_key}-scroll")).w_full().min_w(0.0);
+        if rows > super::body::EAGER_ROWS + 1 {
+            scroll
+                .h((viewport[1] * 0.55).clamp(220., 620.))
+                .scroll_xy()
+                .child(grid)
+        } else {
+            scroll.scroll_x().child(grid)
+        }
+    } else {
+        grid
+    };
+
+    col()
+        .key(table_key)
+        .role("table")
+        .label(format!("Table: {rows} rows, {columns} columns"))
+        .row_count(rows)
+        .column_count(columns)
+        .w_full()
+        .fill(sheet.table.background.unwrap_or(theme.paper))
+        .border(if is_open { 1.0 } else { 0.0 }, outline_color)
+        .radius(sheet.table.radius)
+        .clip_rounded(sheet.table.radius)
+        .child(grid)
 }
 
 /// Mounts only the open `rune_kit::Menu` overlay for `model` (used by virtualized
