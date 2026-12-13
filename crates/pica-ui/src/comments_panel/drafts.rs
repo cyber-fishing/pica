@@ -17,6 +17,25 @@ impl CommentsPanelState {
         }
     }
 
+    pub(crate) fn reveal(&mut self, id: &str, threads: &[ResolvedCommentThread]) {
+        if let Some(thread) = threads.iter().find(|t| t.thread.id == id) {
+            if !self.filter.includes(thread.thread.status) {
+                self.filter = match thread.thread.status {
+                    CommentStatus::Open => CommentFilter::Open,
+                    CommentStatus::Resolved => CommentFilter::Resolved,
+                };
+            }
+            self.page = threads
+                .iter()
+                .rev()
+                .filter(|t| self.filter.includes(t.thread.status))
+                .position(|t| t.thread.id == id)
+                .unwrap_or(0)
+                / PAGE_SIZE;
+            self.selected_thread = Some(id.to_owned());
+        }
+    }
+
     pub(crate) fn open_composer(&mut self, anchor: CapturedCommentAnchor) {
         self.close_reply();
         self.confirming_delete = None;
@@ -64,6 +83,8 @@ impl CommentsPanelState {
             }
         }
         self.selected_thread = None;
+        self.page = 0;
+        self.expanded_replies = None;
         self.confirming_delete = None;
         self.close_composer();
         self.close_reply();
@@ -74,7 +95,6 @@ impl CommentsPanelState {
                 self.composer_body = body;
             }
             Some(Draft::Reply(tid, body)) => {
-                self.filter = CommentFilter::All;
                 self.start_reply(tid);
                 self.reply_body = body;
             }

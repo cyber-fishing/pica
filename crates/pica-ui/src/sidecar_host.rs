@@ -81,6 +81,8 @@ pub(crate) struct ActiveDocSidecar {
     pub tables_sig: u64,
     pub blocks_sig: u64,
     pub comments_sig: u64,
+    pub comments_error: Option<String>,
+    pub presentation_error: Option<String>,
 }
 
 impl ActiveDocSidecar {
@@ -155,8 +157,8 @@ impl ActiveDocSidecar {
 
 struct DiskDocSidecar {
     doc_rel: String,
-    presentation: DocumentPresentationRecord,
-    threads: Vec<CommentThread>,
+    presentation: Result<DocumentPresentationRecord, String>,
+    threads: Result<Vec<CommentThread>, String>,
 }
 
 /// Per-window workspace sidecar coordinator.
@@ -165,7 +167,7 @@ pub(crate) struct SidecarHost {
     active: Option<ActiveDocSidecar>,
     disk_dirty: bool,
     waker: WakerSlot,
-    reload_slot: TaskSlot<Result<DiskDocSidecar, String>>,
+    reload_slot: TaskSlot<DiskDocSidecar>,
 }
 
 impl SidecarHost {
@@ -228,11 +230,11 @@ impl SidecarHost {
     /// Reconciles active-doc cache and drains async reloads without sync `Waker` (C-9).
     pub(crate) fn poll(&mut self, target: Option<SidecarDocRef<'_>>, prefer_sync: bool) -> bool {
         let mut changed = false;
-        if let Some(Ok(disk)) = self.reload_slot.poll()
+        if let Some(disk) = self.reload_slot.poll()
             && let Some(t) = target
             && disk.doc_rel == t.doc_rel
         {
-            self.install_resolved(t, disk.presentation, disk.threads);
+            self.install_resolved(t, disk);
             changed = true;
         }
         let (Some(_), Some(t)) = (self.store.as_ref(), target) else {
@@ -259,7 +261,7 @@ impl SidecarHost {
                 let store_clone = store.clone();
                 let rel_owned = t.doc_rel.to_owned();
                 let _ = self.reload_slot.start("pica-sidecar-reload", move || {
-                    load_disk_sidecar(&store_clone, &rel_owned).map_err(|e| e.to_string())
+                    load_disk_sidecar(&store_clone, &rel_owned)
                 });
             }
         }
@@ -280,8 +282,8 @@ impl SidecarHost {
             .ok_or(SidecarError::SingleFileModeDisallowed)?;
         self.disk_dirty = false;
         self.reload_slot.cancel();
-        let disk = load_disk_sidecar(store, target.doc_rel)?;
-        self.install_resolved(target, disk.presentation, disk.threads);
+        let disk = load_disk_sidecar(store, target.doc_rel);
+        self.install_resolved(target, disk);
         Ok(())
     }
 
@@ -443,42 +445,59 @@ impl SidecarHost {
             .store
             .as_mut()
             .ok_or(SidecarError::SingleFileModeDisallowed)?;
-        let out = op(store)?;
+        let out = op(store).inspect_err(|_| {
+            // A different device may have removed a thread between the
+            // last watcher tick and a reply. Reconcile even on write errors.
+            self.disk_dirty = true;
+        })?;
         self.reload_now(target)?;
         Ok(out)
     }
 
-    fn install_resolved(
-        &mut self,
-        target: SidecarDocRef<'_>,
-        raw_presentation: DocumentPresentationRecord,
-        raw_threads: Vec<CommentThread>,
-    ) {
-        let index = self
+    // Comments and presentation live in separate files. Retain the last
+    // readable snapshot per file, never a snapshot from a different note.
+    // In particular, a failure to refresh the other file after a successful
+    // post must not invite the user to post the same comment twice.
+    fn install_resolved(&mut self, target: SidecarDocRef<'_>, disk: DiskDocSidecar) {
+        let mut current = self
             .active
             .take()
             .filter(|prev| prev.doc_id == target.doc_id && prev.doc_rel == target.doc_rel)
-            .map(|prev| prev.index)
-            .unwrap_or_default();
-        let mut current = ActiveDocSidecar {
-            doc_id: target.doc_id,
-            doc_rel: target.doc_rel.to_owned(),
-            revision: target.doc.revision(),
-            raw_presentation,
-            index,
-            resolved: ResolvedOverlays {
-                presentation: ResolvedDocumentPresentation::default(),
-                comments: raw_threads
+            .unwrap_or_else(|| ActiveDocSidecar {
+                doc_id: target.doc_id,
+                doc_rel: disk.doc_rel,
+                revision: target.doc.revision(),
+                raw_presentation: DocumentPresentationRecord::default(),
+                index: PresentationIndex::default(),
+                resolved: ResolvedOverlays {
+                    presentation: ResolvedDocumentPresentation::default(),
+                    comments: Vec::new(),
+                },
+                tables_sig: 0,
+                blocks_sig: 0,
+                comments_sig: 0,
+                comments_error: None,
+                presentation_error: None,
+            });
+        current.presentation_error = match disk.presentation {
+            Ok(record) => {
+                current.raw_presentation = record;
+                None
+            }
+            Err(reason) => Some(reason),
+        };
+        current.comments_error = match disk.threads {
+            Ok(threads) => {
+                current.resolved.comments = threads
                     .into_iter()
                     .map(|thread| ResolvedCommentThread {
                         thread,
                         anchor: AnchorMatch::Orphaned,
                     })
-                    .collect(),
-            },
-            tables_sig: 0,
-            blocks_sig: 0,
-            comments_sig: 0,
+                    .collect();
+                None
+            }
+            Err(reason) => Some(reason),
         };
         current.refresh(target.doc);
         self.active = Some(current);
@@ -547,12 +566,14 @@ pub(crate) fn merge_covers(merge: &CellMerge, row: usize, col: usize) -> bool {
         && col < merge.col.saturating_add(merge.col_span)
 }
 
-fn load_disk_sidecar(store: &SidecarStore, doc_rel: &str) -> Result<DiskDocSidecar, SidecarError> {
-    Ok(DiskDocSidecar {
+fn load_disk_sidecar(store: &SidecarStore, doc_rel: &str) -> DiskDocSidecar {
+    DiskDocSidecar {
         doc_rel: doc_rel.to_owned(),
-        presentation: store.get_document_presentation(doc_rel)?,
-        threads: store.list_comments(doc_rel)?,
-    })
+        presentation: store
+            .get_document_presentation(doc_rel)
+            .map_err(|e| e.to_string()),
+        threads: store.list_comments(doc_rel).map_err(|e| e.to_string()),
+    }
 }
 
 fn desktop_device_id(root: &Path, isolated: bool) -> String {

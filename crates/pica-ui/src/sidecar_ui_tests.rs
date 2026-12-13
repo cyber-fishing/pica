@@ -584,6 +584,7 @@ fn bilingual_light_dark_and_narrow_layout_audit_with_comments_and_table_overlays
             .live();
         seed_rich_sidecar(wb.root(), "note.md", SAMPLE_DOC);
         let mut rt = wb.boot_strict((w, h), dark);
+        let _locale = crate::i18n::with_test_locale(crate::i18n::resolve(lang, &[]));
         set_language(&mut rt, lang);
         rt.set_theme(theme);
         poll_workbench(&mut rt);
@@ -611,3 +612,5 @@ fn bilingual_light_dark_and_narrow_layout_audit_with_comments_and_table_overlays
         audit_runtime(&rt).assert_clean(&format!("sidecar-comments-{label}"));
     }
 }
+
+mod drafts;

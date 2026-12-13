@@ -23,7 +23,7 @@ desk:
     en: "Back to actions"
     zh-CN: "返回操作"
   tasks:
-    en: "Task center"
+    en: "Tasks"
     zh-CN: "任务中心"
   table:
     en: "Table"
@@ -5464,20 +5464,53 @@ comments:
     en: "Comments"
     zh-CN: "批注"
   new:
-    en: "New Comment"
-    zh-CN: "新建批注"
+    en: "Add Comment"
+    zh-CN: "添加批注"
   refresh:
     en: "Refresh Comments"
     zh-CN: "刷新批注"
   filter_open:
-    en: "Open (%{count})"
-    zh-CN: "未解决 (%{count})"
+    en: "Open"
+    zh-CN: "未解决"
   filter_resolved:
-    en: "Resolved (%{count})"
-    zh-CN: "已解决 (%{count})"
+    en: "Resolved"
+    zh-CN: "已解决"
   filter_all:
-    en: "All (%{count})"
-    zh-CN: "全部 (%{count})"
+    en: "All"
+    zh-CN: "全部"
+  show_all:
+    en: "Show all comments"
+    zh-CN: "查看全部批注"
+  previous:
+    en: "Previous comments"
+    zh-CN: "上一页批注"
+  next:
+    en: "Next comments"
+    zh-CN: "下一页批注"
+  more_replies:
+    en: "Earlier replies (%{count})"
+    zh-CN: "查看更早的 %{count} 条回复"
+  collapse_replies:
+    en: "Show recent replies"
+    zh-CN: "只看最近回复"
+  reply_removed:
+    en: "This comment was deleted. You can still copy your reply before cancelling."
+    zh-CN: "原批注已删除。你可以先复制回复草稿，再取消。"
+  copy_draft:
+    en: "Copy draft"
+    zh-CN: "复制草稿"
+  draft_copied:
+    en: "Draft copied"
+    zh-CN: "已复制草稿"
+  load_error:
+    en: "Can’t refresh comments. Your draft is safe. Refresh to try again."
+    zh-CN: "暂时无法读取批注。草稿已保留，请刷新重试。"
+  presentation_error:
+    en: "Can’t load table and fold settings for this note."
+    zh-CN: "暂时无法读取这篇笔记的表格和折叠设置。"
+  refreshed:
+    en: "Comments refreshed"
+    zh-CN: "已刷新批注"
   workspace_only_title:
     en: "Workspace required"
     zh-CN: "需要打开工作区"
@@ -5497,8 +5530,8 @@ comments:
     en: "No comments yet"
     zh-CN: "暂无批注"
   empty_hint:
-    en: "Select text in the note to add a comment."
-    zh-CN: "选择一段文字，添加批注。"
+    en: "Select text or place the cursor on a line to comment."
+    zh-CN: "选中文字，也可以直接批注光标所在行。"
   confirm_delete:
     en: "Delete this comment and its replies? This can’t be undone."
     zh-CN: "删除这条批注及全部回复？删除后无法恢复。"
@@ -5530,8 +5563,8 @@ comments:
     en: "Delete"
     zh-CN: "删除"
   jump:
-    en: "Locate"
-    zh-CN: "定位"
+    en: "Go to quote"
+    zh-CN: "跳到原文"
   badge_fuzzy:
     en: "Relocated"
     zh-CN: "已重定位"

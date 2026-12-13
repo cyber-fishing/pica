@@ -278,7 +278,9 @@ pub(super) fn poll_active_doc_and_channels(
         active_rev,
     );
 
-    let prev_sidecar_doc = ctx.window.sub.sidecar.active().map(|a| a.doc_id);
+    let previous = ctx.window.sub.sidecar.active();
+    let prev_sidecar_doc = previous.map(|a| a.doc_id);
+    let was_unavailable = previous.is_some_and(|a| a.presentation_error.is_some());
     let sidecar_target = if ctx.has_workspace && ctx.window.sub.session_mode.is_workspace() {
         active_id.zip(active_path).and_then(|(id, path)| {
             let doc = ctx.workspace.document(id)?;
@@ -300,7 +302,13 @@ pub(super) fn poll_active_doc_and_channels(
     {
         changed = true;
     }
-    let next_sidecar_doc = ctx.window.sub.sidecar.active().map(|a| a.doc_id);
+    let current = ctx.window.sub.sidecar.active();
+    let next_sidecar_doc = current.map(|a| a.doc_id);
+    if current.is_some_and(|a| a.presentation_error.is_some())
+        && (!was_unavailable || prev_sidecar_doc != next_sidecar_doc)
+    {
+        ctx.toast_error(crate::i18n::tr("comments.presentation_error"), now, None);
+    }
     if prev_sidecar_doc != next_sidecar_doc {
         ctx.window
             .sub

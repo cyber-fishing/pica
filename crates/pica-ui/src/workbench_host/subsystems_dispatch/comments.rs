@@ -15,23 +15,13 @@ pub(crate) fn toggle_comments_inspector(
             w.outline_inspector_open = false;
         } else {
             crate::workbench_chrome::actions::show(w, crate::state::RightInspectorTab::Comments);
-            if w.sub.session_mode.is_workspace() {
-                w.sub.sidecar.mark_disk_dirty();
-            }
         }
     });
 }
 
 fn resume_comment_draft(state: &mut WorkbenchState, key: &str, tx: &mut Tx) -> bool {
     let Some(input) = state
-        .with_window_mut(key, |w| {
-            let comments = &mut w.sub.comments_panel;
-            let input = comments.writing()?;
-            if comments.replying_thread.is_some() {
-                comments.filter = crate::comments_panel::CommentFilter::All;
-            }
-            Some(input)
-        })
+        .with_window(key, |w| w.sub.comments_panel.writing())
         .flatten()
     else {
         return false;
@@ -109,9 +99,26 @@ pub(crate) fn dispatch_comment_action(
     action: crate::comments_panel::CommentPanelAction,
     tx: &mut Tx,
 ) {
-    use crate::comments_panel::{CommentFilter, CommentPanelAction};
+    use crate::comments_panel::CommentPanelAction;
     use crate::sidecar_host::{SidecarDocRef, default_comment_author};
 
+    if matches!(
+        action,
+        CommentPanelAction::SubmitNewComment
+            | CommentPanelAction::SubmitReply(_)
+            | CommentPanelAction::DeleteThread(_)
+            | CommentPanelAction::ToggleStatus { .. }
+    ) && !state
+        .with_window(window_key, |w| {
+            w.active_document_id()
+                .and_then(|id| w.sub.sidecar.for_document(id))
+                .is_some_and(|a| a.comments_error.is_none())
+        })
+        .unwrap_or(false)
+    {
+        state.toast_error(window_key, crate::i18n::tr("comments.load_error"), tx);
+        return;
+    }
     match action {
         CommentPanelAction::StartNewFromSelection => {
             start_new_comment_from_selection(state, window_key, tx);
@@ -120,12 +127,44 @@ pub(crate) fn dispatch_comment_action(
             state.with_window_mut(window_key, |w| w.sub.comments_panel.close_composer());
             tx.focus(crate::view::EDITOR_KEY, false);
         }
-        CommentPanelAction::SetFilter(filter) => {
+        CommentPanelAction::SetFilter(_) | CommentPanelAction::Page(_) => {
             state.with_window_mut(window_key, |w| {
-                w.sub.comments_panel.filter = filter;
-                w.sub.comments_panel.confirming_delete = None;
+                let panel = &mut w.sub.comments_panel;
+                match action {
+                    CommentPanelAction::SetFilter(filter) => {
+                        panel.filter = filter;
+                        panel.page = 0;
+                    }
+                    CommentPanelAction::Page(page) => panel.page = page,
+                    _ => {}
+                }
+                if panel.replying_thread.is_some() && panel.writing().is_none() {
+                    panel.close_reply();
+                }
+                panel.confirming_delete = None;
+                panel.expanded_replies = None;
             });
             tx.scroll_to_instant("comments-scroll-list", 0., 0.);
+        }
+        CommentPanelAction::ToggleReplies(tid) => {
+            state.with_window_mut(window_key, |w| {
+                let expanded = &mut w.sub.comments_panel.expanded_replies;
+                *expanded = (expanded.as_ref() != Some(&tid)).then_some(tid);
+            });
+        }
+        CommentPanelAction::CopyDraft => {
+            if let Some(Some(text)) = state.with_window(window_key, |w| {
+                let panel = &w.sub.comments_panel;
+                panel.writing()?;
+                Some(if panel.composer_open {
+                    panel.composer_body.text.clone()
+                } else {
+                    panel.reply_body.text.clone()
+                })
+            }) {
+                tx.copy(text);
+                state.toast_info(window_key, crate::i18n::tr("comments.draft_copied"), tx);
+            }
         }
         CommentPanelAction::SelectThread(tid) => {
             state.with_window_mut(window_key, |w| {
@@ -148,7 +187,8 @@ pub(crate) fn dispatch_comment_action(
             let jump_range = state
                 .with_window_mut(window_key, |w| {
                     w.sub.comments_panel.selected_thread = Some(tid.clone());
-                    w.sub.sidecar.active().and_then(|active| {
+                    let id = w.active_document_id()?;
+                    w.sub.sidecar.for_document(id).and_then(|active| {
                         active
                             .resolved
                             .comments
@@ -174,21 +214,31 @@ pub(crate) fn dispatch_comment_action(
             if !state.is_workspace_session(window_key) {
                 return;
             }
-            let _ = state.with_window_ctx(window_key, |ctx| {
-                if let Some(doc_id) = ctx.window.active_document_id()
-                    && let Some(rel) = ctx
-                        .workspace
-                        .document_path(doc_id)
-                        .map(|p| p.as_str().to_owned())
-                    && let Some(doc) = ctx.workspace.document(doc_id)
-                {
-                    let _ = ctx.window.sub.sidecar.reload_now(SidecarDocRef {
-                        doc_id,
-                        doc_rel: &rel,
-                        doc,
-                    });
-                }
-            });
+            let loaded = state
+                .with_window_ctx(window_key, |ctx| {
+                    let doc_id = ctx.window.active_document_id()?;
+                    let doc_rel = ctx.workspace.document_path(doc_id)?.as_str();
+                    let doc = ctx.workspace.document(doc_id)?;
+                    ctx.window
+                        .sub
+                        .sidecar
+                        .reload_now(SidecarDocRef {
+                            doc_id,
+                            doc_rel,
+                            doc,
+                        })
+                        .ok()?;
+                    ctx.window.sub.comments_panel.confirming_delete = None;
+                    let active = ctx.window.sub.sidecar.for_document(doc_id)?;
+                    active.comments_error.is_none().then_some(())
+                })
+                .flatten()
+                .is_some();
+            if loaded {
+                state.toast_info(window_key, crate::i18n::tr("comments.refreshed"), tx);
+            } else {
+                state.toast_error(window_key, crate::i18n::tr("comments.load_error"), tx);
+            }
         }
         CommentPanelAction::SubmitNewComment => {
             if !state.is_workspace_session(window_key) {
@@ -209,6 +259,9 @@ pub(crate) fn dispatch_comment_action(
                     }
                     let anchor = ctx.window.sub.comments_panel.composer_anchor.clone()?;
                     let doc_id = anchor.doc_id;
+                    if ctx.window.active_document_id() != Some(doc_id) {
+                        return None;
+                    }
                     let rel = ctx.workspace.document_path(doc_id)?.as_str().to_owned();
                     let doc = ctx.workspace.document(doc_id)?;
                     let res = ctx.window.sub.sidecar.add_comment(
@@ -228,10 +281,14 @@ pub(crate) fn dispatch_comment_action(
                     match res {
                         Ok(created) => {
                             ctx.window.sub.comments_panel.close_composer();
-                            ctx.window.sub.comments_panel.selected_thread = Some(created.id);
-                            if ctx.window.sub.comments_panel.filter == CommentFilter::Resolved {
-                                ctx.window.sub.comments_panel.filter = CommentFilter::Open;
+                            if let Some(active) = ctx.window.sub.sidecar.for_document(doc_id) {
+                                ctx.window
+                                    .sub
+                                    .comments_panel
+                                    .reveal(&created.id, &active.resolved.comments);
                             }
+                            tx.scroll_to_instant("comments-scroll-list", 0., 0.);
+                            tx.scroll_into_view(format!("comment-thread-{}", created.id));
                             Some(Ok(()))
                         }
                         Err(e) => Some(Err(e.to_string())),
@@ -261,7 +318,10 @@ pub(crate) fn dispatch_comment_action(
                         .text
                         .trim()
                         .to_owned();
-                    if body.is_empty() {
+                    if body.is_empty()
+                        || ctx.window.sub.comments_panel.replying_thread.as_deref()
+                            != Some(tid.as_str())
+                    {
                         return None;
                     }
                     let doc_id = ctx.window.active_document_id()?;
@@ -283,8 +343,18 @@ pub(crate) fn dispatch_comment_action(
                     ) {
                         Ok(_) => {
                             ctx.window.sub.comments_panel.close_reply();
+                            if let Some(active) = ctx.window.sub.sidecar.for_document(doc_id) {
+                                ctx.window
+                                    .sub
+                                    .comments_panel
+                                    .reveal(&tid, &active.resolved.comments);
+                            }
+                            tx.scroll_into_view(format!("comment-actions-{tid}"));
                             tx.focus(crate::view::EDITOR_KEY, false);
                             None
+                        }
+                        Err(pica_workspace::SidecarError::NotFound { .. }) => {
+                            Some(crate::i18n::tr("comments.reply_removed"))
                         }
                         Err(e) => Some(e.to_string()),
                     }
@@ -332,6 +402,14 @@ pub(crate) fn dispatch_comment_action(
             }
         }
         CommentPanelAction::AskDelete(tid) => {
+            if state
+                .with_window(window_key, |w| {
+                    w.sub.comments_panel.replying_thread.as_deref() == Some(tid.as_str())
+                })
+                .unwrap_or(false)
+            {
+                return;
+            }
             state.with_window_mut(window_key, |w| {
                 w.sub.comments_panel.confirming_delete = Some(tid)
             });

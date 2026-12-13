@@ -51,6 +51,43 @@ pub(crate) fn outline_inspector_view(
         .sidecar
         .active()
         .map_or(0, crate::sidecar_host::ActiveDocSidecar::open_comment_count);
+    let show_plugins_tab =
+        window.sub.external_plugins.has_panel_plugins() || active_tab == Tab::PluginPanel;
+    let tasks = &window.sub.tasks;
+    let pending = tasks.active().len() + tasks.unread_count();
+    let page_open = window
+        .sub
+        .dock
+        .panes
+        .values()
+        .any(|p| p.contains(&crate::dock::PaneTab::Tasks));
+    let english = crate::i18n::current_locale() == crate::i18n::ENGLISH;
+    let entries = 3 + usize::from(show_plugins_tab) + usize::from(!page_open);
+    // Avoid a single stranded task button under a three-column row. On
+    // narrow rails dedicate two equal cells to each pair of destinations.
+    let paired = entries == 4 && width < if english { 266. } else { 220. };
+    let compact = width < 310.;
+    let padding = if width < 204. {
+        2.
+    } else if compact {
+        4.
+    } else {
+        6.
+    };
+    let cell = |button: El| {
+        let button = button
+            .grow(1.)
+            .h(32.)
+            .px(padding)
+            .gap(3.)
+            .center()
+            .radius(7.);
+        if paired {
+            button.min_w((width - 30.) / 2.).shrink_by(0.)
+        } else {
+            button
+        }
+    };
     let make_tab = |key: &'static str, label: String, tab: Tab| {
         let selected = active_tab == tab;
         let k_tab = wk.clone();
@@ -59,19 +96,13 @@ pub(crate) fn outline_inspector_view(
         } else {
             label.clone()
         };
-        row()
+        cell(row())
             .key(key)
             .role("tab")
             .label(accessible)
             .a11y_selected(selected)
             .focusable(true)
             .preserve_focus_on_press(true)
-            .grow(1.)
-            .h(32.)
-            .px(6.)
-            .gap(3.)
-            .center()
-            .radius(7.)
             .cursor(Cursor::Pointer)
             .fill(if selected {
                 theme.accent.alpha(0.12)
@@ -100,20 +131,10 @@ pub(crate) fn outline_inspector_view(
                     .a11y_hidden(),
             )
             .children(
-                (tab == Tab::Comments && open_comments > 0)
+                (tab == Tab::Comments && open_comments > 0 && (!english || width >= 204.))
                     .then(|| el().size(5., 5.).radius(3.).fill(theme.accent)),
             )
     };
-    let show_plugins_tab =
-        window.sub.external_plugins.has_panel_plugins() || active_tab == Tab::PluginPanel;
-    let tasks = &window.sub.tasks;
-    let pending = tasks.active().len() + tasks.unread_count();
-    let page_open = window
-        .sub
-        .dock
-        .panes
-        .values()
-        .any(|p| p.contains(&crate::dock::PaneTab::Tasks));
     let tab_bar = row()
         .key("inspector-tab-bar")
         .role("tablist")
@@ -144,13 +165,14 @@ pub(crate) fn outline_inspector_view(
         }))
         .children((!page_open).then(|| {
             let label = tr("desk.tasks");
-            button_base("desk-tasks", label.clone(), theme)
-                .h(32.)
-                .grow(1.)
-                .px(6.)
-                .center()
-                .gap(4.)
-                .radius(7.)
+            let title = tr("tasks.title");
+            let accessible = if pending > 0 {
+                format!("{title} ({pending})")
+            } else {
+                title.clone()
+            };
+            cell(button_base("desk-tasks", accessible, theme))
+                .help(title)
                 .hover(theme.hover)
                 .on_press(wk.on_tx(|s, k, tx| {
                     dispatch_status_action(
@@ -162,13 +184,17 @@ pub(crate) fn outline_inspector_view(
                 }))
                 .child(text(label).font(theme.ui).color(theme.ink).a11y_hidden())
                 .children((pending > 0).then(|| {
-                    text(pending.to_string()).font(theme.caption_strong).color(
-                        if tasks.has_unread_failed() {
-                            theme.error
-                        } else {
-                            theme.accent
-                        },
-                    )
+                    text(if pending > 99 {
+                        "99+".to_owned()
+                    } else {
+                        pending.to_string()
+                    })
+                    .font(theme.caption_strong)
+                    .color(if tasks.has_unread_failed() {
+                        theme.error
+                    } else {
+                        theme.accent
+                    })
                 }))
         }));
 
@@ -185,8 +211,11 @@ pub(crate) fn outline_inspector_view(
             let k_comp = wk.clone();
             let k_rep = wk.clone();
             let hooks = crate::comments_panel::CommentsPanelHooks::<WorkbenchState> {
+                width,
                 on_action: Rc::new(move |s, action, tx| {
-                    crate::workbench_host::dispatch_comment_action(s, &k_act, action, tx);
+                    if s.with_window(&k_act, |w| w.active_document_id()) == Some(active_doc) {
+                        crate::workbench_host::dispatch_comment_action(s, &k_act, action, tx);
+                    }
                 }),
                 edit_composer: Rc::new(move |s| {
                     &mut s

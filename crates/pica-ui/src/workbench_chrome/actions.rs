@@ -96,6 +96,12 @@ pub(crate) fn show(w: &mut WindowState, tab: Tab) {
         w.sub.sidebar_collapsed = true;
         w.search_open = false;
     }
+    if tab == Tab::Comments
+        && w.sub.session_mode.is_workspace()
+        && (!w.outline_inspector_open || w.right_inspector_tab != tab)
+    {
+        w.sub.sidecar.mark_disk_dirty();
+    }
     w.outline_inspector_open = true;
     w.right_inspector_tab = tab;
     w.agent_draft = None;
