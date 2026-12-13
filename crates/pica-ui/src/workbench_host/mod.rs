@@ -1362,6 +1362,7 @@ impl WindowSubsystems {
             );
         }
         fan_out_waker!(waker;
+            self.session_persistence => install_waker,
             self.quick_open => install_waker,
             self.folder_browser => install_waker,
             self.problems => install_waker,

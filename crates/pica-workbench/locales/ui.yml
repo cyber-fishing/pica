@@ -2633,6 +2633,9 @@ settings:
   previewing_unsaved:
     en: "Previewing unsaved changes."
     zh-CN: "正在预览未保存的更改。"
+  session_write_failed:
+    en: "Couldn’t save recent files or window state. Your documents are unaffected."
+    zh-CN: "未能保存最近打开记录或窗口状态，文档内容不受影响。"
   layout_write_failed:
     en: "Layout changes are temporary. Check settings.toml and its write permissions."
     zh-CN: "布局仅本次生效，请检查 settings.toml 的内容和写入权限。"

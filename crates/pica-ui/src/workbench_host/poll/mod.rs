@@ -105,6 +105,14 @@ pub(crate) fn poll_all(
         ctx.app.usage_tracker.tick_activity(now_inst, false);
         changed |= ctx.window.search_host.drain(ctx.workspace);
         changed |= ctx.window.settings_panel.poll();
+        if ctx.window.sub.session_persistence.take_warning() {
+            push_simple_toast(
+                &mut deferred.toasts,
+                ToastSeverity::Warning,
+                crate::i18n::tr("settings.session_write_failed"),
+            );
+            changed = true;
+        }
         if let Some(ws_stats) = ctx.window.sub.workspace_stats.poll() {
             ctx.app
                 .usage_tracker

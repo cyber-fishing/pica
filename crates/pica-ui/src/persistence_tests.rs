@@ -40,6 +40,27 @@ fn autosave_respects_conflicts_and_ime_composition() {
 }
 
 #[test]
+fn immediate_shutdown_wins_over_older_queued_session_state() {
+    let dir = tempfile::tempdir().expect("dir");
+    let root = dir.path().join("ws");
+    std::fs::create_dir(&root).expect("mkdir");
+    let (mut ctrl, _) = SessionPersistence::load_for_workspace(dir.path(), &root, false);
+    ctrl.async_io = true;
+    for _ in 0..40 {
+        ctrl.save_session_async(build_session_state(Vec::new(), 0, false));
+    }
+    ctrl.record_recent(root.clone(), RecentKind::Folder);
+    ctrl.set_notebook_window_size((680., 500.));
+    ctrl.save_session_now(&build_session_state(Vec::new(), 0, true))
+        .expect("shutdown");
+    drop(ctrl);
+    let (reloaded, session) = SessionPersistence::load_for_workspace(dir.path(), &root, false);
+    assert!(session.show_gitignored);
+    assert_eq!(reloaded.recents()[0].path, root);
+    assert_eq!(reloaded.notebook_window_size, Some((680., 500.)));
+}
+
+#[test]
 fn auxiliary_window_suspends_session_writes() {
     let dir = tempfile::tempdir().expect("dir");
     let root = dir.path().join("ws");

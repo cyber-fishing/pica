@@ -18,6 +18,8 @@ use pica_workspace::{
 };
 use rune::Waker;
 
+use crate::pending_writes::PendingWrites;
+
 mod recovery;
 pub(crate) use recovery::RecoveryController;
 
@@ -211,11 +213,30 @@ impl AutosaveController {
     }
 }
 
-#[derive(Debug)]
-enum SessionWriteJob {
-    Session(PathBuf, SessionState),
-    AppState(PathBuf, AppState),
-    NotebookWindow(PathBuf, (f32, f32)),
+/// Independent destinations. Coalescing a resize must not drop a session
+/// change or a recently opened note submitted in the same burst.
+#[derive(Default)]
+struct SessionWrites {
+    session: Option<(PathBuf, SessionState)>,
+    app: Option<(PathBuf, AppState)>,
+    notebook: Option<(PathBuf, (f32, f32))>,
+}
+
+impl SessionWrites {
+    fn writer() -> Arc<PendingWrites<Self>> {
+        Arc::new(PendingWrites::new("pica-session-io", Self::write))
+    }
+
+    fn write(self) -> bool {
+        let session = self
+            .session
+            .is_none_or(|(path, data)| data.save(&path).is_ok());
+        let app = self.app.is_none_or(|(path, data)| data.save(&path).is_ok());
+        let notebook = self
+            .notebook
+            .is_none_or(|(path, size)| save_notebook_window_size(&path, size));
+        session && app && notebook
+    }
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -241,13 +262,12 @@ fn load_notebook_window_size(path: &Path) -> Option<(f32, f32)> {
         .then_some((parsed.width, parsed.height))
 }
 
-fn save_notebook_window_size(path: &Path, (width, height): (f32, f32)) {
+fn save_notebook_window_size(path: &Path, (width, height): (f32, f32)) -> bool {
     if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
-        return;
+        return false;
     }
-    if let Ok(bytes) = serde_json::to_vec_pretty(&SavedNotebookWindowSize { width, height }) {
-        crate::ui_kit::write_atomic(path, &bytes);
-    }
+    serde_json::to_vec_pretty(&SavedNotebookWindowSize { width, height })
+        .is_ok_and(|bytes| crate::ui_kit::try_write_atomic(path, &bytes).is_ok())
 }
 
 /// Workspace session restore & `AppState` recents persistence controller.
@@ -265,7 +285,7 @@ pub(crate) struct SessionPersistence {
     pub notebook_window_size: Option<(f32, f32)>,
     pub show_gitignored: bool,
     async_io: bool,
-    writer: Option<mpsc::Sender<SessionWriteJob>>,
+    writer: Arc<PendingWrites<SessionWrites>>,
 }
 
 impl Default for SessionPersistence {
@@ -288,7 +308,7 @@ impl SessionPersistence {
             notebook_window_size: None,
             show_gitignored: false,
             async_io: false,
-            writer: None,
+            writer: SessionWrites::writer(),
         }
     }
 
@@ -330,7 +350,7 @@ impl SessionPersistence {
             notebook_window_size,
             show_gitignored: false,
             async_io: true,
-            writer: None,
+            writer: SessionWrites::writer(),
         }
     }
 
@@ -373,34 +393,22 @@ impl SessionPersistence {
             notebook_window_size,
             show_gitignored,
             async_io: false,
-            writer: None,
+            writer: SessionWrites::writer(),
         };
         (controller, session)
     }
 
-    fn enqueue_write(&mut self, job: SessionWriteJob) {
-        if self.writer.is_none() {
-            let (tx, rx) = mpsc::channel::<SessionWriteJob>();
-            let _ = rune::task::spawn("pica-session-io", move || {
-                while let Ok(item) = rx.recv() {
-                    match item {
-                        SessionWriteJob::Session(path, session) => {
-                            let _ = session.save(&path);
-                        }
-                        SessionWriteJob::AppState(path, state) => {
-                            let _ = state.save(&path);
-                        }
-                        SessionWriteJob::NotebookWindow(path, size) => {
-                            save_notebook_window_size(&path, size);
-                        }
-                    }
-                }
-            });
-            self.writer = Some(tx);
-        }
-        if let Some(tx) = &self.writer {
-            let _ = tx.send(job);
-        }
+    pub(crate) fn install_waker(&self, waker: Waker) {
+        self.writer.install_waker(waker);
+    }
+
+    pub(crate) fn take_warning(&self) -> bool {
+        self.writer.take_warning()
+    }
+
+    /// Called before a new controller reads state files for another workspace.
+    pub(crate) fn flush_pending(&self) {
+        self.writer.flush();
     }
 
     /// Replaces one missing recent path with its newly relocated destination and persists `AppState`.
@@ -426,6 +434,7 @@ impl SessionPersistence {
     /// Persists `session` immediately on the calling thread (used for clean shutdown and tests).
     pub(crate) fn save_session_now(&mut self, session: &SessionState) -> Result<(), SettingsError> {
         self.pending_save_at = None;
+        self.flush_pending();
         if self.suspended {
             return Ok(());
         }
@@ -446,7 +455,8 @@ impl SessionPersistence {
             return;
         };
         if self.async_io {
-            self.enqueue_write(SessionWriteJob::Session(path, session));
+            self.writer
+                .submit(|pending| pending.session = Some((path, session)));
         } else {
             let _ = session.save(&path);
         }
@@ -533,7 +543,8 @@ impl SessionPersistence {
             return;
         };
         if self.async_io {
-            self.enqueue_write(SessionWriteJob::AppState(path, self.app_state.clone()));
+            self.writer
+                .submit(|pending| pending.app = Some((path, self.app_state.clone())));
         } else {
             let _ = self.app_state.save(&path);
         }
@@ -553,7 +564,8 @@ impl SessionPersistence {
             return;
         };
         if self.async_io {
-            self.enqueue_write(SessionWriteJob::NotebookWindow(path, size));
+            self.writer
+                .submit(|pending| pending.notebook = Some((path, size)));
         } else {
             save_notebook_window_size(&path, size);
         }

@@ -120,6 +120,9 @@ impl WorkbenchState {
         configure: impl Fn(&mut WindowState, bool),
     ) -> Result<(), WorkbenchError> {
         self.app.islands.clear_all();
+        for w in self.windows.values() {
+            w.sub.session_persistence.flush_pending();
+        }
         let keys: Vec<String> = self.windows.keys().cloned().collect();
         for key in keys {
             let (prev_profile, prev_wb_frame, prev_nb_size) = self
