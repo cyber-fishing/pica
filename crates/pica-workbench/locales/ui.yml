@@ -2642,9 +2642,27 @@ settings:
   update_verified:
     en: "v%{version} downloaded · SHA-256 verified"
     zh-CN: "v%{version} 已下载，SHA-256 校验通过"
+  update_ready:
+    en: "Pica update downloaded and verified"
+    zh-CN: "Pica 更新包已下载并通过校验"
+  update_failed:
+    en: "Pica couldn’t download or verify the update"
+    zh-CN: "Pica 更新包下载或校验失败"
+  update_open_installer:
+    en: "Open installer"
+    zh-CN: "打开安装包"
+  update_verifying:
+    en: "Verifying the installer…"
+    zh-CN: "正在重新校验安装包…"
+  update_changed:
+    en: "The package changed or can’t be read. Download it again before installing."
+    zh-CN: "安装包已变化或无法读取，请重新下载。"
+  update_open_error:
+    en: "Couldn’t open the installer. Show it in the file manager to continue."
+    zh-CN: "无法打开安装包，请在文件管理器中查看。"
   update_show_package:
     en: "Show in folder"
-    zh-CN: "显示安装包"
+    zh-CN: "在文件夹中显示"
   update_choose_folder:
     en: "Choose where to save the Pica update"
     zh-CN: "选择更新包的保存位置"
@@ -2685,17 +2703,17 @@ settings:
     en: "Verification failed. No package was saved. Check the release page."
     zh-CN: "更新包未通过校验，未保存文件。请查看发布页。"
   update_install_mac:
-    en: "Save your work and quit Pica. Open the DMG and drag Pica into Applications to replace the previous version."
-    zh-CN: "保存文档并退出 Pica。打开 DMG，将 Pica 拖入“应用程序”并替换旧版。"
+    en: "Open the DMG, save your work and quit Pica. Drag Pica to Applications to replace the previous version."
+    zh-CN: "打开 DMG 后，保存文档并退出 Pica，再将 Pica 拖入“应用程序”并替换旧版。"
   update_install_windows:
-    en: "Save your work, quit Pica, then open the installer and keep your existing install location."
-    zh-CN: "保存文档并退出 Pica，打开安装程序并沿用原安装位置。"
+    en: "Save your work and quit Pica before continuing in the installer. Keep the current install location."
+    zh-CN: "在安装程序中继续之前，请保存文档并退出 Pica。安装时沿用原位置。"
   update_install_zip:
     en: "Save your work and quit Pica. Extract the ZIP to a new folder and run pica-desktop.exe."
     zh-CN: "保存文档并退出 Pica。将 ZIP 解压到新文件夹，运行 pica-desktop.exe。"
   update_install_deb:
-    en: "Save your work and quit Pica. Open the DEB in your system package manager to upgrade."
-    zh-CN: "保存文档并退出 Pica，使用系统软件包管理器打开 DEB 完成升级。"
+    en: "Save your work and quit Pica before confirming the upgrade in your package manager."
+    zh-CN: "先保存文档并退出 Pica，再在系统软件包管理器中确认升级。"
   update_install_tar:
     en: "Save your work and quit Pica. Extract the archive, then run ./install.sh with your previous prefix or start bin/pica-desktop directly."
     zh-CN: "保存文档并退出 Pica。解压后用原安装路径运行 ./install.sh，或直接启动 bin/pica-desktop。"

@@ -61,6 +61,27 @@ fn verified_stream_is_published_once_and_reused_only_if_identical() {
 }
 
 #[test]
+fn rechecking_a_download_rejects_missing_renamed_changed_and_linked_files() {
+    let directory = tempfile::tempdir().unwrap();
+    let asset = package(b"update");
+    let path = directory.path().join(asset.file_name());
+    assert!(asset.verify_download(&path).is_err());
+    fs::write(&path, b"update").unwrap();
+    assert_eq!(asset.verify_download(&path), Ok(()));
+    let other = directory.path().join("other.msi");
+    fs::rename(&path, &other).unwrap();
+    assert!(asset.verify_download(&other).is_err());
+    fs::write(&path, b"tamper").unwrap();
+    assert!(asset.verify_download(&path).is_err());
+    fs::remove_file(&path).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(other, &path).unwrap();
+        assert!(asset.verify_download(&path).is_err());
+    }
+}
+
+#[test]
 fn wrong_length_digest_cancellation_and_network_failure_remove_partial_files() {
     let directory = tempfile::tempdir().unwrap();
     let dir = directory.path();

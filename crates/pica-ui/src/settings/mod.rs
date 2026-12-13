@@ -74,7 +74,7 @@ pub(crate) use self::panel::SettingsPanel;
 pub(crate) use self::session::session_at;
 #[allow(unused_imports)]
 pub(crate) use self::session::{SettingsSession, SharedSettings, in_memory_session, user_settings};
-pub(crate) use self::updates::{DownloadState, UpdateCheckState};
+pub(crate) use self::updates::{DownloadState, UpdateCheckState, UpdateNotice};
 #[cfg(test)]
 #[allow(unused_imports)]
 pub(crate) use self::view::view;

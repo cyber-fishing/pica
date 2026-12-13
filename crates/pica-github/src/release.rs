@@ -108,6 +108,21 @@ pub fn evaluate(current: &str, json: &str) -> Result<UpdateCheck, UpdateError> {
     evaluate_for(current, json, package::native_target())
 }
 
+/// Simulates a portable or installed copy in cross-platform UI tests.
+///
+/// # Errors
+/// Returns the same metadata validation errors as [`evaluate`].
+#[cfg(feature = "test-support")]
+pub fn evaluate_test_target(
+    current: &str,
+    json: &str,
+    os: &str,
+    arch: &str,
+    installed: bool,
+) -> Result<UpdateCheck, UpdateError> {
+    evaluate_for(current, json, package::target_for(os, arch, installed))
+}
+
 fn evaluate_for(
     current: &str,
     json: &str,

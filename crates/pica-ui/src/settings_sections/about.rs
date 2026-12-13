@@ -51,10 +51,12 @@ pub(crate) fn about_section<S: 'static>(
             if let Some(package) = &check.package {
                 check_button = false;
                 match panel.download_state() {
-                    DownloadState::Idle | DownloadState::Failed(_) => {
+                    DownloadState::Idle | DownloadState::Failed(_) | DownloadState::Changed => {
                         actions = actions.child(download_button(package, theme, Rc::clone(&lens)));
                         if let DownloadState::Failed(error) = panel.download_state() {
                             detail = Some((tr(download_error(*error)), theme.error));
+                        } else if matches!(panel.download_state(), DownloadState::Changed) {
+                            detail = Some((tr("settings.update_changed"), theme.error));
                         }
                         (available, theme.accent)
                     }
@@ -72,7 +74,24 @@ pub(crate) fn about_section<S: 'static>(
                             theme.accent,
                         )
                     }
+                    DownloadState::Verifying => {
+                        notes_url = None;
+                        (tr("settings.update_verifying"), theme.muted)
+                    }
                     DownloadState::Ready(path) => {
+                        if package.kind().is_installer() {
+                            let open = Rc::clone(&lens);
+                            actions = actions.child(
+                                Button::new(tr("settings.update_open_installer"))
+                                    .variant(ButtonVariant::Contrast)
+                                    .control_size(ControlSize::Small)
+                                    .on_press(move |host: &mut S, _: &mut rune::Tx| {
+                                        open(host).open_verified_installer();
+                                    })
+                                    .build(&theme.kit())
+                                    .key("settings-about-open-installer"),
+                            );
+                        }
                         let path = path.clone();
                         let reveal = Rc::clone(&lens);
                         actions = actions.child(small_button(
@@ -87,7 +106,7 @@ pub(crate) fn about_section<S: 'static>(
                                 reveal(host).set_update_action_error(error);
                             },
                         ));
-                        check_button = true;
+                        check_button = !package.kind().is_installer();
                         notes_url = None;
                         detail = Some((tr(install_hint(package.kind())), theme.muted));
                         (

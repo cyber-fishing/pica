@@ -105,17 +105,42 @@ pub(crate) fn poll_all(
         ctx.app.usage_tracker.tick_activity(now_inst, false);
         changed |= ctx.window.search_host.drain(ctx.workspace);
         changed |= ctx.window.settings_panel.poll();
-        if let Some(version) = ctx.window.settings_panel.take_update_notice() {
-            ctx.window.sub.toasts.push_with_action(
-                ToastSeverity::Info,
-                crate::i18n::tr_fmt!("settings.update_notice", version => version),
-                None,
-                crate::status_chrome::TaskActionPayload::new(
-                    crate::status_chrome::ResultAction::OpenUpdates,
-                ),
-                tx.clock(),
-                Some(tx),
-            );
+        if let Some(notice) = ctx.window.settings_panel.take_update_notice() {
+            use crate::settings::UpdateNotice;
+            let message = match notice {
+                UpdateNotice::Available(version) => Some((
+                    ToastSeverity::Info,
+                    crate::i18n::tr_fmt!("settings.update_notice", version => version),
+                )),
+                UpdateNotice::Downloaded => Some((
+                    ToastSeverity::Success,
+                    crate::i18n::tr("settings.update_ready"),
+                )),
+                UpdateNotice::Failed => Some((
+                    ToastSeverity::Warning,
+                    crate::i18n::tr("settings.update_failed"),
+                )),
+                UpdateNotice::OpenInstaller(path) => {
+                    if tx.open_path(path).is_err() {
+                        ctx.window
+                            .settings_panel
+                            .set_update_action_error(Some("settings.update_open_error"));
+                    }
+                    None
+                }
+            };
+            if let Some((severity, title)) = message {
+                ctx.window.sub.toasts.push_with_action(
+                    severity,
+                    title,
+                    None,
+                    crate::status_chrome::TaskActionPayload::new(
+                        crate::status_chrome::ResultAction::OpenUpdates,
+                    ),
+                    tx.clock(),
+                    Some(tx),
+                );
+            }
             changed = true;
         }
         if ctx.window.sub.session_persistence.take_warning() {

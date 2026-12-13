@@ -21,6 +21,15 @@ pub enum PackageKind {
     LinuxTar,
 }
 
+impl PackageKind {
+    /// Formats the user can hand to the operating system for installation.
+    /// Portable archives are only revealed in the file manager.
+    #[must_use]
+    pub const fn is_installer(self) -> bool {
+        matches!(self, Self::MacDmg | Self::WindowsMsi | Self::Debian)
+    }
+}
+
 /// A package authenticated by the metadata from Pica's GitHub release.
 /// All fields are private so the downloader never accepts an arbitrary URL.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -81,7 +90,7 @@ pub(super) fn native_target() -> Option<Target> {
     target_for(std::env::consts::OS, std::env::consts::ARCH, installed)
 }
 
-fn target_for(os: &str, arch: &str, installed: bool) -> Option<Target> {
+pub(super) fn target_for(os: &str, arch: &str, installed: bool) -> Option<Target> {
     use PackageKind::{Debian, LinuxTar, MacDmg, WindowsMsi, WindowsZip};
     let (kind, arch) = match (os, arch, installed) {
         ("macos", "aarch64", _) => (MacDmg, "arm64"),

@@ -15,6 +15,10 @@ fn new_panel() -> SettingsPanel {
 }
 
 fn checked() -> Box<UpdateCheck> {
+    test_target(false)
+}
+
+fn test_target(installed: bool) -> Box<UpdateCheck> {
     let assets: Vec<_> = [
         "arm64.dmg",
         "x86_64.dmg",
@@ -31,13 +35,13 @@ fn checked() -> Box<UpdateCheck> {
             "name": name,
             "browser_download_url": format!("{}/download/v1.2.0/{name}", release::RELEASES_URL),
             "state": "uploaded",
-            "digest": format!("sha256:{}", "01".repeat(32)),
-            "size": 25_000_000,
+            "digest": "sha256:8c618fa5f1b78a7101706f191b2033f4cab14701c52c57413e4478e1de2be475",
+            "size": 4,
         })
     })
     .collect();
     Box::new(
-        release::evaluate(
+        release::evaluate_test_target(
             "1.0.0",
             &json!({
                 "tag_name":"v1.2.0",
@@ -45,6 +49,9 @@ fn checked() -> Box<UpdateCheck> {
                 "assets":assets,
             })
             .to_string(),
+            "linux",
+            "x86_64",
+            installed,
         )
         .unwrap(),
     )
@@ -109,6 +116,7 @@ fn about_only_offers_actions_that_match_the_current_step() {
                 "download",
                 "cancel-download",
                 "show-package",
+                "open-installer",
             ] {
                 let key = format!("settings-about-{suffix}");
                 assert_eq!(
@@ -127,11 +135,7 @@ fn about_only_offers_actions_that_match_the_current_step() {
         check_actions(&mut rt, &[]);
         rt.state.updates.state = UpdateCheckState::Done(Err("settings.update_limited"));
         check_actions(&mut rt, &["check-updates", "open-release"]);
-        let update = checked();
-        if update.package.is_none() {
-            continue;
-        }
-        rt.state.updates.state = UpdateCheckState::Done(Ok(update));
+        rt.state.updates.state = UpdateCheckState::Done(Ok(checked()));
         check_actions(&mut rt, &["download", "open-release"]);
         rt.state.updates.download = DownloadState::Downloading(49);
         let flag = Arc::new(AtomicBool::new(false));
@@ -144,5 +148,84 @@ fn about_only_offers_actions_that_match_the_current_step() {
         check_actions(&mut rt, &["download", "open-release"]);
         rt.state.updates.download = DownloadState::Ready("verified".into());
         check_actions(&mut rt, &["show-package", "check-updates"]);
+        rt.state.open_verified_installer();
+        assert!(
+            !rt.state.updates.transfer.is_running(),
+            "portable archives must never launch"
+        );
+        rt.state.updates.state = UpdateCheckState::Done(Ok(test_target(true)));
+        check_actions(&mut rt, &["show-package", "open-installer"]);
+        rt.state.updates.download = DownloadState::Verifying;
+        check_actions(&mut rt, &[]);
+        rt.state.updates.download = DownloadState::Changed;
+        check_actions(&mut rt, &["download", "open-release"]);
     }
+}
+
+fn finish_transfer(panel: &mut SettingsPanel) {
+    crate::test_support::wait_until(10, 5, "package verification", || {
+        panel.poll();
+        !panel.updates.transfer.is_running()
+    });
+}
+
+#[test]
+fn installer_handoff_requires_click_and_fresh_digest_and_respects_navigation() {
+    let mut panel = new_panel();
+    let directory = tempfile::tempdir().unwrap();
+    let check = test_target(true);
+    let package = check.package.clone().unwrap();
+    let path = directory.path().join(package.file_name());
+    // Existing matching bytes exercise the real transfer path without network.
+    fs::write(&path, b"Pica").unwrap();
+    panel.updates.state = UpdateCheckState::Done(Ok(check));
+    panel.download_update(&package, directory.path().into());
+    panel.set_open(false);
+    finish_transfer(&mut panel);
+    assert_eq!(panel.take_update_notice(), Some(UpdateNotice::Downloaded));
+    assert!(panel.take_update_notice().is_none());
+
+    panel.set_open(true);
+    panel.open_verified_installer();
+    assert!(matches!(panel.download_state(), DownloadState::Verifying));
+    panel.set_active_section(SettingsSection::General);
+    finish_transfer(&mut panel);
+    assert_eq!(panel.take_update_notice(), Some(UpdateNotice::Downloaded));
+
+    panel.set_active_section(SettingsSection::About);
+    panel.open_verified_installer();
+    finish_transfer(&mut panel);
+    assert_eq!(
+        panel.take_update_notice(),
+        Some(UpdateNotice::OpenInstaller(path.clone()))
+    );
+    assert!(panel.take_update_notice().is_none());
+
+    fs::write(&path, b"nope").unwrap();
+    panel.open_verified_installer();
+    finish_transfer(&mut panel);
+    assert!(matches!(panel.download_state(), DownloadState::Changed));
+    assert!(panel.take_update_notice().is_none());
+}
+
+#[test]
+fn cancelled_and_visible_downloads_do_not_duplicate_notifications() {
+    let mut panel = new_panel();
+    panel.updates.transfer.inject_result(Ok("saved".into()));
+    assert!(panel.poll());
+    assert!(panel.take_update_notice().is_none());
+    panel.set_open(false);
+    panel
+        .updates
+        .transfer
+        .inject_result(Err(DownloadError::Cancelled));
+    assert!(panel.poll());
+    assert!(panel.take_update_notice().is_none());
+    panel
+        .updates
+        .transfer
+        .inject_result(Err(DownloadError::Network));
+    assert!(panel.poll());
+    assert_eq!(panel.take_update_notice(), Some(UpdateNotice::Failed));
+    assert!(panel.take_update_notice().is_none());
 }

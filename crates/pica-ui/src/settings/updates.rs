@@ -29,14 +29,26 @@ pub(crate) enum DownloadState {
     Idle,
     Downloading(u8),
     Ready(PathBuf),
+    Verifying,
+    Changed,
     Failed(DownloadError),
+}
+
+/// Only an explicit installer click followed by a successful local recheck
+/// may reach the system's open-file action.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum UpdateNotice {
+    Available(String),
+    Downloaded,
+    Failed,
+    OpenInstaller(PathBuf),
 }
 
 pub(super) struct Updates {
     state: UpdateCheckState,
     check: TaskSlot<Option<Checked>>,
     automatic: bool,
-    notice: Option<String>,
+    notice: Option<UpdateNotice>,
     download: DownloadState,
     transfer: ProgressTaskSlot<u8, Result<PathBuf, DownloadError>>,
     cancel: Option<Arc<AtomicBool>>,
@@ -99,7 +111,7 @@ impl Updates {
                 && let Some(Ok(check)) = &result
                 && check.is_update_available()
             {
-                self.notice = Some(check.latest.to_string());
+                self.notice = Some(UpdateNotice::Available(check.latest.to_string()));
             }
             self.state = result.map_or(UpdateCheckState::Idle, UpdateCheckState::Done);
             self.automatic = false;
@@ -112,10 +124,25 @@ impl Updates {
         }
         if let Some(result) = poll.finished {
             self.cancel = None;
+            let rechecking = matches!(self.download, DownloadState::Verifying);
             self.download = match result {
-                Ok(path) => DownloadState::Ready(path),
+                Ok(path) => {
+                    self.notice = Some(if rechecking {
+                        UpdateNotice::OpenInstaller(path.clone())
+                    } else {
+                        UpdateNotice::Downloaded
+                    });
+                    DownloadState::Ready(path)
+                }
                 Err(DownloadError::Cancelled) => DownloadState::Idle,
-                Err(error) => DownloadState::Failed(error),
+                Err(error) => {
+                    self.notice = Some(UpdateNotice::Failed);
+                    if rechecking {
+                        DownloadState::Changed
+                    } else {
+                        DownloadState::Failed(error)
+                    }
+                }
             };
             changed = true;
         }
@@ -170,13 +197,44 @@ impl SettingsPanel {
         self.preview_draft();
     }
 
-    pub(crate) fn take_update_notice(&mut self) -> Option<String> {
-        let notice = self.updates.notice.take();
-        if self.is_open() && self.active_section == crate::settings_sections::SettingsSection::About
-        {
-            return None;
+    pub(crate) fn take_update_notice(&mut self) -> Option<UpdateNotice> {
+        let notice = self.updates.notice.take()?;
+        let on_page = self.is_open()
+            && self.active_section == crate::settings_sections::SettingsSection::About;
+        match (on_page, notice) {
+            (true, open @ UpdateNotice::OpenInstaller(_)) => Some(open),
+            (true, _) => None,
+            // Don't launch an installer over a document if the user left About.
+            (false, UpdateNotice::OpenInstaller(_)) => Some(UpdateNotice::Downloaded),
+            (false, notice) => Some(notice),
         }
-        notice
+    }
+
+    pub(crate) fn open_verified_installer(&mut self) {
+        let updates = &mut self.updates;
+        let (Some(asset), DownloadState::Ready(path)) = (updates.package(), &updates.download)
+        else {
+            return;
+        };
+        if updates.transfer.is_running() || !asset.kind().is_installer() {
+            return;
+        }
+        let asset = asset.clone();
+        let path = path.clone();
+        updates.notice = None;
+        updates.action_error = None;
+        if updates
+            .transfer
+            .start("pica-verify-installer", None, move |_| {
+                asset.verify_download(&path)?;
+                Ok(path)
+            })
+            .is_ok()
+        {
+            updates.download = DownloadState::Verifying;
+        } else {
+            updates.action_error = Some("settings.update_open_error");
+        }
     }
 
     pub(crate) fn update_action_error(&self) -> Option<&'static str> {
@@ -199,6 +257,7 @@ impl SettingsPanel {
         }
         let asset = expected.clone();
         let cancel = Arc::new(AtomicBool::new(false));
+        updates.notice = None;
         updates.cancel = Some(Arc::clone(&cancel));
         updates.action_error = None;
         updates.download = DownloadState::Downloading(0);

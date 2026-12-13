@@ -89,7 +89,7 @@
 
 | 能力 | 状态 | 说明 |
 | --- | --- | --- |
-| [桌面发布与版本更新](desktop-release.zh-CN.md) | 已实装 | 双架构 macOS DMG、Windows MSI / ZIP、Linux DEB / tar.gz。GitHub Releases 稳定版检查、可选启动检查、按安装类型下载和 SHA-256 校验。由用户完成安装，macOS 使用临时签名，未配置 Apple 公证或 Windows 签名 |
+| [桌面发布与版本更新](desktop-release.zh-CN.md) | 已实装 | 双架构 macOS DMG、Windows MSI / ZIP、Linux DEB / tar.gz。GitHub Releases 稳定版检查、可选启动检查、按安装类型下载、后台完成提示、SHA-256 校验和确认后打开系统安装包。由用户完成安装，macOS 使用临时签名，未配置 Apple 公证或 Windows 签名 |
 | 12 场景自动化 GPU 视觉与性能门禁（`pica-visual-check.py`） | 已实装 | 每次迭代自动检验深浅色极性、macOS 交通灯零重叠、零空闲重绘、零无键兄弟位移与长文档布局节点上限，覆盖分屏、统计页、批注、语法工作台和 400 行表格查找 |
 | 性能与内存专项（对标 `quiet-md`、CST ≤ 4 B/char、真机内存治理） | 规划中 | 详见 [#419](https://github.com/cyber-fishing/pica/issues/419) 与 [内存基线记录](memory-baseline.zh-CN.md) |
 | 释放 Rune 深度特性（`Tracked`/`region`、PDF 选字、80 语言高亮等） | 规划中 | 详见 [#421](https://github.com/cyber-fishing/pica/issues/421) |

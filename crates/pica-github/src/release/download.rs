@@ -66,19 +66,8 @@ impl ReleasePackage {
             return Err(DownloadError::Cancelled);
         }
         let destination = directory.join(&self.name);
-        match fs::symlink_metadata(&destination) {
-            Ok(meta) if meta.is_file() && meta.len() == self.bytes => {
-                let file = File::open(&destination).map_err(|_| DownloadError::Storage)?;
-                self.verify(file, io::sink(), &mut progress)
-                    .map_err(|error| match error {
-                        DownloadError::Cancelled => error,
-                        _ => DownloadError::Conflict,
-                    })?;
-                return Ok(destination);
-            }
-            Ok(_) => return Err(DownloadError::Conflict),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(_) => return Err(DownloadError::Storage),
+        if self.existing(&destination, &mut progress)? {
+            return Ok(destination);
         }
 
         let mut tmp = tempfile::Builder::new()
@@ -104,6 +93,39 @@ impl ReleasePackage {
             }
         })?;
         Ok(destination)
+    }
+
+    /// Rechecks an already downloaded package locally before a user-requested
+    /// handoff to the OS. Run on a worker, as this reads the whole file.
+    ///
+    /// # Errors
+    /// Rejects missing files, unexpected filenames, symlinks, and changed bytes.
+    pub fn verify_download(&self, path: &Path) -> Result<(), DownloadError> {
+        if path.file_name() != Some(self.name.as_ref()) || !self.existing(path, |_| true)? {
+            return Err(DownloadError::Integrity);
+        }
+        Ok(())
+    }
+
+    fn existing(
+        &self,
+        path: &Path,
+        progress: impl FnMut(u64) -> bool,
+    ) -> Result<bool, DownloadError> {
+        match fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_file() && meta.len() == self.bytes => {
+                let file = File::open(path).map_err(|_| DownloadError::Storage)?;
+                self.verify(file, io::sink(), progress)
+                    .map_err(|error| match error {
+                        DownloadError::Cancelled => error,
+                        _ => DownloadError::Conflict,
+                    })?;
+                Ok(true)
+            }
+            Ok(_) => Err(DownloadError::Conflict),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(_) => Err(DownloadError::Storage),
+        }
     }
 
     fn verify(
