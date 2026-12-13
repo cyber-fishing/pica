@@ -81,7 +81,7 @@ fn reading_search_temporarily_opens_hidden_bodies_without_changing_fold_preferen
         ("```text\n时间戳标记\n```\n", true),
     ] {
         let mut rt = TestWorkbench::new()
-            .with_file("note.md", &format!("{header}\n# 继续\n"))
+            .with_file("note.md", format!("{header}\n# 继续\n"))
             .enable_all_plugins()
             .open_markdown("note.md")
             .projection(pica_editor::ProjectionPolicy::Reading)
