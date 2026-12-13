@@ -433,22 +433,79 @@ pub(crate) fn projection_control(
     (projection, menu.build(&theme.kit(), overlays))
 }
 
-pub(in crate::view) fn build_frontmatter_card(
+/// The body can hide the raw header only if this pane can render a valid
+/// replacement. Missing, unclosed or malformed metadata remains ordinary text.
+pub(in crate::view) fn available_frontmatter(
+    state: &WindowView<'_>,
     document: &pica_editor::DocumentSession,
+    target: (DocumentId, pica_editor::PaneId),
+    read_only: bool,
+    reveal: &[Range<BufferOffset>],
+) -> Option<Rc<FrontmatterCard>> {
+    if !pica_editor::has_frontmatter(document.syntax())
+        || (!read_only && range_touches_reveal(&document.syntax().top_level_range(0)?, reveal))
+    {
+        return None;
+    }
+    let map = state.window.snapshot_cache.borrow();
+    let snapshot = map.get(&target)?;
+    snapshot
+        .frontmatter
+        .get_or_init(|| {
+            crate::rich_islands::frontmatter::inspect_frontmatter(document).map(Rc::new)
+        })
+        .clone()
+}
+
+pub(in crate::view) fn build_frontmatter_card(
+    window: &crate::state::WindowState,
+    target: (DocumentId, pica_editor::PaneId),
+    revision: pica_buffer::Revision,
+    model: &FrontmatterCard,
+    key_prefix: &str,
+    editable: bool,
     theme: WorkbenchTheme,
-) -> Option<El> {
-    frontmatter_island_view::<WorkbenchState>(
-        document,
+) -> El {
+    let expanded = window.sub.expanded_frontmatter.contains(&target);
+    let (doc_id, pane_id) = target;
+    let current = move |w: &crate::state::WindowViewMut<'_>| {
+        w.active_document() == Some(doc_id)
+            && w.window.active_pane_id(doc_id) == Some(pane_id)
+            && !w.window.syntax_studio.is_open()
+            && w.projection() == Some(ProjectionPolicy::LiveWysiwyg)
+            && w.workspace
+                .document(doc_id)
+                .is_some_and(|doc| doc.revision() == revision)
+    };
+    frontmatter_card_view::<WorkbenchState>(
+        model,
         theme,
+        crate::rich_islands::frontmatter::CardState {
+            key_prefix,
+            expanded,
+            editable,
+        },
+        move |s, tx| {
+            let k = WorkbenchState::event_key(tx).to_owned();
+            s.route(&k, |w| {
+                if !w
+                    .workspace
+                    .document(doc_id)
+                    .is_some_and(|doc| doc.pane(pane_id).is_some())
+                {
+                    return;
+                }
+                let set = &mut w.window.sub.expanded_frontmatter;
+                if !set.remove(&target) {
+                    set.insert(target);
+                }
+            });
+        },
         move |s, draft, tx| {
             let k = WorkbenchState::event_key(tx).to_owned();
             let clock = tx.clock();
             s.route(&k, |w| {
-                if w.is_read_only() {
-                    return;
-                }
-                if let Some(doc_id) = w.active_document()
-                    && let Some(pane_id) = w.window.active_pane_id(doc_id)
+                if current(w)
                     && let Some(doc) = w.workspace.document_mut(doc_id)
                 {
                     match set_frontmatter_draft(doc, Some(pane_id), draft) {
@@ -466,9 +523,12 @@ pub(in crate::view) fn build_frontmatter_card(
         move |s, tx| {
             let k = WorkbenchState::event_key(tx).to_owned();
             s.route(&k, |w| {
-                w.select_buffer_range(BufferOffset::ZERO..BufferOffset::ZERO, false);
+                if current(w) {
+                    w.select_buffer_range(BufferOffset::ZERO..BufferOffset::ZERO, false);
+                    tx.focus(EDITOR_KEY, false);
+                    crate::input::reveal_caret(tx);
+                }
             });
-            tx.focus(EDITOR_KEY, false);
         },
     )
 }

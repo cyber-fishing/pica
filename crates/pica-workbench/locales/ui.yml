@@ -591,11 +591,11 @@ frontmatter:
     en: "Toggle Draft Status"
     zh-CN: "切换草稿状态"
   edit_source:
-    en: "Edit frontmatter source"
-    zh-CN: "编辑文件头源码"
+    en: "Edit source"
+    zh-CN: "编辑源码"
   website_allowed:
-    en: "Frontmatter allows publishing; workspace rules still apply"
-    zh-CN: "文件头允许发布；仍受工作区发布规则约束"
+    en: "Workspace rules determine site visibility"
+    zh-CN: "是否发布到网站取决于工作区规则"
   website_hidden_draft:
     en: "Not published while Draft is on"
     zh-CN: "开启草稿时不会发布"
@@ -609,8 +609,8 @@ frontmatter:
     en: "Website visibility also follows file and folder rules in .pica-site.toml. A workspace rule can keep a note hidden even when frontmatter allows publishing."
     zh-CN: "网站可见性还受 .pica-site.toml 中的文件和文件夹规则约束。即使文件头允许发布，工作区规则仍可隐藏这篇笔记。"
   more_fields:
-    en: "%{count} more fields · edit in Source"
-    zh-CN: "另有 %{count} 个字段 · 可在源码中编辑"
+    en: "%{count} more fields in source"
+    zh-CN: "源码中另有 %{count} 个字段"
   invalid_draft:
     en: "Draft was not changed. Set draft to true or false in Source first."
     zh-CN: "草稿状态未更改。请先在源码中将 draft 设为 true 或 false。"

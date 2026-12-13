@@ -34,6 +34,15 @@ pub(in crate::view) fn can_reuse_doc_meta(
     let Some(change) = new_syntax.changed_blocks_since(prev_syntax.id()) else {
         return false;
     };
+    // Multi-block <details> carries both block indexes and source spans.
+    // An edit before or inside the last disclosure can shift its boundaries.
+    if meta
+        .html_details_blocks
+        .last()
+        .is_some_and(|last| change.old.start <= last.end_block_index)
+    {
+        return false;
+    }
     let has_custom_block_rules = !meta.compiled_custom_syntax.block_rules().is_empty();
     let has_custom_inline_rules = !meta.compiled_custom_syntax.inline_rules().is_empty();
     let is_safe_leaf = |kind: Option<SyntaxKind>| {
@@ -46,7 +55,6 @@ pub(in crate::view) fn can_reuse_doc_meta(
                     | SyntaxKind::ThematicBreak
                     | SyntaxKind::FencedCodeBlock
                     | SyntaxKind::IndentedCodeBlock
-                    | SyntaxKind::HtmlBlock
                     | SyntaxKind::Table
             )
         )
@@ -64,11 +72,7 @@ pub(in crate::view) fn can_reuse_doc_meta(
         if has_custom_inline_rules
             && matches!(
                 kind,
-                Some(
-                    SyntaxKind::FencedCodeBlock
-                        | SyntaxKind::IndentedCodeBlock
-                        | SyntaxKind::HtmlBlock
-                )
+                Some(SyntaxKind::FencedCodeBlock | SyntaxKind::IndentedCodeBlock)
             )
         {
             return false;
@@ -174,6 +178,21 @@ pub(crate) fn document_view(
             });
             if !cache_hit {
                 let prev_entry = cache_map.get(&(id, pane_id));
+                // Body edits may invalidate math or glossary positions while
+                // leaving the opening block and its parsed summary untouched.
+                let frontmatter = prev_entry
+                    .filter(|old| {
+                        old.frontmatter.get().is_some()
+                            && (old.syntax.id() == document.syntax().id()
+                                || document
+                                    .syntax()
+                                    .changed_blocks_since(old.syntax.id())
+                                    .is_some_and(|delta| {
+                                        delta.old.start > 0 && delta.new.start > 0
+                                    }))
+                    })
+                    .map(|old| old.frontmatter.clone())
+                    .unwrap_or_default();
                 let prev_viewport = prev_entry
                     .filter(|c| c.id == id && c.policy == projection)
                     .map(|c| c.viewport.clone());
@@ -261,6 +280,7 @@ pub(crate) fn document_view(
                         block_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
                         rendered_oversized: std::cell::RefCell::new(rendered_oversized),
                         doc_meta: std::cell::RefCell::new(prev_doc_meta),
+                        frontmatter,
                     },
                 );
             }

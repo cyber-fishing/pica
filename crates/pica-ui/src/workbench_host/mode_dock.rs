@@ -799,6 +799,7 @@ pub(super) fn close_document_in_slot(
                         .snapshot_cache
                         .borrow_mut()
                         .remove(&(doc_id, pid));
+                    ctx.window.sub.expanded_frontmatter.remove(&(doc_id, pid));
                     ctx.window.sub.mermaid_zoom.remove_pane(doc_id, pid);
                 }
                 ctx.window

@@ -134,6 +134,9 @@ pub(crate) struct CachedSnapshot {
         std::collections::HashMap<usize, std::sync::Arc<crate::document::BlockSnapshot>>,
     >,
     pub(crate) doc_meta: std::cell::RefCell<Option<CachedDocMetadata>>,
+    /// Includes negative results for malformed headers. Never retain the full metadata map.
+    pub(crate) frontmatter:
+        std::cell::OnceCell<Option<std::rc::Rc<crate::rich_islands::FrontmatterCard>>>,
 }
 
 impl CachedSnapshot {

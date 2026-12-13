@@ -42,11 +42,6 @@ pub(super) fn render_semantic_leaf(
         return LeafRenderOutcome::BlankSpacer(render_glossary_leaf_card(ctx, gl_block));
     }
 
-    // Hide raw Frontmatter text when Live card is active and cursor is outside.
-    if ctx.frontmatter_card_shown && matches!(leaf.kind, LeafKind::Frontmatter) && !leaf_revealed {
-        return LeafRenderOutcome::Skip;
-    }
-
     // Collapse completely folded LinkReferenceDefinition and HTML comment blocks.
     if is_live
         && !leaf_revealed
@@ -251,6 +246,16 @@ pub(in crate::view) fn render_semantic_block(
     mut overlays: Option<&mut Vec<El>>,
 ) -> El {
     let is_live = ctx.is_live;
+
+    // Oversized blocks are represented by a bounded raw paragraph. Use
+    // the validated opening block, not its temporary leaf classification.
+    if block.index == 0 && ctx.frontmatter_card_shown {
+        return el()
+            .key(format!("{}{}", ctx.key_prefix, block_key(ctx.id, 0)))
+            .w_full()
+            .h(0.)
+            .no_scroll_anchor();
+    }
 
     if let Some(custom_el) = try_render_custom_block(ctx, block) {
         return custom_el;

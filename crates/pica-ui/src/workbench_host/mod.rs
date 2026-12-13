@@ -863,6 +863,8 @@ pub(crate) struct WindowSubsystems {
     pub(crate) workspace_stats: crate::usage_stats::WorkspaceStatsHost,
     /// True once the user explicitly dismissed the scattered-media consolidation suggestion banner.
     pub(crate) scattered_media_banner_dismissed: bool,
+    /// Only explicit metadata disclosures expand, independently in split panes.
+    pub(crate) expanded_frontmatter: BTreeSet<(DocumentId, pica_editor::PaneId)>,
     /// Document glossary blocks (`(DocumentId, block_index)`) currently expanded in Live/Reading view.
     pub(crate) expanded_glossary_blocks: BTreeSet<(DocumentId, usize)>,
     /// Cached workspace + global glossary entries loaded from `.pica-glossary/` & `.pica-glossary.md`.
@@ -1191,6 +1193,7 @@ impl WindowSubsystems {
             workspace_stats: crate::usage_stats::WorkspaceStatsHost::new(root.clone()),
             scattered_media_banner_dismissed: !is_workspace,
             expanded_glossary_blocks: BTreeSet::new(),
+            expanded_frontmatter: BTreeSet::new(),
             workspace_glossary: initial_glossary_entries,
             workspace_glossary_records: initial_glossary_records,
             glossary_epoch: 1,

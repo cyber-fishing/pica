@@ -32,7 +32,9 @@ use crate::document::{
 use crate::editor_decorations::{QuickFixPopover, diagnostic_squiggle, severity_color};
 use crate::input;
 use crate::layout_engine::DocumentStyleSheet;
-use crate::rich_islands::frontmatter::{frontmatter_island_view, set_frontmatter_draft};
+use crate::rich_islands::frontmatter::{
+    FrontmatterCard, frontmatter_card_view, set_frontmatter_draft,
+};
 use crate::rich_islands::highlight::{CodeSource, HighlightSlot, code_body_range_in};
 use crate::rich_islands::math::{
     block_math_element_styled_numbered, block_math_preview_immediate, inline_math_box_sized_mode,
@@ -582,7 +584,7 @@ struct SharedDocMeta {
     doc_path: Option<pica_workspace::WorkspacePath>,
     doc_rel: String,
     note_media_enabled: bool,
-    frontmatter_card_shown: bool,
+    frontmatter: Option<Rc<FrontmatterCard>>,
     math_enabled: bool,
     mermaid_enabled: bool,
     highlight_enabled: bool,
@@ -820,13 +822,13 @@ impl SharedDocMeta {
         let doc_path = state.document_path(id).cloned();
         let doc_rel = doc_path.as_ref().map_or("", |p| p.as_str()).to_owned();
 
-        let first_block_range = document.syntax().top_level_range(0);
-        let frontmatter_card_shown = is_live
-            && plugins.enabled(plugin_ids::WORKSPACE_TOOLS)
-            && (is_read_only
-                || !first_block_range
-                    .as_ref()
-                    .is_some_and(|r| range_touches_reveal(r, reveal)));
+        let frontmatter = if is_live && plugins.enabled(plugin_ids::WORKSPACE_TOOLS) {
+            pane_id_opt.and_then(|pid| {
+                document::available_frontmatter(state, document, (id, pid), is_read_only, reveal)
+            })
+        } else {
+            None
+        };
 
         let mut agent_sig: u64 = 0xcbf2_9ce4_8422_2325 ^ (agent_ranges.len() as u64);
         for r in &agent_ranges {
@@ -900,7 +902,7 @@ impl SharedDocMeta {
             doc_path,
             doc_rel,
             note_media_enabled: is_live && plugins.enabled(plugin_ids::NOTE_MEDIA),
-            frontmatter_card_shown,
+            frontmatter,
             math_enabled: is_live && plugins.enabled(plugin_ids::MATH_PREVIEW),
             mermaid_enabled: is_live && plugins.enabled(plugin_ids::MERMAID),
             highlight_enabled,
@@ -1028,7 +1030,7 @@ impl<'a> BlockRenderCtx<'a> {
             doc_path: shared.doc_path.as_ref(),
             doc_rel: &shared.doc_rel,
             note_media_enabled: shared.note_media_enabled,
-            frontmatter_card_shown: shared.frontmatter_card_shown,
+            frontmatter_card_shown: shared.frontmatter.is_some(),
             math_enabled: shared.math_enabled,
             mermaid_enabled: shared.mermaid_enabled,
             highlight_enabled: shared.highlight_enabled,

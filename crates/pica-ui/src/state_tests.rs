@@ -504,6 +504,7 @@ fn block_cache_bounds_entries_and_retains_nearest_blocks() {
         block_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
         rendered_oversized: std::cell::RefCell::new(std::collections::HashMap::new()),
         doc_meta: std::cell::RefCell::new(None),
+        frontmatter: Default::default(),
     };
 
     let total = MAX_BLOCK_CACHE_ENTRIES + 60;

@@ -150,7 +150,7 @@ pub(super) fn memoized_block_row(
         document.text(),
         block_index,
         policy,
-        shared.frontmatter_card_shown,
+        shared.frontmatter.is_some(),
         shared.typography.paragraph_spacing.max(0.0),
     );
     let spell_sig = if window.composition_doc().is_some() {
@@ -171,6 +171,7 @@ pub(super) fn memoized_block_row(
             is_live,
             is_read_only,
             shared.table_ops_enabled,
+            block_index == 0 && shared.frontmatter.is_some(),
             (
                 object_inspector_visible(window),
                 crate::workbench_chrome::actions::focused(window),
@@ -269,9 +270,16 @@ pub(in crate::view) fn semantic_document(
     let mut prev_buf_end = BufferOffset::ZERO;
     let mut blocks = col().w_full();
 
-    if ctx.frontmatter_card_shown
-        && let Some(card) = build_frontmatter_card(document, theme)
-    {
+    if let Some(model) = &shared.frontmatter {
+        let card = build_frontmatter_card(
+            state.window,
+            (id, pane_id),
+            document.revision(),
+            model,
+            key_prefix,
+            is_focused_pane && !snapshot.policy.is_read_only(),
+            theme,
+        );
         blocks = blocks.child(
             col()
                 .key(format!("{key_prefix}document-frontmatter-card"))

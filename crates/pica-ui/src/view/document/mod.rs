@@ -14,7 +14,9 @@ pub(crate) use self::canvas::document_view;
 #[allow(unused_imports)]
 pub(crate) use self::chrome::projection_control;
 #[allow(unused_imports)]
-pub(super) use self::chrome::{build_frontmatter_card, build_inline_review_bar};
+pub(super) use self::chrome::{
+    available_frontmatter, build_frontmatter_card, build_inline_review_bar,
+};
 #[allow(unused_imports)]
 pub(super) use self::popovers::{
     make_table_callbacks, open_definition_popover, toggle_definition_popover,

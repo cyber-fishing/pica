@@ -27,7 +27,7 @@ pub(crate) use budget::{
 #[allow(unused_imports)]
 pub(crate) use frontmatter::{
     FrontmatterCard, FrontmatterFormatKind, FrontmatterToggleError, frontmatter_card_view,
-    frontmatter_island_view, inspect_frontmatter, set_frontmatter_draft,
+    inspect_frontmatter, set_frontmatter_draft,
 };
 #[allow(unused_imports)]
 pub(crate) use highlight::{

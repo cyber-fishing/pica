@@ -165,6 +165,7 @@ impl WindowViewMut<'_> {
             .borrow_mut()
             .retain(|_, snapshot| snapshot.id != id);
         let sub = &mut self.window.sub;
+        sub.expanded_frontmatter.retain(|(doc, _)| *doc != id);
         sub.ephemeral_code_wrap.retain(|(doc, _)| *doc != id);
         sub.ephemeral_folded_code.retain(|(doc, _)| *doc != id);
         sub.doc_word_stats.remove_doc(id);

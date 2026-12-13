@@ -4,14 +4,14 @@
 //! and stay editable as raw Markdown source. Draft toggle updates go directly through
 //! [`pica_editor::frontmatter_set_draft`] as lossless, format-preserving transactions.
 
-use pica_buffer::{BufferOffset, TextSource, UndoPolicy};
+use pica_buffer::UndoPolicy;
 use pica_editor::{
     DocumentSession, FRONTMATTER_SUMMARY_LIMIT, FrontmatterDraft, FrontmatterError,
-    FrontmatterPublication, FrontmatterSummary, PaneId, SessionError, frontmatter_draft,
-    frontmatter_metadata, frontmatter_set_draft, frontmatter_summary, has_frontmatter,
+    FrontmatterPublication, FrontmatterSummary, PaneId, SessionError, frontmatter_set_draft,
+    frontmatter_summary, has_frontmatter,
 };
-use rune::{El, Tx, col, row, spacer, text};
-use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, ControlSize};
+use rune::{El, Tx, col, icon, row, text};
+use rune_kit::{Button, ButtonVariant, ControlSize, glyphs};
 
 use crate::i18n::{tr, tr_fmt};
 use crate::theme::WorkbenchTheme;
@@ -79,19 +79,14 @@ pub(crate) fn inspect_frontmatter(document: &DocumentSession) -> Option<Frontmat
     if !has_frontmatter(document.syntax()) {
         return None;
     }
-    let metadata = frontmatter_metadata(document.syntax(), document.text())?;
-    let draft = frontmatter_draft(&metadata);
-    let summary = frontmatter_summary(&metadata);
-    let prefix_end = BufferOffset::new(3).min(document.text().end());
-    let prefix = document
-        .text()
-        .slice(BufferOffset::ZERO..prefix_end)
-        .into_owned();
-    let format = if prefix == "+++" {
-        FrontmatterFormatKind::Toml
-    } else {
-        FrontmatterFormatKind::Yaml
+    let block = document.syntax().top_level_block(0)?;
+    let header = pica_markdown::frontmatter::Frontmatter::read(document.text(), &block)?;
+    let format = match header.format {
+        pica_markdown::frontmatter::FrontmatterFormat::Toml => FrontmatterFormatKind::Toml,
+        pica_markdown::frontmatter::FrontmatterFormat::Yaml => FrontmatterFormatKind::Yaml,
     };
+    let summary = frontmatter_summary(&header.metadata()?);
+    let draft = summary.draft;
     Some(FrontmatterCard {
         format,
         summary,
@@ -124,110 +119,102 @@ pub(crate) fn set_frontmatter_draft(
     Ok(true)
 }
 
-/// Renders a compact frontmatter card when `document` begins with valid closed YAML/TOML metadata.
-#[must_use]
-pub(crate) fn frontmatter_island_view<S: 'static>(
-    document: &DocumentSession,
-    theme: WorkbenchTheme,
-    on_toggle_draft: impl Fn(&mut S, bool, &mut Tx) + 'static,
-    on_edit_source: impl Fn(&mut S, &mut Tx) + 'static,
-) -> Option<El> {
-    let card = inspect_frontmatter(document)?;
-    Some(frontmatter_card_view(
-        &card,
-        theme,
-        on_toggle_draft,
-        on_edit_source,
-    ))
+/// The document and its split panes each own a separate disclosure.
+pub(crate) struct CardState<'a> {
+    pub key_prefix: &'a str,
+    pub expanded: bool,
+    pub editable: bool,
 }
 
-/// Renders the compact YAML/TOML metadata card with a `Draft` switch, publication
-/// status badge, "Edit Source" button, up to 5 key/value fields, and a "+N more" footer.
+/// Keep publication controls out of the reading flow. The single header
+/// exposes the format and any visibility restriction before expanding.
 #[must_use]
 pub(crate) fn frontmatter_card_view<S: 'static>(
     card: &FrontmatterCard,
     theme: WorkbenchTheme,
+    state: CardState<'_>,
+    on_disclosure: impl Fn(&mut S, &mut Tx) + 'static,
     on_toggle_draft: impl Fn(&mut S, bool, &mut Tx) + 'static,
     on_edit_source: impl Fn(&mut S, &mut Tx) + 'static,
 ) -> El {
-    let kit = theme.kit();
-    let is_draft = card.draft == FrontmatterDraft::Draft;
-    let is_unknown = card.draft == FrontmatterDraft::Unknown;
-    let next_draft = !is_draft;
-
-    let (badge_label, badge_variant, status_detail, status_color) =
-        publication_presentation(&card.summary, card.draft, theme);
-
-    let format_badge = Badge::new(card.format.label())
-        .variant(BadgeVariant::Subtle)
-        .mono()
-        .build(&kit);
-
-    let status_badge = Badge::new(badge_label).variant(badge_variant).build(&kit);
-
-    let draft_switch = crate::theme::pica_switch_tx(
-        is_draft,
-        tr("frontmatter.draft"),
-        true,
-        is_unknown,
-        theme,
-        move |s: &mut S, tx: &mut Tx| {
-            on_toggle_draft(s, next_draft, tx);
-        },
-    );
-
-    let edit_source_btn = Button::new(tr("frontmatter.edit_source"))
-        .variant(ButtonVariant::GhostMuted)
-        .control_size(ControlSize::Small)
-        .on_press(on_edit_source)
-        .build(&kit);
-
-    let header = row()
-        .key("frontmatter-header")
+    let CardState {
+        key_prefix,
+        expanded,
+        editable,
+    } = state;
+    let key = |suffix: &str| format!("{key_prefix}frontmatter-{suffix}");
+    let title = tr("frontmatter.title");
+    let format = card.format.label();
+    let (status, detail, status_color) = publication_presentation(&card.summary, card.draft, theme);
+    let restricted = card.summary.publication != FrontmatterPublication::Published;
+    let label = if restricted {
+        format!("{title} · {format} · {status}")
+    } else {
+        format!("{title} · {format}")
+    };
+    let header = crate::ui_kit::button_base(key("header"), label, theme)
+        .expanded(expanded)
+        .preserve_focus_on_press(true)
         .w_full()
-        .gap(8.0)
+        .min_w(0.)
+        .h(32.)
+        .px(8.)
+        .gap(8.)
         .items_center()
+        .radius(7.)
+        .hover(theme.hover)
+        .on_press(on_disclosure)
         .child(
-            text(tr("frontmatter.title"))
-                .font(theme.ui_strong)
-                .color(theme.ink),
+            icon(
+                if expanded {
+                    &glyphs::CHEVRON_DOWN
+                } else {
+                    &glyphs::CHEVRON_RIGHT
+                },
+                14.,
+            )
+            .color(theme.muted),
         )
-        .child(format_badge)
-        .child(status_badge)
-        .child(spacer())
-        .child(draft_switch)
-        .child(edit_source_btn);
-
-    let status_line = row()
-        .key("frontmatter-publication")
-        .role("status")
-        .label(status_detail.clone())
-        .help(tr("frontmatter.workspace_visibility_hint"))
-        .w_full()
-        .items_center()
         .child(
-            text(status_detail)
+            text(title)
+                .font(theme.caption_strong)
+                .color(theme.ink)
+                .truncate()
+                .shrink()
+                .a11y_hidden(),
+        )
+        .child(
+            text(format)
+                .font(theme.detail)
+                .color(theme.muted)
+                .a11y_hidden(),
+        )
+        .children(restricted.then(|| {
+            text(status.clone())
                 .font(theme.detail)
                 .color(status_color)
                 .truncate()
                 .shrink()
-                .a11y_hidden(),
-        );
-
-    let mut root = col()
-        .key("frontmatter-card")
-        .role("region")
-        .label(tr("frontmatter.title"))
+                .a11y_hidden()
+        }));
+    let root = col()
+        .key(key("card"))
         .w_full()
-        .px(14.0)
-        .py(10.0)
-        .gap(6.0)
+        .min_w(0.)
+        .radius(8.)
         .fill(theme.raised)
-        .border(1.0, theme.rule)
-        .radius(8.0)
-        .child(header)
-        .child(status_line);
-
+        .child(header);
+    if !expanded {
+        return root;
+    }
+    let mut fields = col()
+        .key(key("fields"))
+        .w_full()
+        .min_w(0.)
+        .px(14.)
+        .pt(4.)
+        .pb(10.)
+        .gap(6.);
     for (idx, field) in card
         .summary
         .fields
@@ -235,74 +222,119 @@ pub(crate) fn frontmatter_card_view<S: 'static>(
         .take(FRONTMATTER_SUMMARY_LIMIT)
         .enumerate()
     {
-        root = root.child(
+        fields = fields.child(
             row()
-                .key(format!("frontmatter-field-{idx}"))
+                .key(key(&format!("field-{idx}")))
                 .w_full()
-                .pt(6.0)
-                .gap(12.0)
+                .min_w(0.)
+                .gap(10.)
                 .items_center()
-                .border_sides([1.0, 0.0, 0.0, 0.0], theme.rule)
                 .child(
                     text(field.key.clone())
-                        .w(128.0)
+                        .w(106.)
+                        .min_w(0.)
+                        .shrink()
                         .font(theme.detail)
                         .color(theme.muted)
+                        .help(field.key.clone())
                         .truncate(),
                 )
                 .child(
                     text(field.value.clone())
-                        .grow(1.0)
-                        .min_w(0.0)
+                        .grow(1.)
+                        .min_w(0.)
                         .font(theme.ui)
                         .color(theme.ink)
+                        .help(field.value.clone())
                         .truncate(),
                 ),
         );
     }
 
     if card.summary.omitted > 0 {
-        let more_label = tr_fmt!("frontmatter.more_fields", count => card.summary.omitted);
-        root = root.child(
-            row()
-                .key("frontmatter-more")
-                .w_full()
-                .pt(6.0)
-                .border_sides([1.0, 0.0, 0.0, 0.0], theme.rule)
-                .child(text(more_label).font(theme.detail).color(theme.muted)),
+        fields = fields.child(
+            text(tr_fmt!("frontmatter.more_fields", count => card.summary.omitted))
+                .key(key("more"))
+                .font(theme.detail)
+                .color(theme.muted),
         );
     }
 
-    root
+    fields = fields.child(
+        text(detail.clone())
+            .key(key("publication"))
+            .role("status")
+            .label(status)
+            .help(format!(
+                "{detail}\n{}",
+                tr("frontmatter.workspace_visibility_hint")
+            ))
+            .font(theme.detail)
+            .color(status_color)
+            .w_full()
+            .min_w(0.)
+            .wrap_anywhere(),
+    );
+    if editable {
+        let is_draft = card.draft == FrontmatterDraft::Draft;
+        let unknown = card.draft == FrontmatterDraft::Unknown;
+        let mut draft_switch = crate::theme::pica_switch_tx(
+            is_draft,
+            tr("frontmatter.draft"),
+            true,
+            unknown,
+            theme,
+            move |s, tx| on_toggle_draft(s, !is_draft, tx),
+        )
+        .key(key("toggle-draft"));
+        if unknown {
+            draft_switch = draft_switch.help(tr("frontmatter.invalid_draft"));
+        }
+        let edit = Button::new(tr("frontmatter.edit_source"))
+            .variant(ButtonVariant::GhostMuted)
+            .control_size(ControlSize::Small)
+            .on_press(on_edit_source)
+            .build(&theme.kit())
+            .key(key("edit-source"));
+        fields = fields.child(
+            row()
+                .key(key("controls"))
+                .w_full()
+                .min_w(0.)
+                .gap(12.)
+                .pt(3.)
+                .flex_wrap()
+                .items_center()
+                .child(draft_switch)
+                .child(edit),
+        );
+    }
+    root.child(fields)
 }
 
 fn publication_presentation(
     summary: &FrontmatterSummary,
     draft: FrontmatterDraft,
     theme: WorkbenchTheme,
-) -> (String, BadgeVariant, String, rune::Color) {
+) -> (String, String, rune::Color) {
     match summary.publication {
         FrontmatterPublication::Published => (
             tr("frontmatter.status_published"),
-            BadgeVariant::Success,
             tr("frontmatter.website_allowed"),
             theme.muted,
         ),
         FrontmatterPublication::Hidden if draft == FrontmatterDraft::Draft => (
             tr("frontmatter.draft"),
-            BadgeVariant::Warning,
             tr("frontmatter.website_hidden_draft"),
             theme.warning,
         ),
         FrontmatterPublication::Hidden => (
             tr("frontmatter.status_hidden"),
-            BadgeVariant::Warning,
             tr("frontmatter.website_hidden"),
             theme.warning,
         ),
         FrontmatterPublication::Unclear => (
             tr("frontmatter.status_unclear"),
-            BadgeVariant::Danger,
             tr("frontmatter.website_unclear"),
             theme.error,
         ),
@@ -400,6 +432,12 @@ mod tests {
             frontmatter_card_view(
                 &s.card,
                 WorkbenchTheme::new(false),
+                CardState {
+                    key_prefix: "",
+                    expanded: true,
+                    editable: true,
+                },
+                |_: &mut App, _| {},
                 |app: &mut App, next, _| app.toggled_to = Some(next),
                 |app: &mut App, _| app.edit_source_clicks += 1,
             )

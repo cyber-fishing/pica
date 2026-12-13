@@ -41,6 +41,158 @@ fn wait_for_window(
     false
 }
 
+#[test]
+fn invalid_frontmatter_remains_visible_in_both_document_views_and_projections() {
+    for blocks in [3, 160] {
+        for policy in [ProjectionPolicy::Reading, ProjectionPolicy::LiveWysiwyg] {
+            for header in [
+                "---\r\nname: [BROKEN\r\n---\r\n",
+                "+++\nname = [BROKEN\n+++\n",
+                "---\n- BROKEN\n---\n",
+            ] {
+                let md = format!("{header}\n{}", "记录 🙂\n\n".repeat(blocks));
+                let mut rt = TestWorkbench::new()
+                    .with_file("note.md", &md)
+                    .enable_all_plugins()
+                    .open_markdown("note.md")
+                    .projection(policy)
+                    .boot_strict((960., 710.), false);
+                rt.place_caret(md.len());
+                rt.settle();
+                assert!(!rt.has_key("frontmatter-card"));
+                assert!(
+                    rt.has_text("BROKEN"),
+                    "invisible raw header in {policy:?}, blocks={blocks}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn compact_frontmatter_respects_reading_and_live_editing_and_updates_when_toggled() {
+    let md = "+++\r\ntitle = '你好 🌧'\r\ndraft = true # 保留\r\n+++\r\n\r\n# 旅途\r\n";
+    let mut rt = TestWorkbench::new()
+        .with_file("note.md", md)
+        .enable_all_plugins()
+        .open_markdown("note.md")
+        .projection(ProjectionPolicy::Reading)
+        .boot_strict((720., 630.), false);
+    let id = rt.active_doc();
+    assert!(rt.has_key("frontmatter-card"));
+    assert!(!rt.has_key("frontmatter-field-0"));
+    rt.click_settle("frontmatter-header");
+    assert!(rt.has_key("frontmatter-field-0"));
+    assert!(rt.has_text("你好 🌧"));
+    assert!(!rt.has_key("frontmatter-edit-source"));
+    assert!(!rt.has_key("frontmatter-toggle-draft"));
+    rt.with_tx(|s, _| {
+        s.set_projection(ProjectionPolicy::LiveWysiwyg);
+    });
+    rt.place_caret(md.len());
+    rt.settle();
+    if !rt.has_key("frontmatter-field-0") {
+        rt.click_settle("frontmatter-header");
+    }
+    assert!(rt.has_key("frontmatter-edit-source"));
+    rt.click_settle("frontmatter-toggle-draft");
+    assert_eq!(rt.doc_text(id), md.replace("true", "false"));
+    rt.click_settle("frontmatter-edit-source");
+    assert!(rt.element(EDITOR_KEY).focused);
+    assert!(rt.has_text("draft = false"));
+    assert!(!rt.has_key("frontmatter-card"));
+    assert_eq!(rt.caret_head(id), 0);
+}
+
+#[test]
+fn oversized_frontmatter_folds_the_entire_source_window_and_preserves_body() {
+    let md = format!(
+        "---\ncaption: {}\n---\n\n# 末行\n",
+        "超长文件头".repeat(5000)
+    );
+    let mut rt = TestWorkbench::new()
+        .with_file("note.md", &md)
+        .enable_all_plugins()
+        .open_markdown("note.md")
+        .live()
+        .boot_strict((960., 680.), true);
+    rt.place_caret(md.len());
+    rt.settle();
+    assert!(rt.has_key("frontmatter-card"));
+    assert!(!rt.has_text("超长文件头"));
+    assert!(rt.has_text("末行"));
+    crate::layout_audit::audit_runtime(&rt).assert_clean("large metadata disclosure");
+}
+
+#[test]
+fn parsed_header_survives_only_edits_after_the_opening_block() {
+    let md = "---\ntitle: 笔记\ndraft: true\n---\n\n# 初稿\n\n最后一段。\n";
+    let mut rt = TestWorkbench::new()
+        .with_file("note.md", md)
+        .enable_all_plugins()
+        .open_markdown("note.md")
+        .live()
+        .boot_strict((980., 680.), false);
+    let id = rt.active_doc();
+    let model = |rt: &TestRuntime| {
+        let window = rt.main_win();
+        let key = (id, window.active_pane_id(id).unwrap());
+        window.snapshot_cache.borrow()[&key]
+            .frontmatter
+            .get()
+            .unwrap()
+            .clone()
+            .unwrap()
+    };
+    rt.place_caret(md.len());
+    let initial = model(&rt);
+    rt.focus_editor();
+    rt.press_key(Key::Text("次数".into()));
+    rt.settle();
+    assert!(Rc::ptr_eq(&initial, &model(&rt)));
+    rt.click_settle("frontmatter-header");
+    rt.click_settle("frontmatter-toggle-draft");
+    let changed = model(&rt);
+    assert!(!Rc::ptr_eq(&initial, &changed));
+    assert_eq!(changed.draft, pica_editor::FrontmatterDraft::Ready);
+}
+
+#[test]
+fn details_metadata_refreshes_when_the_summary_or_a_preceding_block_changes() {
+    let md = "引言\n\n<details><summary>上课记录</summary>正文</details>\n\n末尾";
+    let mut rt = TestWorkbench::new()
+        .with_file("note.md", md)
+        .enable_all_plugins()
+        .open_markdown("note.md")
+        .live()
+        .boot_strict((980., 680.), false);
+    let id = rt.active_doc();
+    rt.place_caret(md.len());
+    assert_eq!(
+        cached_doc_meta(&rt, id).html_details_blocks[0].summary,
+        "上课记录"
+    );
+    let prefix = "前置章节 🌧\n\n";
+    rt.with_tx(|s, _| {
+        s.select_buffer_range(BufferOffset::ZERO..BufferOffset::ZERO, false);
+        assert!(s.insert_text(prefix));
+    });
+    let details = cached_doc_meta(&rt, id).html_details_blocks;
+    assert_eq!(details[0].byte_range.start, prefix.len() + "引言\n\n".len());
+    assert_eq!(details[0].start_block_index, 4);
+    let start = BufferOffset::new(rt.active_text().find("上课记录").unwrap());
+    rt.with_tx(|s, _| {
+        s.select_buffer_range(start..start + "上课记录".len(), false);
+        assert!(s.insert_text("实验记录"));
+    });
+    rt.place_caret(rt.active_text().len());
+    assert_eq!(
+        cached_doc_meta(&rt, id).html_details_blocks[0].summary,
+        "实验记录"
+    );
+    assert!(rt.has_text("实验记录"));
+}
+
 fn open_settings(rt: &mut TestRuntime) {
     rt.press(crate::test_support::cmd_key('k'));
     rt.press_key(Key::Text("settings".to_owned()));

@@ -142,9 +142,16 @@ pub(in crate::view) fn virtualized_document(
     let mut stack = col()
         .key(format!("{key_prefix}document-virtual-stack"))
         .w_full();
-    if shared_meta.frontmatter_card_shown
-        && let Some(card) = build_frontmatter_card(document, theme)
-    {
+    if let Some(model) = &shared_meta.frontmatter {
+        let card = build_frontmatter_card(
+            state.window,
+            (id, pane_id),
+            document.revision(),
+            model,
+            key_prefix,
+            is_focused_pane && !policy.is_read_only(),
+            theme,
+        );
         stack = stack.child(
             col()
                 .key(format!("{key_prefix}document-frontmatter-card"))
