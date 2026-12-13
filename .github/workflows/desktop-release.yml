@@ -11,14 +11,20 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_BUILD_JOBS: 4
+  CARGO_PROFILE_RELEASE_STRIP: symbols
+  CARGO_PROFILE_TEST_DEBUG: 0
 
 jobs:
   linux:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: "true"
       - name: Install native build dependencies
         run: |
           sudo apt-get update
@@ -26,21 +32,24 @@ jobs:
             libfontconfig1-dev libfreetype6-dev libx11-dev libx11-xcb-dev \
             libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
             libxcb-xkb-dev libxi-dev libxkbcommon-dev libxkbcommon-x11-dev \
-            libxrandr-dev libwayland-dev libdbus-1-dev pkg-config
+            libxrandr-dev libwayland-dev libdbus-1-dev pkg-config dpkg-dev
       - name: Test release metadata and archive tools
         run: |
           cargo test --locked -p pica-github release::
           python3 -I -m unittest discover -s scripts -p 'test_release_artifact.py'
           python3 -I -m unittest discover -s scripts -p 'test_macos_info_plist.py'
           bash scripts/test_linux_install.sh
-      - name: Build the Linux tar.gz
-        run: bash scripts/package-linux.sh
+      - name: Build the portable Linux archive and Debian installer
+        run: bash scripts/package-linux.sh --deb
       - name: Verify archive, relative runtime layout and CLI
         env:
           PICA_CONFIG_DIR: ${{ runner.temp }}/pica-ci-config
           PICA_DATA_DIR: ${{ runner.temp }}/pica-ci-data
         run: |
-          (cd dist && sha256sum -c Pica-*-linux-*.tar.gz.sha256)
+          (cd dist && sha256sum -c Pica-*-linux-*.sha256)
+          version="$(cargo pkgid --locked -p pica-desktop | sed -E 's/.*[#@]//')"
+          [[ "$(dpkg-deb -f dist/*.deb Version)" == "$version" ]]
+          [[ "$(dpkg-deb -f dist/*.deb Architecture)" == "amd64" ]]
           mkdir -p "$RUNNER_TEMP/pica-linux" "$PICA_CONFIG_DIR" "$PICA_DATA_DIR"
           tar -xzf dist/Pica-*-linux-*.tar.gz -C "$RUNNER_TEMP/pica-linux"
           root="$(find "$RUNNER_TEMP/pica-linux" -mindepth 1 -maxdepth 1 -type d)"
@@ -49,6 +58,18 @@ jobs:
           test -x "$root/share/pica/export-runtime/bin/pandoc"
           test -f "$root/share/applications/pica.desktop"
           "$root/bin/pica" --help >/dev/null
+          [[ "$("$root/bin/pica" --version)" == "pica $version" ]]
+          [[ "$("$root/bin/pica-desktop" --version)" == "pica-desktop $version" ]]
+          "$root/install.sh" "$RUNNER_TEMP/pica-local"
+          "$root/install.sh" "$RUNNER_TEMP/pica-local"
+          "$root/uninstall.sh" "$RUNNER_TEMP/pica-local"
+          sudo dpkg --unpack dist/*.deb
+          test -f /usr/lib/pica/bin/pica-installed
+          [[ "$(/usr/bin/pica-desktop --version)" == "pica-desktop $version" ]]
+          /usr/bin/pica export export-runtime/acceptance/fixture.md --to pdf --output "$RUNNER_TEMP/pica-deb.pdf"
+          grep -aF '%PDF' "$RUNNER_TEMP/pica-deb.pdf" >/dev/null
+          sudo dpkg --remove pica-desktop
+          test ! -e /usr/bin/pica-desktop
           printf '# Release smoke\n\n你好，Pica。\n' > "$RUNNER_TEMP/pica-smoke.md"
           "$root/bin/pica" export "$RUNNER_TEMP/pica-smoke.md" --to html --output "$RUNNER_TEMP/pica-smoke.html"
           grep -F '你好，Pica。' "$RUNNER_TEMP/pica-smoke.html" >/dev/null
@@ -58,14 +79,19 @@ jobs:
           path: |
             dist/Pica-*-linux-*.tar.gz
             dist/Pica-*-linux-*.tar.gz.sha256
+            dist/Pica-*-linux-*.deb
+            dist/Pica-*-linux-*.deb.sha256
           if-no-files-found: error
 
   windows:
-    runs-on: windows-latest
+    runs-on: windows-2025
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: "true"
       - name: Test release metadata and archive tools
         run: |
           cargo test --locked -p pica-github release::
@@ -75,15 +101,15 @@ jobs:
         run: python3 -I -m unittest discover -s scripts -p 'test_fetch_export_runtime.py' -k test_repository_source_hashes_match_manifest
       - name: Parse packaging scripts
         run: |
-          $files = @("scripts/package-windows.ps1", "scripts/windows/Install-Pica.ps1", "scripts/windows/Uninstall-Pica.ps1")
+          $files = @("scripts/package-windows.ps1") + (Get-ChildItem scripts/windows/*.ps1).FullName
           foreach ($file in $files) {
             $tokens = $null
             $errors = $null
             [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file), [ref]$tokens, [ref]$errors) | Out-Null
             if ($errors.Count -ne 0) { throw ($errors | Out-String) }
           }
-      - name: Build the Windows portable zip
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-windows.ps1
+      - name: Build the Windows portable ZIP and MSI
+        run: ./scripts/package-windows.ps1 -Installer
       - name: Verify archive, CLI, icon and opt-in install/uninstall
         env:
           PICA_CONFIG_DIR: ${{ runner.temp }}\pica-ci-config
@@ -91,12 +117,15 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path $env:PICA_CONFIG_DIR, $env:PICA_DATA_DIR | Out-Null
           $zip = Get-Item dist/Pica-*-windows-*.zip
+          $version = ((cargo pkgid --locked -p pica-desktop) -split '[#@]')[-1]
           $sidecar = Get-Content "$($zip.FullName).sha256"
           $expected = ($sidecar -split '\s+')[0]
           if ((Get-FileHash $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) { throw "SHA-256 mismatch" }
           $smoke = Join-Path $env:RUNNER_TEMP "pica-windows"
           Expand-Archive $zip.FullName -DestinationPath $smoke
           $root = Join-Path $smoke $zip.BaseName
+          if ((& "$root/pica.exe" --version) -ne "pica $version") { throw "CLI version mismatch" }
+          if ((& "$root/pica-desktop.exe" --version) -ne "pica-desktop $version") { throw "desktop version mismatch" }
           & "$root/pica.exe" --help | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "pica.exe --help failed" }
           $sample = Join-Path $env:RUNNER_TEMP "pica-smoke.md"
@@ -108,6 +137,8 @@ jobs:
           foreach ($file in @("pica-desktop.exe", "pica.exe", "pica.ico", "export-runtime/bin/pandoc.exe")) {
             if (-not (Test-Path (Join-Path $root $file) -PathType Leaf)) { throw "missing $file" }
           }
+          & "$root/pica.exe" export export-runtime/acceptance/fixture.md --to pdf --output "$env:RUNNER_TEMP/pica.pdf"
+          if ($LASTEXITCODE -ne 0) { throw "packaged PDF export failed" }
           & "$root/Install-Pica.ps1"
           $shortcut = Join-Path ([Environment]::GetFolderPath("Programs")) "Pica.lnk"
           if (-not (Test-Path $shortcut)) { throw "Start Menu shortcut was not created" }
@@ -115,15 +146,29 @@ jobs:
           & "$root/Uninstall-Pica.ps1"
           if (Test-Path $shortcut) { throw "Start Menu shortcut was not removed" }
           if (Test-Path "HKCU:\Software\Classes\Pica.Markdown") { throw "owned ProgID was not removed" }
+      - name: Verify MSI install, upgrade and uninstall
+        env:
+          PICA_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          $msi = Get-Item dist/Pica-*-windows-*.msi
+          $version = ((cargo pkgid --locked -p pica-desktop) -split '[#@]')[-1]
+          $expected = ((Get-Content "$($msi.FullName).sha256") -split '\s+')[0]
+          if ((Get-FileHash $msi.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) { throw "MSI SHA-256 mismatch" }
+          ./scripts/windows/Test-PicaMsi.ps1 -Msi $msi.FullName -Version $version
       - uses: actions/upload-artifact@v4
         with:
           name: pica-windows-x86_64
           path: |
             dist/Pica-*-windows-*.zip
             dist/Pica-*-windows-*.zip.sha256
+            dist/Pica-*-windows-*.msi
+            dist/Pica-*-windows-*.msi.sha256
           if-no-files-found: error
 
   macos:
+    timeout-minutes: 120
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
     strategy:
       fail-fast: false
       matrix:
@@ -137,6 +182,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: "true"
       - name: Test release metadata and archive tools
         run: |
           cargo test --locked -p pica-github release::
@@ -149,9 +196,11 @@ jobs:
           PICA_CONFIG_DIR: ${{ runner.temp }}/pica-ci-config
           PICA_DATA_DIR: ${{ runner.temp }}/pica-ci-data
         run: |
+          version="$(cargo pkgid --locked -p pica-desktop | sed -E 's/.*[#@]//')"
+          [[ "$(uname -m)" == "${{ matrix.arch }}" ]]
           (cd dist && shasum -a 256 -c Pica-*.dmg.sha256)
           mkdir -p "$RUNNER_TEMP/pica-mount" "$PICA_CONFIG_DIR" "$PICA_DATA_DIR"
-          image="$(find dist -name 'Pica-*.dmg' -maxdepth 1 -print -quit)"
+          image="dist/Pica-$version-$(uname -m).dmg"
           hdiutil attach "$image" -mountpoint "$RUNNER_TEMP/pica-mount" -nobrowse -readonly
           trap 'hdiutil detach "$RUNNER_TEMP/pica-mount"' EXIT
           test -x "$RUNNER_TEMP/pica-mount/Pica.app/Contents/MacOS/pica-desktop"
@@ -159,7 +208,13 @@ jobs:
           test -x "$RUNNER_TEMP/pica-mount/Pica.app/Contents/Resources/export-runtime/bin/pandoc"
           codesign --verify --deep --strict "$RUNNER_TEMP/pica-mount/Pica.app"
           python3 -I scripts/check_macos_info_plist.py "$RUNNER_TEMP/pica-mount/Pica.app/Contents/Info.plist"
-          "$RUNNER_TEMP/pica-mount/Pica.app/Contents/MacOS/pica" --help >/dev/null
+          app="$RUNNER_TEMP/pica-mount/Pica.app/Contents"
+          [[ "$(plutil -extract CFBundleShortVersionString raw "$app/Info.plist")" == "$version" ]]
+          [[ "$("$app/MacOS/pica" --version)" == "pica $version" ]]
+          [[ "$("$app/MacOS/pica-desktop" --version)" == "pica-desktop $version" ]]
+          "$app/MacOS/pica" --help >/dev/null
+          "$app/MacOS/pica" export export-runtime/acceptance/fixture.md --to pdf --output "$RUNNER_TEMP/pica-mac.pdf"
+          grep -aF '%PDF' "$RUNNER_TEMP/pica-mac.pdf" >/dev/null
           printf '# Release smoke\n\n你好，Pica。\n' > "$RUNNER_TEMP/pica-smoke.md"
           "$RUNNER_TEMP/pica-mount/Pica.app/Contents/MacOS/pica" export "$RUNNER_TEMP/pica-smoke.md" --to html --output "$RUNNER_TEMP/pica-smoke.html"
           grep -F '你好，Pica。' "$RUNNER_TEMP/pica-smoke.html" >/dev/null
@@ -171,32 +226,43 @@ jobs:
             dist/Pica-*.dmg.sha256
           if-no-files-found: error
 
+  verify-release:
+    name: Verify the complete release set
+    needs: [linux, windows, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Require six native packages and their SHA-256 sidecars
+        run: |
+          version="$(python3 -I -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "tag and Cargo.toml must match"
+            exit 1
+          fi
+          python3 -I scripts/release_artifact.py verify "v$version" release-assets
+
   publish-release:
     name: Publish GitHub Release
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [linux, windows, macos]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.repository == 'cyber-fishing/pica'
+    needs: verify-release
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           path: release-assets
           merge-multiple: true
-      - name: Verify downloaded artifacts
-        run: |
-          ls -la release-assets
-          test -n "$(find release-assets -name 'Pica-*.tar.gz' -print -quit)"
-          test -n "$(find release-assets -name 'Pica-*.zip' -print -quit)"
-          test -n "$(find release-assets -name 'Pica-*.dmg' -print -quit)"
-      - name: Create or upload GitHub Release assets
+      - name: Verify draft assets before publishing
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          tag="${GITHUB_REF_NAME}"
-          if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" release-assets/* --clobber
-          else
-            gh release create "$tag" release-assets/* --title "Pica $tag" --generate-notes
-          fi
+        run: bash scripts/publish-desktop-release.sh "$GITHUB_REF_NAME" release-assets

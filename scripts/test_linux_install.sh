@@ -30,7 +30,30 @@ cmp "${package}/share/pica/export-runtime/bin/pandoc" \
 grep -F "Exec=\"${prefix}/bin/pica-desktop\" %F" \
   "${prefix}/share/applications/pica.desktop" >/dev/null
 
-"${package}/uninstall.sh" "${prefix}"
+# A failed upgrade must roll back already replaced files and the runtime.
+printf 'new desktop\n' > "$package/bin/pica-desktop"
+printf 'new cli\n' > "$package/bin/pica"
+printf 'new pandoc\n' > "$package/share/pica/export-runtime/bin/pandoc"
+mkdir -p "$tmp/fault"
+cat > "$tmp/fault/mv" <<'FAULT'
+#!/usr/bin/env bash
+if [[ "$2" == */new/bin/pica-desktop ]]; then exit 1; fi
+exec /usr/bin/mv "$@"
+FAULT
+chmod +x "$tmp/fault/mv"
+if PATH="$tmp/fault:$PATH" "$package/install.sh" "$prefix"; then
+  echo "failed replacement unexpectedly succeeded" >&2
+  exit 1
+fi
+grep -Fx 'fake desktop' "$prefix/bin/pica-desktop"
+grep -Fx 'fake cli' "$prefix/bin/pica"
+grep -Fx 'fake pandoc' "$prefix/share/pica/export-runtime/bin/pandoc"
+"$package/install.sh" "$prefix"
+grep -Fx 'new desktop' "$prefix/bin/pica-desktop"
+grep -Fx 'new cli' "$prefix/bin/pica"
+grep -Fx 'new pandoc' "$prefix/share/pica/export-runtime/bin/pandoc"
+test -z "$(find "$prefix" -name '.pica-install.*' -print -quit)"
+"$package/uninstall.sh" "$prefix"
 test ! -e "${prefix}/bin/pica-desktop"
 test ! -e "${prefix}/bin/pica"
 test ! -e "${prefix}/share/pica/export-runtime"

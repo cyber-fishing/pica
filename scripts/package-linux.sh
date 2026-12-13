@@ -9,6 +9,10 @@ if [[ "$(uname -s)" != "Linux" ]]; then
   exit 2
 fi
 
+if [[ $# -gt 1 || ( $# -eq 1 && "$1" != --deb ) ]]; then
+  echo "usage: package-linux.sh [--deb]" >&2
+  exit 2
+fi
 version="$(cargo pkgid --package pica-desktop | sed -E 's/.*[#@]//')"
 arch="$(uname -m)"
 case "${arch}" in
@@ -22,6 +26,12 @@ if [[ -e "${archive}" || -e "${archive}.sha256" ]]; then
   exit 1
 fi
 
+deb="dist/Pica-$version-linux-amd64.deb"
+if [[ $# -eq 1 && ( "$arch" != x86_64 || -e "$deb" || -e "$deb.sha256" ) ]]; then
+  echo "DEB requires an x86_64 build host and a new package path" >&2
+  exit 1
+fi
+
 cargo build --locked --release --package pica-desktop --package pica-cli
 mkdir -p dist
 staging="$(mktemp -d dist/.package-linux.XXXXXX)"
@@ -31,6 +41,7 @@ mkdir -p "${root}/bin" "${root}/share/applications" \
   "${root}/share/icons/hicolor/scalable/apps" "${root}/share/pica"
 cp target/release/pica-desktop target/release/pica "${root}/bin/"
 cp docs/assets/pica.svg "${root}/share/icons/hicolor/scalable/apps/pica.svg"
+cp LICENSE "$root/"
 cp docs/desktop-release.zh-CN.md "${root}/RELEASE.md"
 python3 -I scripts/fetch-export-runtime.py "${target}" "${root}/share/pica/export-runtime"
 
@@ -41,3 +52,8 @@ install -Dm755 scripts/linux/uninstall.sh "${root}/uninstall.sh"
 python3 -I scripts/release_artifact.py archive "${root}" "${archive}"
 python3 -I scripts/release_artifact.py checksum "${archive}"
 printf '%s\n' "${archive}" "${archive}.sha256"
+
+if [[ $# -eq 1 ]]; then
+  bash scripts/linux/package-deb.sh "$root" "$version" "$deb"
+  python3 -I scripts/release_artifact.py checksum "$deb"
+fi

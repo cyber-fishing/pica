@@ -1,7 +1,7 @@
-# Build dist/Pica-<version>-windows-<arch>.zip and its SHA-256 sidecar.
+# Build a Windows portable ZIP and, with -Installer, a per-user MSI using WiX 3.
 # Signing is opt-in through PICA_WINDOWS_CERTIFICATE_SHA1 and a signtool on PATH.
 [CmdletBinding()]
-param()
+param([switch]$Installer)
 $ErrorActionPreference = "Stop"
 if ($env:OS -ne "Windows_NT") { throw "package-windows.ps1 only runs on Windows" }
 Set-Location (Join-Path $PSScriptRoot "..")
@@ -26,6 +26,10 @@ $archive = Join-Path $dist "$package.zip"
 if ((Test-Path $archive) -or (Test-Path "$archive.sha256")) {
     throw "refusing to replace $archive or its checksum"
 }
+$msi = Join-Path $dist "$package.msi"
+if ($Installer -and ((Test-Path $msi) -or (Test-Path "$msi.sha256"))) {
+    throw "refusing to replace $msi or its checksum"
+}
 Invoke-Native cargo @("build", "--locked", "--release", "--package", "pica-desktop", "--package", "pica-cli")
 
 New-Item -ItemType Directory -Path $dist -Force | Out-Null
@@ -35,6 +39,7 @@ try {
     New-Item -ItemType Directory -Path $root -Force | Out-Null
     Copy-Item "target/release/pica-desktop.exe" $root
     Copy-Item "target/release/pica.exe" $root
+    Copy-Item "LICENSE" $root
     Copy-Item "docs/assets/pica.ico" (Join-Path $root "pica.ico")
     Copy-Item "docs/desktop-release.zh-CN.md" (Join-Path $root "RELEASE.md")
     Copy-Item "scripts/windows/Install-Pica.ps1" $root
@@ -50,6 +55,15 @@ try {
     Invoke-Native python @("-I", "scripts/release_artifact.py", "checksum", $archive)
     Write-Output $archive
     Write-Output "$archive.sha256"
+    if ($Installer) {
+        & "$PSScriptRoot/windows/New-PicaMsi.ps1" -Root $root -Version $version -OutputPath $msi
+        if ($env:PICA_WINDOWS_CERTIFICATE_SHA1) {
+            Invoke-Native $signtool.Source @("sign", "/fd", "SHA256", "/td", "SHA256", "/tr", "https://timestamp.digicert.com", "/sha1", $env:PICA_WINDOWS_CERTIFICATE_SHA1, $msi)
+        }
+        Invoke-Native python @("-I", "scripts/release_artifact.py", "checksum", $msi)
+        Write-Output $msi
+        Write-Output "$msi.sha256"
+    }
 } finally {
     if (Test-Path $staging) { Remove-Item $staging -Recurse -Force }
 }

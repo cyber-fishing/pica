@@ -111,7 +111,9 @@ def download(url, size, sha256, cache):
         return target
     part = target.with_suffix(target.suffix + ".part")
     curl = ["curl", "--fail", "--silent", "--show-error", "--location",
-            "--proto", "=https", "--proto-redir", "=https", "--output", str(part), url]
+            "--retry", "3", "--retry-max-time", "180", "--connect-timeout", "20",
+            "--max-time", "600", "--proto", "=https", "--proto-redir", "=https",
+            "--output", str(part), url]
     if subprocess.run(curl).returncode != 0:
         part.unlink(missing_ok=True)
         raise FetchError(f"downloading {url} failed")

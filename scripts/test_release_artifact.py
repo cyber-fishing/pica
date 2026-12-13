@@ -3,6 +3,8 @@
 import hashlib
 import importlib.util
 import tarfile
+import json
+from xml.etree import ElementTree as ET
 import tempfile
 import unittest
 import zipfile
@@ -84,6 +86,92 @@ class ReleaseArtifactTests(unittest.TestCase):
             self.skipTest("symlinks are unavailable on this host")
         with self.assertRaises(release.ArtifactError):
             release.archive(self.package, self.root / "linked.tar.gz")
+
+
+class ReleaseSetTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name)
+        self.tag = "v1.0.0"
+        names = release.package_names(self.tag)
+        self.assertEqual(len(names), 6)
+        for name in names:
+            path = self.path / name
+            path.write_bytes(name.encode("ascii"))
+            release.checksum(path)
+        self.remote = dict(tag_name=self.tag, draft=True, prerelease=False, assets=[
+            dict(name=path.name, state="uploaded", size=path.stat().st_size,
+                 digest="sha256:" + release.sha256_of(path),
+                 browser_download_url=f"https://github.com/cyber-fishing/pica/releases/download/{self.tag}/{path.name}")
+            for path in self.path.iterdir()
+        ])
+
+    def test_exact_packages_sidecars_and_digests_required(self):
+        release.verify_release(self.tag, self.path)
+        release.verify_release(self.tag, self.path, self.remote, "draft")
+        self.remote["draft"] = False
+        release.verify_release(self.tag, self.path, self.remote, "published")
+        for field, value in (("digest", None), ("size", 0), ("browser_download_url", "https://example.com"),
+                             ("state", "starter"), ("name", "different")):
+            with self.subTest(field=field), self.assertRaises(release.ArtifactError):
+                broken = json.loads(json.dumps(self.remote))
+                broken["assets"][0][field] = value
+                release.verify_release(self.tag, self.path, broken, "published")
+        with self.assertRaises(release.ArtifactError):
+            release.verify_release(self.tag, self.path, self.remote, "draft")
+        self.remote["prerelease"] = True
+        with self.assertRaises(release.ArtifactError):
+            release.verify_release(self.tag, self.path, self.remote, "published")
+
+    def test_missing_intel_build_bad_checksums_extras_and_wrong_tag_fail(self):
+        for tag in ("v1", "1.0.0", "v1.0.0-beta.1", "v01.0.0", "v1.0.1", "v1.0.0\n"):
+            with self.subTest(tag=tag), self.assertRaises(release.ArtifactError):
+                release.verify_release(tag, self.path)
+        extra = self.path / "other.txt"
+        extra.touch()
+        with self.assertRaises(release.ArtifactError):
+            release.verify_release(self.tag, self.path)
+        extra.unlink()
+        intel = self.path / "Pica-1.0.0-x86_64.dmg"
+        intel.write_bytes(b"other")
+        with self.assertRaises(release.ArtifactError):
+            release.verify_release(self.tag, self.path)
+        intel.unlink()
+        with self.assertRaises(release.ArtifactError):
+            release.verify_release(self.tag, self.path)
+
+
+class WindowsInstallerTests(unittest.TestCase):
+    def test_upgrade_identity_marker_and_license_come_from_packaged_tree(self):
+        source = SCRIPT.parent / "windows" / "build_msi.py"
+        wix_spec = importlib.util.spec_from_file_location("build_msi", source)
+        wix = importlib.util.module_from_spec(wix_spec)
+        wix_spec.loader.exec_module(wix)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "Pica & CLI"
+            (root / "export-runtime").mkdir(parents=True)
+            for name in ("LICENSE", "pica.ico", "pica.exe", "pica-desktop.exe",
+                         "export-runtime/runtime.toml", "Install-Pica.ps1"):
+                (root / name).write_text("test", encoding="utf-8")
+            ids = []
+            for version in ("1.0.0", "1.0.1"):
+                path = root.parent / f"{version}.wxs"
+                wix.generate(root, version, path)
+                tree = ET.parse(path)
+                product = tree.find("{*}Product")
+                self.assertEqual(product.get("Version"), version)
+                self.assertEqual(product.find("{*}Package").get("InstallScope"), "perUser")
+                self.assertIsNotNone(product.find("{*}MajorUpgrade"))
+                ids.append((product.get("UpgradeCode"), {c.get("Guid") for c in tree.findall(".//{*}Component")}))
+                names = {f.get("Name") for f in tree.findall(".//{*}File")}
+                self.assertIn("pica-installed", names)
+                self.assertNotIn("Install-Pica.ps1", names)
+                self.assertFalse((root / "pica-installed").exists())
+            self.assertEqual(ids[0], ids[1])
+            for version in ("1.0.1-alpha", "1.0.1.1", "256.0.0", "1.0.65536"):
+                with self.assertRaises(ValueError):
+                    wix.generate(root, version, path)
 
 
 class DesktopWorkflowTests(unittest.TestCase):

@@ -3,12 +3,15 @@
 
     release_artifact.py archive <package-dir> <output.tar.gz|output.zip>
     release_artifact.py checksum <artifact>
+    release_artifact.py verify <tag> <directory> [draft|published <release.json>]
 
 The wrappers build and verify the package contents first. This small standard-
 library-only step gives every platform the same exclusive-create, archive-root
 and checksum behavior. It performs no network access.
 """
 import hashlib
+import json
+import re
 import sys
 import tarfile
 import zipfile
@@ -85,11 +88,68 @@ def checksum(artifact):
     return sidecar
 
 
+def package_names(tag):
+    """Match the native target names accepted by pica-github."""
+    if not re.fullmatch(r"v(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", tag):
+        raise ArtifactError("expected a stable vMAJOR.MINOR.PATCH tag")
+    return {f"Pica-{tag[1:]}-{suffix}" for suffix in (
+        "arm64.dmg", "x86_64.dmg",
+        "windows-x86_64.msi", "windows-x86_64.zip",
+        "linux-amd64.deb", "linux-x86_64.tar.gz",
+    )}
+
+
+def verify_release(tag, directory, remote=None, state=None):
+    """Check for missing, extra, corrupt or substituted assets before publishing."""
+    packages = package_names(tag)
+    expected = packages | {name + ".sha256" for name in packages}
+    files = {entry.name: entry for entry in directory.iterdir()}
+    if expected != files.keys():
+        raise ArtifactError(f"release asset mismatch: {sorted(expected ^ files.keys())}")
+    digests = {}
+    for name, path in files.items():
+        if path.is_symlink() or not path.is_file():
+            raise ArtifactError(f"invalid release file: {name}")
+        size = path.stat().st_size
+        if not 0 < size <= (512 * 1024 * 1024 if name in packages else 1024):
+            raise ArtifactError(f"invalid release file size: {name}")
+        digests[name] = sha256_of(path)
+    for name in packages:
+        sidecar = files[name + ".sha256"].read_text(encoding="ascii")
+        if sidecar != f"{digests[name]}  {name}\n":
+            raise ArtifactError(f"incorrect SHA-256 sidecar: {name}")
+    if remote is None and state is None:
+        return
+    if (state not in ("draft", "published") or not isinstance(remote, dict)
+            or remote.get("draft") is not (state == "draft")
+            or remote.get("prerelease") is not False or remote.get("tag_name") != tag):
+        raise ArtifactError("unexpected release identity or visibility")
+    assets = remote.get("assets", [])
+    if len(assets) != len(expected) or {a["name"] for a in assets} != expected:
+        raise ArtifactError("missing, extra or duplicated GitHub assets")
+    for asset in assets:
+        name = asset["name"]
+        if (asset.get("state") != "uploaded" or asset.get("size") != files[name].stat().st_size
+                or asset.get("digest") != "sha256:" + digests[name]):
+            raise ArtifactError(f"GitHub did not confirm the package bytes: {name}")
+        if state == "published":
+            url = f"https://github.com/cyber-fishing/pica/releases/download/{tag}/{name}"
+            if asset.get("browser_download_url") != url:
+                raise ArtifactError(f"unexpected download URL: {name}")
+
+
 def main(argv):
     if len(argv) == 4 and argv[1] == "archive":
         print(archive(Path(argv[2]), Path(argv[3])))
     elif len(argv) == 3 and argv[1] == "checksum":
         print(checksum(Path(argv[2])))
+    elif len(argv) in (4, 6) and argv[1] == "verify":
+        if len(argv) == 4:
+            verify_release(argv[2], Path(argv[3]))
+        else:
+            record = json.loads(Path(argv[5]).read_text(encoding="utf-8"))
+            verify_release(argv[2], Path(argv[3]), record, argv[4])
+        print(f"Verified all packages and SHA-256 sidecars for {argv[2]}")
     else:
         print(__doc__, file=sys.stderr)
         return 2

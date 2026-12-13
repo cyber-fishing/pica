@@ -45,6 +45,7 @@ rm -rf "${app}" "${staging}"
 mkdir -p "${app}/Contents/MacOS" "${app}/Contents/Resources"
 cp target/release/pica-desktop "${app}/Contents/MacOS/pica-desktop"
 cp target/release/pica "${app}/Contents/MacOS/pica"
+cp LICENSE "$app/Contents/Resources/LICENSE"
 cp docs/assets/pica.icns "${app}/Contents/Resources/pica.icns"
 python3 -I scripts/fetch-export-runtime.py "${target}" "${runtime}"
 
