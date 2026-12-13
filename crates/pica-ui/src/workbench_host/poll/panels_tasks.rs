@@ -83,7 +83,7 @@ pub(super) fn poll_caret_blink_and_surface_sync(
         }
     }
 
-    if let Some((_, _, until)) = ctx.window.copied_code_block {
+    if let Some((_, _, _, until)) = ctx.window.copied_code_block {
         if now >= until {
             ctx.window.copied_code_block = None;
             changed = true;

@@ -659,6 +659,9 @@ pub(super) fn build_line_numbers_column(
 
 pub(super) struct CodeBlockOverlayCtx {
     pub control: BlockControl,
+    pub relative: usize,
+    pub range: Range<BufferOffset>,
+    pub copied: bool,
     pub code_wrap: bool,
     pub folded: bool,
 }
@@ -685,7 +688,7 @@ pub(super) fn leaf_element(
     )],
     window_key: Option<&str>,
     diag_target: (DocumentId, pica_editor::PaneId),
-    code_copy: Option<(DocumentId, String, bool)>,
+    inline_tools: bool,
     code_lang_picker: Option<(DocumentId, usize, String)>,
     code_overlay: Option<CodeBlockOverlayCtx>,
     source_start_line: Option<usize>,
@@ -896,7 +899,7 @@ pub(super) fn leaf_element(
         if let Some(ov) = &code_overlay
             && let Some(wkey) = window_key
         {
-            if code_copy.is_some() {
+            if inline_tools {
                 header_trailing = header_trailing.child(code_actions::wrap_button(
                     key_prefix,
                     wkey,
@@ -914,8 +917,9 @@ pub(super) fn leaf_element(
             let wkey_f = wkey.to_owned();
             let control = ov.control.clone();
             let next_fold = !ov.folded;
+            let relative = ov.relative;
             let fold_btn = button_base(
-                format!("{key_prefix}code-fold-btn-b{block_index}"),
+                ov.key(key_prefix, "code-fold-btn", block_index),
                 fold_label.clone(),
                 theme,
             )
@@ -934,7 +938,7 @@ pub(super) fn leaf_element(
                     s,
                     &wkey_f,
                     block_index,
-                    DisplayChange::CodeFold(next_fold),
+                    DisplayChange::CodeFold(next_fold, relative),
                     tx,
                 );
             })
@@ -950,14 +954,12 @@ pub(super) fn leaf_element(
             );
             header_trailing = header_trailing.child(fold_btn);
         }
-        if let Some((doc_id, copy_body, is_copied)) = code_copy {
+        if inline_tools && let Some(ov) = &code_overlay {
             header_trailing = header_trailing.child(code_actions::copy_button(
                 key_prefix,
                 block_index,
-                doc_id,
-                is_copied,
+                ov,
                 theme,
-                move |_| Some(copy_body.clone()),
             ));
         }
         header = header.child(header_trailing);
@@ -966,7 +968,10 @@ pub(super) fn leaf_element(
             let summary_text =
                 crate::i18n::tr_fmt!("code.folded_lines", count => content_line_count);
             let mut summary = row()
-                .key(format!("{key_prefix}code-folded-summary-b{block_index}"))
+                .key(code_overlay.as_ref().map_or_else(
+                    || format!("{key_prefix}code-folded-summary-b{block_index}"),
+                    |ov| ov.key(key_prefix, "code-folded-summary", block_index),
+                ))
                 .role("button")
                 .label(summary_text.clone())
                 .w_full()
@@ -995,10 +1000,17 @@ pub(super) fn leaf_element(
                 && let Some(wkey) = window_key
             {
                 let wkey_u = wkey.to_owned();
+                let relative = ov.relative;
                 let control = ov.control.clone();
                 summary = summary.focusable(true).on_press(
                     move |s: &mut WorkbenchState, tx: &mut rune::Tx| {
-                        control.apply(s, &wkey_u, block_index, DisplayChange::CodeFold(false), tx);
+                        control.apply(
+                            s,
+                            &wkey_u,
+                            block_index,
+                            DisplayChange::CodeFold(false, relative),
+                            tx,
+                        );
                     },
                 );
             }

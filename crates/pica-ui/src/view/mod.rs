@@ -878,15 +878,17 @@ impl SharedDocMeta {
                 fast_hash_bytes(tk.as_bytes()) ^ ((col as u64) << 32) ^ u64::from(w.to_bits());
         }
         let mut sidecar_blocks_sig = sidecar_doc.map_or(0, |s| s.blocks_sig);
-        for &(did, blk) in &state.window.sub.ephemeral_code_wrap {
+        for &(did, (blk, offset)) in &state.window.sub.ephemeral_code_wrap {
             if did == id {
                 sidecar_blocks_sig = sidecar_blocks_sig.wrapping_mul(0x0100_0000_01b3)
+                    ^ (offset as u64).rotate_left(32)
                     ^ ((blk as u64) | 0x8000_0000);
             }
         }
-        for &(did, blk) in &state.window.sub.ephemeral_folded_code {
+        for &(did, (blk, offset)) in &state.window.sub.ephemeral_folded_code {
             if did == id {
                 sidecar_blocks_sig = sidecar_blocks_sig.wrapping_mul(0x0100_0000_01b3)
+                    ^ (offset as u64).rotate_left(32)
                     ^ ((blk as u64) | 0x4000_0000);
             }
         }

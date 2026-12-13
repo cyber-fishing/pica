@@ -38,38 +38,62 @@ pub(in crate::view) fn inspector(
             .shrink(),
         );
     }
-    let ov = overlay(window, id, doc.revision(), idx, &range);
-    let copied = window
-        .copied_code_block
-        .is_some_and(|(d, b, _)| d == id && b == idx);
-    let revision = doc.revision();
-    // Resolve on demand so traversing long code blocks never copies the entire
-    // block on every frame. Recheck the range and revision before copying.
+    let ov = overlay(window, id, doc.revision(), idx, block.start, &range);
     Some(
         actions
             .child(wrap_button("", wk, idx, &ov, theme))
-            .child(copy_button("", idx, id, copied, theme, move |host| {
-                let doc = host.workspace.document(id)?;
-                if doc.revision() != revision {
-                    return None;
-                }
-                let token = doc
-                    .syntax()
-                    .top_level_block(idx)?
-                    .token_at_offset(range.start)?;
-                let source = token.parent().ancestors().find(|n| {
-                    matches!(
-                        n.kind(),
-                        SyntaxKind::FencedCodeBlock | SyntaxKind::IndentedCodeBlock
-                    ) && n.range() == range
-                })?;
-                Some(
-                    cst::code_block_text(doc.text(), &source)
-                        .trim_end_matches(['\r', '\n'])
-                        .to_owned(),
-                )
-            })),
+            .child(copy_button("", idx, &ov, theme)),
     )
+}
+
+/// Resolve from the original revision on press. Neither a folded card nor a
+/// memoized header should keep its own copy of the block's source text.
+pub(in crate::view) fn copy_body(
+    doc: &pica_editor::DocumentSession,
+    revision: pica_buffer::Revision,
+    idx: usize,
+    range: &Range<BufferOffset>,
+) -> Option<String> {
+    if doc.revision() != revision {
+        return None;
+    }
+    let source = code_node(doc, idx, range)?;
+    let mut text = cst::code_block_text(doc.text(), &source);
+    text.truncate(text.trim_end_matches(['\r', '\n']).len());
+    Some(text)
+}
+
+pub(in crate::view) fn code_node(
+    doc: &pica_editor::DocumentSession,
+    idx: usize,
+    range: &Range<BufferOffset>,
+) -> Option<RedNode> {
+    let block = doc.syntax().top_level_block(idx)?;
+    let is_target = |node: &RedNode| {
+        matches!(
+            node.kind(),
+            SyntaxKind::FencedCodeBlock | SyntaxKind::IndentedCodeBlock
+        ) && node.range() == *range
+    };
+    if is_target(&block) {
+        return Some(block);
+    }
+    block
+        .token_at_offset(range.start)?
+        .parent()
+        .ancestors()
+        .find(is_target)
+}
+
+impl CodeBlockOverlayCtx {
+    // Sibling fences can share the same top-level block (quotes and lists).
+    pub(super) fn key(&self, prefix: &str, name: &str, block: usize) -> String {
+        if self.relative == 0 {
+            format!("{prefix}{name}-b{block}")
+        } else {
+            format!("{prefix}{name}-b{block}-{}", self.relative)
+        }
+    }
 }
 
 pub(in crate::view) fn overlay(
@@ -77,8 +101,11 @@ pub(in crate::view) fn overlay(
     id: DocumentId,
     revision: pica_buffer::Revision,
     block_index: usize,
+    block_start: BufferOffset,
     range: &Range<BufferOffset>,
 ) -> CodeBlockOverlayCtx {
+    let relative = range.start.get().saturating_sub(block_start.get());
+    let local = (id, (block_index, relative));
     let fold_lookup = window.sub.sidecar.for_document(id).and_then(|s| {
         s.fold_for_range(
             range,
@@ -91,17 +118,17 @@ pub(in crate::view) fn overlay(
     let code_wrap = fold_lookup
         .and_then(|f| f.presentation)
         .and_then(|p| p.code_wrap)
-        .unwrap_or_else(|| window.sub.ephemeral_code_wrap.contains(&(id, block_index)));
+        .unwrap_or_else(|| window.sub.ephemeral_code_wrap.contains(&local));
     let folded = fold_lookup
         .and_then(|f| f.presentation)
         .and_then(|p| p.folded)
-        .unwrap_or_else(|| {
-            window
-                .sub
-                .ephemeral_folded_code
-                .contains(&(id, block_index))
-        });
+        .unwrap_or_else(|| window.sub.ephemeral_folded_code.contains(&local));
     CodeBlockOverlayCtx {
+        relative,
+        range: range.clone(),
+        copied: window
+            .copied_code_block
+            .is_some_and(|(d, rev, start, _)| d == id && rev == revision && start == range.start),
         control: BlockControl {
             id,
             revision,
@@ -187,8 +214,9 @@ pub(super) fn wrap_button(
     let wkey_w = wkey.to_owned();
     let control = ov.control.clone();
     let next_wrap = !ov.code_wrap;
+    let relative = ov.relative;
     button_base(
-        format!("{key_prefix}code-wrap-btn-b{block_index}"),
+        ov.key(key_prefix, "code-wrap-btn", block_index),
         wrap_label.clone(),
         theme,
     )
@@ -207,7 +235,7 @@ pub(super) fn wrap_button(
             s,
             &wkey_w,
             block_index,
-            DisplayChange::CodeWrap(next_wrap),
+            DisplayChange::CodeWrap(next_wrap, relative),
             tx,
         );
     })
@@ -229,18 +257,20 @@ pub(super) fn wrap_button(
 pub(super) fn copy_button(
     key_prefix: &str,
     block_index: usize,
-    doc_id: DocumentId,
-    is_copied: bool,
+    ov: &CodeBlockOverlayCtx,
     theme: WorkbenchTheme,
-    get_body: impl Fn(&WorkbenchState) -> Option<String> + 'static,
 ) -> El {
+    let doc_id = ov.control.id;
+    let revision = ov.control.revision;
+    let range = ov.range.clone();
+    let is_copied = ov.copied;
     let copy_label = if is_copied {
         crate::i18n::tr("editor.copied_code")
     } else {
         crate::i18n::tr("editor.copy_code")
     };
     button_base(
-        format!("{key_prefix}code-copy-btn-b{block_index}"),
+        ov.key(key_prefix, "code-copy-btn", block_index),
         copy_label.clone(),
         theme,
     )
@@ -255,14 +285,18 @@ pub(super) fn copy_button(
         Color::TRANSPARENT
     })
     .on_press(move |s: &mut WorkbenchState, tx: &mut rune::Tx| {
-        let Some(body) = get_body(s) else {
+        let Some(body) = s
+            .workspace
+            .document(doc_id)
+            .and_then(|doc| copy_body(doc, revision, block_index, &range))
+        else {
             return;
         };
         tx.copy(body);
         let until = tx.clock() + 1.6;
         let wkey = WorkbenchState::event_key(tx).to_owned();
         if let Some(w) = s.windows.get_mut(&wkey) {
-            w.copied_code_block = Some((doc_id, block_index, until));
+            w.copied_code_block = Some((doc_id, revision, range.start, until));
         }
         tx.wake_at(until);
     })

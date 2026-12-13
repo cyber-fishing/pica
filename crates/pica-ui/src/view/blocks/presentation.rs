@@ -50,8 +50,8 @@ pub(in crate::view) struct BlockControl {
 }
 
 pub(in crate::view) enum DisplayChange {
-    CodeWrap(bool),
-    CodeFold(bool),
+    CodeWrap(bool, usize),
+    CodeFold(bool, usize),
     Callout(bool),
     Custom(bool),
 }
@@ -77,8 +77,8 @@ impl BlockControl {
             && host.is_workspace_session(window)
         {
             let (wrap, fold) = match change {
-                DisplayChange::CodeWrap(v) => (Some(v), None),
-                DisplayChange::CodeFold(v)
+                DisplayChange::CodeWrap(v, _) => (Some(v), None),
+                DisplayChange::CodeFold(v, _)
                 | DisplayChange::Callout(v)
                 | DisplayChange::Custom(v) => (None, Some(v)),
             };
@@ -89,13 +89,26 @@ impl BlockControl {
         }
         // Standalone files and non-persistable blocks have window-local state.
         if let Some(w) = host.windows.get_mut(window) {
-            let flags = match change {
-                DisplayChange::CodeWrap(_) => &mut w.sub.ephemeral_code_wrap,
-                DisplayChange::CodeFold(_) => &mut w.sub.ephemeral_folded_code,
-                DisplayChange::Callout(_) => &mut w.sub.toggled_callouts,
-                DisplayChange::Custom(_) => &mut w.sub.toggled_custom_blocks,
+            let (flags, value, relative) = match change {
+                DisplayChange::CodeWrap(value, relative) => {
+                    (&mut w.sub.ephemeral_code_wrap, value, relative)
+                }
+                DisplayChange::CodeFold(value, relative) => {
+                    (&mut w.sub.ephemeral_folded_code, value, relative)
+                }
+                DisplayChange::Callout(_) => {
+                    return toggle_doc_block_flag(&mut w.sub.toggled_callouts, self.id, block);
+                }
+                DisplayChange::Custom(_) => {
+                    return toggle_doc_block_flag(&mut w.sub.toggled_custom_blocks, self.id, block);
+                }
             };
-            toggle_doc_block_flag(flags, self.id, block);
+            let key = (self.id, (block, relative));
+            if value {
+                flags.insert(key);
+            } else {
+                flags.remove(&key);
+            }
         }
     }
 }

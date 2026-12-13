@@ -353,8 +353,8 @@ pub(in crate::view) fn extract_fenced_code_source(
     )
 }
 
-/// Extracts container-stripped code body text for Mermaid rendering and the
-/// code-block Copy button without enforcing Tree-sitter's per-line size limit.
+/// Extracts container-stripped code body text for Mermaid rendering
+/// without enforcing Tree-sitter's per-line size limit.
 pub(in crate::view) fn extract_code_body_text(
     document: &pica_editor::DocumentSession,
     block_index: usize,
@@ -374,7 +374,8 @@ pub(in crate::view) fn extract_code_body_text(
                 content.push_str(&document.text().slice(buf));
             }
         }
-        return content.trim_end_matches(['\r', '\n']).to_owned();
+        content.truncate(content.trim_end_matches(['\r', '\n']).len());
+        return content;
     }
     let mut from_runs = String::new();
     for run in &leaf.runs {
@@ -383,38 +384,10 @@ pub(in crate::view) fn extract_code_body_text(
         }
     }
     if !from_runs.is_empty() {
-        return from_runs.trim_end_matches(['\r', '\n']).to_owned();
+        from_runs.truncate(from_runs.trim_end_matches(['\r', '\n']).len());
+        return from_runs;
     }
     extract_fenced_code_body_with_start(document.text(), &leaf.content_range).0
-}
-
-/// Returns `true` when `leaf` represents a `SyntaxKind::FencedCodeBlock` (as opposed to
-/// a 4-space `IndentedCodeBlock`), checking both top-level and nested container blocks.
-pub(super) fn is_fenced_code_leaf(
-    document: &pica_editor::DocumentSession,
-    block_index: usize,
-    leaf: &LeafSnapshot,
-) -> bool {
-    let Some(block_node) = document.syntax().top_level_block(block_index) else {
-        return false;
-    };
-    let mut stack = vec![block_node];
-    while let Some(node) = stack.pop() {
-        let range = node.range();
-        if range.end <= leaf.content_range.start || range.start >= leaf.content_range.end {
-            continue;
-        }
-        match node.kind() {
-            pica_markdown::SyntaxKind::FencedCodeBlock => return true,
-            pica_markdown::SyntaxKind::IndentedCodeBlock => return false,
-            _ => {
-                for child in node.child_nodes() {
-                    stack.push(child);
-                }
-            }
-        }
-    }
-    false
 }
 
 /// Renders one collapsible `<details>` / `<summary>` card when `safe_inline_html` is enabled.

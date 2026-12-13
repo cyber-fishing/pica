@@ -88,6 +88,8 @@ pub(super) fn memoized_block_row(
     );
     let has_nested_fence =
         is_container_kind && (block_raw.contains("```") || block_raw.contains("~~~"));
+    let has_nested_code = has_nested_fence
+        || (is_container_kind && (block_raw.contains("    ") || block_bytes.contains(&b'\t')));
     let has_code =
         (shared.highlight_enabled || shared.mermaid_enabled) && (is_code_block || has_nested_fence);
     let is_table = matches!(kind, Some(pica_markdown::SyntaxKind::Table))
@@ -139,10 +141,12 @@ pub(super) fn memoized_block_row(
         || has_agent_overlap
         || has_comment_overlap)
         .then_some(block_range.start.get());
-    let is_copied_code = (is_code_block || has_nested_fence)
-        && window
-            .copied_code_block
-            .is_some_and(|(doc_id, blk, _)| doc_id == id && blk == block_index);
+    let copied_start = window
+        .copied_code_block
+        .and_then(|(doc_id, revision, start, _)| {
+            (doc_id == id && revision == document.revision() && block_range.contains(&start))
+                .then_some(start.get())
+        });
     let is_live = policy.is_rendered();
     let is_read_only = policy.is_read_only();
     let (prev_is_first, prev_mb) = shared.sheet.preceding_block_margin_bottom(
@@ -170,7 +174,7 @@ pub(super) fn memoized_block_row(
             offset_dep,
             (is_table
                 || is_code_block
-                || has_nested_fence
+                || has_nested_code
                 || matches!(kind, Some(pica_markdown::SyntaxKind::Callout)))
             .then(|| document.revision().get()),
         ),
@@ -185,7 +189,7 @@ pub(super) fn memoized_block_row(
                 object_inspector_visible(window),
                 crate::workbench_chrome::actions::focused(window),
             ),
-            is_copied_code,
+            copied_start,
             is_callout_toggled,
         ),
         (

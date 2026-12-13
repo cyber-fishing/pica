@@ -1539,6 +1539,11 @@ fn issue_469_quoted_and_listed_fenced_code_production_extraction_strips_prefixes
                 .iter()
                 .find(|l| matches!(l.kind, LeafKind::CodeBlock { language: Some(_) }))
                 .expect("code leaf");
+            assert_eq!(
+                code_actions::copy_body(doc, doc.revision(), 0, &leaf.content_range).as_deref(),
+                Some(expected_body),
+                "{label}",
+            );
             (
                 extract_fenced_code_source(doc, 0, leaf).expect("CodeSource"),
                 extract_code_body_text(doc, 0, leaf),

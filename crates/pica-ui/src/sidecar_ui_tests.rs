@@ -670,3 +670,70 @@ fn bilingual_light_dark_and_narrow_layout_audit_with_comments_and_table_overlays
 }
 
 mod drafts;
+
+#[test]
+fn nested_code_actions_copy_wrap_and_fold_only_the_chosen_fence() {
+    for standalone in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("snippets.md");
+        let md = "Intro\r\n\r\n> ~~~js\r\n> first()\r\n> ~~~\r\n>\r\n> ~~~rust\r\n> second();\r\n>   第三行();\r\n> ~~~\r\n";
+        fs::write(&file, md).unwrap();
+        let mut rt = if standalone {
+            let state = WorkbenchState::open_single_file_for_tests(&file).unwrap();
+            let mut rt = TestRuntime::boot_app(Some(dir), state, (1120.0, 760.0), false, true);
+            rt.with_tx(crate::workbench_host::on_app_ready);
+            rt
+        } else {
+            TestWorkbench::new()
+                .with_file("snippets.md", md)
+                .open_markdown("snippets.md")
+                .reading()
+                .boot_strict((1120.0, 760.0), true)
+        };
+        let clip = rune::clipboard::memory();
+        rt.use_clipboard(&clip);
+        poll_workbench(&mut rt);
+        rt.set_projection(pica_editor::ProjectionPolicy::Reading);
+        rt.settle();
+        let keys = |rt: &TestRuntime, prefix: &str| {
+            rt.elements()
+                .into_iter()
+                .filter(|e| !e.exiting)
+                .filter_map(|e| e.key)
+                .filter(|k| k.starts_with(prefix))
+                .collect::<Vec<_>>()
+        };
+        let buttons = keys(&rt, "code-copy-btn-b");
+        assert_eq!(buttons.len(), 2);
+        assert_ne!(buttons[0], buttons[1]);
+        for (i, expected) in [(0, "first()"), (1, "second();\n  第三行();")] {
+            rt.click_frame(&buttons[i]);
+            assert_eq!(
+                clip.text().map(|s| s.as_str().to_owned()).as_deref(),
+                Some(expected)
+            );
+            let copied = crate::i18n::tr("editor.copied_code");
+            assert_eq!(
+                rt.elements()
+                    .into_iter()
+                    .filter(|e| !e.exiting && e.text.as_deref() == Some(copied.as_str()))
+                    .count(),
+                1
+            );
+        }
+        rt.click_frame(&buttons[1].replace("copy-btn", "wrap-btn"));
+        assert_eq!(
+            keys(&rt, "code-wrap-b")
+                .iter()
+                .filter(|k| !k.starts_with("code-wrap-btn"))
+                .count(),
+            1
+        );
+        rt.click_frame(&buttons[1].replace("copy-btn", "fold-btn"));
+        let summary = buttons[1].replace("copy-btn", "folded-summary");
+        assert_eq!(keys(&rt, "code-folded-summary-b"), vec![summary.clone()]);
+        rt.click_frame(&summary);
+        assert!(keys(&rt, "code-folded-summary-b").is_empty());
+        assert_eq!(rt.active_text(), md);
+    }
+}

@@ -629,8 +629,8 @@ fn closing_document_evicts_only_its_window_caches() {
         };
         let w = state.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
         for id in [first, second] {
-            w.sub.ephemeral_code_wrap.insert((id, 0));
-            w.sub.ephemeral_folded_code.insert((id, 0));
+            w.sub.ephemeral_code_wrap.insert((id, (0, 0)));
+            w.sub.ephemeral_folded_code.insert((id, (0, 0)));
             w.virtual_height_table
                 .borrow_mut()
                 .record(id, stamp, 0, 32.0);
@@ -643,7 +643,7 @@ fn closing_document_evicts_only_its_window_caches() {
         let w = &state.windows[MAIN_WINDOW_KEY];
         assert_eq!(w.virtual_height_table.borrow().measured_count(first), 0);
         assert_eq!(w.virtual_height_table.borrow().measured_count(second), 1);
-        assert!(!w.sub.ephemeral_code_wrap.contains(&(first, 0)));
-        assert!(w.sub.ephemeral_folded_code.contains(&(second, 0)));
+        assert!(!w.sub.ephemeral_code_wrap.contains(&(first, (0, 0))));
+        assert!(w.sub.ephemeral_folded_code.contains(&(second, (0, 0))));
     }
 }

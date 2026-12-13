@@ -1029,9 +1029,9 @@ pub(crate) struct WindowSubsystems {
     /// Transient live width preview while dragging a table column divider `(table_key, col_idx, width_pt)`.
     pub(crate) table_resize_preview: Option<(String, usize, f32)>,
     /// Ephemeral per-session code-block soft-wrap overrides when outside Workspace mode.
-    pub(crate) ephemeral_code_wrap: BTreeSet<(DocumentId, usize)>,
+    pub(crate) ephemeral_code_wrap: BTreeSet<(DocumentId, (usize, usize))>,
     /// Ephemeral per-session code-block fold overrides when outside Workspace mode.
-    pub(crate) ephemeral_folded_code: BTreeSet<(DocumentId, usize)>,
+    pub(crate) ephemeral_folded_code: BTreeSet<(DocumentId, (usize, usize))>,
     /// Dormant-first external `rune-psychoscript` plugin runtime (`0` VMs at startup).
     pub(crate) external_plugins: crate::plugin_runtime::ExternalPluginRuntime,
     /// Active `DecisionCard` + `SettleGuard` high-risk plugin approval modal, if open.

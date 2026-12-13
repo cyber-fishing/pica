@@ -56,21 +56,11 @@ pub(super) fn render_default_leaf(
         && !ctx.state.window.syntax_studio.is_open()
         && !crate::workbench_chrome::actions::focused(ctx.state.window)
         && (ctx.policy.is_read_only() || !object_inspector_visible(ctx.state.window));
-    let code_copy_info = if inline_tools && matches!(leaf.kind, LeafKind::CodeBlock { .. }) {
-        let code_body = extract_code_body_text(ctx.document, block.index, leaf);
-        let copied = ctx
-            .state
-            .window
-            .copied_code_block
-            .is_some_and(|(doc_id, blk, _)| doc_id == ctx.id && blk == block.index);
-        Some((ctx.id, code_body, copied))
-    } else {
-        None
-    };
     let code_lang_picker = if inline_tools
         && !ctx.policy.is_read_only()
         && let LeafKind::CodeBlock { language } = &leaf.kind
-        && is_fenced_code_leaf(ctx.document, block.index, leaf)
+        && code_actions::code_node(ctx.document, block.index, &leaf.content_range)
+            .is_some_and(|node| node.kind() == pica_markdown::SyntaxKind::FencedCodeBlock)
     {
         let rel_off = leaf
             .content_range
@@ -87,7 +77,8 @@ pub(super) fn render_default_leaf(
             ctx.id,
             ctx.document.revision(),
             block.index,
-            &leaf.range,
+            block.range.start,
+            &leaf.content_range,
         );
         if ctx.active_find_in(&leaf.range) {
             overlay.folded = false;
@@ -113,7 +104,7 @@ pub(super) fn render_default_leaf(
         leaf_diags,
         Some(ctx.wk.as_str()),
         (ctx.id, ctx.pane_id),
-        code_copy_info,
+        inline_tools,
         code_lang_picker,
         code_overlay,
         source_start_line,

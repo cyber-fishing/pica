@@ -377,8 +377,8 @@ pub(crate) struct WindowState {
     #[cfg(test)]
     pub(crate) last_window_policy_transition: Option<crate::window::WindowPolicyTransition>,
     /// Tracks the last code block copied via its one-click header button
-    /// `(document_id, block_index, copied_until_clock)` for brief feedback.
-    pub(crate) copied_code_block: Option<(DocumentId, usize, f64)>,
+    /// `(document_id, revision, code_start, copied_until_clock)` for brief feedback.
+    pub(crate) copied_code_block: Option<(DocumentId, pica_buffer::Revision, BufferOffset, f64)>,
     /// Transient live width preview while dragging an inline image's resize handle
     /// `(document_id, node_range, live_width_pt)`.
     pub(crate) image_resize_preview:
