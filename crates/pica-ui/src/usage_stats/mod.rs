@@ -18,6 +18,8 @@ mod text_stats;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+use text_stats::{count_rope_stats, count_text_stats};
 
 use rune::Icon;
 
@@ -40,7 +42,6 @@ pub(crate) use media_vault::{collect_progress_bar, format_collect_progress};
 #[allow(unused_imports)]
 pub(crate) use text_stats::{
     ActiveDocWordCount, DocWordStatsCache, DocumentTextStats, MediaBucket, WORDS_PER_MINUTE,
-    WorkspaceStats, count_rope_stats, count_text_stats, format_bytes, format_duration_human,
-    format_grouped, format_status_word_count, format_word_volume, reading_seconds_for_words,
-    scan_workspace_stats,
+    WorkspaceStats, format_bytes, format_duration_human, format_grouped, format_status_word_count,
+    format_word_volume, reading_seconds_for_words, scan_workspace_stats,
 };

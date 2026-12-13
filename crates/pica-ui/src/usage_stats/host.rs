@@ -8,11 +8,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::{Duration as ChronoDuration, Local};
+use pica_buffer::Revision;
+use pica_markdown::SyntaxId;
 use pica_settings::user_data_dir;
 use pica_workspace::{
-    CollectDisposition, CollectProgress, EmptyDirsReport, MediaCollectReport, MediaGcReport,
-    WorkspaceConfig, WorkspacePath, collect_scattered_media_with_progress, gc_media_vault,
-    prune_empty_dirs,
+    CollectDisposition, CollectProgress, DocumentId, EmptyDirsReport, MediaCollectReport,
+    MediaGcReport, WorkspaceConfig, WorkspacePath, WorkspaceSession,
+    collect_scattered_media_with_progress, gc_media_vault, prune_empty_dirs,
 };
 use rune::Waker;
 use serde::{Deserialize, Serialize};
@@ -375,6 +377,7 @@ pub(crate) struct UsageInsightsSnapshot {
 pub(crate) struct AppUsageTracker {
     storage_path: Option<PathBuf>,
     data: PersistedUsageStats,
+    observed: BTreeMap<DocumentId, (SyntaxId, Revision, DocumentTextStats)>,
     last_tick: Instant,
     last_persist: Instant,
     dirty: bool,
@@ -410,6 +413,7 @@ impl AppUsageTracker {
         let mut tracker = Self {
             storage_path,
             data,
+            observed: BTreeMap::new(),
             last_tick: now,
             last_persist: now,
             dirty: true,
@@ -438,6 +442,33 @@ impl AppUsageTracker {
             self.dirty = true;
             self.persist_if_due(false);
         }
+    }
+
+    /// All windows share this watermark. A late result from another view
+    /// must not rewind it, and undo, reload and agent writes reset it.
+    pub(super) fn observe(
+        &mut self,
+        ws: &WorkspaceSession,
+        id: DocumentId,
+        baseline: SyntaxId,
+        rev: Revision,
+        stats: DocumentTextStats,
+    ) {
+        if self.observed.len() >= 64 && !self.observed.contains_key(&id) {
+            self.observed.retain(|key, _| ws.document(*key).is_some());
+        }
+        if let Some(&(prior_baseline, before, previous)) = self.observed.get(&id)
+            && prior_baseline == baseline
+        {
+            if before >= rev {
+                return;
+            }
+            self.record_edit_delta(
+                stats.lines.saturating_sub(previous.lines) as u64,
+                stats.words.saturating_sub(previous.words) as u64,
+            );
+        }
+        self.observed.insert(id, (baseline, rev, stats));
     }
 
     /// Records edited line/word delta when a document is saved or edited.

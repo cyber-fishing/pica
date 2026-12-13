@@ -760,29 +760,12 @@ pub(crate) fn status_bar_section(
             let (doc, pane) = window_view.document_and_pane(id)?;
             let primary = pane.selections().primary();
             let caret = primary.head;
-            let total = window
-                .sub
-                .doc_word_stats
-                .peek(id, doc.revision())
-                .or_else(|| window.sub.doc_word_stats.peek_latest(id))
-                .unwrap_or_else(|| {
-                    if doc.text().len() <= 64 * 1024 {
-                        crate::usage_stats::count_rope_stats(doc.text())
-                    } else {
-                        crate::usage_stats::DocumentTextStats::default()
-                    }
-                });
-            let selected_words = (!primary.is_empty()).then(|| {
-                let slice = doc.text().slice(primary.range());
-                crate::usage_stats::count_text_stats(slice.as_ref()).words
-            });
+            let status = ActiveTargetStatus::from_editor_rope(doc.text(), caret);
             Some(
-                ActiveTargetStatus::from_editor_rope(doc.text(), caret).with_word_count(
-                    crate::usage_stats::ActiveDocWordCount {
-                        total,
-                        selected_words,
-                    },
-                ),
+                match window.sub.doc_word_stats.status(id, doc, primary.range()) {
+                    Some(count) => status.with_word_count(count),
+                    None => status,
+                },
             )
         }),
         ActiveSurface::Pdf(path) => {

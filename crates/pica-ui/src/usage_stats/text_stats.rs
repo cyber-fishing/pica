@@ -4,10 +4,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use pica_buffer::Revision;
+mod index;
+pub(crate) use index::DocWordStatsCache;
 use pica_workspace::{
-    DocumentId, EmptyDirsPlan, MANAGED_MEDIA_DIR, MediaCollectPlan, MediaVaultReport,
-    WorkspaceConfig, plan_media_collection, scan_empty_dirs, scan_media_vault,
+    EmptyDirsPlan, MANAGED_MEDIA_DIR, MediaCollectPlan, MediaVaultReport, WorkspaceConfig,
+    plan_media_collection, scan_empty_dirs, scan_media_vault,
 };
 
 use crate::i18n::{tr, tr_fmt};
@@ -43,7 +44,7 @@ pub(crate) struct ActiveDocWordCount {
 }
 
 /// Streaming editorial statistics scanner shared by both `&str` and `Rope` inputs.
-#[derive(Default)]
+#[derive(Clone, Copy, Debug, Default)]
 struct TextStatsScanner {
     words: usize,
     chars_no_ws: usize,
@@ -51,6 +52,7 @@ struct TextStatsScanner {
     has_any: bool,
     ends_with_newline: bool,
     in_latin_word: bool,
+    starts_in_latin_word: bool,
 }
 
 impl TextStatsScanner {
@@ -58,7 +60,13 @@ impl TextStatsScanner {
         if chunk.is_empty() {
             return;
         }
-        self.has_any = true;
+        if !self.has_any {
+            self.starts_in_latin_word = chunk
+                .chars()
+                .next()
+                .is_some_and(|c| !is_cjk_char(c) && c.is_alphanumeric());
+            self.has_any = true;
+        }
         for ch in chunk.chars() {
             if ch == '\n' {
                 self.newlines += 1;
@@ -81,6 +89,22 @@ impl TextStatsScanner {
                 self.in_latin_word = false;
             }
         }
+    }
+
+    /// Join adjacent summaries, merging a non-CJK word split at the seam.
+    fn append(&mut self, next: Self) {
+        if !next.has_any {
+            return;
+        }
+        if !self.has_any {
+            *self = next;
+            return;
+        }
+        self.words += next.words - usize::from(self.in_latin_word && next.starts_in_latin_word);
+        self.chars_no_ws += next.chars_no_ws;
+        self.newlines += next.newlines;
+        self.ends_with_newline = next.ends_with_newline;
+        self.in_latin_word = next.in_latin_word;
     }
 
     fn finish(self) -> DocumentTextStats {
@@ -112,6 +136,7 @@ pub(crate) fn count_text_stats(text: &str) -> DocumentTextStats {
 
 /// Zero-allocation streaming CJK + Latin word, character, line, and reading-time
 /// counter directly over [`pica_buffer::Rope::chunks`].
+#[cfg(test)]
 #[must_use]
 pub(crate) fn count_rope_stats(rope: &pica_buffer::Rope) -> DocumentTextStats {
     let mut scanner = TextStatsScanner::default();
@@ -141,48 +166,6 @@ fn is_cjk_char(ch: char) -> bool {
             | 0xF900..=0xFAFF // CJK Compatibility Ideographs
             | 0x20000..=0x2EBEF // CJK Extensions B..F
     )
-}
-
-/// Single-entry O(1) cache for the active document's word count so `view()`
-/// never re-scans the document on scroll, hover, or cursor blink.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct DocWordStatsCache {
-    cached: Option<(DocumentId, Revision, DocumentTextStats)>,
-}
-
-impl DocWordStatsCache {
-    /// Zero-allocation variant computing stats directly over `rope.chunks()`.
-    pub(crate) fn get_or_compute_rope(
-        &mut self,
-        doc_id: DocumentId,
-        rev: Revision,
-        rope: &pica_buffer::Rope,
-    ) -> DocumentTextStats {
-        if let Some((cid, crev, stats)) = self.cached
-            && cid == doc_id
-            && crev == rev
-        {
-            return stats;
-        }
-        let stats = count_rope_stats(rope);
-        self.cached = Some((doc_id, rev, stats));
-        stats
-    }
-
-    /// Reads the cached stats for `(doc_id, rev)` without mutating or allocating.
-    #[must_use]
-    pub(crate) fn peek(&self, doc_id: DocumentId, rev: Revision) -> Option<DocumentTextStats> {
-        self.cached
-            .and_then(|(cid, crev, stats)| (cid == doc_id && crev == rev).then_some(stats))
-    }
-
-    /// Reads the most recent cached stats for `doc_id` regardless of revision,
-    /// avoiding synchronous full-document rescans inside `view()` during rapid typing.
-    #[must_use]
-    pub(crate) fn peek_latest(&self, doc_id: DocumentId) -> Option<DocumentTextStats> {
-        self.cached
-            .and_then(|(cid, _, stats)| (cid == doc_id).then_some(stats))
-    }
 }
 
 /// Count and total disk bytes for one media asset family.

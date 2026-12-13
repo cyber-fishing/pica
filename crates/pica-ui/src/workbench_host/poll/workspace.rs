@@ -70,7 +70,6 @@ pub(super) fn poll_backup_and_workspace_stats(
     now_inst: Instant,
     active_id: Option<DocumentId>,
     active_path: Option<&WorkspacePath>,
-    active_rev: Option<pica_buffer::Revision>,
     deferred: &mut PollDeferred,
 ) -> bool {
     let mut changed = false;
@@ -224,9 +223,12 @@ pub(super) fn poll_backup_and_workspace_stats(
     }
     if stats_visible {
         let active_doc_name = active_path.map(|p| p.file_name().to_owned());
-        let active_doc_stats = active_id
-            .zip(active_rev)
-            .and_then(|(id, rev)| ctx.window.sub.doc_word_stats.peek(id, rev));
+        let active_doc_stats = active_id.and_then(|id| {
+            ctx.window
+                .sub
+                .doc_word_stats
+                .peek(id, ctx.workspace.document(id)?)
+        });
         let snap = ctx.app.usage_tracker.snapshot(
             ctx.window.sub.workspace_stats.latest().cloned(),
             ctx.window.sub.workspace_stats.is_scanning(),

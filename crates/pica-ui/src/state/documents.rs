@@ -167,7 +167,7 @@ impl WindowViewMut<'_> {
         let sub = &mut self.window.sub;
         sub.ephemeral_code_wrap.retain(|(doc, _)| *doc != id);
         sub.ephemeral_folded_code.retain(|(doc, _)| *doc != id);
-        sub.doc_line_word_watermarks.remove(&id);
+        sub.doc_word_stats.remove_doc(id);
         sub.saved_doc_scroll_anchors
             .retain(|&(_, doc), _| doc != id);
         if self.window.pane.tabs().active() == Some(id) {

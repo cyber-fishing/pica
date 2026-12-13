@@ -103,12 +103,7 @@ pub(crate) fn open_statistics_section(state: &mut WorkbenchState, window_key: &s
             .map(|p| p.file_name().to_owned());
         let active_doc_stats = active_id.and_then(|id| {
             let doc = ctx.workspace.document(id)?;
-            Some(
-                ctx.window
-                    .sub
-                    .doc_word_stats
-                    .get_or_compute_rope(id, doc.revision(), doc.text()),
-            )
+            ctx.window.sub.doc_word_stats.peek(id, doc)
         });
         let snap = ctx.app.usage_tracker.snapshot(
             ctx.window.sub.workspace_stats.latest().cloned(),

@@ -135,7 +135,6 @@ pub(crate) fn poll_all(
             now_inst,
             active_id,
             active_path.as_ref(),
-            active_rev,
             &mut deferred,
         );
         changed |=

@@ -319,43 +319,11 @@ pub(super) fn poll_active_doc_and_channels(
         ctx.window.sub.table_resize_preview = None;
     }
 
-    // Keep cached active document word/line stats warm and record edit deltas.
-    if let Some(id) = active_id
-        && let Some(rev) = active_rev
-        && ctx.window.sub.doc_word_stats.peek(id, rev).is_none()
-        && let Some(doc) = ctx.workspace.document(id)
-    {
-        let is_large = doc.text().len() > 64 * 1024;
-        let has_baseline = ctx.window.sub.doc_word_stats.peek_latest(id).is_some();
-        let debounced = is_large
-            && has_baseline
-            && ctx
-                .window
-                .sub
-                .last_word_stats_at
-                .is_some_and(|at| at.elapsed() < Duration::from_millis(400));
-        if !debounced {
-            let stats = ctx
-                .window
-                .sub
-                .doc_word_stats
-                .get_or_compute_rope(id, rev, doc.text());
-            ctx.window.sub.last_word_stats_at = Some(Instant::now());
-            let (cur_lines, cur_words) = (stats.lines as u64, stats.words as u64);
-            if let Some((prev_lines, prev_words)) = ctx
-                .window
-                .sub
-                .doc_line_word_watermarks
-                .insert(id, (cur_lines, cur_words))
-            {
-                let dl = cur_lines.saturating_sub(prev_lines);
-                let dw = cur_words.saturating_sub(prev_words);
-                if dl > 0 || dw > 0 {
-                    ctx.app.usage_tracker.record_edit_delta(dl, dw);
-                }
-            }
-        }
-    }
+    changed |=
+        ctx.window
+            .sub
+            .doc_word_stats
+            .poll(ctx.workspace, active_id, &mut ctx.app.usage_tracker);
 
     if let Some(rx) = &ctx.window.sub.empty_stage_rx
         && let Ok(notes) = rx.try_recv()

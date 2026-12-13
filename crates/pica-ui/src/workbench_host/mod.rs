@@ -855,14 +855,10 @@ pub(crate) struct WindowSubsystems {
     pub(crate) local_history: crate::local_history::LocalHistoryStore,
     /// Transient modal state for the Local History Timeline & Three-View Diff overlay.
     pub(crate) history_ui: crate::local_history::LocalHistoryUiState,
-    /// Single-entry O(1) word/char/line cache for the active document status bar readout.
+    /// Bounded counters for the active note, its selection and recently used tabs.
     pub(crate) doc_word_stats: crate::usage_stats::DocWordStatsCache,
-    /// Last wall-clock time a large-document word count scan ran (debounces rapid typing).
-    pub(crate) last_word_stats_at: Option<Instant>,
     /// Last wall-clock time a large-document media embed scan ran on revision-only edits.
     pub(crate) last_media_sync_at: Option<Instant>,
-    /// Per-document last observed `(lines, words)` for live edit-delta tracking.
-    pub(crate) doc_line_word_watermarks: BTreeMap<DocumentId, (u64, u64)>,
     /// Non-blocking background workspace corpus, media, and disk-size scanner.
     pub(crate) workspace_stats: crate::usage_stats::WorkspaceStatsHost,
     /// True once the user explicitly dismissed the scattered-media consolidation suggestion banner.
@@ -1191,9 +1187,7 @@ impl WindowSubsystems {
             ),
             history_ui: crate::local_history::LocalHistoryUiState::default(),
             doc_word_stats: crate::usage_stats::DocWordStatsCache::default(),
-            last_word_stats_at: None,
             last_media_sync_at: None,
-            doc_line_word_watermarks: BTreeMap::new(),
             workspace_stats: crate::usage_stats::WorkspaceStatsHost::new(root.clone()),
             scattered_media_banner_dismissed: !is_workspace,
             expanded_glossary_blocks: BTreeSet::new(),
@@ -1383,6 +1377,7 @@ impl WindowSubsystems {
             self.recovery => start_async_scan,
             self.staged_open => install_waker,
             self.media_import => install_waker,
+            self.doc_word_stats => install_waker,
             self.workspace_stats => install_waker,
             self.sidecar => install_waker,
         );

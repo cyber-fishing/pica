@@ -14,7 +14,7 @@ use pica_buffer::{
     TextEdit, Timestamp, Transaction, TransactionError, TransactionOrigin, UndoHistory, UndoPolicy,
 };
 use pica_markdown::{
-    BlockSpellRanges, DialectFlags, DocumentSpellRanges, SpellRangeOptions, SyntaxTree,
+    BlockSpellRanges, DialectFlags, DocumentSpellRanges, SpellRangeOptions, SyntaxId, SyntaxTree,
     extract_block_spell_ranges, extract_spell_ranges,
 };
 
@@ -66,6 +66,7 @@ pub struct TrackId(u64);
 pub struct DocumentSession {
     history: UndoHistory,
     syntax: SyntaxTree,
+    local_edit_baseline: SyntaxId,
     metadata: BufferMetadata,
     panes: BTreeMap<PaneId, PaneState>,
     next_pane: u64,
@@ -80,6 +81,7 @@ impl DocumentSession {
         let syntax = SyntaxTree::parse(&text.reader(), dialect);
         Self {
             history: UndoHistory::new(text, SelectionSet::caret(BufferOffset::ZERO)),
+            local_edit_baseline: syntax.id(),
             syntax,
             metadata,
             panes: BTreeMap::new(),
@@ -158,6 +160,15 @@ impl DocumentSession {
         &self.metadata
     }
 
+    /// Identifies the start of an uninterrupted sequence of local edits.
+    /// Loading a file, replaying history, or applying another author's
+    /// transaction starts a new sequence. Saving does not. Consumers that
+    /// sample document growth can compare this id without retaining a tree.
+    #[must_use]
+    pub fn local_edit_baseline(&self) -> SyntaxId {
+        self.local_edit_baseline
+    }
+
     /// Returns the current revision.
     #[must_use]
     pub fn revision(&self) -> Revision {
@@ -219,6 +230,7 @@ impl DocumentSession {
         )])
         .with_undo_policy(UndoPolicy::Boundary);
         let change = self.commit(None, &transaction, None, Timestamp::from_millis(0))?;
+        self.local_edit_baseline = self.syntax.id();
         self.metadata = metadata;
         self.history.mark_saved();
         // A whole-text replacement leaves nothing meaningful to follow.
@@ -354,6 +366,9 @@ impl DocumentSession {
         };
         let (old_blocks, new_blocks) =
             self.integrate(&Mapping::Edits(&transaction.edits), hull, committing);
+        if transaction.origin != TransactionOrigin::User {
+            self.local_edit_baseline = self.syntax.id();
+        }
         Ok(DocumentChange {
             revision,
             input_edit: Some(hull),
@@ -414,6 +429,7 @@ impl DocumentSession {
     ) -> DocumentChange {
         let committing = pane.map(|id| (id, selection.clip(self.history.text())));
         let (old_blocks, new_blocks) = self.integrate(&Mapping::Spans(spans), edit, committing);
+        self.local_edit_baseline = self.syntax.id();
         DocumentChange {
             revision: self.history.revision(),
             input_edit: Some(edit),
