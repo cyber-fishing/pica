@@ -150,9 +150,13 @@ fn exact_regex_interpolation_active_scope_cancellation_and_limits() {
     ] {
         let batch = find
             .replace_batch(doc.text(), sub, ReplaceScope::All, 4096)
-            .unwrap()
             .unwrap();
-        assert_eq!(batch.text().to_string(), regex.replace_all(source, sub));
+        let expected = regex.replace_all(source, sub);
+        assert_eq!(batch.is_none(), expected == source);
+        assert_eq!(
+            batch.as_ref().map_or(doc.text(), |b| b.text()).to_string(),
+            expected
+        );
     }
     let single = find
         .replace_batch(doc.text(), "xyz", ReplaceScope::Active, 3)
@@ -180,4 +184,38 @@ fn exact_regex_interpolation_active_scope_cancellation_and_limits() {
     assert!(matches!(result, Err(ReplaceError::Cancelled)));
     assert_eq!(stop.get(), 40);
     assert!(!long.is_dirty());
+}
+
+#[test]
+fn unchanged_matches_preserve_peer_selections_and_do_not_create_edits() {
+    let mut doc = session("cat CAT cat");
+    let rev = doc.revision();
+    let peer = doc.attach_pane();
+    doc.pane_mut(peer)
+        .unwrap()
+        .set_selections(SelectionSet::single(Selection::new(at(1), at(2))));
+    let found = matches(&doc, "(?i)(cat)");
+    assert!(found.replace_all(doc.text(), "$1").is_none());
+    assert!(
+        found
+            .replace_batch(doc.text(), "$0", ReplaceScope::All, 100)
+            .unwrap()
+            .is_none()
+    );
+    let batch = found
+        .replace_batch(doc.text(), "cat", ReplaceScope::All, 100)
+        .unwrap()
+        .unwrap();
+    assert_eq!(batch.hull().start, at(4));
+    assert_eq!(batch.hull().old_end, at(7));
+    let ready = PreparedBulk::new(doc.syntax(), batch);
+    doc.commit_bulk(None, ready, rev).unwrap();
+    assert_eq!(doc.text().to_string(), "cat cat cat");
+    assert_eq!(
+        doc.pane(peer).unwrap().selections().primary(),
+        Selection::new(at(1), at(2))
+    );
+    doc.undo(None).unwrap().unwrap();
+    assert_eq!(doc.text().to_string(), "cat CAT cat");
+    assert!(!doc.is_dirty());
 }

@@ -40,7 +40,7 @@ impl FindState {
         self.transaction(text, replacement, ReplaceScope::Active)
     }
 
-    /// Returns one edit per matching range as one undoable transaction.
+    /// Returns one edit per changed match as one undoable transaction.
     /// For dense batches prefer [`Self::replace_batch`].
     ///
     /// Regex replacements expand captures like [`regex::Captures::expand`].
@@ -75,7 +75,7 @@ impl FindState {
 
     /// Prepares a single compact replacement for [`crate::DocumentSession::commit_bulk`].
     /// Preserves exact logical positions even across adjacent matches.
-    /// Returns `None` if no ranges match the current text.
+    /// Returns `None` if no match changes the current text.
     ///
     /// # Errors
     ///
@@ -166,7 +166,11 @@ impl FindState {
             remaining = remaining
                 .checked_sub(value.len())
                 .ok_or(ReplaceError::TooLarge)?;
-            write(range, value)?;
+            // Identical replacements must not dirty the document, push undo
+            // entries or collapse a peer's selection inside an unchanged hit.
+            if content.get(local..range.end.bytes_since(line.start)) != Some(value) {
+                write(range, value)?;
+            }
             Ok::<_, ReplaceError>(())
         };
         match scope {

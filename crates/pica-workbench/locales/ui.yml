@@ -904,9 +904,12 @@ find:
   replaced:
     en: "Replaced %{count}"
     zh-CN: "已替换 %{count} 处"
+  unchanged:
+    en: "Text unchanged"
+    zh-CN: "内容相同，未修改"
   replacement_too_large:
-    en: "Replacement text exceeds 64 MiB. Shorten it or replace one match at a time."
-    zh-CN: "替换内容超过 64 MiB，请缩短替换文字或逐个替换。"
+    en: "Replacement text is too large. Shorten it or replace one match at a time."
+    zh-CN: "替换内容过大，请缩短替换文字或逐个替换。"
   replace_failed:
     en: "Couldn’t apply the replacement. Check the current match and try again."
     zh-CN: "未能完成替换，请确认当前匹配内容后重试。"

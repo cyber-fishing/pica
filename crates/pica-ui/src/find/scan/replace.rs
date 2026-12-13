@@ -50,6 +50,7 @@ struct Guard {
     selection: SelectionSet,
     replacement: Arc<str>,
     count: usize,
+    all: bool,
 }
 
 impl Drop for Guard {
@@ -62,7 +63,9 @@ impl Drop for Guard {
 pub(super) struct Replacement {
     pending: Option<Guard>,
     worker: TaskSlot<ResultBatch>,
-    completed: Option<(Arc<str>, usize)>,
+    // Zero reports an unchanged batch. The text input clears this on edit,
+    // so feedback does not have to retain a second copy of the replacement.
+    completed: Option<usize>,
 }
 
 impl Replacement {
@@ -83,12 +86,12 @@ impl Search {
         self.replace.pending.is_some()
     }
 
-    pub(in crate::find) fn replaced(&self, current: &str) -> usize {
-        self.replace
-            .completed
-            .as_ref()
-            .filter(|(text, _)| &**text == current)
-            .map_or(0, |(_, n)| *n)
+    pub(in crate::find) fn replaced(&self) -> Option<usize> {
+        self.replace.completed
+    }
+
+    pub(in crate::find) fn replacement_changed(&mut self) {
+        self.replace.reset();
     }
 }
 
@@ -137,6 +140,7 @@ impl WindowViewMut<'_> {
             selection: pane.selections().clone(),
             replacement: edit.replacement.clone(),
             count: edit.count(),
+            all,
         };
         panel.scan.replace.completed = None;
         if !edit.background() {
@@ -196,7 +200,15 @@ impl WindowViewMut<'_> {
         let target = guard.target;
         let batch = match result {
             Ok(Some(edit)) => edit,
-            Ok(None) | Err(ReplaceError::Cancelled) => return false,
+            Ok(None) => {
+                // Replacing one identical hit should still advance the caret.
+                if !guard.all && self.window.find.total > 1 {
+                    return self.find(FindStep::Next);
+                }
+                self.window.find.scan.replace.completed = Some(0);
+                return false;
+            }
+            Err(ReplaceError::Cancelled) => return false,
             Err(ReplaceError::TooLarge) => {
                 return self.replacement_error("find.replacement_too_large");
             }
@@ -213,7 +225,7 @@ impl WindowViewMut<'_> {
         }
         self.note_document_mutated(target.doc);
         let reveal = self.find(FindStep::Next);
-        self.window.find.scan.replace.completed = Some((guard.replacement.clone(), guard.count));
+        self.window.find.scan.replace.completed = Some(guard.count);
         reveal
     }
 

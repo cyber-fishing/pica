@@ -224,10 +224,15 @@ impl FindPanel {
         if self.scan.is_running() {
             return crate::i18n::tr("find.scanning");
         }
-        match (self.total, self.active) {
-            (0, _) if self.scan.replaced(&self.replacement.text) > 0 => {
-                crate::i18n::tr_fmt!("find.replaced", count => self.scan.replaced(&self.replacement.text))
+        if let Some(count) = self.scan.replaced() {
+            if count == 0 {
+                return crate::i18n::tr("find.unchanged");
             }
+            if self.total == 0 {
+                return crate::i18n::tr_fmt!("find.replaced", count => count);
+            }
+        }
+        match (self.total, self.active) {
             (0, _) => crate::i18n::tr("find.no_results"),
             (total, Some(active)) => {
                 crate::i18n::tr_fmt!("find.of_total", active => active, total => total)
@@ -533,6 +538,10 @@ pub fn view<S: 'static>(
             .on_edit({
                 let lens = Rc::clone(&lens);
                 move |host| lens(host).replacement_edit()
+            })
+            .on_input_change({
+                let lens = Rc::clone(&lens);
+                move |host, _| lens(host).scan.replacement_changed()
             })
             .on_input_key({
                 let replace_all = Rc::clone(&replace_all);

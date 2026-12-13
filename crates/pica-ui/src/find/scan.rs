@@ -144,6 +144,9 @@ impl FindPanel {
         mut step: Option<FindStep>,
         composing: bool,
     ) -> (bool, Option<Range<BufferOffset>>) {
+        if step.is_some() {
+            self.scan.replacement_changed();
+        }
         let selection = pane.selections().primary();
         let mut changed = false;
         let mut extra = 0;

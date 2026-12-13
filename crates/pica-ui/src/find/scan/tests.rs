@@ -536,3 +536,49 @@ fn cancelled_replacement_never_writes_after_focus_mode_query_or_document_changes
         }
     }
 }
+
+#[test]
+fn identical_replacements_advance_one_or_report_no_changes_without_dirtying_the_note() {
+    for repeats in [2, 3000] {
+        let source = "cat 猫\r\n".repeat(repeats);
+        let mut rt = runtime(&source);
+        let id = rt.active_doc();
+        rt.select_range(0..3);
+        rt.press(replace_key());
+        rt.settle();
+        rt.press_key(Key::Text("cat".into()));
+        rt.settle();
+        let rev = rt.state.workspace.document(id).unwrap().revision();
+        rt.state
+            .route(MAIN_WINDOW_KEY, |view| view.replace_match(false))
+            .unwrap();
+        rt.settle();
+        assert_eq!(rt.main_win().find.active(), Some(2));
+        rt.state
+            .route(MAIN_WINDOW_KEY, |view| view.replace_match(true))
+            .unwrap();
+        assert!(rt.settle_until(5000, 1, |r| {
+            !r.state.windows[MAIN_WINDOW_KEY].find.scan.replacing()
+        }));
+        assert_eq!(
+            rt.main_win().find.status_text(),
+            crate::i18n::tr("find.unchanged")
+        );
+        assert_eq!(rt.main_win().find.active(), Some(2));
+        assert!(rt.element(REPLACEMENT_KEY).focused);
+        rt.press_key(Key::Text("s".into()));
+        rt.settle();
+        assert_ne!(
+            rt.main_win().find.status_text(),
+            crate::i18n::tr("find.unchanged")
+        );
+        let doc = rt.state.workspace.document(id).unwrap();
+        assert_eq!(doc.revision(), rev);
+        assert!(!doc.is_dirty());
+        assert_eq!(doc.text().to_string(), source);
+        assert_eq!(
+            rt.state.route(MAIN_WINDOW_KEY, |view| view.undo()),
+            Some(false)
+        );
+    }
+}
