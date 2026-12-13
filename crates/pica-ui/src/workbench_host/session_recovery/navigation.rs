@@ -539,6 +539,8 @@ pub(crate) fn activate_pane_tab(
         // as well as the active strip and viewport.
         state.route(window_key, |view| view.activate(id));
         tx.focus(crate::view::EDITOR_KEY, false);
+    } else if matches!(tab, PaneTab::Resource(_)) {
+        tx.focus(crate::resource_viewer::RESOURCE_VIEWER_KEY, false);
     }
 }
 

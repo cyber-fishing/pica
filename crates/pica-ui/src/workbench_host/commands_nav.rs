@@ -399,6 +399,9 @@ pub(super) fn open_workspace_path_inner(
         );
         ctx.window.sub.sync_visibility(ctx.workspace);
     });
+    if !preview {
+        tx.focus(crate::resource_viewer::RESOURCE_VIEWER_KEY, false);
+    }
     mark_session_dirty(state, window_key);
     Ok(())
 }

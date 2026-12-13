@@ -271,3 +271,48 @@ fn source_reopen_reuses_the_editor_and_never_displaces_an_unrelated_preview() {
     assert_eq!(rt.state.workspace.open_documents().count(), 2);
     assert!(rt.main_win().sub.resource_tabs.is_empty());
 }
+
+#[test]
+fn opening_and_reselecting_an_image_accepts_zoom_keys_without_a_first_click() {
+    let mut rt = TestWorkbench::new()
+        .unwatched()
+        .with_file("keep.md", "Keep")
+        .enable_all_plugins()
+        .with_file("shape.svg", r#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64"/></svg>"#)
+        .open_markdown("keep.md")
+        .live()
+        .boot_strict((1050., 740.), false);
+    let doc = rt.active_doc();
+    let path = rt.state.workspace.resolve("shape.svg").unwrap();
+    open(&mut rt, "shape.svg", false);
+    assert!(rt.settle_until(3000, 5, |r| {
+        !r.state.windows[MAIN_WINDOW_KEY].sub.resource_tabs[&path].is_loading()
+    }));
+    let tab = &rt.main_win().sub.resource_tabs[&path];
+    assert!(tab.has_loaded_image(), "{:?}", tab.kind());
+    for again in [false, true] {
+        if again {
+            open(&mut rt, "keep.md", false);
+            let slot = rt.main_win().sub.dock.active_pane;
+            rt.with_tx(|s, tx| {
+                crate::workbench_host::activate_pane_tab(
+                    s,
+                    MAIN_WINDOW_KEY,
+                    slot,
+                    &PaneTab::Resource(path.clone()),
+                    tx,
+                )
+            });
+            rt.settle_frames(2);
+        }
+        assert!(
+            rt.element(crate::resource_viewer::RESOURCE_VIEWER_KEY)
+                .focused
+        );
+        rt.press_key(rune::Key::Text("=".into()));
+        assert!(rt.main_win().sub.resource_tabs[&path].is_image_zoomed());
+        rt.press_key(rune::Key::Text("0".into()));
+        assert!(!rt.main_win().sub.resource_tabs[&path].is_image_zoomed());
+        assert_eq!(rt.doc_text(doc), "Keep");
+    }
+}

@@ -244,22 +244,26 @@ pub(super) fn render_surface(
                 pane_slot,
                 theme,
             );
-            col()
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .child(loc)
-                .child(crate::resource_viewer::view::<WorkbenchState>(
-                    tab,
-                    theme,
-                    move |s| {
-                        s.windows
-                            .get_mut(k_mut.as_str())
-                            .and_then(|w| w.sub.resource_tabs.get_mut(&p_mut))
-                            .unwrap_or_else(|| unreachable!("resource tab exists"))
-                    },
-                    wk.on_action_tx(dispatch_resource_action),
-                ))
+            let viewer = crate::resource_viewer::view::<WorkbenchState>(
+                tab,
+                theme,
+                move |s| {
+                    s.windows
+                        .get_mut(k_mut.as_str())
+                        .and_then(|w| w.sub.resource_tabs.get_mut(&p_mut))
+                        .unwrap_or_else(|| unreachable!("resource tab exists"))
+                },
+                wk.on_action_tx(dispatch_resource_action),
+            );
+            let viewer = match pane_slot {
+                Some(slot) if slot != window.sub.dock.active_pane => viewer.key(format!(
+                    "{}-{}",
+                    slot.key(),
+                    crate::resource_viewer::RESOURCE_VIEWER_KEY
+                )),
+                _ => viewer,
+            };
+            col().w_full().grow(1.0).min_h(0.0).child(loc).child(viewer)
         }
         ActiveSurface::Problems => crate::problems::view::<WorkbenchState>(
             state,
