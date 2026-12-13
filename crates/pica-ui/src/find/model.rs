@@ -162,25 +162,15 @@ impl FindPanel {
         let options = self.options;
         let find = pane.find_mut();
         self.error = None;
-        if query.is_empty() {
-            if let Err(error) = find.set_query("", options) {
-                self.error = Some(error.to_string());
-            }
-            find.search(text, revision);
-        } else {
-            match find.begin_query(&query, options) {
-                Ok(job) => {
-                    let matches = job.scan(text, || false).unwrap_or_default();
-                    find.publish(matches, revision);
-                }
-                Err(error) => self.error = Some(error.to_string()),
-            }
+        match find.set_query(&query, options) {
+            Ok(()) => find.search(text, revision),
+            Err(error) => self.error = Some(error.to_string()),
         }
         self.sync_counts(find);
     }
 
     pub(super) fn sync_counts(&mut self, find: &FindState) {
-        self.total = find.matches().len();
+        self.total = find.match_count();
         self.active = find.active().map(|index| index + 1);
     }
 }

@@ -104,7 +104,7 @@ pub(super) fn memoized_block_row(
     // Only the two affected rows need new highlights when stepping between hits.
     let find_sig = shared
         .find_matches
-        .overlapping(block_range)
+        .paint_ranges(block_range)
         .fold(None, |hash, (r, active)| {
             let h = hash.unwrap_or(0xcbf2_9ce4_8422_2325_u64);
             let hit = (r.start.get() as u64)

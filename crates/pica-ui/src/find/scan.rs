@@ -75,12 +75,8 @@ impl Search {
         let started = self.worker.start("pica-find-document", move || {
             let mut find = FindState::new();
             if !stop.load(Ordering::Relaxed) {
-                let job = find
-                    .begin_query(&query, options)
-                    .map_err(|e| e.to_string())?;
-                if let Some(hits) = job.scan(&snapshot, || stop.load(Ordering::Relaxed)) {
-                    find.publish(hits, rev);
-                }
+                find.set_query(&query, options).map_err(|e| e.to_string())?;
+                find.search_cancellable(&snapshot, rev, || stop.load(Ordering::Relaxed));
             }
             Ok(find)
         });
@@ -132,8 +128,8 @@ impl FindPanel {
         let find = pane.find();
         all || find
             .active()
-            .and_then(|i| find.matches().get(i))
-            .is_some_and(|r| *r == pane.selections().primary().range())
+            .and_then(|i| find.match_at(i))
+            .is_some_and(|r| r == pane.selections().primary().range())
     }
 
     fn update(
@@ -219,9 +215,10 @@ impl FindPanel {
             && let Some(active) = pane.find().active()
         {
             let find = pane.find_mut();
-            let index =
-                (active as isize + extra).rem_euclid(find.matches().len() as isize) as usize;
-            range = find.select_next(find.matches()[index].start);
+            let index = (active as isize + extra).rem_euclid(find.match_count() as isize) as usize;
+            range = find
+                .match_at(index)
+                .and_then(|hit| find.select_next(hit.start));
             self.sync_counts(find);
         }
         (true, range)

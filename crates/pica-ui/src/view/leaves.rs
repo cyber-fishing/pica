@@ -97,7 +97,7 @@ pub(super) fn leaf_display(
                     r.start < rep_range.end && r.end > rep_range.start
                 };
                 let tint = find_matches
-                    .overlapping(rep_range)
+                    .paint_ranges(rep_range)
                     .map(|(_, active)| active)
                     .reduce(|a, b| a || b)
                     .map(|active| {
@@ -443,8 +443,8 @@ pub(super) fn leaf_display(
             }
             highlights.push((sel, theme.selection));
         }
-        for (match_range, is_active) in find_matches.overlapping(&run.range) {
-            if let Some(m) = map_buf_range(match_range, &content) {
+        for (match_range, is_active) in find_matches.paint_ranges(&run.range) {
+            if let Some(m) = map_buf_range(&match_range, &content) {
                 highlights.push((
                     m,
                     if is_active {
