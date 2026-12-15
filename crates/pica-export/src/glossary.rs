@@ -80,11 +80,11 @@ pub fn export_markdown_with_glossary(
 
     // 2. Walk inline content in document order to rewrite `[[term:...]]` and
     //    record / footnote matched prose terms (skipping code, math, HTML, frontmatter).
-    let mut inline_roots: Vec<(RedNode, bool)> = Vec::new();
-    collect_inline_contents(&tree.root(), &index, false, &mut inline_roots);
-    inline_roots.sort_by_key(|(node, _)| node.range().start);
+    let mut inline_roots: Vec<(RedNode, bool, bool)> = Vec::new();
+    collect_inline_contents(&tree.root(), &index, false, false, &mut inline_roots);
+    inline_roots.sort_by_key(|(node, _, _)| node.range().start);
 
-    for (content_node, suppress_auto) in inline_roots {
+    for (content_node, suppress_auto, in_footnote) in inline_roots {
         let resolved = tree.inline(source, &content_node);
         walk_inline_for_markdown(
             source,
@@ -92,6 +92,7 @@ pub fn export_markdown_with_glossary(
             &index,
             mode,
             suppress_auto,
+            !in_footnote && !suppress_auto,
             &mut edits,
             &mut referenced,
             &mut seen_ref,
@@ -205,14 +206,20 @@ fn collect_inline_contents(
     node: &RedNode,
     index: &GlossaryIndex,
     in_heading: bool,
-    out: &mut Vec<(RedNode, bool)>,
+    in_footnote: bool,
+    out: &mut Vec<(RedNode, bool, bool)>,
 ) {
     match node.kind() {
         SyntaxKind::Paragraph if index.is_glossary_block_range(&node.range()) => {}
-        SyntaxKind::InlineContent => out.push((node.clone(), in_heading)),
+        SyntaxKind::InlineContent => out.push((node.clone(), in_heading, in_footnote)),
         SyntaxKind::Heading => {
             for child in node.child_nodes() {
-                collect_inline_contents(&child, index, true, out);
+                collect_inline_contents(&child, index, true, in_footnote, out);
+            }
+        }
+        SyntaxKind::FootnoteDefinition => {
+            for child in node.child_nodes() {
+                collect_inline_contents(&child, index, in_heading, true, out);
             }
         }
         SyntaxKind::FencedCodeBlock
@@ -223,7 +230,7 @@ fn collect_inline_contents(
         | SyntaxKind::LinkReferenceDefinition => {}
         _ => {
             for child in node.child_nodes() {
-                collect_inline_contents(&child, index, in_heading, out);
+                collect_inline_contents(&child, index, in_heading, in_footnote, out);
             }
         }
     }
@@ -236,6 +243,7 @@ fn walk_inline_for_markdown(
     index: &GlossaryIndex,
     mode: GlossaryExportMode,
     suppress_auto: bool,
+    allow_footnote: bool,
     edits: &mut Vec<(Range<usize>, String)>,
     referenced: &mut Vec<usize>,
     seen_ref: &mut HashSet<usize>,
@@ -258,14 +266,15 @@ fn walk_inline_for_markdown(
                 if !suppress_auto && !index.entries.is_empty() && mode != GlossaryExportMode::Plain
                 {
                     for m in index.find_term_matches(&chunk) {
-                        let is_first = seen_ref.insert(m.entry_index);
-                        if is_first {
-                            referenced.push(m.entry_index);
-                            if mode == GlossaryExportMode::Footnotes {
+                        if mode == GlossaryExportMode::Footnotes {
+                            if allow_footnote && seen_ref.insert(m.entry_index) {
+                                referenced.push(m.entry_index);
                                 let label = alloc_footnote_id(m.entry_index);
                                 let insert_at = base + m.end;
                                 edits.push((insert_at..insert_at, format!("[^{label}]")));
                             }
+                        } else if seen_ref.insert(m.entry_index) {
+                            referenced.push(m.entry_index);
                         }
                     }
                 }
@@ -311,7 +320,7 @@ fn walk_inline_for_markdown(
                             let replacement = match (mode, index.lookup(&parts.term)) {
                                 (GlossaryExportMode::Plain, _) => parts.display,
                                 (GlossaryExportMode::Footnotes, Some((idx, _))) => {
-                                    if seen_ref.insert(idx) {
+                                    if allow_footnote && seen_ref.insert(idx) {
                                         referenced.push(idx);
                                         let label = alloc_footnote_id(idx);
                                         format!("{}[^{label}]", parts.display)
@@ -342,6 +351,7 @@ fn walk_inline_for_markdown(
                             index,
                             mode,
                             true,
+                            false,
                             edits,
                             referenced,
                             seen_ref,
@@ -355,6 +365,7 @@ fn walk_inline_for_markdown(
                             index,
                             mode,
                             suppress_auto,
+                            allow_footnote,
                             edits,
                             referenced,
                             seen_ref,

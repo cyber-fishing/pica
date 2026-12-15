@@ -13,7 +13,7 @@ use pica_markdown::{
     CompiledSyntaxRules, CustomBlockMatch, CustomSyntaxRuleSet, DialectFlags, InlineRuleMatch,
     SyntaxTree, WORKSPACE_SYNTAX_FILE,
 };
-use rune::{Color, Cursor, El, InlineBox, Span, TextStyle, Tx, col, el, row, text};
+use rune::{Color, El, InlineBox, Span, TextStyle, Tx, col, el, row, text};
 
 use crate::layout_engine::{DocumentStyleSheet, ResolvedCustomBlockBox, ResolvedCustomInlineStyle};
 use crate::rich_islands::math::{
@@ -834,20 +834,20 @@ fn render_snippet_leaf<S: 'static>(
     if !links.is_empty()
         && let Some(follow) = on_follow_link
     {
-        let first_dest = links[0].1.clone();
-        out = out
-            .cursor(Cursor::Pointer)
-            .on_press(move |s: &mut S, tx: &mut Tx| {
-                let mods = tx.mods();
-                let mod_down = if cfg!(any(target_os = "macos", target_os = "ios")) {
-                    mods.cmd && !mods.ctrl
-                } else {
-                    mods.ctrl
-                };
-                if mod_down {
-                    follow(s, &first_dest, tx);
-                }
-            });
+        for (range, dest) in links {
+            out = out.link(rune::Link::new(range, dest));
+        }
+        out = out.on_link(move |s: &mut S, dest: &str, tx: &mut Tx| {
+            let mods = tx.mods();
+            let mod_down = if cfg!(any(target_os = "macos", target_os = "ios")) {
+                mods.cmd && !mods.ctrl
+            } else {
+                mods.ctrl
+            };
+            if mod_down {
+                follow(s, dest, tx);
+            }
+        });
     }
     out
 }

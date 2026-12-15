@@ -220,22 +220,37 @@ impl<S: TextSource + ?Sized> Renderer<'_, S> {
 
     fn image(&mut self, node: &RedNode) {
         let target = self.target(node, true);
-        if !self.out.suppressed() {
-            self.out
-                .lit(&format!("<img src=\"{}\" alt=\"", escaped(&target.href)));
-        }
+        let prev_out = std::mem::take(&mut self.out);
         self.out.enter_plain();
         if let Some(text) = child_of_kind(node, SyntaxKind::LinkText) {
             self.inner_children(&text);
         }
         self.out.leave_plain();
-        if !self.out.suppressed() {
-            if !target.title.is_empty() {
-                self.out
-                    .lit(&format!("\" title=\"{}", escaped(&target.title)));
-            }
-            self.out.lit("\" />");
+        let raw_alt = std::mem::replace(&mut self.out, prev_out).finish();
+        if self.out.suppressed() {
+            self.out.lit(&raw_alt);
+            return;
         }
+        let pica_ext = self.tree.dialect().callouts
+            || self.tree.dialect().highlight
+            || self.tree.dialect().glossary;
+        let (clean_alt, width_style) = if pica_ext {
+            split_pica_alt_width(&raw_alt)
+        } else {
+            (raw_alt.as_str(), None)
+        };
+        self.out.lit(&format!(
+            "<img src=\"{}\" alt=\"{clean_alt}\"",
+            escaped(&target.href)
+        ));
+        if let Some(width) = width_style {
+            self.out.lit(&format!(" style=\"width:{width};\""));
+        }
+        if !target.title.is_empty() {
+            self.out
+                .lit(&format!(" title=\"{}\"", escaped(&target.title)));
+        }
+        self.out.lit(" />");
     }
 
     fn autolink(&mut self, node: &RedNode) {
@@ -250,5 +265,31 @@ impl<S: TextSource + ?Sized> Renderer<'_, S> {
         self.out.tag(&format!("<a href=\"{}\">", escaped(&href)));
         self.out.text(text);
         self.out.tag("</a>");
+    }
+}
+
+fn split_pica_alt_width(alt: &str) -> (&str, Option<String>) {
+    let Some((head, tail)) = alt.rsplit_once('|') else {
+        return (alt, None);
+    };
+    let trimmed = tail.trim();
+    let parsed = if let Some(pct_raw) = trimmed.strip_suffix('%') {
+        pct_raw
+            .trim()
+            .parse::<f32>()
+            .ok()
+            .filter(|pct| (10.0..=100.0).contains(pct))
+            .map(|pct| format!("{}%", pct.round() as u32))
+    } else {
+        let digits = trimmed.strip_suffix("px").unwrap_or(trimmed).trim();
+        (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| digits.parse::<u32>().ok())
+            .flatten()
+            .filter(|px| (64..=2400).contains(px))
+            .map(|px| format!("{px}px"))
+    };
+    match parsed {
+        Some(width) => (head.trim_end(), Some(width)),
+        None => (alt, None),
     }
 }

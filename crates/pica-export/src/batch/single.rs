@@ -157,6 +157,9 @@ pub fn plan_single_export(
     let mut item_warnings = Vec::new();
     let mut media_paths = BTreeSet::new();
     for r in refs {
+        if r.dest_range.is_none() {
+            continue;
+        }
         let Some((path_part, _)) = split_local_destination(&r.decoded) else {
             continue;
         };
@@ -218,11 +221,20 @@ pub fn plan_single_export(
 
     let (output_dir_str, item_output) = match req.output {
         Some(out) if req.portable => {
-            let fname = req
-                .input
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("document.md");
+            let fname = if req.format == BatchTargetFormat::Markdown {
+                req.input
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("document.md")
+                    .to_owned()
+            } else {
+                let stem = req
+                    .input
+                    .file_stem()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("document");
+                format!("{stem}.{}", req.format.default_extension())
+            };
             (
                 out.display().to_string(),
                 out.join(fname).display().to_string(),

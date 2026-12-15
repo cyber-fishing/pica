@@ -213,7 +213,7 @@ target = "*"
 source = "export-runtime/templates/pandoc-data/templates/template.typst"
 dest = "pandoc-data/templates/template.typst"
 mode = "data"
-sha256 = "c310b36a7fb372180429ad8c5a2771d00ab1cdc9a263694876729d514206b24a"
+sha256 = "73f9481f90e9d983c2c4e2c5dea0559a80ed351c069f3e44815221a8f87ec987"
 
 [install.license-pandoc]
 target = "*"

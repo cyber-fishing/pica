@@ -6,13 +6,23 @@
 //!   Markdown/text tabs build self-contained semantic HTML from Pica's CST-backed
 //!   [`DocumentSnapshot`] and invoke `rune::PrintJob::html`.
 
-use pica_editor::LeafKind;
+use std::path::Path;
+
+use pica_buffer::Rope;
+use pica_markdown::{
+    HtmlOptions, RawHtml, SyntaxTree, UrlPolicy, render_html, rewrite_html_images,
+};
+use pica_media::{Container, probe_bytes};
+use pica_workspace::uri::decode_link_component_lossy;
 use rune::{FileDialogOptions, Pixels, PrintJob, PrintOutcome, Tx};
 
-use crate::document::DocumentSnapshot;
 use crate::i18n::{tr, tr_fmt};
+use crate::rich_islands::rasterize_math_direct;
 use crate::state::WorkbenchState;
 use crate::workbench_host::ActiveSurface;
+
+/// Maximum local image byte length inlined as a `data:` URI for OS printing.
+const MAX_PRINT_INLINE_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
 
 /// Encodes straight-alpha RGBA8 [`rune::Pixels`] into a PNG byte buffer.
 pub(crate) fn pixels_to_png_bytes(pixels: &Pixels) -> Result<Vec<u8>, String> {
@@ -128,56 +138,214 @@ fn escape_html(raw: &str) -> String {
     out
 }
 
-/// Renders a clean, self-contained printable HTML document from Pica's CST-backed
-/// [`DocumentSnapshot`] (zero second Markdown parser).
+/// Renders a clean, self-contained printable HTML document directly from Pica's
+/// lossless Markdown CST (`pica_markdown::render_html`, zero second parser).
+///
+/// Preserves headings, inline emphasis/code/mark/links, tables, lists and task
+/// checklists, blockquotes, Callouts, footnotes, local/workspace images (inlined
+/// as sandboxed `data:` URIs), and RaTeX-rasterized inline/display math while
+/// hiding raw YAML/TOML frontmatter.
 #[must_use]
-pub(crate) fn build_printable_html(title: &str, snapshot: &DocumentSnapshot) -> String {
-    let mut html = String::with_capacity(4096);
+pub(crate) fn build_printable_html(
+    title: &str,
+    tree: &SyntaxTree,
+    source: &Rope,
+    document_dir: Option<&Path>,
+    workspace_root: Option<&Path>,
+) -> String {
+    let raw_body = render_html(
+        tree,
+        source,
+        HtmlOptions {
+            raw_html: RawHtml::Sanitize,
+            urls: UrlPolicy::SafeOnly,
+        },
+    );
+    let with_images = rewrite_html_images(&raw_body, |src| {
+        resolve_print_image_src(src, document_dir, workspace_root)
+    });
+    let with_math = render_print_math_elements(&with_images);
+    let mut html = String::with_capacity(with_math.len() + 2048);
     html.push_str("<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>");
     html.push_str(&escape_html(title));
     html.push_str(
         "</title><style>\
-        body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;\
-        color:#18181b;line-height:1.65;max-width:740px;margin:28px auto;font-size:13.5px;}\
-        h1,h2,h3,h4,h5,h6{margin:1.25em 0 0.45em;line-height:1.3;}\
-        p{margin:0 0 0.8em;white-space:pre-wrap;}\
-        pre{background:#f4f4f5;padding:10px 12px;border-radius:6px;overflow-x:auto;\
-        font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;}\
-        blockquote{margin:0.8em 0;padding-left:12px;border-left:3px solid #d4d4d8;color:#3f3f46;}\
-        hr{border:none;border-top:1px solid #d4d4d8;margin:1.2em 0;}\
+        @page{margin:18mm 16mm;}\
+        body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Noto Sans SC',Roboto,sans-serif;\
+        color:#1f2328;background:#fff;line-height:1.68;max-width:740px;margin:0 auto;font-size:13.5px;}\
+        h1,h2,h3,h4,h5,h6{margin:1.35em 0 0.5em;line-height:1.3;page-break-after:avoid;break-after:avoid;}\
+        h1{font-size:1.85em;border-bottom:1px solid #d0d7de;padding-bottom:0.25em;}\
+        h2{font-size:1.42em;border-bottom:1px solid #e5e7eb;padding-bottom:0.2em;}\
+        h3{font-size:1.16em;}\
+        p,ul,ol,blockquote,table,pre{margin:0.75em 0;}\
+        a{color:#2563eb;text-decoration:underline;}\
+        code{font-family:ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace;font-size:0.88em;\
+        background:#eff1f3;padding:0.12em 0.34em;border-radius:4px;}\
+        pre{background:#f6f8fa;border:1px solid #d0d7de;padding:11px 13px;border-radius:6px;\
+        overflow-x:auto;font-size:12px;line-height:1.5;page-break-inside:avoid;break-inside:avoid;}\
+        pre code{background:none;padding:0;font-size:inherit;}\
+        mark{background:rgba(250,204,21,0.45);color:inherit;padding:0.06em 0.24em;border-radius:3px;}\
+        blockquote{margin:0.9em 0;padding:0.45em 1em;border-left:3px solid #94a3b8;\
+        background:#f6f8fa;color:#57606a;border-radius:0 4px 4px 0;}\
+        blockquote.callout{border-left:4px solid #2563eb;background:#eff6ff;color:#1f2328;\
+        padding:10px 14px;page-break-inside:avoid;break-inside:avoid;}\
+        blockquote.callout .callout-title{font-weight:700;margin:0 0 0.35em;}\
+        blockquote.callout-tip,blockquote.callout-success{border-color:#1a7f37;background:#f0fdf4;}\
+        blockquote.callout-warning,blockquote.callout-caution{border-color:#bf8700;background:#fffbeb;}\
+        blockquote.callout-danger,blockquote.callout-error{border-color:#cf222e;background:#fef2f2;}\
+        table{border-collapse:collapse;width:100%;font-size:0.94em;page-break-inside:avoid;break-inside:avoid;}\
+        th,td{border:1px solid #d0d7de;padding:6px 10px;text-align:left;}\
+        th{background:#f6f8fa;font-weight:600;}\
+        ul,ol{padding-left:1.5em;}\
+        li:has(> input[type=checkbox]){list-style:none;margin-left:-1.2em;}\
+        img{max-width:100%;height:auto;border-radius:4px;}\
+        hr{border:none;border-top:1px solid #d0d7de;margin:1.3em 0;}\
+        .math.display{text-align:center;margin:1em 0;page-break-inside:avoid;break-inside:avoid;}\
+        .math-img-display{display:block;margin:0 auto;max-width:100%;height:auto;}\
+        .math-img-inline{display:inline-block;max-width:100%;}\
+        .footnotes{margin-top:2em;padding-top:0.8em;border-top:1px solid #d0d7de;font-size:0.88em;color:#57606a;}\
         </style></head><body>",
     );
-    for block in &snapshot.blocks {
-        for leaf in &block.leaves {
-            let mut body = String::new();
-            for run in &leaf.runs {
-                body.push_str(&run.text);
-            }
-            let escaped = escape_html(body.trim_end_matches(['\r', '\n']));
-            match &leaf.kind {
-                LeafKind::Heading { level } => {
-                    let lvl = (*level).clamp(1, 6);
-                    html.push_str(&format!("<h{lvl}>{escaped}</h{lvl}>"));
-                }
-                LeafKind::CodeBlock { .. } | LeafKind::MathBlock => {
-                    html.push_str("<pre><code>");
-                    html.push_str(&escaped);
-                    html.push_str("</code></pre>");
-                }
-                LeafKind::ThematicBreak => html.push_str("<hr>"),
-                LeafKind::Blank => {}
-                _ => {
-                    if !escaped.is_empty() {
-                        html.push_str("<p>");
-                        html.push_str(&escaped);
-                        html.push_str("</p>");
-                    }
-                }
-            }
-        }
-    }
+    html.push_str(&with_math);
     html.push_str("</body></html>");
     html
+}
+
+fn resolve_print_image_src(
+    src: &str,
+    document_dir: Option<&Path>,
+    workspace_root: Option<&Path>,
+) -> Option<String> {
+    let trimmed = src.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with("data:image/")
+        || trimmed.starts_with("https://")
+        || trimmed.starts_with("http://")
+    {
+        return Some(trimmed.to_owned());
+    }
+    let doc_dir = document_dir?;
+    let root = workspace_root.unwrap_or(doc_dir).canonicalize().ok()?;
+    let base = doc_dir.canonicalize().ok()?;
+    if !base.starts_with(&root) {
+        return None;
+    }
+    let raw_path = trimmed.split(['?', '#']).next().unwrap_or_default();
+    if raw_path.is_empty() {
+        return None;
+    }
+    let real = base
+        .join(decode_link_component_lossy(raw_path))
+        .canonicalize()
+        .ok()?;
+    if !real.starts_with(&root) || !real.is_file() {
+        return None;
+    }
+    let meta = std::fs::metadata(&real).ok()?;
+    if meta.len() == 0 || meta.len() > MAX_PRINT_INLINE_IMAGE_BYTES {
+        return None;
+    }
+    let bytes = std::fs::read(&real).ok()?;
+    let mime = match probe_bytes(&bytes).map(|p| p.container) {
+        Some(Container::Png) => "image/png",
+        Some(Container::Jpeg) => "image/jpeg",
+        Some(Container::Gif) => "image/gif",
+        Some(Container::WebP) => "image/webp",
+        Some(Container::Bmp) => "image/bmp",
+        None => {
+            if real
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("svg"))
+            {
+                "image/svg+xml"
+            } else {
+                return None;
+            }
+        }
+        Some(_) => return None,
+    };
+    Some(format!("data:{mime};base64,{}", encode_base64(&bytes)))
+}
+
+fn render_print_math_elements(html: &str) -> String {
+    let pass1 = replace_math_tag(html, "<div class=\"math display\">", "</div>", true);
+    replace_math_tag(&pass1, "<span class=\"math inline\">", "</span>", false)
+}
+
+fn replace_math_tag(html: &str, open: &str, close: &str, display: bool) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(start) = rest.find(open) {
+        out.push_str(&rest[..start]);
+        let after_open = &rest[start + open.len()..];
+        let Some(end) = after_open.find(close) else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        let tex = unescape_html_entities(&after_open[..end]);
+        let font_size = if display { 15.5 } else { 13.5 };
+        if let Ok(raster) =
+            rasterize_math_direct(tex.trim(), display, font_size, [31, 35, 40, 255], 2.0)
+            && let Ok(png) = pixels_to_png_bytes(&raster.pixels)
+        {
+            let b64 = encode_base64(&png);
+            let alt = escape_html(tex.trim());
+            if display {
+                out.push_str(&format!(
+                    "<div class=\"math display\"><img class=\"math-img-display\" src=\"data:image/png;base64,{b64}\" width=\"{:.1}\" height=\"{:.1}\" alt=\"{alt}\" /></div>",
+                    raster.width, raster.height
+                ));
+            } else {
+                let valign = raster.baseline - raster.height;
+                out.push_str(&format!(
+                    "<img class=\"math-img-inline\" src=\"data:image/png;base64,{b64}\" width=\"{:.1}\" height=\"{:.1}\" style=\"vertical-align:{valign:.2}px;\" alt=\"{alt}\" />",
+                    raster.width, raster.height
+                ));
+            }
+        } else {
+            out.push_str(open);
+            out.push_str(&after_open[..end]);
+            out.push_str(close);
+        }
+        rest = &after_open[end + close.len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn unescape_html_entities(raw: &str) -> String {
+    raw.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&amp;", "&")
+}
+
+fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
+        let b2 = u32::from(*chunk.get(2).unwrap_or(&0));
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
 }
 
 /// Prints the active PDF or Markdown/text tab through Rune's native [`rune::print`] pipeline.
@@ -209,24 +377,25 @@ pub(crate) fn print_active_surface(state: &mut WorkbenchState, window_key: &str,
             else {
                 return;
             };
-            let title = state
-                .workspace
-                .document_path(doc_id)
-                .map_or_else(|| "Document".to_owned(), |p| p.file_name().to_owned());
+            let ws_root = state.workspace.root().to_path_buf();
+            let (title, doc_dir) = match state.workspace.document_path(doc_id) {
+                Some(rel) => {
+                    let abs = state.workspace.absolute(rel);
+                    let dir = abs.parent().map(Path::to_path_buf);
+                    (rel.file_name().to_owned(), dir)
+                }
+                None => ("Document".to_owned(), Some(ws_root.clone())),
+            };
             let Some(doc) = state.workspace.document(doc_id) else {
                 return;
             };
-            let Some(pane_state) = state
-                .windows
-                .get(window_key)
-                .and_then(|w| w.pane.pane(doc_id))
-                .and_then(|pid| doc.pane(pid))
-            else {
-                return;
-            };
-            let snap =
-                crate::document::snapshot(doc, pane_state, pica_editor::ProjectionPolicy::Reading);
-            let html = build_printable_html(&title, &snap);
+            let html = build_printable_html(
+                &title,
+                doc.syntax(),
+                doc.text(),
+                doc_dir.as_deref(),
+                Some(&ws_root),
+            );
             PrintJob::html(html).job_name(title)
         }
         _ => return,
@@ -269,11 +438,18 @@ fn report_print_error(state: &mut WorkbenchState, window_key: &str, reason: &str
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-    use pica_buffer::{BufferMetadata, Rope};
-    use pica_editor::{DocumentSession, ProjectionPolicy};
-    use pica_markdown::DialectFlags;
+    use pica_buffer::Rope;
+    use pica_markdown::{DialectFlags, SyntaxTree};
 
     use super::*;
+
+    const MINIMAL_PNG: &[u8] = &[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
+        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00,
+        0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
+        0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
 
     #[test]
     fn pixels_to_png_bytes_encodes_valid_png_signature() {
@@ -287,20 +463,62 @@ mod tests {
     }
 
     #[test]
-    fn printable_html_escapes_markup_and_preserves_headings_and_code() {
-        let md = "# Hello <World>\n\nBody & text\n\n```rust\nfn main() {}\n```\n";
-        let mut doc = DocumentSession::new(
-            Rope::from(md),
-            BufferMetadata::default(),
-            DialectFlags::pica(),
-        );
-        let pid = doc.attach_pane();
-        let pane = doc.pane(pid).expect("opened pane");
-        let snap = crate::document::snapshot(&doc, pane, ProjectionPolicy::Reading);
-        let html = build_printable_html("Test <Note>", &snap);
+    fn printable_html_preserves_rich_markdown_inlines_tables_callouts_images_and_hides_frontmatter()
+    {
+        let ws = tempfile::tempdir().unwrap();
+        let assets = ws.path().join(".pica-assets").join("images");
+        let notes = ws.path().join("notes");
+        std::fs::create_dir_all(&assets).unwrap();
+        std::fs::create_dir_all(&notes).unwrap();
+        std::fs::write(assets.join("shot.png"), MINIMAL_PNG).unwrap();
+
+        let md = "\
+---
+title: Secret Frontmatter
+draft: true
+---
+
+# Hello <World>
+
+**Bold** *italic* `code` ==mark== [Pica](https://example.com) & $E=mc^2$
+
+| Col A | Col B |
+| :--- | ---: |
+| 1 | 2 |
+
+- [x] Done task
+- [ ] Todo task
+
+> [!WARNING] Watch out
+> Callout body text.
+
+![shot](../.pica-assets/images/shot.png)
+
+```rust
+fn main() {}
+```
+";
+        let rope = Rope::from(md);
+        let tree = SyntaxTree::parse(&rope, DialectFlags::pica());
+        let html = build_printable_html("Test <Note>", &tree, &rope, Some(&notes), Some(ws.path()));
         assert!(html.contains("<title>Test &lt;Note&gt;</title>"));
+        assert!(
+            !html.contains("Secret Frontmatter"),
+            "YAML frontmatter must not print raw"
+        );
         assert!(html.contains("<h1>Hello &lt;World&gt;</h1>"));
-        assert!(html.contains("<p>Body &amp; text</p>"));
-        assert!(html.contains("<pre><code>fn main() {}</code></pre>"));
+        assert!(html.contains("<strong>Bold</strong>"));
+        assert!(html.contains("<em>italic</em>"));
+        assert!(html.contains("<code>code</code>"));
+        assert!(html.contains("<mark>mark</mark>"));
+        assert!(html.contains("<a href=\"https://example.com\">Pica</a>"));
+        assert!(html.contains("<table>") && html.contains("<th align=\"left\">Col A</th>"));
+        assert!(html.contains("type=\"checkbox\""));
+        assert!(html.contains("callout-warning") && html.contains("Watch out"));
+        assert!(
+            html.contains("data:image/png;base64,"),
+            "workspace subfolder image must be inlined as base64 data URI"
+        );
+        assert!(html.contains("<pre><code class=\"language-rust\">fn main() {}"));
     }
 }

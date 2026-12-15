@@ -150,7 +150,7 @@ fn export_note_json(
         images: if ctx.req.allow_remote_images {
             ImagePolicy::AllowRemote
         } else {
-            ImagePolicy::LocalOnly
+            ImagePolicy::WorkspaceRelative
         },
         glossary_mode: ctx.req.glossary_mode.unwrap_or_default(),
         ..AstOptions::default()
@@ -216,9 +216,10 @@ fn export_note_markdown(
         else {
             if !r.is_embed
                 && ctx.req.link_policy == LinkPolicy::Plain
-                && let (Some(node_range), Some(label)) = (r.link_node_range, r.link_label)
+                && let Some((open, close)) = r.plain_unwrap
             {
-                replacements.push((node_range, label));
+                replacements.push((open, String::new()));
+                replacements.push((close, String::new()));
             }
             continue;
         };
@@ -229,22 +230,26 @@ fn export_note_markdown(
         {
             match ctx.req.link_policy {
                 LinkPolicy::Plain => {
-                    if let (Some(node_range), Some(label)) = (r.link_node_range, r.link_label) {
-                        replacements.push((node_range, label));
+                    if let Some((open, close)) = r.plain_unwrap {
+                        replacements.push((open, String::new()));
+                        replacements.push((close, String::new()));
                     }
                 }
                 LinkPolicy::Rewrite | LinkPolicy::Strict => {
-                    let rewritten = format!(
-                        "{}{suffix_part}",
-                        relative_output_href(&detail.output_rel, target_out, true)
-                    );
-                    replacements.push((r.dest_range, rewritten));
+                    if let Some(dest_range) = r.dest_range {
+                        let rewritten = format!(
+                            "{}{suffix_part}",
+                            relative_output_href(&detail.output_rel, target_out, true)
+                        );
+                        replacements.push((dest_range, rewritten));
+                    }
                 }
             }
             continue;
         }
 
         if ctx.req.portable
+            && let Some(dest_range) = r.dest_range
             && let Some(real_path) = real.as_deref()
             && let Some((asset_rel, link_url)) =
                 ctx.shared_media
@@ -256,16 +261,17 @@ fn export_note_markdown(
             } else {
                 format!("{link_url}{suffix_part}")
             };
-            replacements.push((r.dest_range, rewritten));
+            replacements.push((dest_range, rewritten));
             continue;
         }
 
         if !r.is_embed
             && ctx.req.link_policy == LinkPolicy::Plain
             && (real.is_none() || is_markdown_path(&normalized_rel))
-            && let (Some(node_range), Some(label)) = (r.link_node_range, r.link_label)
+            && let Some((open, close)) = r.plain_unwrap
         {
-            replacements.push((node_range, label));
+            replacements.push((open, String::new()));
+            replacements.push((close, String::new()));
         }
     }
 
@@ -300,18 +306,21 @@ fn export_note_pandoc(
 
     if ctx.req.portable && supports_portable_directory(format) {
         let depth = detail.output_rel.matches('/').count();
-        let (stage_base, prefix, shared_ref) = match &ctx.req.media_layout {
-            BatchMediaLayout::SharedAssetsDir { .. } => (
+        let (stage_base, prefix, shared_ref, raw_assets_dir) = match &ctx.req.media_layout {
+            BatchMediaLayout::SharedAssetsDir { dir } => (
                 ctx.stage_root.to_path_buf(),
                 "../".repeat(depth),
                 Some(ctx.shared_pandoc_assets),
+                dir.as_str(),
             ),
-            BatchMediaLayout::PerNoteAssets { .. } => (
+            BatchMediaLayout::PerNoteAssets { dir } => (
                 out_file.parent().unwrap_or(ctx.stage_root).to_path_buf(),
                 String::new(),
                 None,
+                dir.as_str(),
             ),
         };
+        let assets_dir = crate::markdown_bundle::validate_assets_dir(raw_assets_dir)?;
         let mut prepared = prepare_portable(
             &PortableInput {
                 tree: &tree,
@@ -321,6 +330,7 @@ fn export_note_pandoc(
                 document_dir: doc_dir,
                 resource_root: &ctx.plan.workspace_root,
                 asset_prefix: &prefix,
+                assets_dir: &assets_dir,
                 deny: None,
                 shared_assets: shared_ref,
                 custom_syntax: Some(&ctx.req.custom_syntax),
@@ -367,7 +377,11 @@ fn export_note_pandoc(
                     .filter(|s| !s.is_empty())
                     .map(|s| format!("{}/", s.replace('\\', "/")))
                     .unwrap_or_default();
-                let rel = format!("{rel_prefix}assets/{name}");
+                let rel = if assets_dir == "." {
+                    format!("{rel_prefix}{name}")
+                } else {
+                    format!("{rel_prefix}{assets_dir}/{name}")
+                };
                 ctx.shared_media.record_external_asset(&rel);
                 rel
             })
@@ -380,6 +394,7 @@ fn export_note_pandoc(
         return Ok((bytes, assets_used, sha));
     }
 
+    let embed_html = format == ExportFormat::Html && ctx.req.standalone;
     let mut prepared = prepare_export_within(
         &tree,
         &rope,
@@ -391,6 +406,7 @@ fn export_note_pandoc(
             workspace_glossary: &ctx.req.workspace_glossary,
             glossary_mode: ctx.req.glossary_mode.unwrap_or_default(),
             resource_root: Some(&ctx.plan.workspace_root),
+            link_only_html: format == ExportFormat::Html && !embed_html,
         },
         &budget,
     )?;
@@ -415,7 +431,7 @@ fn export_note_pandoc(
             standalone: ctx.req.standalone,
             resource_paths: &resource_paths,
             stylesheets: prepared.stylesheets(),
-            embed_resources: format == ExportFormat::Html && ctx.req.standalone,
+            embed_resources: embed_html,
             staging_root: (format == ExportFormat::Pdf).then(|| prepared.root()),
             metadata: &[],
             timeout,

@@ -6,6 +6,7 @@ use serde_json::Value;
 
 use super::paths::href;
 use super::tree::{Folder, SiteTree};
+use crate::assets::ExportTheme;
 use crate::ast::node;
 
 fn text(text: &str) -> Vec<Value> {
@@ -25,9 +26,18 @@ pub(super) struct Here<'a> {
 }
 
 /// The page frame: the sidebar beside `main`.
-pub(super) fn shell(tree: &SiteTree, here: &Here<'_>, main: Vec<Value>) -> Vec<Value> {
+pub(super) fn shell(
+    tree: &SiteTree,
+    here: &Here<'_>,
+    theme: ExportTheme,
+    main: Vec<Value>,
+) -> Vec<Value> {
+    let theme_class = match theme {
+        ExportTheme::Light => "pica-theme-light",
+        ExportTheme::Dark => "pica-theme-dark",
+    };
     vec![node::div(
-        node::attr("", &["pica-shell"], &[]),
+        node::attr("", &["pica-shell", theme_class], &[]),
         vec![
             sidebar(tree, here),
             node::div(node::attr("", &["pica-main"], &[]), main),
@@ -207,7 +217,7 @@ mod tests {
             site_title: "站点",
             output: "笔记/深/页.html",
         };
-        let frame = html(&shell(&tree, &here, Vec::new())[0]);
+        let frame = html(&shell(&tree, &here, ExportTheme::Light, Vec::new())[0]);
         assert!(
             frame.contains("\"pica-tree-folder\",\"is-open\""),
             "{frame}"

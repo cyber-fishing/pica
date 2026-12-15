@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use pica_export::{
-    CancelToken, ExportEnvironment, ExportFormat, ExportRequest, ExportTheme, StagedExport,
-    prepare_export, require_ready, stage_export,
+    CancelToken, ExportEnvironment, ExportFormat, ExportRequest, ExportTheme, PrepareOptions,
+    StagedExport, prepare_export_with_options, require_ready, stage_export,
 };
 use pica_workspace::WorkspacePath;
 use serde::Deserialize;
@@ -220,6 +220,7 @@ pub(crate) fn apply_export(
 pub(crate) struct ExportJob {
     action: ExportAction,
     document_dir: PathBuf,
+    workspace_root: PathBuf,
     output_real: PathBuf,
     syntax: pica_markdown::SyntaxTree,
     text: pica_buffer::Rope,
@@ -238,14 +239,16 @@ impl ExportJob {
             action.expected_output_fingerprint.as_deref(),
         )?;
         let document = gate.session(opened.id)?;
+        let workspace_root = gate.workspace.root().to_path_buf();
         let document_dir = opened
             .path
             .parent()
             .map(|parent| gate.workspace.absolute(&parent))
-            .unwrap_or_else(|| gate.workspace.root().to_path_buf());
+            .unwrap_or_else(|| workspace_root.clone());
         Ok(Self {
             action,
             document_dir,
+            workspace_root,
             output_real,
             syntax: document.syntax().clone(),
             text: document.text().clone(),
@@ -260,12 +263,16 @@ impl ExportJob {
         check_cancelled(cancel)?;
         let action = self.action;
         let output_real = self.output_real;
-        let prepared = prepare_export(
+        let prepared = prepare_export_with_options(
             &self.syntax,
             &self.text,
             &self.document_dir,
             action.format,
             action.theme,
+            &PrepareOptions {
+                resource_root: Some(&self.workspace_root),
+                ..PrepareOptions::default()
+            },
         )?;
         check_cancelled(cancel)?;
         let status = environment.status();
@@ -279,6 +286,8 @@ impl ExportJob {
                 )
             })?;
         }
+        let mut resource_paths = vec![self.document_dir, self.workspace_root];
+        resource_paths.extend_from_slice(prepared.resource_paths());
         let staged = stage_export(
             runtime,
             &ExportRequest {
@@ -286,7 +295,7 @@ impl ExportJob {
                 format: action.format,
                 output: &output_real,
                 standalone: true,
-                resource_paths: prepared.resource_paths(),
+                resource_paths: &resource_paths,
                 stylesheets: prepared.stylesheets(),
                 embed_resources: action.format == ExportFormat::Html,
                 staging_root: (action.format == ExportFormat::Pdf).then(|| prepared.root()),

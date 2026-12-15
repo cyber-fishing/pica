@@ -279,6 +279,9 @@ pub(super) fn analyze_note_references(
     let mut linked_targets: BTreeSet<(String, String)> = BTreeSet::new();
 
     for r in refs {
+        if r.dest_range.is_none() {
+            continue;
+        }
         let Some((path_part, _)) = split_local_destination(&r.decoded) else {
             continue;
         };

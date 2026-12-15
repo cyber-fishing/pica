@@ -203,7 +203,6 @@ fn prepare_with_workspace_resource_root_preserves_subfolder_vault_media() {
 }
 
 #[test]
-#[ignore = "tracked in #554: Desktop single-file ExportJob drops ../.pica-assets images in subfolder notes"]
 fn sentinel_554_single_file_export_job_preserves_subfolder_pica_assets() {
     let ws = TempDir::new().unwrap();
     let assets_dir = ws.path().join(".pica-assets").join("images");
@@ -225,6 +224,7 @@ fn sentinel_554_single_file_export_job_preserves_subfolder_pica_assets() {
         source: rope,
         revision: Revision::new(1),
         document_dir: notes_dir,
+        resource_root: Some(ws.path().to_path_buf()),
         format: ExportFormat::Pdf,
         theme: ExportTheme::Light,
         standalone: true,
@@ -233,6 +233,8 @@ fn sentinel_554_single_file_export_job_preserves_subfolder_pica_assets() {
         layout: OutputLayout::SingleFile,
         timeout: Duration::from_secs(10),
         custom_syntax: CustomSyntaxRuleSet::default(),
+        workspace_glossary: Vec::new(),
+        glossary_mode: pica_export::GlossaryExportMode::default(),
     };
     job.run(&env, &runtime, &cancel, &mut |_| {}).unwrap();
 
@@ -247,7 +249,6 @@ fn sentinel_554_single_file_export_job_preserves_subfolder_pica_assets() {
 }
 
 #[test]
-#[ignore = "tracked in #554: MermaidPolicy::Code still runs strict Mermaid rasterization and fails source exports"]
 fn sentinel_554_source_format_export_ignores_invalid_mermaid_block() {
     let dir = TempDir::new().unwrap();
     let md = "# Draft\n\n```mermaid\nthis is not valid mermaid syntax ???\n```\n";
@@ -273,4 +274,130 @@ fn sentinel_554_source_format_export_ignores_invalid_mermaid_block() {
             "{format:?} uses MermaidPolicy::Code and must not fail on draft Mermaid syntax: {result:?}"
         );
     }
+}
+
+#[test]
+fn footnote_mermaid_index_matches_rendered_svg_content() {
+    let dir = TempDir::new().unwrap();
+    let md = "\
+Intro[^fn1].
+
+```mermaid
+flowchart LR
+  BodyA --> BodyB
+```
+
+[^unused]:
+    ```mermaid
+    flowchart LR
+      UnusedX --> UnusedY
+    ```
+
+[^fn1]:
+    ```mermaid
+    flowchart LR
+      FootA --> FootB
+    ```
+";
+    let rope = Rope::from(md);
+    let tree = SyntaxTree::parse(&rope, DialectFlags::pica());
+    let prepared = prepare_export_with_options(
+        &tree,
+        &rope,
+        dir.path(),
+        ExportFormat::Html,
+        ExportTheme::Light,
+        &PrepareOptions::default(),
+    )
+    .unwrap();
+    let svg0 = fs::read_to_string(prepared.root().join(".pica-generated/mermaid-0.svg")).unwrap();
+    let svg1 = fs::read_to_string(prepared.root().join(".pica-generated/mermaid-1.svg")).unwrap();
+    assert!(
+        svg0.contains("FootA") && svg0.contains("FootB"),
+        "mermaid-0 must be the referenced footnote diagram, got: {svg0}"
+    );
+    assert!(
+        svg1.contains("BodyA") && svg1.contains("BodyB"),
+        "mermaid-1 must be the body diagram, got: {svg1}"
+    );
+    assert!(
+        !prepared
+            .root()
+            .join(".pica-generated/mermaid-2.svg")
+            .exists(),
+        "unreferenced footnote diagram must not be rendered or shift indices"
+    );
+}
+
+#[test]
+fn non_embedded_html_never_links_ephemeral_tempdir_assets() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("local.png"), MINIMAL_PNG).unwrap();
+    let md = "![local](local.png)\n\n```mermaid\nflowchart LR\n  A --> B\n```\n";
+    let rope = Rope::from(md);
+    let tree = SyntaxTree::parse(&rope, DialectFlags::pica());
+    let prepared = prepare_export_with_options(
+        &tree,
+        &rope,
+        dir.path(),
+        ExportFormat::Html,
+        ExportTheme::Light,
+        &PrepareOptions {
+            link_only_html: true,
+            ..PrepareOptions::default()
+        },
+    )
+    .unwrap();
+    let json = prepared.document().to_json();
+    assert!(!json.contains(".pica-generated"), "{json}");
+    assert!(json.contains("local.png"), "{json}");
+    assert!(prepared.stylesheets().is_empty());
+    assert!(prepared.resource_paths().is_empty());
+}
+
+#[test]
+fn spaced_image_width_and_glossary_footnote_in_note_and_epub_css_work() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("arch.png"), MINIMAL_PNG).unwrap();
+    let md = "\
+First note[^1]. Body mentions Pica again.
+
+![Arch Diagram | 480](arch.png)
+
+![Pct | 50 %](arch.png)
+
+[^1]: Footnote mentions Pica first.
+
+*[Pica]: Native Markdown editor.
+";
+    let rope = Rope::from(md);
+    let tree = SyntaxTree::parse(&rope, DialectFlags::pica());
+    let prepared = prepare_export_with_options(
+        &tree,
+        &rope,
+        dir.path(),
+        ExportFormat::Epub,
+        ExportTheme::Light,
+        &PrepareOptions {
+            glossary_mode: pica_export::GlossaryExportMode::Footnotes,
+            ..PrepareOptions::default()
+        },
+    )
+    .unwrap();
+    let json = prepared.document().to_json();
+    assert!(json.contains(r#"["width","480px"]"#), "{json}");
+    assert!(json.contains(r#"["width","50%"]"#), "{json}");
+    assert!(!json.contains("| 480") && !json.contains("| 50"), "{json}");
+    assert!(
+        json.contains(r#""Native""#)
+            && json.contains(r#""Markdown""#)
+            && json.contains(r#""editor.""#),
+        "glossary footnote must still emit on first body mention even if mentioned inside a footnote first: {json}"
+    );
+    assert!(
+        !prepared.stylesheets().is_empty(),
+        "EPUB export must attach pica-theme.css"
+    );
+    let css = fs::read_to_string(&prepared.stylesheets()[0]).unwrap();
+    assert!(css.contains(".mark") && css.contains("ul.task-list") && css.contains("video,audio"));
 }

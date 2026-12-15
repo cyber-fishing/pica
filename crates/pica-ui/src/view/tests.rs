@@ -2377,6 +2377,19 @@ fn issue_489_math_nested_prefix_stripping_paren_inline_bracket_block_and_multi_t
     assert!(
         !stripped.contains("\\tag") && stripped.contains("a = b") && stripped.contains("c = d")
     );
+    let nested_tag = "x = y \\tag{\\text{Eq. 1}} \\\\\nz = w \\tag{a_{1}}";
+    assert_eq!(
+        extract_latex_tag(nested_tag).as_deref(),
+        Some("(\\text{Eq. 1}), (a_{1})")
+    );
+    let stripped_nested = strip_latex_tag(nested_tag);
+    assert!(
+        !stripped_nested.contains("\\tag")
+            && !stripped_nested.contains('}')
+            && stripped_nested.contains("x = y")
+            && stripped_nested.contains("z = w"),
+        "nested-brace tag stripping must not leave stray braces: {stripped_nested}"
+    );
 
     let no_dollar = "段落含 \\(\\alpha + \\beta\\)\n\n\\[\nE = mc^2\n\\]\n";
     let r = Rope::from(no_dollar);

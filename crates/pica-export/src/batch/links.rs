@@ -2,14 +2,15 @@
 //! relative output href calculation, and Pandoc JSON AST cross-note link
 //! rewriting for batch and single exports.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 
 use pica_buffer::Rope;
 use pica_markdown::cst::{child_of_kind, has_token, link_target, text_without_prefixes};
 use pica_markdown::{
-    RedElement, RedNode, SyntaxKind, SyntaxTree, TokenKind, scan_html_media_attrs, unescape,
+    RedElement, RedNode, SyntaxKind, SyntaxTree, TokenKind, normalize_label, scan_html_media_attrs,
+    unescape,
 };
 use pica_workspace::link_scan::split_local_destination;
 use pica_workspace::uri::{decode_link_component_lossy, encode_markdown_path, encode_path};
@@ -22,11 +23,13 @@ use super::report::{BatchWarning, BatchWarningKind};
 #[derive(Clone, Debug)]
 pub(crate) struct CstReference {
     /// Exact byte range of the destination inside `source_text` (excluding `<>`/quotes).
-    pub dest_range: Range<usize>,
-    /// Whole inline `Link` node range (`[text](dest)`) when this is an inline link.
-    pub link_node_range: Option<Range<usize>>,
-    /// Visible link label text (raw inner text inside `[...]`) for `LinkPolicy::Plain`.
-    pub link_label: Option<String>,
+    /// `None` for reference-style links (`[text][ref]`) whose destination lives on a
+    /// separate `LinkReferenceDefinition` node.
+    pub dest_range: Option<Range<usize>>,
+    /// Non-overlapping prefix & suffix byte ranges to delete when downgrading a
+    /// Markdown link (`[label](dest)` or `[label][ref]`) to plain text under
+    /// `LinkPolicy::Plain`, keeping inner content (such as linked images) intact.
+    pub plain_unwrap: Option<(Range<usize>, Range<usize>)>,
     /// Unescaped destination value.
     pub decoded: String,
     /// `true` for Markdown embeds (`![]()`) and HTML media attributes (`<img>`, `<video>`, ...).
@@ -41,6 +44,9 @@ pub(crate) fn collect_cst_references(
     source_text: &str,
 ) -> Vec<CstReference> {
     let mut out = Vec::new();
+    let mut defs: Vec<RedNode> = Vec::new();
+    let mut image_ref_labels: HashSet<String> = HashSet::new();
+    let mut link_ref_labels: HashSet<String> = HashSet::new();
     let mut stack = vec![tree.root()];
     while let Some(node) = stack.pop() {
         match node.kind() {
@@ -48,27 +54,18 @@ pub(crate) fn collect_cst_references(
                 if has_token(&node, TokenKind::OpenBracket) || has_token(&node, TokenKind::LessThan)
                 {
                     let resolved = tree.inline(rope, &node);
-                    collect_inline_refs(rope, tree, source_text, &resolved, &mut out);
-                }
-            }
-            SyntaxKind::LinkReferenceDefinition => {
-                if let Some(dest) = child_of_kind(&node, SyntaxKind::Destination) {
-                    let raw = text_without_prefixes(rope, &dest);
-                    let trimmed = raw
-                        .strip_prefix('<')
-                        .and_then(|inner| inner.strip_suffix('>'))
-                        .unwrap_or(&raw);
-                    push_md_ref(
-                        &dest,
-                        None,
-                        None,
+                    collect_inline_refs(
+                        rope,
+                        tree,
                         source_text,
-                        unescape(trimmed),
-                        false,
+                        &resolved,
+                        &mut image_ref_labels,
+                        &mut link_ref_labels,
                         &mut out,
                     );
                 }
             }
+            SyntaxKind::LinkReferenceDefinition => defs.push(node),
             SyntaxKind::HtmlBlock => {
                 let r = node.range();
                 if let Some(raw) = source_text.get(r.start.get()..r.end.get()) {
@@ -79,6 +76,36 @@ pub(crate) fn collect_cst_references(
             _ => stack.extend(node.child_nodes()),
         }
     }
+    for def in defs {
+        if let Some(dest) = child_of_kind(&def, SyntaxKind::Destination) {
+            let label = child_of_kind(&def, SyntaxKind::RefLabel)
+                .map(|l| {
+                    let raw = text_without_prefixes(rope, &l);
+                    let inner = raw
+                        .strip_prefix('[')
+                        .and_then(|s| s.strip_suffix(']'))
+                        .unwrap_or(&raw);
+                    normalize_label(inner)
+                })
+                .unwrap_or_default();
+            let is_embed = !label.is_empty()
+                && image_ref_labels.contains(&label)
+                && !link_ref_labels.contains(&label);
+            let raw = text_without_prefixes(rope, &dest);
+            let trimmed = raw
+                .strip_prefix('<')
+                .and_then(|inner| inner.strip_suffix('>'))
+                .unwrap_or(&raw);
+            push_md_ref(
+                &dest,
+                None,
+                source_text,
+                unescape(trimmed),
+                is_embed,
+                &mut out,
+            );
+        }
+    }
     out
 }
 
@@ -87,6 +114,8 @@ fn collect_inline_refs(
     tree: &SyntaxTree,
     source_text: &str,
     root: &RedNode,
+    image_ref_labels: &mut HashSet<String>,
+    link_ref_labels: &mut HashSet<String>,
     out: &mut Vec<CstReference>,
 ) {
     let mut stack = vec![root.clone()];
@@ -98,22 +127,40 @@ fn collect_inline_refs(
                     link_target(rope, tree, &node),
                 ) {
                     let is_embed = node.kind() == SyntaxKind::Image;
-                    let (link_node_range, link_label) = if is_embed {
-                        (None, None)
+                    let plain_unwrap = if is_embed {
+                        None
                     } else {
-                        let r = node.range();
-                        let label = extract_inline_link_label(source_text, &node);
-                        (Some(r.start.get()..r.end.get()), label)
+                        extract_link_unwrap_ranges(source_text, &node)
                     };
                     push_md_ref(
                         &dest,
-                        link_node_range,
-                        link_label,
+                        plain_unwrap,
                         source_text,
                         target.destination,
                         is_embed,
                         out,
                     );
+                }
+            }
+            SyntaxKind::Image | SyntaxKind::Link => {
+                let is_embed = node.kind() == SyntaxKind::Image;
+                if let Some(label) = reference_link_label(rope, &node) {
+                    if is_embed {
+                        image_ref_labels.insert(label);
+                    } else {
+                        link_ref_labels.insert(label);
+                    }
+                }
+                if !is_embed
+                    && let Some(target) = link_target(rope, tree, &node)
+                    && let Some(plain_unwrap) = extract_link_unwrap_ranges(source_text, &node)
+                {
+                    out.push(CstReference {
+                        dest_range: None,
+                        plain_unwrap: Some(plain_unwrap),
+                        decoded: target.destination,
+                        is_embed: false,
+                    });
                 }
             }
             SyntaxKind::InlineHtml => {
@@ -134,9 +181,42 @@ fn collect_inline_refs(
     }
 }
 
-fn extract_inline_link_label(source_text: &str, link_node: &RedNode) -> Option<String> {
+fn reference_link_label(rope: &Rope, node: &RedNode) -> Option<String> {
+    let label_node = child_of_kind(node, SyntaxKind::RefLabel)
+        .filter(|l| {
+            let raw = text_without_prefixes(rope, l);
+            raw.len() > 2
+        })
+        .or_else(|| child_of_kind(node, SyntaxKind::LinkText))?;
+    let raw = text_without_prefixes(rope, &label_node);
+    let inner = raw
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(&raw);
+    let norm = normalize_label(inner);
+    (!norm.is_empty()).then_some(norm)
+}
+
+fn extract_link_unwrap_ranges(
+    source_text: &str,
+    link_node: &RedNode,
+) -> Option<(Range<usize>, Range<usize>)> {
     let r = link_node.range();
-    let slice = source_text.get(r.start.get()..r.end.get())?;
+    let start = r.start.get();
+    let end = r.end.get();
+    if let Some(text_node) = child_of_kind(link_node, SyntaxKind::LinkText) {
+        let tr = text_node.range();
+        let ts = tr.start.get();
+        let te = tr.end.get();
+        if source_text.get(ts..ts + 1) == Some("[")
+            && te > ts + 1
+            && source_text.get(te - 1..te) == Some("]")
+            && te <= end
+        {
+            return Some((start..ts + 1, (te - 1)..end));
+        }
+    }
+    let slice = source_text.get(start..end)?;
     let _ = slice.strip_prefix('[')?;
     let open_paren = link_node
         .children()
@@ -147,16 +227,16 @@ fn extract_inline_link_label(source_text: &str, link_node: &RedNode) -> Option<S
             _ => None,
         })
         .last()?;
-    let rel_paren = open_paren.checked_sub(r.start.get())?;
-    let before_paren = slice.get(1..rel_paren)?;
-    let label = before_paren.strip_suffix(']').unwrap_or(before_paren);
-    Some(label.to_owned())
+    if open_paren > start + 1 && source_text.get(open_paren - 1..open_paren) == Some("]") {
+        Some((start..start + 1, (open_paren - 1)..end))
+    } else {
+        None
+    }
 }
 
 fn push_md_ref(
     dest: &RedNode,
-    link_node_range: Option<Range<usize>>,
-    link_label: Option<String>,
+    plain_unwrap: Option<(Range<usize>, Range<usize>)>,
     source_text: &str,
     decoded: String,
     is_embed: bool,
@@ -174,9 +254,8 @@ fn push_md_ref(
         end -= 1;
     }
     out.push(CstReference {
-        dest_range: start..end,
-        link_node_range,
-        link_label,
+        dest_range: Some(start..end),
+        plain_unwrap,
         decoded,
         is_embed,
     });
@@ -185,10 +264,10 @@ fn push_md_ref(
 fn push_html_refs(html: &str, base_offset: usize, out: &mut Vec<CstReference>) {
     for attr in scan_html_media_attrs(html) {
         out.push(CstReference {
-            dest_range: (base_offset + attr.value_range.start)
-                ..(base_offset + attr.value_range.end),
-            link_node_range: None,
-            link_label: None,
+            dest_range: Some(
+                (base_offset + attr.value_range.start)..(base_offset + attr.value_range.end),
+            ),
+            plain_unwrap: None,
             decoded: attr.value,
             is_embed: true,
         });

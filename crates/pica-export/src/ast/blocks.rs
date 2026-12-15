@@ -113,8 +113,8 @@ impl<S: TextSource + ?Sized> Converter<'_, S> {
             .is_some_and(|language| language.eq_ignore_ascii_case("mermaid"))
             && self.mermaid != MermaidPolicy::Code
         {
-            let index = self.mermaid_index;
-            self.mermaid_index += 1;
+            let index = self.mermaid_bodies.len();
+            self.mermaid_bodies.push(body);
             let extension = if self.mermaid == MermaidPolicy::Svg {
                 "svg"
             } else {

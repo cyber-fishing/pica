@@ -82,6 +82,7 @@ fn job(source: &str, format: ExportFormat, output: PathBuf) -> ExportJob {
         source: Rope::from(source),
         revision: Revision::new(7),
         document_dir: output.parent().unwrap().to_path_buf(),
+        resource_root: None,
         format,
         theme: ExportTheme::Light,
         standalone: true,
@@ -90,6 +91,8 @@ fn job(source: &str, format: ExportFormat, output: PathBuf) -> ExportJob {
         layout: OutputLayout::SingleFile,
         timeout: TIMEOUT,
         custom_syntax: pica_markdown::CustomSyntaxRuleSet::default(),
+        workspace_glossary: Vec::new(),
+        glossary_mode: pica_export::GlossaryExportMode::default(),
     }
 }
 

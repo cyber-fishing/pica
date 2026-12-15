@@ -3,18 +3,25 @@
    quiet-md's (MIT, (c) 2026 s1dashu). No scripts, no web fonts. */
 
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
   --bg: #f7f6f3;
   --sidebar: #f1f0ec;
   --ink: #22201c;
-  --muted: #706b63;
-  --faint: #a29d94;
-  --line: rgba(20, 18, 14, 0.09);
+  --muted: #68635b;
+  --faint: #9a958c;
+  --line: rgba(20, 18, 14, 0.10);
   --hover: rgba(20, 18, 14, 0.05);
   --active: rgba(20, 18, 14, 0.085);
   --accent: #2f6fd0;
   --paper: #ffffff;
+  --surface: var(--paper);
   --code: #efeee9;
+  --callout-bg: #f0eee8;
+  --callout-border: #2f6fd0;
+  --callout-tip: #2e8b57;
+  --callout-warning: #c98a12;
+  --callout-danger: #c8453b;
+  --mark-bg: rgba(250, 204, 21, 0.36);
   --back-top: #dfddd8;
   --back-bottom: #e8e6e1;
   --glass: 250, 249, 246;
@@ -24,24 +31,59 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not(:has(.pica-theme-light)) {
+    color-scheme: dark;
     --bg: #181716;
     --sidebar: #1e1d1b;
     --ink: #ecebe6;
     --muted: #a5a097;
     --faint: #6f6b64;
-    --line: rgba(255, 255, 255, 0.09);
+    --line: rgba(255, 255, 255, 0.10);
     --hover: rgba(255, 255, 255, 0.05);
     --active: rgba(255, 255, 255, 0.09);
     --accent: #79a8f3;
     --paper: #2a2926;
+    --surface: var(--paper);
     --code: #252421;
+    --callout-bg: #252421;
+    --callout-border: #6aa1f0;
+    --callout-tip: #58b583;
+    --callout-warning: #e0aa3e;
+    --callout-danger: #e56b60;
+    --mark-bg: rgba(234, 179, 8, 0.28);
     --back-top: #31302d;
     --back-bottom: #282725;
     --glass: 37, 36, 34;
     --glass-edge: rgba(255, 255, 255, 0.10);
     --shadow: rgba(0, 0, 0, 0.32);
   }
+}
+
+:root:has(.pica-theme-dark) {
+  color-scheme: dark;
+  --bg: #181716;
+  --sidebar: #1e1d1b;
+  --ink: #ecebe6;
+  --muted: #a5a097;
+  --faint: #6f6b64;
+  --line: rgba(255, 255, 255, 0.10);
+  --hover: rgba(255, 255, 255, 0.05);
+  --active: rgba(255, 255, 255, 0.09);
+  --accent: #79a8f3;
+  --paper: #2a2926;
+  --surface: var(--paper);
+  --code: #252421;
+  --callout-bg: #252421;
+  --callout-border: #6aa1f0;
+  --callout-tip: #58b583;
+  --callout-warning: #e0aa3e;
+  --callout-danger: #e56b60;
+  --mark-bg: rgba(234, 179, 8, 0.28);
+  --back-top: #31302d;
+  --back-bottom: #282725;
+  --glass: 37, 36, 34;
+  --glass-edge: rgba(255, 255, 255, 0.10);
+  --shadow: rgba(0, 0, 0, 0.32);
 }
 
 html { background: var(--bg); color: var(--ink); }
@@ -146,9 +188,10 @@ a { color: var(--accent); }
 .pica-article h3 { font-size: 1.22em; margin: 1.5em 0 0.5em; }
 .pica-article p, .pica-article ul, .pica-article ol { margin: 0.75em 0; }
 .pica-article img { max-width: 100%; height: auto; border-radius: 10px; }
+.pica-article video, .pica-article audio { max-width: 100%; height: auto; }
+.pica-article ul.task-list { list-style: none; padding-left: 0; }
 .pica-article code { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; font-size: 0.9em; background: var(--code); padding: 0.12em 0.36em; border-radius: 5px; }
-.pica-article mark, .pica-article .mark { background: rgba(250, 204, 21, 0.36); color: inherit; padding: 0.08em 0.28em; border-radius: 4px; }
-@media (prefers-color-scheme: dark) { .pica-article mark, .pica-article .mark { background: rgba(234, 179, 8, 0.26); } }
+.pica-article mark, .pica-article .mark { background: var(--mark-bg); color: inherit; padding: 0.08em 0.28em; border-radius: 4px; }
 .pica-article .pica-term, .pica-article abbr.pica-term { text-decoration: underline dotted var(--accent); text-underline-offset: 3px; cursor: help; position: relative; }
 .pica-article .pica-term:hover::after, .pica-article abbr.pica-term:hover::after { content: attr(title); position: absolute; left: 0; bottom: calc(100% + 6px); min-width: 180px; max-width: 320px; padding: 8px 10px; border-radius: 7px; background: var(--surface); color: var(--ink); border: 1px solid var(--line); box-shadow: 0 8px 24px rgba(0,0,0,0.18); font-size: 0.84rem; line-height: 1.45; white-space: normal; z-index: 40; pointer-events: none; }
 .pica-article .pica-glossary { margin-top: 2rem; padding-top: 1rem; border-top: 1px solid var(--line); font-size: 0.92em; color: var(--muted); }
@@ -157,6 +200,11 @@ a { color: var(--accent); }
 .pica-article pre { background: var(--code); padding: 14px 16px; border-radius: 12px; overflow: auto; line-height: 1.5; }
 .pica-article pre code { background: none; padding: 0; font-size: 0.88em; }
 .pica-article blockquote { margin: 1em 0; padding: 0.2em 1em; border-left: 3px solid var(--line); color: var(--muted); }
+.pica-article .callout { border-left: 4px solid var(--callout-border); background: var(--callout-bg); color: var(--ink); padding: 12px 14px; margin: 16px 0; border-radius: 0 8px 8px 0; }
+.pica-article .callout-title { font-weight: 600; color: var(--ink); }
+.pica-article .callout-tip, .pica-article .callout-success { border-color: var(--callout-tip); }
+.pica-article .callout-warning, .pica-article .callout-caution { border-color: var(--callout-warning); }
+.pica-article .callout-danger, .pica-article .callout-error { border-color: var(--callout-danger); }
 .pica-article table { border-collapse: collapse; width: 100%; display: block; overflow-x: auto; font-size: 0.95em; }
 .pica-article th, .pica-article td { border: 1px solid var(--line); padding: 7px 11px; text-align: left; }
 .pica-article th { background: var(--code); }
@@ -354,6 +402,15 @@ a { color: var(--accent); }
 }
 
 @media print {
+  :root, :root:has(.pica-theme-dark) {
+    color-scheme: light;
+    --bg: #ffffff;
+    --ink: #1f2328;
+    --muted: #57606a;
+    --code: #f4f4f5;
+    --callout-bg: #f6f8fa;
+    --line: #d0d7de;
+  }
   .pica-sidebar, .pica-pager, .pica-crumbs { display: none; }
   .pica-shell { display: block; }
 }

@@ -224,14 +224,29 @@ pub fn to_pandoc_with_glossary(
     options: &AstOptions,
     workspace_glossary: &[GlossaryEntry],
 ) -> PandocDocument {
+    to_pandoc_with_glossary_and_mermaids(tree, source, options, workspace_glossary).0
+}
+
+/// Like [`to_pandoc_with_glossary`], also returning the exact Mermaid diagram
+/// bodies emitted into the AST in index order (so footnote-embedded diagrams
+/// stay 1:1 aligned with `.pica-generated/mermaid-<index>.*` references).
+pub(crate) fn to_pandoc_with_glossary_and_mermaids(
+    tree: &SyntaxTree,
+    source: &(impl TextSource + ?Sized),
+    options: &AstOptions,
+    workspace_glossary: &[GlossaryEntry],
+) -> (PandocDocument, Vec<String>) {
     let mut converter = Converter::new(tree, source, options, workspace_glossary);
     let mut blocks = converter.blocks(&tree.root(), false);
     if let Some(appendix) = converter.glossary_appendix() {
         blocks.push(appendix);
     }
-    PandocDocument {
-        value: node::document(converter.meta, blocks),
-    }
+    (
+        PandocDocument {
+            value: node::document(converter.meta, blocks),
+        },
+        converter.mermaid_bodies,
+    )
 }
 
 /// Converts a parsed document into a Pandoc AST after degrading any active
@@ -267,7 +282,7 @@ struct Converter<'a, S: TextSource + ?Sized> {
     policy: RawHtmlPolicy,
     images: ImagePolicy,
     mermaid: MermaidPolicy,
-    mermaid_index: usize,
+    mermaid_bodies: Vec<String>,
     /// Heading slugs by start offset of the top-level heading.
     slugs: HashMap<usize, String>,
     /// The first definition of every footnote, by normalised label.
@@ -316,7 +331,7 @@ impl<'a, S: TextSource + ?Sized> Converter<'a, S> {
             policy: options.raw_html,
             images: options.images,
             mermaid: options.mermaid,
-            mermaid_index: 0,
+            mermaid_bodies: Vec::new(),
             slugs,
             footnotes: HashMap::new(),
             notes: HashMap::new(),

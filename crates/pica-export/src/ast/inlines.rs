@@ -158,18 +158,21 @@ impl<S: TextSource + ?Sized> Converter<'_, S> {
         display: &str,
         out: &mut Vec<Value>,
     ) {
-        let is_first = self.record_glossary_ref(entry_index);
         let Some(entry) = self.glossary.entries.get(entry_index).cloned() else {
             out.extend(words(display));
             return;
         };
         match self.glossary_mode {
             GlossaryExportMode::Plain => {
+                let _ = self.record_glossary_ref(entry_index);
                 out.extend(words(display));
             }
             GlossaryExportMode::Footnotes => {
                 out.extend(words(display));
-                if is_first && !self.in_note {
+                // Do not mark a term footnote-emitted when it only appeared inside another
+                // footnote where nested notes are suppressed, so the first body occurrence
+                // still emits the glossary footnote.
+                if !self.in_note && self.record_glossary_ref(entry_index) {
                     let mut note_inlines =
                         vec![node::strong(words(&entry.term)), node::str_(" — ")];
                     note_inlines.extend(words(&entry.definition));
@@ -177,6 +180,7 @@ impl<S: TextSource + ?Sized> Converter<'_, S> {
                 }
             }
             GlossaryExportMode::Appendix => {
+                let _ = self.record_glossary_ref(entry_index);
                 if self.suppress_glossary {
                     out.extend(words(display));
                 } else {
@@ -428,29 +432,49 @@ fn parse_export_width_token(spec: &str) -> Option<String> {
 }
 
 /// Strips a trailing `|<width>` or `|<pct>%` resize modifier from a Pandoc `Image`
-/// alt inline list (`![caption|480](...)` or `![|50%](...)`), returning the CSS/Pandoc
-/// width attribute (`"480px"` or `"50%"`) while keeping figure captions clean.
+/// alt inline list (`![caption|480](...)`, `![caption | 480](...)`, `![caption|50 %](...)`,
+/// or `![|50%](...)`), returning the CSS/Pandoc width attribute (`"480px"` or `"50%"`)
+/// while keeping figure captions clean.
 fn strip_pandoc_alt_width_suffix(alt: &mut Vec<Value>) -> Option<String> {
-    let last_str = alt
-        .last()?
-        .as_object()
-        .filter(|m| m.get("t").and_then(Value::as_str) == Some("Str"))
-        .and_then(|m| m.get("c").and_then(Value::as_str))?
-        .to_owned();
-    let (head, tail) = last_str.rsplit_once('|')?;
-    let width_attr = parse_export_width_token(tail)?;
+    let mut pipe_idx = None;
+    for idx in (0..alt.len()).rev() {
+        match node::tag_of(&alt[idx]) {
+            Some("Space") => {}
+            Some("Str") => {
+                let s = alt[idx].get("c").and_then(Value::as_str)?;
+                if s.contains('|') {
+                    pipe_idx = Some(idx);
+                    break;
+                }
+            }
+            _ => break,
+        }
+    }
+    let idx = pipe_idx?;
+    let pipe_str = alt[idx].get("c").and_then(Value::as_str)?.to_owned();
+    let (head, first_tail) = pipe_str.rsplit_once('|')?;
+    let mut spec = first_tail.to_owned();
+    for item in &alt[idx + 1..] {
+        match node::tag_of(item) {
+            Some("Space") => spec.push(' '),
+            Some("Str") => {
+                if let Some(s) = item.get("c").and_then(Value::as_str) {
+                    spec.push_str(s);
+                }
+            }
+            _ => return None,
+        }
+    }
+    let width_attr = parse_export_width_token(&spec)?;
+    alt.truncate(idx + 1);
     let clean_head = head.trim_end();
     if clean_head.is_empty() {
         alt.pop();
-        if alt
-            .last()
-            .and_then(Value::as_object)
-            .is_some_and(|m| m.get("t").and_then(Value::as_str) == Some("Space"))
-        {
-            alt.pop();
-        }
     } else {
-        *alt.last_mut()? = node::str_(clean_head);
+        alt[idx] = node::str_(clean_head);
+    }
+    while alt.last().is_some_and(is_space) {
+        alt.pop();
     }
     Some(width_attr)
 }

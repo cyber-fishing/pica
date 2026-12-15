@@ -1,11 +1,17 @@
-// Pica's Typst page and font setup, installed as Pandoc's `template.typst`
-// partial (pandoc-data/templates/template.typst under the bundled --data-dir).
-// It is Pandoc 3.14's stock partial with Pica's pinned defaults: A4, 2.5 cm
-// margins, and ONLY fonts that ship with the export runtime (Noto Sans SC from
-// fonts/, DejaVu Sans Mono and New Computer Modern Math embedded in Typst).
-// No @preview or other package import may appear here.
+// Pica's Typst page, font, and editorial typography setup, installed as
+// Pandoc's `template.typst` partial (`pandoc-data/templates/template.typst`
+// under the bundled `--data-dir`).
+//
+// Strictly offline: NO `@preview` or external package import may appear here.
+// Uses ONLY fonts shipped with the export runtime (`Noto Sans SC` Regular &
+// Bold from `fonts/`, plus Typst-embedded `DejaVu Sans Mono`, `Libertinus
+// Serif`, and `New Computer Modern Math`).
 #let content-to-string(content) = {
-  if content.has("text") {
+  if content == none {
+    ""
+  } else if type(content) == str {
+    content
+  } else if content.has("text") {
     content.text
   } else if content.has("children") {
     content.children.map(content-to-string).join("")
@@ -13,8 +19,11 @@
     content-to-string(content.body)
   } else if content == [ ] {
     " "
+  } else {
+    ""
   }
 }
+
 #let conf(
   title: none,
   subtitle: none,
@@ -25,12 +34,12 @@
   abstract: none,
   thanks: none,
   cols: 1,
-  margin: (x: 2.5cm, y: 2.5cm),
+  margin: (x: 2.3cm, y: 2.4cm),
   paper: "a4",
-  lang: "en",
+  lang: "zh",
   region: none,
   font: ("Noto Sans SC",),
-  fontsize: 11pt,
+  fontsize: 10.5pt,
   mathfont: ("New Computer Modern Math", "Noto Sans SC"),
   codefont: ("DejaVu Sans Mono", "Noto Sans SC"),
   linestretch: 1,
@@ -41,35 +50,158 @@
   pagenumbering: "1",
   doc,
 ) = {
+  let ink = rgb("#1f2328")
+  let ink-muted = rgb("#57606a")
+  let ink-faint = rgb("#8c959f")
+  let rule-color = rgb("#d0d7de")
+  let rule-subtle = rgb("#e5e7eb")
+  let surface-soft = rgb("#f6f8fa")
+  let surface-inline = rgb("#eff1f3")
+  let accent = rgb("#2563eb")
+  let resolved-link = if linkcolor != none {
+    rgb(content-to-string(linkcolor))
+  } else {
+    accent
+  }
+
   set document(
     title: title,
     keywords: keywords,
   )
   set document(
-      author: authors.map(author => content-to-string(author.name)).join(", ", last: " & "),
+    author: authors.map(author => content-to-string(author.name)).join(", ", last: " & "),
   ) if authors != none and authors != ()
+
   set page(
     paper: paper,
     margin: margin,
     numbering: pagenumbering,
-    columns: cols
+    columns: cols,
+    header-ascent: 28%,
+    footer-descent: 28%,
+    header: if title != none {
+      context {
+        if counter(page).get().first() > 1 {
+          block(
+            width: 100%,
+            below: 0pt,
+            inset: (bottom: 4pt),
+            stroke: (bottom: 0.4pt + rule-subtle),
+            align(right, text(size: 8.5pt, fill: ink-faint)[#title]),
+          )
+        }
+      }
+    } else {
+      none
+    },
+    footer: if pagenumbering != none {
+      context {
+        let cur = counter(page).display(pagenumbering)
+        let total = counter(page).final().first()
+        align(center, text(size: 8.5pt, fill: ink-faint)[#cur / #total])
+      }
+    } else {
+      none
+    },
   )
 
   set par(
-    justify: true,
-    leading: linestretch * 0.65em
+    justify: false,
+    leading: linestretch * 0.82em,
+    spacing: linestretch * 1.05em,
   )
-  set text(lang: lang,
-           region: region,
-           size: fontsize)
-
+  set text(
+    lang: lang,
+    region: region,
+    size: fontsize,
+    fill: ink,
+    cjk-latin-spacing: auto,
+  )
   set text(font: font) if font != none
+
   show math.equation: set text(font: mathfont) if mathfont != none
+  show math.equation.where(block: true): set block(above: 1.05em, below: 1.05em)
+
+  // Inline and fenced code styling.
   show raw: set text(font: codefont) if codefont != none
+  show raw.where(block: false): it => box(
+    fill: surface-inline,
+    inset: (x: 3.5pt, y: 0pt),
+    outset: (y: 2.5pt),
+    radius: 3pt,
+    text(size: 0.88em, fill: rgb("#24292f"), it),
+  )
+  show raw.where(block: true): it => block(
+    width: 100%,
+    fill: surface-soft,
+    stroke: 0.5pt + rule-color,
+    inset: (x: 11pt, y: 9pt),
+    radius: 5pt,
+    above: 0.9em,
+    below: 1.0em,
+    breakable: true,
+    {
+      set par(leading: 0.68em)
+      set text(size: 0.84em, fill: ink)
+      it
+    },
+  )
 
+  // Headings with clear editorial hierarchy and orphan prevention.
   set heading(numbering: sectionnumbering)
+  let heading-label(it) = {
+    if it.numbering != none {
+      counter(heading).display(it.numbering)
+      h(0.45em)
+    }
+    it.body
+  }
+  show heading: set block(sticky: true)
+  show heading.where(level: 1): it => block(
+    width: 100%,
+    above: 1.8em,
+    below: 0.8em,
+    inset: (bottom: 5pt),
+    stroke: (bottom: 0.75pt + rule-color),
+    sticky: true,
+    text(size: 1.65em, weight: "bold", fill: ink, hyphenate: false, heading-label(it)),
+  )
+  show heading.where(level: 2): it => block(
+    width: 100%,
+    above: 1.5em,
+    below: 0.65em,
+    inset: (bottom: 4pt),
+    stroke: (bottom: 0.45pt + rule-subtle),
+    sticky: true,
+    text(size: 1.32em, weight: "bold", fill: ink, hyphenate: false, heading-label(it)),
+  )
+  show heading.where(level: 3): it => block(
+    above: 1.25em,
+    below: 0.45em,
+    sticky: true,
+    text(size: 1.12em, weight: "bold", fill: ink, hyphenate: false, heading-label(it)),
+  )
+  show heading.where(level: 4): it => block(
+    above: 1.05em,
+    below: 0.35em,
+    sticky: true,
+    text(size: 1.0em, weight: "bold", fill: ink-muted, hyphenate: false, heading-label(it)),
+  )
+  show heading.where(level: 5): it => block(
+    above: 0.9em,
+    below: 0.3em,
+    sticky: true,
+    text(size: 0.94em, weight: "bold", fill: ink-muted, hyphenate: false, heading-label(it)),
+  )
+  show heading.where(level: 6): it => block(
+    above: 0.85em,
+    below: 0.25em,
+    sticky: true,
+    text(size: 0.88em, weight: "bold", fill: ink-faint, hyphenate: false, heading-label(it)),
+  )
 
-  show link: set text(fill: rgb(content-to-string(linkcolor))) if linkcolor != none
+  // Links & references.
+  show link: set text(fill: resolved-link)
   show ref: set text(fill: rgb(content-to-string(citecolor))) if citecolor != none
   show link: this => {
     if filecolor != none and type(this.dest) == label {
@@ -79,48 +211,137 @@
     }
   }
 
+  // Blockquotes & Pica Callouts (with semantic accent tinting).
+  show quote.where(block: true): it => {
+    let plain = content-to-string(it.body).trim()
+    let (is-callout, bar, bg, body-ink) = if plain.starts-with("[TIP]") or plain.starts-with("[SUCCESS]") {
+      (true, rgb("#1a7f37"), rgb("#f0fdf4"), ink)
+    } else if plain.starts-with("[WARNING]") or plain.starts-with("[CAUTION]") {
+      (true, rgb("#bf8700"), rgb("#fffbeb"), ink)
+    } else if plain.starts-with("[DANGER]") or plain.starts-with("[ERROR]") or plain.starts-with("[BUG]") {
+      (true, rgb("#cf222e"), rgb("#fef2f2"), ink)
+    } else if plain.starts-with("[NOTE]") or plain.starts-with("[INFO]") or plain.starts-with("[IMPORTANT]") {
+      (true, accent, rgb("#eff6ff"), ink)
+    } else {
+      (false, rgb("#94a3b8"), surface-soft, ink-muted)
+    }
+    block(
+      width: 100%,
+      fill: bg,
+      stroke: (left: 3pt + bar),
+      inset: (left: 12pt, right: 11pt, top: 8pt, bottom: 8pt),
+      radius: (right: 4pt),
+      above: 0.9em,
+      below: 1.0em,
+      breakable: (not is-callout) or plain.len() > 600,
+      {
+        set text(fill: body-ink)
+        it.body
+      },
+    )
+  }
+
+  // Lists & horizontal rules.
+  set list(indent: 1.2em, body-indent: 0.5em, spacing: 0.55em)
+  set enum(indent: 1.2em, body-indent: 0.5em, spacing: 0.55em)
+  set terms(indent: 0.8em, spacing: 0.65em)
+  show line: set line(stroke: 0.6pt + rule-color)
+
+  // Clean modern booktabs-inspired tables with tinted header row and gentle rules.
+  set table(
+    inset: (x: 8pt, y: 6pt),
+    stroke: (x, y) => (
+      top: if y == 0 { 1.1pt + ink-muted } else if y == 1 { 0.8pt + rule-color } else { 0.4pt + rule-subtle },
+      bottom: 0.4pt + rule-subtle,
+      left: none,
+      right: none,
+    ),
+    fill: (_, y) => if y == 0 { surface-soft } else { none },
+  )
+  show table.cell.where(y: 0): set text(weight: "bold", fill: ink)
+  show table: it => block(
+    above: 1.0em,
+    below: 1.1em,
+    stroke: (bottom: 0.9pt + ink-muted),
+    it,
+  )
+
+  // Images, figures & footnotes.
+  show figure: set block(above: 1.1em, below: 1.1em, breakable: false)
+  show figure.caption: it => block(above: 0.45em)[
+    #set text(size: 0.88em, fill: ink-muted)
+    #it
+  ]
+  set footnote.entry(
+    separator: line(length: 28%, stroke: 0.5pt + rule-color),
+    gap: 0.45em,
+    indent: 0.6em,
+  )
+  show footnote.entry: set text(size: 0.86em, fill: ink-muted)
+
+  // Clean modern document header block when YAML metadata provides `title`.
   if title != none {
-    place(top, float: true, scope: "parent", clearance: 4mm, block(below: 1em, width: 100%)[
-      #if title != none {
-        align(center, block[
-            #text(weight: "bold", size: 1.5em, hyphenate: false)[#title #if thanks != none {
-                footnote(thanks, numbering: "*")
-                counter(footnote).update(n => n - 1)
-              }]
-            #(
-              if subtitle != none {
-                parbreak()
-                text(weight: "bold", size: 1.25em, hyphenate: false)[#subtitle]
-              }
-             )])
-      }
+    place(top, float: true, scope: "parent", clearance: 5mm, block(
+      below: 1.2em,
+      width: 100%,
+      inset: (bottom: 0.9em),
+      stroke: (bottom: 1pt + rule-color),
+    )[
+      #text(weight: "bold", size: 1.9em, fill: ink, hyphenate: false)[#title #if thanks != none {
+          footnote(thanks, numbering: "*")
+          counter(footnote).update(n => n - 1)
+        }]
+      #(
+        if subtitle != none {
+          parbreak()
+          v(-0.4em)
+          text(size: 1.15em, fill: ink-muted, hyphenate: false)[#subtitle]
+        }
+      )
 
-      #if authors != none and authors != [] {
-        let count = authors.len()
-        let ncols = calc.min(count, 3)
-        grid(
-          columns: (1fr,) * ncols,
-          row-gutter: 1.5em,
-          ..authors.map(author => align(center)[
-            #author.name \
-            #author.affiliation \
-            #author.email
-          ])
-        )
-      }
-
-      #if date != none {
-        align(center)[#block(inset: 1em)[
-            #date
-          ]]
+      #if (authors != none and authors != () and authors != []) or date != none {
+        v(0.55em)
+        let meta-parts = ()
+        if authors != none and authors != () and authors != [] {
+          meta-parts.push(
+            authors
+              .map(author => {
+                let bits = (author.name,)
+                if "affiliation" in author and author.affiliation != none and author.affiliation != [] {
+                  bits.push(author.affiliation)
+                }
+                if "email" in author and author.email != none and author.email != [] {
+                  bits.push(author.email)
+                }
+                bits.join(" · ")
+              })
+              .join("  |  ")
+          )
+        }
+        if date != none {
+          meta-parts.push(date)
+        }
+        text(size: 0.92em, fill: ink-muted)[#meta-parts.join("  ·  ")]
       }
 
       #if abstract != none {
-        block(inset: 2em)[
-          #text(weight: "semibold")[#abstract-title] #h(1em) #abstract
+        v(0.75em)
+        block(
+          width: 100%,
+          fill: surface-soft,
+          stroke: (left: 2.5pt + rule-color),
+          inset: (x: 11pt, y: 8pt),
+          radius: (right: 4pt),
+        )[
+          #if abstract-title != none {
+            text(weight: "bold", fill: ink)[#abstract-title]
+            h(0.6em)
+          }
+          #text(size: 0.94em, fill: ink-muted)[#abstract]
         ]
       }
     ])
   }
+
   doc
 }

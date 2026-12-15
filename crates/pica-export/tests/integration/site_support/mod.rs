@@ -79,6 +79,9 @@ pub fn job(root: &Path, output: &Path) -> SiteJob {
         nojekyll: true,
         strict: false,
         timeout: Duration::from_secs(60),
+        custom_syntax: pica_markdown::CustomSyntaxRuleSet::default(),
+        workspace_glossary: Vec::new(),
+        glossary_mode: pica_export::GlossaryExportMode::default(),
     }
 }
 

@@ -79,17 +79,21 @@ pub(crate) fn view<S: 'static>(
             );
         }
         Ok(_) => {
-            body = body
-                .child(runtime_section(
+            if panel.needs_pandoc_runtime() {
+                body = body.child(runtime_section(
                     panel,
                     theme,
                     &kit,
                     lens.clone(),
                     actions.clone(),
-                ))
+                ));
+            }
+            body = body
                 .child(format_section(panel, theme, &kit, lens.clone(), layer))
-                .child(output_section(panel, theme, &kit, lens.clone()))
-                .child(theme_section(panel, theme, &kit, lens.clone()));
+                .child(output_section(panel, theme, &kit, lens.clone()));
+            if panel.format() != pica_export::ExportFormat::Pdf {
+                body = body.child(theme_section(panel, theme, &kit, lens.clone()));
+            }
             for section in option_sections(panel, theme, &kit, lens.clone()) {
                 body = body.child(section);
             }

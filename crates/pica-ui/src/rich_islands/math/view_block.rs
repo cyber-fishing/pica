@@ -28,7 +28,8 @@ pub(crate) fn block_math_element_styled(
 }
 
 /// Finds the next balanced `\tag{...}` or `\tag*{...}` directive in `slice`,
-/// returning `(start, end, starred, trimmed_label)`.
+/// returning `(start, end, starred, trimmed_label)`. Tracks nested braces
+/// (such as `\tag{\text{Eq. 1}}` or `\tag{a_{1}}`) and skips escaped `\{` / `\}`.
 pub(super) fn next_latex_tag(slice: &str) -> Option<(usize, usize, bool, &str)> {
     let (starred, start, prefix_len) = match (slice.find("\\tag*{"), slice.find("\\tag{")) {
         (Some(a), Some(b)) if a < b => (true, a, "\\tag*{".len()),
@@ -38,7 +39,28 @@ pub(super) fn next_latex_tag(slice: &str) -> Option<(usize, usize, bool, &str)> 
     };
     let inner_start = start + prefix_len;
     let rest = slice.get(inner_start..)?;
-    let close = rest.find('}')?;
+    let mut depth = 1_usize;
+    let mut escaped = false;
+    let mut close = None;
+    for (idx, ch) in rest.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' => escaped = true,
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    close = Some(idx);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let close = close?;
     Some((
         start,
         inner_start + close + 1,

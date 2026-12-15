@@ -4,9 +4,10 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use pica_buffer::{Revision, Rope};
-use pica_markdown::{CustomSyntaxRuleSet, SyntaxTree};
+use pica_markdown::{CustomSyntaxRuleSet, GlossaryEntry, SyntaxTree};
 
 use crate::assets::{ExportTheme, PrepareOptions, prepare_export_within};
+use crate::ast::GlossaryExportMode;
 use crate::budget::Budget;
 use crate::environment::ExportEnvironment;
 use crate::error::ExportError;
@@ -27,6 +28,10 @@ pub struct ExportJob {
     pub revision: Revision,
     /// The directory relative image paths resolve against.
     pub document_dir: PathBuf,
+    /// Optional workspace root sandboxing local media reads (for example
+    /// `../.pica-assets/` referenced from subfolder notes). When `None`, reads
+    /// stay strictly inside `document_dir`.
+    pub resource_root: Option<PathBuf>,
     /// The output format.
     pub format: ExportFormat,
     /// The colours of generated assets and HTML.
@@ -47,6 +52,11 @@ pub struct ExportJob {
     /// Active custom syntax rules whose matches are degraded into readable
     /// standard Markdown / HTML / PDF output during export.
     pub custom_syntax: CustomSyntaxRuleSet,
+    /// Optional workspace/global glossary vault entries merged with document
+    /// `*[Term]:` definitions during export.
+    pub workspace_glossary: Vec<GlossaryEntry>,
+    /// How glossary references are rendered in the exported document.
+    pub glossary_mode: GlossaryExportMode,
 }
 
 /// Where a running [`ExportJob`] is.
@@ -78,6 +88,42 @@ pub struct ExportReport {
 }
 
 impl ExportJob {
+    /// Runs a pure-Rust [`OutputLayout::PortableMarkdownBundle`] export without
+    /// requiring a Pandoc runtime; returns `None` for layouts that need Pandoc.
+    pub fn run_markdown_bundle(
+        &self,
+        progress: &mut dyn FnMut(ExportStage),
+    ) -> Option<Result<ExportReport, ExportError>> {
+        let OutputLayout::PortableMarkdownBundle {
+            file_name,
+            resource_root,
+            assets_dir,
+            split_by_kind,
+            media_base_url,
+            public_url_profile,
+        } = &self.layout
+        else {
+            return None;
+        };
+        progress(ExportStage::Preparing);
+        Some(crate::markdown_bundle::export_markdown_bundle(
+            &crate::markdown_bundle::MarkdownBundleRequest {
+                tree: &self.tree,
+                source: &self.source,
+                revision: self.revision,
+                document_dir: &self.document_dir,
+                resource_root,
+                output_dir: &self.output,
+                file_name,
+                assets_dir,
+                split_by_kind: *split_by_kind,
+                media_base_url: media_base_url.as_deref(),
+                public_url_profile: public_url_profile.as_deref(),
+                custom_syntax: Some(&self.custom_syntax),
+            },
+        ))
+    }
+
     /// Runs the export, reporting each stage through `progress`.
     ///
     /// # Errors
@@ -114,35 +160,16 @@ impl ExportJob {
                     progress,
                 );
             }
-            OutputLayout::PortableMarkdownBundle {
-                file_name,
-                resource_root,
-                assets_dir,
-                split_by_kind,
-                media_base_url,
-                public_url_profile,
-            } => {
-                progress(ExportStage::Preparing);
-                return crate::markdown_bundle::export_markdown_bundle(
-                    &crate::markdown_bundle::MarkdownBundleRequest {
-                        tree: &self.tree,
-                        source: &self.source,
-                        revision: self.revision,
-                        document_dir: &self.document_dir,
-                        resource_root,
-                        output_dir: &self.output,
-                        file_name,
-                        assets_dir,
-                        split_by_kind: *split_by_kind,
-                        media_base_url: media_base_url.as_deref(),
-                        public_url_profile: public_url_profile.as_deref(),
-                        custom_syntax: Some(&self.custom_syntax),
-                    },
-                );
+            OutputLayout::PortableMarkdownBundle { .. } => {
+                if let Some(result) = self.run_markdown_bundle(progress) {
+                    return result;
+                }
             }
             OutputLayout::SingleFile => {}
         }
         progress(ExportStage::Preparing);
+        let embed_html =
+            self.format == ExportFormat::Html && self.standalone && self.embed_resources;
         let prepared = prepare_export_within(
             &self.tree,
             &self.source,
@@ -151,7 +178,10 @@ impl ExportJob {
             self.theme,
             &PrepareOptions {
                 custom_syntax: Some(&self.custom_syntax),
-                ..PrepareOptions::default()
+                workspace_glossary: &self.workspace_glossary,
+                glossary_mode: self.glossary_mode,
+                resource_root: self.resource_root.as_deref(),
+                link_only_html: self.format == ExportFormat::Html && !embed_html,
             },
             &budget,
         )?;
@@ -166,7 +196,7 @@ impl ExportJob {
                 standalone: self.standalone,
                 resource_paths: &self.resource_paths(&prepared),
                 stylesheets: prepared.stylesheets(),
-                embed_resources: self.embed_resources,
+                embed_resources: embed_html,
                 staging_root: (self.format == ExportFormat::Pdf).then(|| prepared.root()),
                 metadata: &[],
                 timeout,
@@ -182,13 +212,18 @@ impl ExportJob {
             bytes,
             portable: false,
             assets: 0,
-            skipped: Vec::new(),
+            skipped: prepared.skipped().to_vec(),
         })
     }
 
-    /// The source directory followed by the generated asset directories.
+    /// The source directory, optional workspace root, and generated asset directories.
     fn resource_paths(&self, prepared: &crate::assets::PreparedExport) -> Vec<PathBuf> {
         let mut paths = vec![self.document_dir.clone()];
+        if let Some(root) = &self.resource_root
+            && root != &self.document_dir
+        {
+            paths.push(root.clone());
+        }
         paths.extend_from_slice(prepared.resource_paths());
         paths
     }

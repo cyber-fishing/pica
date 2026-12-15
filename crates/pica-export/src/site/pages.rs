@@ -197,11 +197,12 @@ impl Build<'_> {
                 document_dir: &self.job.root.join(parent_dir(&entry.source)),
                 resource_root: &self.job.root,
                 asset_prefix: &prefix,
+                assets_dir: ASSETS_DIRECTORY,
                 deny: Some(Arc::new(move |relative| hidden.is_hidden(relative))),
                 shared_assets: Some(shared_assets),
-                custom_syntax: None,
-                workspace_glossary: &[],
-                glossary_mode: crate::ast::GlossaryExportMode::default(),
+                custom_syntax: Some(&self.job.custom_syntax),
+                workspace_glossary: &self.job.workspace_glossary,
+                glossary_mode: self.job.glossary_mode,
             },
             self.budget,
             self.writer.as_ref().map(|writer| writer.directory),
@@ -288,11 +289,12 @@ impl Build<'_> {
                 writer.environment,
                 writer.runtime,
                 &(
-                    "article-shell-v1",
+                    "article-shell-v2",
                     navigation,
                     &info.output,
                     title,
                     had_title,
+                    self.job.theme == crate::assets::ExportTheme::Dark,
                     &stylesheets,
                     document.as_value(),
                 ),
@@ -315,7 +317,10 @@ impl Build<'_> {
                 node::div(node::attr("", &["pica-article"], &[]), article),
             ];
             main.extend(layout::pager(tree, &here, index));
-            set_blocks(&mut document, layout::shell(tree, &here, main));
+            set_blocks(
+                &mut document,
+                layout::shell(tree, &here, self.job.theme, main),
+            );
             self.convert(&mut document, &output, &stylesheets, title, None)
         })
     }
@@ -341,7 +346,7 @@ impl Build<'_> {
             )?,
             self.site_css(base_path)?,
         ];
-        let mut missing = generated::not_found_document(site_title, base_path);
+        let mut missing = generated::not_found_document(site_title, base_path, self.job.theme);
         let writer = self.writer()?;
         self.convert(
             &mut missing,
@@ -399,7 +404,7 @@ impl Build<'_> {
             generated::folder_head(name, &cards::count_label(folder.items(), "item", "items")),
             cards::grid(generated::folder_cards(tree, folder, &output)),
         ];
-        let mut document = generated::document(layout::shell(tree, &here, main));
+        let mut document = generated::document(layout::shell(tree, &here, self.job.theme, main));
         let stylesheets = vec![
             place_theme(
                 self.writer()?.directory,

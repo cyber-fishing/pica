@@ -352,6 +352,7 @@ fn export_job_through_the_system_environment() {
         source: Rope::from(markdown),
         revision: Revision::new(3),
         document_dir: dir.path().to_path_buf(),
+        resource_root: None,
         format: ExportFormat::Html,
         theme: ExportTheme::Dark,
         standalone: true,
@@ -360,6 +361,8 @@ fn export_job_through_the_system_environment() {
         layout: pica_export::OutputLayout::SingleFile,
         timeout: Duration::from_secs(60),
         custom_syntax: pica_markdown::CustomSyntaxRuleSet::default(),
+        workspace_glossary: Vec::new(),
+        glossary_mode: pica_export::GlossaryExportMode::default(),
     };
     let report = job
         .run(&environment, &ready, &CancelToken::new(), &mut |_| {})
@@ -401,6 +404,7 @@ fn portable_directory_through_real_pandoc() {
             source: Rope::from(markdown),
             revision: Revision::new(1),
             document_dir: root.path().join("notes"),
+            resource_root: Some(root.path().to_path_buf()),
             format,
             theme: ExportTheme::Light,
             standalone: true,
@@ -412,6 +416,8 @@ fn portable_directory_through_real_pandoc() {
             },
             timeout: Duration::from_secs(60),
             custom_syntax: pica_markdown::CustomSyntaxRuleSet::default(),
+            workspace_glossary: Vec::new(),
+            glossary_mode: pica_export::GlossaryExportMode::default(),
         };
         let report = job
             .run(&environment, &ready, &CancelToken::new(), &mut |_| {})
@@ -492,6 +498,7 @@ fn mixed_media_degradation_matrix_through_real_pandoc() {
             source: Rope::from(markdown),
             revision: Revision::new(1),
             document_dir: root.path().join("notes"),
+            resource_root: None,
             format,
             theme: ExportTheme::Light,
             standalone: true,
@@ -500,6 +507,8 @@ fn mixed_media_degradation_matrix_through_real_pandoc() {
             layout: OutputLayout::SingleFile,
             timeout: Duration::from_secs(60),
             custom_syntax: pica_markdown::CustomSyntaxRuleSet::default(),
+            workspace_glossary: Vec::new(),
+            glossary_mode: pica_export::GlossaryExportMode::default(),
         };
         // Single-file output only resolves targets inside the document's own
         // directory, so give it a copy of the media next to the document.
@@ -541,6 +550,7 @@ fn mixed_media_degradation_matrix_through_real_pandoc() {
             source: Rope::from(markdown),
             revision: Revision::new(1),
             document_dir: root.path().join("notes"),
+            resource_root: Some(root.path().to_path_buf()),
             format,
             theme: ExportTheme::Light,
             standalone: true,
@@ -552,6 +562,8 @@ fn mixed_media_degradation_matrix_through_real_pandoc() {
             },
             timeout: Duration::from_secs(60),
             custom_syntax: pica_markdown::CustomSyntaxRuleSet::default(),
+            workspace_glossary: Vec::new(),
+            glossary_mode: pica_export::GlossaryExportMode::default(),
         };
         let report = job
             .run(&environment, &ready, &CancelToken::new(), &mut |_| {})
@@ -615,6 +627,9 @@ fn a_static_site_through_real_pandoc() {
         nojekyll: true,
         strict: false,
         timeout: Duration::from_secs(120),
+        custom_syntax: pica_markdown::CustomSyntaxRuleSet::default(),
+        workspace_glossary: Vec::new(),
+        glossary_mode: pica_export::GlossaryExportMode::default(),
     }
     .run(&environment, &ready, &CancelToken::new(), &mut |_| {})
     .unwrap();

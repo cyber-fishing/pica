@@ -1,15 +1,7 @@
-//! Static Site Export dry-run, confirmation, and build flow (`site_publishing`
-//! plugin) for `pica-ui`.
-//!
-//! Enforces a single concurrent site export per window, requests
-//! [`SiteExportCommand::SaveAllFirst`] before choosing an output folder, runs
-//! [`SiteJob::preview`] and [`SiteJob::run_with_progress`] /
-//! [`SiteJob::run_with_workspace_cache`] off-thread via [`rune::task::spawn`] +
-//! [`rune::Waker`] with [`CancelToken`], shows page/resource/hidden counts,
-//! **"Manage…"** (opening `site_visibility` and refreshing the preview on save),
-//! and the first 5 broken links/skipped assets (`…and N more`), requires explicit
-//! confirmation before writing anything, and emits one terminal toast event
-//! with a Reveal path on completion.
+//! Static Site Export dry-run, confirmation, and build flow (`site_publishing` plugin) for `pica-ui`.
+//! Requests [`SiteExportCommand::SaveAllFirst`], runs [`SiteJob::preview`] and
+//! [`SiteJob::run_with_workspace_cache`] off-thread with [`CancelToken`], shows counts and top issues,
+//! requires explicit confirmation, and emits one terminal Reveal toast on completion.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -127,8 +119,9 @@ impl SiteExportRequest {
                 context: "opening the workspace".to_owned(),
                 source: std::io::Error::other(error),
             })?;
+        let r = session.root();
         Ok(SiteJob {
-            root: session.root().to_path_buf(),
+            root: r.to_path_buf(),
             pages: collect_pages_cancellable(&session, cancel)?,
             visibility: collect_visibility(&session)?,
             listed_files: collect_listed_files(&session)?,
@@ -139,6 +132,10 @@ impl SiteExportRequest {
             nojekyll: true,
             strict: self.strict,
             timeout: SITE_EXPORT_TIMEOUT,
+            custom_syntax: pica_export::load_workspace_custom_syntax(r, &Default::default())
+                .unwrap_or_default(),
+            workspace_glossary: pica_workspace::GlossaryVault::load(r, None).to_entries(),
+            glossary_mode: pica_export::GlossaryExportMode::default(),
         })
     }
 }

@@ -9,6 +9,7 @@ use super::cards;
 use super::paths::href;
 use super::summary::Paper;
 use super::tree::{Folder, SiteTree};
+use crate::assets::ExportTheme;
 use crate::ast::PandocDocument;
 use crate::ast::node;
 
@@ -78,9 +79,17 @@ pub(super) fn folder_cards(tree: &SiteTree, folder: &Folder, from: &str) -> Vec<
 
 /// The 404 page. It is served from any depth, so its link is rooted at the
 /// base path.
-pub(super) fn not_found_document(site_title: &str, base_path: &str) -> PandocDocument {
+pub(super) fn not_found_document(
+    site_title: &str,
+    base_path: &str,
+    theme: ExportTheme,
+) -> PandocDocument {
+    let theme_class = match theme {
+        ExportTheme::Light => "pica-theme-light",
+        ExportTheme::Dark => "pica-theme-dark",
+    };
     document(vec![node::div(
-        node::attr("", &["pica-missing"], &[]),
+        node::attr("", &["pica-missing", theme_class], &[]),
         vec![
             node::header(1, node::null_attr(), text("Page not found")),
             node::para(vec![node::link(
@@ -181,7 +190,7 @@ mod tests {
 
     #[test]
     fn the_404_link_is_rooted_at_the_base_path() {
-        let document = not_found_document("站点", "/docs/nav/");
+        let document = not_found_document("站点", "/docs/nav/", ExportTheme::Light);
         assert!(
             document
                 .as_value()

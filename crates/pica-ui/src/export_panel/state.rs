@@ -287,11 +287,25 @@ impl ExportPanel {
         self.pending_overwrite.as_ref()
     }
 
+    /// Whether the currently selected format + layout needs the bundled Pandoc runtime.
+    /// Pure-Rust portable Markdown bundles (`OutputLayout::PortableMarkdownBundle`)
+    /// run losslessly with zero Pandoc dependency.
+    #[must_use]
+    pub(crate) fn needs_pandoc_runtime(&self) -> bool {
+        !(self.options.effective_portable() && self.options.format == ExportFormat::Markdown)
+    }
+
     /// Current reason an export cannot be started, if any.
     #[must_use]
     pub(crate) fn blocker(&self) -> Option<Blocker> {
         let target = self.target.as_ref().map(|_| ()).map_err(|reason| *reason);
-        self.state.blocker(target)
+        let blocker = self.state.blocker(target);
+        if !self.needs_pandoc_runtime()
+            && matches!(blocker, Some(Blocker::Checking | Blocker::Runtime))
+        {
+            return None;
+        }
+        blocker
     }
 
     /// Switches target format and retargets the suggested output path.
@@ -528,8 +542,14 @@ impl ExportPanel {
     }
 
     fn begin_export(&mut self, target: &ExportTarget, workspace: &WorkspaceSession) -> bool {
-        let Some(ready) = self.ready().cloned() else {
-            return false;
+        let needs_runtime = self.needs_pandoc_runtime();
+        let ready = if needs_runtime {
+            let Some(ready) = self.ready().cloned() else {
+                return false;
+            };
+            Some(ready)
+        } else {
+            None
         };
         let Some(job) = self.capture(target, workspace) else {
             self.state.reject(Failure::DocumentClosed);
@@ -542,9 +562,20 @@ impl ExportPanel {
         let spawned = self
             .run_task
             .start("pica-document-export", None, move |progress| {
-                let result = job.run(&*environment, &ready, &cancel, &mut |stage| {
-                    progress.report((generation, stage));
-                });
+                let result = if let Some(ready) = ready.as_ref() {
+                    job.run(&*environment, ready, &cancel, &mut |stage| {
+                        progress.report((generation, stage));
+                    })
+                } else {
+                    job.run_markdown_bundle(&mut |stage| {
+                        progress.report((generation, stage));
+                    })
+                    .unwrap_or_else(|| {
+                        Err(ExportError::RuntimeUnavailable {
+                            detail: "bundled export runtime is not ready".to_owned(),
+                        })
+                    })
+                };
                 (generation, result)
             });
         if let Err(error) = spawned {
@@ -562,11 +593,14 @@ impl ExportPanel {
 
     fn capture(&self, target: &ExportTarget, workspace: &WorkspaceSession) -> Option<ExportJob> {
         let document = workspace.document(target.doc)?;
+        let workspace_glossary =
+            pica_workspace::GlossaryVault::load(&target.workspace_root, None).to_entries();
         Some(ExportJob {
             tree: document.syntax().clone(),
             source: document.text().clone(),
             revision: document.revision(),
             document_dir: target.directory(),
+            resource_root: Some(target.workspace_root.clone()),
             format: self.options.format,
             theme: self.options.theme,
             standalone: self.options.effective_standalone(),
@@ -601,6 +635,8 @@ impl ExportPanel {
                 &target.global_custom_syntax,
                 &crate::custom_syntax::load_workspace_custom_syntax(&target.workspace_root),
             ),
+            workspace_glossary,
+            glossary_mode: pica_export::GlossaryExportMode::default(),
         })
     }
 

@@ -15,12 +15,13 @@ use pica_markdown::{
 use tempfile::TempDir;
 
 use crate::ast::{
-    AstOptions, GlossaryExportMode, MermaidPolicy, PandocDocument, to_pandoc_with_glossary,
+    AstOptions, GlossaryExportMode, MermaidPolicy, PandocDocument,
+    to_pandoc_with_glossary_and_mermaids,
 };
 use crate::budget::Budget;
 use crate::error::ExportError;
 use crate::materialize::{Embedding, Materializer, rewrite_images};
-use crate::mermaid::render_mermaids;
+use crate::mermaid::render_mermaid_bodies;
 use crate::pandoc::ExportFormat;
 
 /// The built-in export palettes. Kept independent of GPUI so headless export
@@ -68,6 +69,7 @@ pub struct PreparedExport {
     _temporary: TempDir,
     resource_paths: Vec<PathBuf>,
     stylesheets: Vec<PathBuf>,
+    skipped: Vec<String>,
 }
 
 impl PreparedExport {
@@ -100,6 +102,12 @@ impl PreparedExport {
     #[must_use]
     pub fn stylesheets(&self) -> &[PathBuf] {
         &self.stylesheets
+    }
+
+    /// Local targets that were left out during resource materialization, as written.
+    #[must_use]
+    pub fn skipped(&self) -> &[String] {
+        &self.skipped
     }
 }
 
@@ -148,6 +156,10 @@ pub struct PrepareOptions<'a> {
     /// Optional workspace root sandboxing local media reads (defaults to
     /// `document_dir` when `None`).
     pub resource_root: Option<&'a Path>,
+    /// When `true` for [`ExportFormat::Html`], the caller will not pass
+    /// `--embed-resources`, so images, Mermaid blocks, and CSS must NOT point
+    /// into the ephemeral temporary directory that disappears after export.
+    pub link_only_html: bool,
 }
 
 /// Converts one CST and materializes all resources Pandoc may read.
@@ -316,8 +328,10 @@ fn prepare_export_core(
         format,
         ExportFormat::Latex | ExportFormat::Typst | ExportFormat::Plain | ExportFormat::Markdown
     );
-    let mermaid_policy = if source_output {
-        // Source-oriented output must not link to assets deleted with this task.
+    let link_only =
+        source_output || (format == ExportFormat::Html && prepare_options.link_only_html);
+    let mermaid_policy = if link_only {
+        // Non-embedded/source outputs must not link to assets deleted with this task.
         MermaidPolicy::Code
     } else if matches!(
         format,
@@ -341,17 +355,26 @@ fn prepare_export_core(
         glossary_mode: prepare_options.glossary_mode,
         ..AstOptions::default()
     };
-    let mut document =
-        to_pandoc_with_glossary(tree, source, &options, prepare_options.workspace_glossary);
-    render_mermaids(
+    let (mut document, mermaid_bodies) = to_pandoc_with_glossary_and_mermaids(
         tree,
         source,
+        &options,
+        prepare_options.workspace_glossary,
+    );
+    // PDF always prints on light paper via template.typst; never paste dark Mermaid PNGs onto white paper.
+    let mermaid_theme = if format == ExportFormat::Pdf {
+        ExportTheme::Light.mermaid()
+    } else {
+        theme.mermaid()
+    };
+    render_mermaid_bodies(
+        &mermaid_bodies,
         temporary.path(),
         mermaid_policy,
-        &theme.mermaid(),
+        &mermaid_theme,
         budget,
     )?;
-    let embedding = if source_output {
+    let embedding = if link_only {
         Embedding::LinksOnly
     } else if matches!(format, ExportFormat::Html | ExportFormat::Epub) {
         Embedding::Elements
@@ -369,26 +392,124 @@ fn prepare_export_core(
         None => Materializer::temporary(document_dir, temporary.path(), embedding, budget.clone())?,
     };
     rewrite_images(document.as_value_mut(), &mut images)?;
+    if format == ExportFormat::Pdf {
+        lower_callouts_for_pdf(document.as_value_mut());
+    }
 
     let mut stylesheets = Vec::new();
-    if format == ExportFormat::Html {
+    if (format == ExportFormat::Html && !prepare_options.link_only_html)
+        || format == ExportFormat::Epub
+    {
         let path = temporary.path().join("pica-theme.css");
         std::fs::write(&path, theme.css())
             .map_err(|error| ExportError::io("writing the export theme", error))?;
         stylesheets.push(path);
     }
+    let skipped = images.skipped().to_vec();
     Ok(PreparedExport {
         document,
-        resource_paths: if source_output {
+        resource_paths: if link_only {
             Vec::new()
         } else {
             vec![temporary.path().to_path_buf()]
         },
         stylesheets,
+        skipped,
         _temporary: temporary,
     })
 }
 
-const LIGHT_CSS: &str = r#":root{color-scheme:light}html{background:#fbfaf7;color:#26231f;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;line-height:1.6}body{max-width:820px;margin:0 auto;padding:32px}a{color:#2f6fd0}code,pre{font-family:ui-monospace,"SFMono-Regular",Consolas,monospace;background:#f0eee8}pre{padding:12px;overflow:auto}blockquote{border-left:3px solid #d5d1c7;margin-left:0;padding-left:16px;color:#625e56}table{border-collapse:collapse;width:100%}th,td{border:1px solid #d5d1c7;padding:6px 10px}th{background:#f0eee8}.callout{border-left:4px solid #2f6fd0;background:#f0eee8;padding:12px;margin:16px 0}.callout-title{font-weight:600}.callout-tip,.callout-success{border-color:#2e8b57}.callout-warning,.callout-caution{border-color:#c98a12}.callout-danger,.callout-error{border-color:#c8453b}img,svg{max-width:100%;height:auto}"#;
+/// Wraps Pandoc `.callout` `Div` inner blocks in a `BlockQuote` with a bold
+/// `[KIND]` prefix so Pandoc's Typst writer emits `#quote(block: true)[...]`
+/// (styled as semantic color-coded cards by `template.typst`) while preserving
+/// the outer `Div(["callout", ...])` and emitting zero raw Typst.
+fn lower_callouts_for_pdf(value: &mut serde_json::Value) {
+    use serde_json::Value;
+    match value {
+        Value::Object(map) => {
+            let is_callout = map.get("t").and_then(Value::as_str) == Some("Div")
+                && map
+                    .get("c")
+                    .and_then(|c| c.pointer("/0/1"))
+                    .and_then(Value::as_array)
+                    .is_some_and(|classes| classes.iter().any(|c| c.as_str() == Some("callout")));
+            if is_callout
+                && let Some(content) = map.get_mut("c").and_then(Value::as_array_mut)
+                && content.len() == 2
+            {
+                let kind_tag = content[0]
+                    .pointer("/1")
+                    .and_then(Value::as_array)
+                    .and_then(|classes| {
+                        classes
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .find_map(|c| c.strip_prefix("callout-"))
+                    })
+                    .unwrap_or("note")
+                    .to_ascii_uppercase();
+                if let Some(children) = content[1].as_array_mut() {
+                    for child in children.iter_mut() {
+                        lower_callouts_for_pdf(child);
+                    }
+                    let mut quote_blocks = Vec::with_capacity(children.len());
+                    let taken = std::mem::take(children);
+                    let mut iter = taken.into_iter();
+                    if let Some(first) = iter.next() {
+                        let is_title_div = first.get("t").and_then(Value::as_str) == Some("Div")
+                            && first
+                                .pointer("/c/0/1")
+                                .and_then(Value::as_array)
+                                .is_some_and(|cl| {
+                                    cl.iter().any(|c| c.as_str() == Some("callout-title"))
+                                });
+                        if is_title_div {
+                            let title_inlines = first
+                                .pointer("/c/1/0/c")
+                                .and_then(Value::as_array)
+                                .cloned()
+                                .unwrap_or_default();
+                            let plain_title: String = title_inlines
+                                .iter()
+                                .filter_map(|v| match v.get("t").and_then(Value::as_str) {
+                                    Some("Str") => v.get("c").and_then(Value::as_str),
+                                    Some("Space") => Some(" "),
+                                    _ => None,
+                                })
+                                .collect();
+                            let mut header_inlines =
+                                vec![crate::ast::node::str_(&format!("[{kind_tag}]"))];
+                            if !plain_title.trim().is_empty()
+                                && !plain_title.trim().eq_ignore_ascii_case(&kind_tag)
+                            {
+                                header_inlines.push(crate::ast::node::space());
+                                header_inlines.extend(title_inlines);
+                            }
+                            quote_blocks.push(crate::ast::node::para(vec![
+                                crate::ast::node::strong(header_inlines),
+                            ]));
+                        } else {
+                            quote_blocks.push(first);
+                        }
+                    }
+                    quote_blocks.extend(iter);
+                    *children = vec![crate::ast::node::block_quote(quote_blocks)];
+                }
+                return;
+            }
+            for child in map.values_mut() {
+                lower_callouts_for_pdf(child);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                lower_callouts_for_pdf(item);
+            }
+        }
+        _ => {}
+    }
+}
 
-const DARK_CSS: &str = r#":root{color-scheme:dark}html{background:#1c1b19;color:#e6e2d9;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;line-height:1.6}body{max-width:820px;margin:0 auto;padding:32px}a{color:#6aa1f0}code,pre{font-family:ui-monospace,"SFMono-Regular",Consolas,monospace;background:#262522}pre{padding:12px;overflow:auto}blockquote{border-left:3px solid #45423c;margin-left:0;padding-left:16px;color:#aaa49a}table{border-collapse:collapse;width:100%}th,td{border:1px solid #45423c;padding:6px 10px}th{background:#262522}.callout{border-left:4px solid #6aa1f0;background:#262522;padding:12px;margin:16px 0}.callout-title{font-weight:600}.callout-tip,.callout-success{border-color:#58b583}.callout-warning,.callout-caution{border-color:#e0aa3e}.callout-danger,.callout-error{border-color:#e56b60}img,svg{max-width:100%;height:auto}"#;
+const LIGHT_CSS: &str = r#":root{color-scheme:light}html{background:#fbfaf7;color:#26231f;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;line-height:1.6}body{max-width:820px;margin:0 auto;padding:32px}a{color:#2f6fd0}code,pre{font-family:ui-monospace,"SFMono-Regular",Consolas,monospace;background:#f0eee8}code{padding:.1em .32em;border-radius:4px}pre{padding:12px;overflow:auto;border-radius:8px}pre code{padding:0;background:none}mark,.mark{background:rgba(250,204,21,.42);color:inherit;padding:.06em .26em;border-radius:4px}blockquote{border-left:3px solid #d5d1c7;margin-left:0;padding-left:16px;color:#625e56}table{border-collapse:collapse;width:100%}th,td{border:1px solid #d5d1c7;padding:6px 10px}th{background:#f0eee8}ul.task-list{list-style:none;padding-left:0}.callout{border-left:4px solid #2f6fd0;background:#f0eee8;color:#26231f;padding:12px;margin:16px 0;border-radius:0 6px 6px 0}.callout-title{font-weight:600}.callout-tip,.callout-success{border-color:#2e8b57}.callout-warning,.callout-caution{border-color:#c98a12}.callout-danger,.callout-error{border-color:#c8453b}.pica-term{text-decoration:underline dotted #2f6fd0;text-underline-offset:3px;cursor:help}.pica-glossary{margin-top:2rem;padding-top:1rem;border-top:1px solid #d5d1c7;font-size:.92em;color:#625e56}.pica-glossary dt{font-weight:600;color:#26231f;margin-top:.6em}.pica-glossary dd{margin:.15em 0 0 1.2em}.footnotes{margin-top:2rem;font-size:.9em;color:#625e56}img,svg,video,audio{max-width:100%;height:auto}"#;
+
+const DARK_CSS: &str = r#":root{color-scheme:dark}html{background:#1c1b19;color:#e6e2d9;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;line-height:1.6}body{max-width:820px;margin:0 auto;padding:32px}a{color:#6aa1f0}code,pre{font-family:ui-monospace,"SFMono-Regular",Consolas,monospace;background:#262522}code{padding:.1em .32em;border-radius:4px}pre{padding:12px;overflow:auto;border-radius:8px}pre code{padding:0;background:none}mark,.mark{background:rgba(234,179,8,.3);color:inherit;padding:.06em .26em;border-radius:4px}blockquote{border-left:3px solid #45423c;margin-left:0;padding-left:16px;color:#aaa49a}table{border-collapse:collapse;width:100%}th,td{border:1px solid #45423c;padding:6px 10px}th{background:#262522}ul.task-list{list-style:none;padding-left:0}.callout{border-left:4px solid #6aa1f0;background:#262522;color:#e6e2d9;padding:12px;margin:16px 0;border-radius:0 6px 6px 0}.callout-title{font-weight:600}.callout-tip,.callout-success{border-color:#58b583}.callout-warning,.callout-caution{border-color:#e0aa3e}.callout-danger,.callout-error{border-color:#e56b60}.pica-term{text-decoration:underline dotted #6aa1f0;text-underline-offset:3px;cursor:help}.pica-glossary{margin-top:2rem;padding-top:1rem;border-top:1px solid #45423c;font-size:.92em;color:#aaa49a}.pica-glossary dt{font-weight:600;color:#e6e2d9;margin-top:.6em}.pica-glossary dd{margin:.15em 0 0 1.2em}.footnotes{margin-top:2rem;font-size:.9em;color:#aaa49a}img,svg,video,audio{max-width:100%;height:auto}@media print{:root{color-scheme:light}html,body{background:#fff;color:#1f2328}a{color:#2563eb}code,pre,th,.callout{background:#f4f4f5;color:#1f2328}blockquote,.pica-glossary,.footnotes{color:#57606a}th,td{border-color:#d0d7de}}"#;

@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use pica_markdown::rewrite_html_images;
-use pica_media::{MAX_IMAGE_BYTES, MediaKind};
+use pica_media::{Container, MAX_IMAGE_BYTES, MediaKind, decode_raster, probe_bytes};
 use pica_workspace::uri::decode_link_component_lossy;
 use serde_json::{Map, Value, json};
 
@@ -298,12 +298,17 @@ impl Materializer {
                 if bytes.len() as u64 > MAX_IMAGE_BYTES {
                     return Ok(None);
                 }
-                let name = format!(
-                    "{GENERATED_PREFIX}{stem}-{next}.{}",
-                    crate::portable::safe_extension(&real)
-                );
+                let (payload, ext) = if probe_bytes(&bytes)
+                    .is_some_and(|probe| probe.container == Container::Bmp)
+                    && let Some(png) = transcode_bmp_to_png(&bytes)
+                {
+                    (png, "png".to_owned())
+                } else {
+                    (bytes, crate::portable::safe_extension(&real))
+                };
+                let name = format!("{GENERATED_PREFIX}{stem}-{next}.{ext}");
                 *next += 1;
-                std::fs::write(asset_root.join(&name), bytes)
+                std::fs::write(asset_root.join(&name), payload)
                     .map_err(|error| ExportError::io("materializing a local image", error))?;
                 copied.insert(real, name.clone());
                 Ok(Some(name))
@@ -359,7 +364,7 @@ impl Materializer {
             return Ok(None);
         }
         let placed = self.place(real, kind, "image")?;
-        if placed.is_none() && self.is_portable() {
+        if placed.is_none() && self.embedding != Embedding::LinksOnly {
             self.skipped.push(url.to_owned());
         }
         Ok(placed)
@@ -482,20 +487,35 @@ fn lower_image(
     // sniffer knows few image formats (TIFF, AVIF, HEIC, ICO, ... are not among
     // them) and pandoc decides what it can place.
     let Some(real) = real else {
-        if images.is_portable() {
-            images.skipped.push(url);
-        }
+        images.skipped.push(url);
         return Ok(span());
     };
     match images.place(real, kind, "image")? {
         Some(placed) => Ok(relinked(content, placed)),
         None => {
-            if images.is_portable() {
-                images.skipped.push(url);
-            }
+            images.skipped.push(url);
             Ok(span())
         }
     }
+}
+
+/// Decodes a Windows BMP raster into a standard PNG so Typst, EPUB, and Office
+/// writers that reject raw `.bmp` files can embed the image cleanly.
+fn transcode_bmp_to_png(bytes: &[u8]) -> Option<Vec<u8>> {
+    let rgba = decode_raster(bytes).ok()?.into_rgba8();
+    let (w, h) = rgba.dimensions();
+    let size = resvg::tiny_skia::IntSize::from_wh(w, h)?;
+    let raw = rgba.into_raw();
+    let mut premul = Vec::with_capacity(raw.len());
+    for px in raw.as_chunks::<4>().0 {
+        let a = u16::from(px[3]);
+        let r = ((u16::from(px[0]) * a + 127) / 255) as u8;
+        let g = ((u16::from(px[1]) * a + 127) / 255) as u8;
+        let b = ((u16::from(px[2]) * a + 127) / 255) as u8;
+        premul.extend_from_slice(&[r, g, b, px[3]]);
+    }
+    let pixmap = resvg::tiny_skia::Pixmap::from_vec(premul, size)?;
+    pixmap.encode_png().ok()
 }
 
 /// The image `content` pointing at `target`.

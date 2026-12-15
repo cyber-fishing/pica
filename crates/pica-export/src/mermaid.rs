@@ -18,8 +18,11 @@ use mermaid_rs_renderer::{
     LayoutConfig, Theme as MermaidTheme, compute_layout, measure_svg_dimensions,
     parse_mermaid_strict, render_svg,
 };
+#[cfg(test)]
 use pica_buffer::TextSource;
+#[cfg(test)]
 use pica_markdown::cst::{code_block_text, fenced_code_language};
+#[cfg(test)]
 use pica_markdown::{RedNode, SyntaxKind, SyntaxTree};
 use pica_media::{Container, decode_raster, probe_bytes};
 use resvg::{tiny_skia, usvg};
@@ -28,6 +31,7 @@ use crate::ast::MermaidPolicy;
 use crate::budget::Budget;
 use crate::error::ExportError;
 
+const MAX_RASTER_DIM: f32 = 8192.0;
 const MAX_RASTER_PIXELS: u64 = 16 * 1024 * 1024;
 const MAX_EMBEDDED_DATA_IMAGE_BYTES: usize = 4 * 1024 * 1024;
 /// How often a waiting caller looks at its budget.
@@ -251,35 +255,36 @@ fn export_svg_options() -> usvg::Options<'static> {
     }
 }
 
-/// Writes `mermaid-<index>.svg|png` for every Mermaid block into
+/// Writes `mermaid-<index>.svg|png` for every Mermaid block in `bodies` into
 /// `asset_root/.pica-generated`, checking `budget` before each diagram and
-/// while one renders.
-pub(crate) fn render_mermaids(
-    tree: &SyntaxTree,
-    source: &(impl TextSource + ?Sized),
+/// while one renders. Returns immediately for [`MermaidPolicy::Code`].
+pub(crate) fn render_mermaid_bodies(
+    bodies: &[String],
     asset_root: &Path,
     policy: MermaidPolicy,
     theme: &MermaidTheme,
     budget: &Budget,
 ) -> Result<(), ExportError> {
-    render_mermaid_assets(tree, source, policy, theme, budget, |name, bytes| {
+    render_mermaid_asset_bodies(bodies, policy, theme, budget, |name, bytes| {
         let path = asset_root.join(".pica-generated").join(name);
         std::fs::write(&path, bytes)
             .map_err(|error| ExportError::io("writing a Mermaid diagram", error))
     })
 }
 
-pub(crate) fn render_mermaid_assets(
-    tree: &SyntaxTree,
-    source: &(impl TextSource + ?Sized),
+pub(crate) fn render_mermaid_asset_bodies(
+    bodies: &[String],
     policy: MermaidPolicy,
     theme: &MermaidTheme,
     budget: &Budget,
     mut visit: impl FnMut(String, &[u8]) -> Result<(), ExportError>,
 ) -> Result<(), ExportError> {
-    for (index, body) in mermaid_bodies(tree, source).into_iter().enumerate() {
+    if policy == MermaidPolicy::Code || bodies.is_empty() {
+        return Ok(());
+    }
+    for (index, body) in bodies.iter().enumerate() {
         budget.check()?;
-        let bytes = render_within(body, policy, theme.clone(), budget)?
+        let bytes = render_within(body.clone(), policy, theme.clone(), budget)?
             .map_err(|message| ExportError::Mermaid { index, message })?;
         let extension = if policy == MermaidPolicy::Svg {
             "svg"
@@ -289,6 +294,25 @@ pub(crate) fn render_mermaid_assets(
         visit(format!("mermaid-{index}.{extension}"), &bytes)?;
     }
     Ok(())
+}
+
+/// Writes `mermaid-<index>.svg|png` for every Mermaid block discovered in `tree`
+/// into `asset_root/.pica-generated`. Used by unit tests; production pipelines
+/// pass AST-collected bodies via [`render_mermaid_bodies`].
+#[cfg(test)]
+pub(crate) fn render_mermaids(
+    tree: &SyntaxTree,
+    source: &(impl TextSource + ?Sized),
+    asset_root: &Path,
+    policy: MermaidPolicy,
+    theme: &MermaidTheme,
+    budget: &Budget,
+) -> Result<(), ExportError> {
+    if policy == MermaidPolicy::Code {
+        return Ok(());
+    }
+    let bodies = mermaid_bodies(tree, source);
+    render_mermaid_bodies(&bodies, asset_root, policy, theme, budget)
 }
 
 /// Renders one diagram on a worker and waits for it, stopping early when the
@@ -324,9 +348,33 @@ fn render_one(body: &str, policy: MermaidPolicy, theme: &MermaidTheme) -> Result
         return Ok(render_svg(&layout, theme, &layout_config).into_bytes());
     }
     let dimensions = measure_svg_dimensions(&layout, &layout_config, None);
-    let scaled = (dimensions.width * 2.0, dimensions.height * 2.0);
+    let scaled = clamped_raster_dimensions(dimensions.width, dimensions.height, 2.0)?;
     let svg = render_svg_with_dimensions(&layout, theme, &layout_config, Some(scaled));
     rasterize_png(&svg, scaled)
+}
+
+fn clamped_raster_dimensions(
+    width: f32,
+    height: f32,
+    preferred_scale: f32,
+) -> Result<(f32, f32), String> {
+    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+        return Err(format!("invalid raster dimensions {width} x {height}"));
+    }
+    let max_dim_scale = (MAX_RASTER_DIM / width).min(MAX_RASTER_DIM / height);
+    let max_area_scale =
+        ((MAX_RASTER_PIXELS as f64) / (f64::from(width) * f64::from(height))).sqrt() as f32;
+    let scale = preferred_scale.min(max_dim_scale).min(max_area_scale);
+    if !scale.is_finite() || scale <= 0.0 {
+        return Err(format!("invalid raster dimensions {width} x {height}"));
+    }
+    let mut w = (width * scale).floor().clamp(1.0, MAX_RASTER_DIM);
+    let mut h = (height * scale).floor().clamp(1.0, MAX_RASTER_DIM);
+    while (w as u64) * (h as u64) > MAX_RASTER_PIXELS && w > 1.0 && h > 1.0 {
+        w = (w * 0.98).floor().max(1.0);
+        h = (h * 0.98).floor().max(1.0);
+    }
+    Ok((w, h))
 }
 
 fn rasterize_png(svg: &str, dimensions: (f32, f32)) -> Result<Vec<u8>, String> {
@@ -359,6 +407,7 @@ fn rasterize_png(svg: &str, dimensions: (f32, f32)) -> Result<Vec<u8>, String> {
     pixmap.encode_png().map_err(|error| error.to_string())
 }
 
+#[cfg(test)]
 fn mermaid_bodies(tree: &SyntaxTree, source: &(impl TextSource + ?Sized)) -> Vec<String> {
     let mut out = Vec::new();
     let mut stack = vec![tree.root()];

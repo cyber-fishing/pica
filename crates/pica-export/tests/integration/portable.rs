@@ -127,6 +127,7 @@ impl Workspace {
             source: Rope::from(markdown),
             revision: Revision::new(4),
             document_dir: self.root().join("notes"),
+            resource_root: Some(self.root()),
             format,
             theme: ExportTheme::Light,
             standalone: true,
@@ -138,6 +139,8 @@ impl Workspace {
             },
             timeout: Duration::from_secs(60),
             custom_syntax: pica_markdown::CustomSyntaxRuleSet::default(),
+            workspace_glossary: Vec::new(),
+            glossary_mode: pica_export::GlossaryExportMode::default(),
         }
     }
 }
