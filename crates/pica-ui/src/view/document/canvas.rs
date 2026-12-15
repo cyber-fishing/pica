@@ -409,7 +409,7 @@ pub(crate) fn document_view(
                 && let Some(w) = state.windows.get_mut(wk_drop.as_str())
                 && w.sub.dock.active_pane != slot
             {
-                w.focus_dock_slot(slot, tx);
+                w.focus_dock_slot(&mut state.workspace, slot, tx);
             }
             handle_editor_file_drop(state, &wk_drop, paths, tx);
         });
@@ -538,7 +538,7 @@ pub(crate) fn document_view(
                     && let Some(w) = s.windows.get_mut(wk_press.as_str())
                     && w.sub.dock.active_pane != slot
                 {
-                    w.focus_dock_slot(slot, tx);
+                    w.focus_dock_slot(&mut s.workspace, slot, tx);
                 }
                 crate::pointer::press::<WorkbenchState>(s, btn, ev, tx);
             });

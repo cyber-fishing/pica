@@ -321,9 +321,13 @@ pub(crate) fn mount_overlays(
         );
     }
 
+    let doc_surface_active = effective_surface(window) == ActiveSurface::Document;
+    let active_doc = window.active_document_id();
     // 10. Diagnostic QuickFix Popover (`markdown_checks` plugin)
-    if plugins.enabled(plugin_ids::MARKDOWN_CHECKS)
+    if doc_surface_active
+        && plugins.enabled(plugin_ids::MARKDOWN_CHECKS)
         && let Some(popover) = &window.sub.quickfix_popover
+        && active_doc == Some(popover.doc_id)
         && window.sub.problems.active_doc_id() == Some(popover.doc_id)
         && let Some(row) = window
             .sub
@@ -339,33 +343,43 @@ pub(crate) fn mount_overlays(
             .document(target_doc_id)
             .and_then(|doc| doc.pane(target_pane_id))
             .is_none_or(|pane| pane.projection().is_read_only());
-        overlays.push(crate::editor_decorations::quickfix_popover_view::<
-            WorkbenchState,
-        >(
-            &popover.anchor_key,
-            &row.diagnostic,
-            target_read_only,
-            theme,
-            wk.on_action_tx(move |s, k, fix_index, tx| {
-                let res = apply_editor_quickfix_popover(
-                    s,
-                    k,
-                    target_doc_id,
-                    target_pane_id,
-                    diag_idx,
-                    fix_index,
-                );
-                if let Some(Err(err)) = res {
-                    s.toast_error(k, err.to_string(), tx);
+        let k_dismiss = wk.clone();
+        overlays.push(
+            crate::editor_decorations::quickfix_popover_view::<WorkbenchState>(
+                &popover.anchor_key,
+                &row.diagnostic,
+                target_read_only,
+                theme,
+                wk.on_action_tx(move |s, k, fix_index, tx| {
+                    let res = apply_editor_quickfix_popover(
+                        s,
+                        k,
+                        target_doc_id,
+                        target_pane_id,
+                        diag_idx,
+                        fix_index,
+                    );
+                    if let Some(Err(err)) = res {
+                        s.toast_error(k, err.to_string(), tx);
+                    }
+                    s.with_window_mut(k, |w| w.sub.quickfix_popover = None);
+                }),
+                wk.on_win_tx(|w, _| w.sub.quickfix_popover = None),
+            )
+            .on_any_press(move |s: &mut WorkbenchState, _btn, ev, _tx| {
+                let inside = (0.0..=ev.w).contains(&ev.x) && (0.0..=ev.h).contains(&ev.y);
+                if !inside {
+                    s.with_window_mut(&k_dismiss, |w| w.sub.quickfix_popover = None);
                 }
-                s.with_window_mut(k, |w| w.sub.quickfix_popover = None);
             }),
-            wk.on_win_tx(|w, _| w.sub.quickfix_popover = None),
-        ));
+        );
     }
 
     // 10b. Spell & Grammar QuickFix Popover (`El::anchored_fit` frosted card)
-    if let Some(popover) = window.sub.spell.popover().cloned() {
+    if doc_surface_active
+        && let Some(popover) = window.sub.spell.popover().cloned()
+        && active_doc == Some(popover.doc_id)
+    {
         let target_doc_id = popover.doc_id;
         let target_pane_id = popover.pane_id;
         let target_rev = popover.revision;
@@ -376,73 +390,97 @@ pub(crate) fn mount_overlays(
             .document(target_doc_id)
             .and_then(|doc| doc.pane(target_pane_id))
             .is_none_or(|pane| pane.projection().is_read_only());
-        overlays.push(crate::spell_host::spell_quickfix_popover_view::<
-            WorkbenchState,
-        >(
-            &popover,
-            target_read_only,
-            theme,
-            wk.on_action_tx(move |s, k, replacement: String, tx| {
-                let applied_ok = s.workspace.document_mut(target_doc_id).is_some_and(|doc| {
-                    crate::spell_host::apply_spell_quickfix_replacement(
-                        doc,
-                        target_pane_id,
-                        target_rev,
-                        target_range.clone(),
-                        &target_matched,
-                        &replacement,
-                        &pica_markdown::SpellRangeOptions::default(),
-                        pica_buffer::Timestamp::from_millis((tx.clock().max(0.0) * 1000.0) as u64),
-                    )
-                });
-                s.with_window_mut(k, |w| {
+        let k_dismiss = wk.clone();
+        overlays.push(
+            crate::spell_host::spell_quickfix_popover_view::<WorkbenchState>(
+                &popover,
+                target_read_only,
+                theme,
+                wk.on_action_tx(move |s, k, replacement: String, tx| {
+                    let applied_ok = s.workspace.document_mut(target_doc_id).is_some_and(|doc| {
+                        crate::spell_host::apply_spell_quickfix_replacement(
+                            doc,
+                            target_pane_id,
+                            target_rev,
+                            target_range.clone(),
+                            &target_matched,
+                            &replacement,
+                            &pica_markdown::SpellRangeOptions::default(),
+                            pica_buffer::Timestamp::from_millis(
+                                (tx.clock().max(0.0) * 1000.0) as u64,
+                            ),
+                        )
+                    });
+                    s.with_window_mut(k, |w| {
+                        w.sub.spell.close_popover();
+                    });
+                    if applied_ok {
+                        s.notify_document_mutated(k, target_doc_id);
+                        tx.focus(crate::view::EDITOR_KEY, false);
+                    }
+                }),
+                wk.on_action_tx(|s, k, word: String, _| {
+                    s.with_window_mut(k, |w| {
+                        w.sub.spell.ignore_once(&word);
+                    });
+                }),
+                wk.on_action_tx(|s, k, word: String, tx| {
+                    let err = s
+                        .with_window_mut(k, |w| w.sub.spell.add_user_word(&word).err())
+                        .flatten();
+                    if let Some(e) = err {
+                        s.toast_error(k, e.to_string(), tx);
+                    }
+                }),
+                wk.on_win_tx(|w, _| {
                     w.sub.spell.close_popover();
-                });
-                if applied_ok {
-                    s.notify_document_mutated(k, target_doc_id);
-                    tx.focus(crate::view::EDITOR_KEY, false);
+                }),
+            )
+            .on_any_press(move |s: &mut WorkbenchState, _btn, ev, _tx| {
+                let inside = (0.0..=ev.w).contains(&ev.x) && (0.0..=ev.h).contains(&ev.y);
+                if !inside {
+                    s.with_window_mut(&k_dismiss, |w| {
+                        w.sub.spell.close_popover();
+                    });
                 }
             }),
-            wk.on_action_tx(|s, k, word: String, _| {
-                s.with_window_mut(k, |w| {
-                    w.sub.spell.ignore_once(&word);
-                });
-            }),
-            wk.on_action_tx(|s, k, word: String, tx| {
-                let err = s
-                    .with_window_mut(k, |w| w.sub.spell.add_user_word(&word).err())
-                    .flatten();
-                if let Some(e) = err {
-                    s.toast_error(k, e.to_string(), tx);
-                }
-            }),
-            wk.on_win_tx(|w, _| {
-                w.sub.spell.close_popover();
-            }),
-        ));
+        );
     }
 
     // 10a. Footnote & Glossary Term Popover (`El::anchored_fit` frosted card)
-    if let Some(popover) = &window.sub.definition_popover {
+    if doc_surface_active
+        && let Some(popover) = &window.sub.definition_popover
+        && popover.doc_id.is_none_or(|d| active_doc == Some(d))
+    {
+        let expected_doc = popover.doc_id;
         let math_opt = plugins
             .enabled(plugin_ids::MATH_PREVIEW)
             .then_some((&state.app.islands.math, window.display_scale.max(1.0)));
+        let k_dismiss = wk.clone();
         overlays.push(
             crate::definitions::definition_popover_view::<WorkbenchState>(
                 popover,
                 math_opt,
                 theme,
                 crate::definitions::PopoverActions {
-                    on_jump: Box::new(wk.on_action_tx(|s, k, offset, tx| {
-                        {
+                    on_jump: Box::new(wk.on_action_tx(move |s, k, offset, tx| {
+                        let jumped = {
                             use crate::state::WindowHost as _;
-                            let _ = s.route(k, |w| {
-                                w.select_buffer_range(offset..offset, false);
-                            });
-                        }
+                            s.route(k, |w| {
+                                if expected_doc.is_none_or(|d| w.active_document() == Some(d)) {
+                                    w.select_buffer_range(offset..offset, false);
+                                    true
+                                } else {
+                                    false
+                                }
+                            })
+                            .unwrap_or(false)
+                        };
                         s.with_window_mut(k, |w| w.sub.definition_popover = None);
-                        tx.focus(crate::view::EDITOR_KEY, false);
-                        crate::view::scroll_to_caret_smooth(s, k, tx);
+                        if jumped {
+                            tx.focus(crate::view::EDITOR_KEY, false);
+                            crate::view::scroll_to_caret_smooth(s, k, tx);
+                        }
                     })),
                     on_open_note: Box::new(wk.on_action_tx(|s, k, path_str: String, tx| {
                         s.with_window_mut(k, |w| w.sub.definition_popover = None);
@@ -462,7 +500,13 @@ pub(crate) fn mount_overlays(
                     },
                     on_close: Box::new(wk.on_win_tx(|w, _| w.sub.definition_popover = None)),
                 },
-            ),
+            )
+            .on_any_press(move |s: &mut WorkbenchState, _btn, ev, _tx| {
+                let inside = (0.0..=ev.w).contains(&ev.x) && (0.0..=ev.h).contains(&ev.y);
+                if !inside {
+                    s.with_window_mut(&k_dismiss, |w| w.sub.definition_popover = None);
+                }
+            }),
         );
     }
 
@@ -565,6 +609,7 @@ pub(crate) fn mount_overlays(
                             let plugin_id = active.plugin_id.clone();
                             let pending = active.pending_command.clone();
                             w.sub.plugin_approval_modal = None;
+                            crate::window::shortcuts::restore_surface_focus(w, tx);
                             Some(Ok((plugin_id, pending)))
                         }
                         Ok(false) => None, // SettleGuard still active
@@ -579,9 +624,10 @@ pub(crate) fn mount_overlays(
                     Some(Err(msg)) => s.toast_error(&k_ok, msg, tx),
                 }
             },
-            move |s, _tx| {
+            move |s, tx| {
                 s.with_window_mut(&k_deny, |w| {
                     w.sub.plugin_approval_modal = None;
+                    crate::window::shortcuts::restore_surface_focus(w, tx);
                 });
             },
         ));

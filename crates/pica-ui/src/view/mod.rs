@@ -452,6 +452,8 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
                     tx.wake_at(now + 0.55);
                 } else {
                     w.caret_blink_visible = true;
+                    w.file_menu_open = false;
+                    w.sub.close_transient_popovers();
                 }
             });
             if focused {
@@ -472,7 +474,6 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
                 }
             }
         }))
-        .on_key(input::key::<WorkbenchState>)
         .child(col().key("workspace-chrome").w_full().child(titlebar))
         .children(menubar)
         .child(
@@ -1004,7 +1005,7 @@ impl<'a> BlockRenderCtx<'a> {
             theme,
         );
         let preedit = if is_focused_pane && !policy.is_read_only() {
-            state.composition_text()
+            state.composition_text_for(id, pane_id)
         } else {
             None
         };

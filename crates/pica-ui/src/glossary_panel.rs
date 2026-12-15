@@ -466,6 +466,7 @@ pub(crate) fn glossary_browser_overlay_view<S: 'static>(
         .px(24.0)
         .py(24.0)
         .fill(Color::BLACK.alpha(if theme.dark { 0.45 } else { 0.25 }))
+        .modal(true, |_: &mut S| {})
         .on_press(move |s: &mut S, tx: &mut Tx| (on_close_backdrop)(s, tx))
         .child(panel)
 }

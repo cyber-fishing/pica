@@ -348,13 +348,16 @@ pub(in crate::view) fn virtualized_document(
                                 doc.text().offset_to_point(doc.text().end()).row as usize + 1
                             })
                     });
+                    let active_pid = wv
+                        .document_and_pane_in_slot(pane_slot, id)
+                        .map(|(_, _, pid)| pid);
                     return col()
                         .w_full()
                         .no_scroll_anchor()
                         .child(trailing_caret_element(
                             &pfx_build,
                             if is_focused_pane && caret_on_trailing {
-                                wv.composition_text()
+                                active_pid.and_then(|pid| wv.composition_text_for(id, pid))
                             } else {
                                 None
                             },

@@ -379,17 +379,24 @@ pub(super) fn set_slot_scroll_cells(
 
 impl crate::state::WindowState {
     /// Both the old and new pane stay on screen, but they exchange focused keys.
-    pub(crate) fn focus_dock_slot(&mut self, slot: crate::dock::PaneSlotId, tx: &mut Tx) -> bool {
+    pub(crate) fn focus_dock_slot(
+        &mut self,
+        workspace: &mut crate::ipc_mcp_host::LiveWorkspace,
+        slot: crate::dock::PaneSlotId,
+        tx: &mut Tx,
+    ) -> bool {
         let old = self.sub.dock.active_pane;
         if old == slot || !self.sub.dock.panes.contains_key(&slot) {
             return false;
         }
+        self.cancel_composition_in(workspace);
         self.sub.begin_navigation();
         self.sub.dock.active_pane = slot;
         self.visual_goal = None;
         self.vertical_goal = None;
         self.visual_motion_queue.cancel();
         sync_active_surface_from_dock(self);
+        self.sub.sync_visibility(workspace);
         restore_shown_pane_scroll(self, old, tx);
         restore_shown_pane_scroll(self, slot, tx);
         true

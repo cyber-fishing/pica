@@ -1,10 +1,5 @@
-//! Footnote (`[^id]`) & Glossary (`*[Term]: Definition`, `[[term:...]]`, and
-//! `.pica-glossary/` vault) hover/click popovers, inline chips, and collapsible
-//! document-bottom glossary cards.
-//!
-//! Powered strictly by `pica_markdown::GlossaryIndex` and
-//! `pica_workspace::GlossaryVault` (one lossless CST parser, zero regex) and
-//! Rune's `El::anchored_fit` + `frosted_surface`.
+//! Footnote (`[^id]`) & Glossary (`*[Term]:`, `[[term:...]]`, `.pica-glossary/`)
+//! popovers, inline chips, and collapsible cards powered by `pica-markdown` CST.
 
 use std::path::Path;
 
@@ -52,9 +47,8 @@ pub(crate) enum DefinitionPopoverKind {
 /// Active anchored definition popover state for one workbench window.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DefinitionPopover {
-    /// Rune key of the inline pill or micro-trigger that anchored this popover.
     pub anchor_key: String,
-    /// Footnote or glossary term payload.
+    pub doc_id: Option<pica_workspace::DocumentId>,
     pub kind: DefinitionPopoverKind,
 }
 
@@ -148,6 +142,7 @@ pub(crate) fn footnote_chip_widget<S: 'static>(
     let key_for_open = anchor_key.clone();
     let payload = DefinitionPopover {
         anchor_key: key_for_open,
+        doc_id: None,
         kind: DefinitionPopoverKind::Footnote {
             id: id.clone(),
             number,
@@ -188,6 +183,7 @@ pub(crate) fn glossary_trigger_widget<S: 'static>(
     let size = (host_font_size * 0.82).clamp(13.0, 15.0);
     let payload = DefinitionPopover {
         anchor_key: anchor_key.clone(),
+        doc_id: None,
         kind: DefinitionPopoverKind::GlossaryTerm {
             term: entry.term.clone(),
             aliases: entry.aliases.clone(),

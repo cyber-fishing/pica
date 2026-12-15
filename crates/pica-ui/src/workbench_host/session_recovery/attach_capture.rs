@@ -83,12 +83,13 @@ pub(in crate::workbench_host) fn finish_attaching_markdown_doc(
         pica_editor::ProjectionPolicy::RawSource
     };
     let (target_slot, outgoing_doc) = state
-        .with_window_mut(window_key, |window| {
+        .with_window_ctx(window_key, |ctx| {
+            let window = &mut *ctx.window;
             let tab = PaneTab::Document(id);
             let slot = if reuse_existing_pane
                 && let Some(existing_slot) = window.sub.dock.pane_containing(&tab)
             {
-                window.focus_dock_slot(existing_slot, tx);
+                window.focus_dock_slot(ctx.workspace, existing_slot, tx);
                 existing_slot
             } else {
                 window.sub.dock.active_pane

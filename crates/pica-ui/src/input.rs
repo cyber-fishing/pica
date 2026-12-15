@@ -28,11 +28,25 @@ pub fn key<S: WindowHost>(state: &mut S, event: &KeyEvent, tx: &mut Tx) -> bool 
         return state.cycle_media_player(event.mods.shift, tx);
     }
 
+    if !state
+        .route(&key, |window| window.editor_accepts_input(tx))
+        .unwrap_or(false)
+    {
+        return false;
+    }
+
     // Unmodified Up/Down navigate table cells when a lone caret is inside a Live 2D table,
     // otherwise move by the wrap layout's visual rows via Rune pick reads.
     if matches!(event.key, Key::Up | Key::Down) && !has_shortcut_modifier {
         if tx.text_focused() {
             return false;
+        }
+        let composing = state
+            .route(&key, |window| window.is_composing())
+            .unwrap_or(false);
+        if composing {
+            state.route(&key, |window| window.ime_cancel());
+            return true;
         }
         let up = matches!(event.key, Key::Up);
         if !event.mods.shift {
@@ -156,7 +170,7 @@ pub fn paste<S: WindowHost>(state: &mut S, text: &str, tx: &mut Tx) {
 pub fn paste_content<S: WindowHost>(state: &mut S, content: &ClipboardContent, tx: &mut Tx) {
     let key = S::event_key(tx).to_owned();
     state.route(&key, |state| {
-        if tx.text_focused() || state.active_document().is_none() || state.is_read_only() {
+        if !state.editor_accepts_input(tx) || state.is_read_only() {
             return;
         }
         if let Some(png_bytes) = state.paste_clipboard(content)
@@ -205,8 +219,27 @@ pub fn paste_content<S: WindowHost>(state: &mut S, content: &ClipboardContent, t
 }
 
 fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> bool {
-    if state.active_document().is_none() || tx.text_focused() {
+    if !state.editor_accepts_input(tx) {
         return false;
+    }
+    if state.is_composing() {
+        let has_mod = event.mods.cmd || event.mods.alt || event.mods.ctrl || event.mods.logo;
+        return match &event.key {
+            Key::Escape => {
+                state.ime_cancel();
+                true
+            }
+            // Direct punctuation bypasses during active preedit flow into `smart_insert_text`,
+            // which observes `marked_range()` to suppress auto-pairing before clearing preedit.
+            Key::Text(t) if !has_mod && !t.is_empty() => {
+                let handled = state.smart_insert_text(t);
+                if handled {
+                    reveal_after_edit(state, tx);
+                }
+                handled
+            }
+            _ => true,
+        };
     }
 
     if let Some(command) = event.edit_command() {
@@ -440,39 +473,41 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
 /// it returns `false` without changing the selection or composition.
 fn ime_window(state: &mut WindowViewMut<'_>, event: &Ime, tx: &mut Tx) -> bool {
     let composing = state.composition_text().is_some();
-    if tx.text_focused() && !composing {
+    if matches!(event, Ime::Disabled) {
+        state.window.ime_cancelled_waiting_reset = false;
+        state.ime_cancel();
+        return composing;
+    }
+    if !state.editor_accepts_input(tx) || state.is_read_only() {
         return false;
     }
 
     let handled = match event {
         Ime::Preedit(text, _, _) => {
-            if state.active_document().is_none() {
-                false
-            } else {
-                if !text.is_empty() {
-                    state.window.sub.spell.close_popover();
-                }
-                state.ime_preedit(text.clone());
-                true
+            state.window.ime_cancelled_waiting_reset = false;
+            if !text.is_empty() {
+                state.window.sub.spell.close_popover();
             }
-        }
-        Ime::Commit(text) => {
-            if state.active_document().is_none() {
-                false
-            } else {
-                let changed = state.ime_commit(text.clone());
-                // A valid non-empty commit is consumed even if the core rejects
-                // it: the state records that failure and it must not fall through
-                // and be inserted a second time by another handler.
-                changed || composing || !text.is_empty()
-            }
-        }
-        Ime::Enabled => state.active_document().is_some(),
-        Ime::Disabled => {
-            state.ime_cancel();
+            state.ime_preedit(text.clone());
             true
         }
-        Ime::Select(_) => false,
+        Ime::Commit(text) => {
+            if state.window.ime_cancelled_waiting_reset && !composing {
+                state.window.ime_cancelled_waiting_reset = false;
+                return true;
+            }
+            state.window.ime_cancelled_waiting_reset = false;
+            let changed = state.ime_commit(text.clone());
+            // A valid non-empty commit is consumed even if the core rejects
+            // it: the state records that failure and it must not fall through
+            // and be inserted a second time by another handler.
+            changed || composing || !text.is_empty()
+        }
+        Ime::Enabled => {
+            state.window.ime_cancelled_waiting_reset = false;
+            true
+        }
+        Ime::Disabled | Ime::Select(_) => false,
     };
     if handled && matches!(event, Ime::Commit(_)) {
         reveal_after_edit(state, tx);
@@ -483,7 +518,7 @@ fn ime_window(state: &mut WindowViewMut<'_>, event: &Ime, tx: &mut Tx) -> bool {
 /// Routes the root Rune paste hook's plain text through Pica's insert command.
 #[cfg(test)]
 fn paste_window(state: &mut WindowViewMut<'_>, text: &str, tx: &mut Tx) {
-    if text.is_empty() || tx.text_focused() || state.active_document().is_none() {
+    if text.is_empty() || !state.editor_accepts_input(tx) || state.is_read_only() {
         return;
     }
     if state.insert_text(text) {

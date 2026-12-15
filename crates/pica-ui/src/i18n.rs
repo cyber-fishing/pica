@@ -244,6 +244,7 @@ pub(crate) struct TestLocaleGuard(#[allow(dead_code)] std::sync::MutexGuard<'sta
 impl Drop for TestLocaleGuard {
     fn drop(&mut self) {
         pica_workbench::i18n::set_locale(ENGLISH);
+        rune::text::set_language(Some(ENGLISH));
     }
 }
 
@@ -253,6 +254,8 @@ pub(crate) fn lock_global_locale_for_test() -> TestLocaleGuard {
     let guard = LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    pica_workbench::i18n::set_locale(ENGLISH);
+    rune::text::set_language(Some(ENGLISH));
     TestLocaleGuard(guard)
 }
 

@@ -287,6 +287,12 @@ impl ExportPanel {
         self.pending_overwrite.as_ref()
     }
 
+    /// Whether the format picker dropdown popup is currently open.
+    #[must_use]
+    pub(crate) fn format_picker_is_open(&self) -> bool {
+        self.format_picker.is_open()
+    }
+
     /// Whether the currently selected format + layout needs the bundled Pandoc runtime.
     /// Pure-Rust portable Markdown bundles (`OutputLayout::PortableMarkdownBundle`)
     /// run losslessly with zero Pandoc dependency.

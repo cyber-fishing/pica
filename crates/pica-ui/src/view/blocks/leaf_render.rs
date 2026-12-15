@@ -282,6 +282,7 @@ pub(super) fn finalize_block_wrapper(
             block_element,
             block_level_hunks,
             is_active,
+            ctx.policy.is_read_only(),
             inline_diff_mode,
             theme,
         );
@@ -336,17 +337,13 @@ pub(super) fn finalize_block_wrapper(
             .border_sides([0.0, 0.0, 0.0, 2.0], theme.rule.alpha(0.6))
             .child(block_element);
     }
-    let block_root = if mt > 0.0 || mb > 0.0 || !block_level_hunks.is_empty() {
-        col()
-            .key(root_block_key)
-            .w_full()
-            .pt(mt)
-            .pb(mb)
-            .child(block_element)
+    let studio_wrap = ctx.state.window.syntax_studio.is_open() && !is_blank_block;
+    let block_inner = if mt > 0.0 || mb > 0.0 || !block_level_hunks.is_empty() {
+        col().w_full().pt(mt).pb(mb).child(block_element)
     } else {
-        block_element.key(root_block_key)
+        block_element
     };
-    if ctx.state.window.syntax_studio.is_open() && !is_blank_block {
+    if studio_wrap {
         use crate::style_customizer::SyntaxStyleTarget as Style;
         use crate::syntax_studio::StudioSelection;
         use pica_markdown::SyntaxKind;
@@ -365,12 +362,13 @@ pub(super) fn finalize_block_wrapper(
         };
         let selected = ctx.state.window.syntax_studio.selection == StudioSelection::Builtin(style);
         let mut target = col()
+            .key(root_block_key)
             .w_full()
             .min_w(0.)
             .role("button")
             .label(style.label())
             .radius(5.)
-            .child(block_root.inert());
+            .child(block_inner.inert());
         if selected && style != Style::Paragraph {
             target = target.outline(1., 3., theme.accent.alpha(0.22));
         }
@@ -382,6 +380,7 @@ pub(super) fn finalize_block_wrapper(
                     .on_win(move |w| w.syntax_studio.select(StudioSelection::Builtin(style))),
             );
     }
+    let block_root = block_inner.key(root_block_key);
     if is_blank_block {
         block_root.no_scroll_anchor()
     } else {

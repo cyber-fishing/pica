@@ -494,19 +494,23 @@ pub fn builtin_fixed_bindings(platform: ShortcutPlatform) -> Vec<FixedBinding> {
         ShortcutPlatform::Mac => "cmd",
         ShortcutPlatform::Other => "ctrl",
     };
-    let specs: &[(&str, String, Option<&str>)] = &[
+    let mut specs: Vec<(&str, String, Option<&str>)> = vec![
         ("Save", format!("{primary}-s"), None),
         ("Save As", format!("{primary}-shift-s"), None),
         ("Close Tab", format!("{primary}-w"), None),
         ("Close Pane", format!("{primary}-shift-w"), None),
         ("Split Right", format!("{primary}-\\"), None),
+        ("Focus Next Pane", format!("{primary}-alt-right"), None),
         ("Quick Open", format!("{primary}-p"), None),
         ("Toggle Sidebar", format!("{primary}-shift-b"), None),
         ("Notifications", format!("{primary}-shift-n"), None),
         ("Reopen Closed Tab", format!("{primary}-shift-t"), None),
+        ("Previous Tab", format!("{primary}-shift-["), None),
+        ("Next Tab", format!("{primary}-shift-]"), None),
         ("New File", format!("{primary}-n"), None),
         ("Open Folder", format!("{primary}-o"), None),
         ("Open File", format!("{primary}-shift-o"), None),
+        ("Rename", "f2".to_owned(), None),
         ("Quit", format!("{primary}-q"), None),
         ("Zoom In", format!("{primary}-="), None),
         ("Zoom Out", format!("{primary}--"), None),
@@ -521,6 +525,19 @@ pub fn builtin_fixed_bindings(platform: ShortcutPlatform) -> Vec<FixedBinding> {
         ("Italic", format!("{primary}-i"), Some("EditorView")),
         ("Inline Code", format!("{primary}-e"), Some("EditorView")),
     ];
+    match platform {
+        ShortcutPlatform::Mac => {
+            specs.push(("Go Back", "cmd-[".to_owned(), None));
+            specs.push(("Go Forward", "cmd-]".to_owned(), None));
+        }
+        ShortcutPlatform::Other => {
+            specs.push(("Go Back", "alt-left".to_owned(), None));
+            specs.push(("Go Forward", "alt-right".to_owned(), None));
+        }
+    }
+    for digit in 1..=9 {
+        specs.push(("Switch Tab", format!("{primary}-{digit}"), None));
+    }
     specs
         .iter()
         .filter_map(|(owner, spec, ctx)| {

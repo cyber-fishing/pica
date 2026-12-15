@@ -232,6 +232,7 @@ pub(super) fn render_semantic_leaf(
             leaf_node,
             leaf_hunks,
             is_active,
+            ctx.policy.is_read_only(),
             inline_diff_mode,
             theme,
         );

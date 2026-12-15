@@ -1421,6 +1421,18 @@ fn apply_inline_review(
     scope: InlineReviewScope<'_>,
     keep: bool,
 ) -> Result<usize, String> {
+    if !keep
+        && state.windows.values().any(|w| {
+            w.window_focused
+                && w.active_document_id().is_some_and(|id| {
+                    w.active_pane_id(id)
+                        .and_then(|pid| state.workspace.document(id)?.pane(pid))
+                        .is_some_and(|p| p.projection().is_read_only())
+                })
+        })
+    {
+        return Ok(0);
+    }
     let (count, touched) = match scope {
         InlineReviewScope::Hunks(ids) => {
             let mut order = ids.to_vec();

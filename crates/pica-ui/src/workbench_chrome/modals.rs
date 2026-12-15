@@ -593,13 +593,12 @@ fn move_card(content: El, compact: bool, wk: &WinKey, theme: WorkbenchTheme) -> 
         .center()
         .px(24.0)
         .fill(Color::BLACK.alpha(if theme.dark { 0.56 } else { 0.34 }))
+        .modal(true, |_: &mut WorkbenchState| {})
         .on_press(wk.on_tx(dismiss_move))
         .child(card)
 }
 
-/// Renders the calm, dismissible workspace banner when scattered images, audio,
-/// or video are referenced outside `.pica-assets/`, offering one-click
-/// consolidation into the unified media vault.
+/// Renders the calm, dismissible workspace banner when scattered media are referenced outside `.pica-assets/`.
 pub(crate) fn scattered_media_banner_view(
     window_view: &WindowView<'_>,
     window_key: &str,

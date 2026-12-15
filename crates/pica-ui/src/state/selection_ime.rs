@@ -233,6 +233,36 @@ impl WindowViewMut<'_> {
         changed
     }
 
+    /// Returns whether the active Markdown document surface currently owns
+    /// keyboard, clipboard-paste, and IME input (not obscured by non-document
+    /// surfaces, blocking modals/drawers, or focus on another Rune control).
+    #[must_use]
+    pub(crate) fn editor_accepts_input(&self, tx: &rune::Tx) -> bool {
+        if !self.window.editor_focused
+            || self.active_document().is_none()
+            || tx.text_focused()
+            || self.window.has_blocking_overlay()
+            || crate::workbench_chrome::effective_surface(self.window)
+                != crate::workbench_host::ActiveSurface::Document
+        {
+            return false;
+        }
+        tx.focused().is_none_or(|focused| {
+            focused == crate::view::EDITOR_KEY || focused.ends_with("-editor")
+        })
+    }
+
+    /// Returns whether the active document pane currently has an active IME
+    /// composition or marked range.
+    #[must_use]
+    pub(crate) fn is_composing(&self) -> bool {
+        self.window.composition.is_some()
+            || self
+                .active_document()
+                .and_then(|id| self.document_and_pane(id))
+                .is_some_and(|(_, pane)| pane.marked_range().is_some())
+    }
+
     /// Updates ephemeral IME preedit without modifying the document's Rope.
     ///
     /// The marked range is the selection active when composition begins.
@@ -242,8 +272,9 @@ impl WindowViewMut<'_> {
         if self.is_read_only() {
             return;
         }
+        self.window.ime_cancelled_waiting_reset = false;
         if text.is_empty() {
-            self.ime_cancel();
+            self.clear_composition_state(false);
             return;
         }
         let Some(id) = self.active_document() else {
@@ -291,7 +322,7 @@ impl WindowViewMut<'_> {
         if self.is_read_only() {
             return false;
         }
-        self.ime_cancel();
+        self.clear_composition_state(false);
         self.insert_text(&text)
     }
 
@@ -460,9 +491,16 @@ impl WindowViewMut<'_> {
     }
 
     pub(super) fn cancel_composition(&mut self) {
+        self.clear_composition_state(true);
+    }
+
+    fn clear_composition_state(&mut self, arm_zombie_guard: bool) {
         let Some(composition) = self.window.composition.take() else {
             return;
         };
+        if arm_zombie_guard {
+            self.window.ime_cancelled_waiting_reset = true;
+        }
         if let Some(pane) = self
             .workspace
             .document_mut(composition.document)

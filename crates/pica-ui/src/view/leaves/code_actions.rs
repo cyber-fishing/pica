@@ -171,7 +171,11 @@ pub(super) fn language_button(
                     .is_some_and(|p| p.anchor_key == anchor_cb);
                 if already_open {
                     w.sub.code_lang_popover = None;
+                    crate::window::shortcuts::restore_surface_focus(w, tx);
                 } else {
+                    if w.sub.code_lang_popover.is_none() {
+                        crate::window::shortcuts::capture_overlay_origin(w, tx);
+                    }
                     w.sub.code_lang_popover = Some(crate::workbench_host::CodeLanguagePopover {
                         doc_id,
                         block_index,

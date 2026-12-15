@@ -125,6 +125,7 @@ pub(crate) fn menubar_section(
             plugins: applied.plugins.clone(),
             target,
             is_read_only,
+            is_workspace: window.sub.session_mode.is_workspace(),
             recents: window.sub.session_persistence.app_state.recents().to_vec(),
             can_undo,
             can_redo,

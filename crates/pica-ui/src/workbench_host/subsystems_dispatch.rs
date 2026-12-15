@@ -476,6 +476,9 @@ pub(crate) fn dispatch_feishu_action(
                 move |state, window_key, _tx| {
                     let mutated_doc = state
                         .route(window_key, |w| {
+                            if w.is_read_only() {
+                                return None;
+                            }
                             let doc_id = w.active_document()?;
                             let pane_id = w.window.active_pane_id(doc_id)?;
                             let doc = w.workspace.document_mut(doc_id)?;

@@ -31,6 +31,12 @@ pub(crate) fn visual_key_motion<S: WindowHost>(
         return false;
     }
     let key = S::event_key(tx).to_owned();
+    if state
+        .view(Some(&key))
+        .is_none_or(|view| view.window.has_blocking_overlay())
+    {
+        return false;
+    }
     let has_marked = state.view(Some(&key)).and_then(|view| {
         let id = view.active_document()?;
         let (_, pane) = view.document_and_pane(id)?;

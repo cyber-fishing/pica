@@ -17,6 +17,7 @@ use pica_workspace::DocumentId;
 use rune::{Ime, Key};
 
 use crate::layout_audit::AuditRect;
+use crate::state::WindowHost as _;
 use crate::test_support::{
     FRAME_DT, RICH_AUDIT_MD, TestRuntime, TestWorkbench, cmd_key, cmd_shift_key,
 };
@@ -202,9 +203,20 @@ pub(crate) fn assert_workbench_invariants(
             .filter(|(k, count)| *count > 1 && !opts.allowed_duplicate_keys.contains(&k.as_str()))
             .collect();
         duplicates.sort_by(|a, b| a.0.cmp(&b.0));
+        let sample_paths: Vec<String> = duplicates
+            .first()
+            .map(|(k, _)| {
+                elements
+                    .iter()
+                    .filter(|e| !e.exiting && e.key.as_deref() == Some(k.as_str()))
+                    .map(|e| e.path.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
         assert!(
             duplicates.is_empty(),
-            "[{context}] duplicate live Pica element keys found in window tree: {duplicates:?}"
+            "[{context}] duplicate live Pica element keys found in window tree (panes={}): {duplicates:?} sample_paths={sample_paths:?}",
+            rt.main_win().sub.dock.panes.len(),
         );
     }
 
@@ -774,6 +786,7 @@ fn idle_unfocused_window_reaches_settled_with_zero_busy_wakes() {
 
 #[test]
 fn fuzz_deterministic_12_seeds_workbench_invariants() {
+    let _locale = crate::i18n::lock_global_locale_for_test();
     for seed in 1..=12_u64 {
         run_fuzz_seed(seed, 100);
     }
@@ -859,7 +872,6 @@ fn sentinel_546_drag_outside_window_auto_scrolls_and_extends_selection() {
 }
 
 #[test]
-#[ignore = "tracked in #548: non-editor keystrokes on buttons/sidebar silently mutate background document"]
 fn sentinel_548_non_editor_button_space_and_typing_must_not_mutate_background_doc() {
     let mut rt = TestWorkbench::new()
         .with_file("bg.md", "# Background\n\nDo not corrupt me.\n")
@@ -868,20 +880,196 @@ fn sentinel_548_non_editor_button_space_and_typing_must_not_mutate_background_do
     rt.focus_editor();
     let before = snapshot_open_docs(&rt);
 
-    // Expand navigation and move focus off the editor onto a non-text button.
+    // Expand navigation and move focus off the editor onto non-text buttons.
     rt.open_navigation();
     rt.with_tx(|_, tx| tx.focus("activity-files", false));
     assert!(
         !rt.element(EDITOR_KEY).focused,
         "editor must not be focused when activity-files has focus"
     );
+    rt.press_key(Key::Backspace);
+    rt.press_key(Key::Text("Z".to_owned()));
+    assert_docs_unchanged(&rt, &before, "typing while activity-files is focused");
 
+    // Focus a persistent toolbar toggle button: Space/Enter activate the button,
+    // never mutating the background document.
+    rt.with_tx(|_, tx| tx.focus(crate::window::INSPECTOR_TOGGLE_KEY, false));
+    assert!(!rt.element(EDITOR_KEY).focused);
     rt.press_key(Key::Text(" ".to_owned()));
     rt.press_key(Key::Enter);
     rt.press_key(Key::Backspace);
     rt.press_key(Key::Text("Z".to_owned()));
 
     assert_docs_unchanged(&rt, &before, "typing while non-editor button is focused");
+}
+
+#[test]
+fn wave2_548_settings_and_overlays_never_leak_keys_to_background_doc() {
+    let mut rt = TestWorkbench::new()
+        .with_file("bg.md", "# Background\n\nKeep intact.\n")
+        .open_markdown("bg.md")
+        .boot((1100.0, 700.0), true);
+    rt.focus_editor();
+    let before = snapshot_open_docs(&rt);
+
+    rt.press(cmd_key(','));
+    assert!(rt.main_win().settings_panel.is_open());
+    rt.press_key(Key::Text("abc".to_owned()));
+    rt.press_key(Key::Backspace);
+    rt.press_key(Key::Enter);
+    rt.press_key(Key::Text(" ".to_owned()));
+    rt.click_frame("settings-close");
+    assert!(!rt.main_win().settings_panel.is_open());
+
+    assert_docs_unchanged(&rt, &before, "settings modal typing & escape");
+    assert!(
+        rt.element(EDITOR_KEY).focused,
+        "closing Settings must return focus to editor"
+    );
+}
+
+#[test]
+fn wave2_552_ime_read_only_zombie_commit_and_tab_switch_guards() {
+    // 1. Read-only mode must ignore IME and never lock out shortcuts.
+    let mut ro = TestWorkbench::new()
+        .with_file("ro.md", "# Read Only\n\nBody.\n")
+        .open_markdown("ro.md")
+        .projection(ProjectionPolicy::Reading)
+        .boot((1000.0, 650.0), true);
+    ro.focus_editor();
+    let ro_before = snapshot_open_docs(&ro);
+    ro.ime_frame(Ime::Enabled);
+    ro.ime_frame(Ime::Preedit("中文".to_owned(), Some((0, 6)), Vec::new()));
+    assert!(
+        ro.main_win().composition_doc().is_none(),
+        "IME preedit in read-only mode must not enter composition state"
+    );
+    ro.ime_frame(Ime::Commit("中文".to_owned()));
+    assert_docs_unchanged(&ro, &ro_before, "IME in read-only mode");
+    ro.press(cmd_key('k'));
+    assert!(
+        ro.main_win().palette.is_open(),
+        "shortcuts must remain responsive after read-only IME events"
+    );
+
+    // 2. Cancelled preedit must drop a stale OS zombie commit, while a fresh composition works.
+    let mut rt = TestWorkbench::new()
+        .with_files(&[("a.md", "Alpha\n"), ("b.md", "Beta\n")])
+        .open_markdown("a.md")
+        .open_markdown("b.md")
+        .boot((1100.0, 700.0), true);
+    rt.focus_editor();
+    let before = snapshot_open_docs(&rt);
+
+    rt.ime_frame(Ime::Enabled);
+    rt.ime_frame(Ime::Preedit("拼音".to_owned(), Some((0, 6)), Vec::new()));
+    assert!(rt.main_win().composition_doc().is_some());
+    rt.with_tx(|s, tx| {
+        assert!(crate::input::key(s, &rune::KeyEvent::from(Key::Escape), tx));
+    });
+    assert!(rt.main_win().composition_doc().is_none());
+    // Stale OS commit after Escape cancel must be dropped.
+    rt.ime_frame(Ime::Commit("拼音".to_owned()));
+    assert_docs_unchanged(&rt, &before, "zombie commit after Escape cancel");
+
+    // A fresh preedit + commit works normally.
+    rt.ime_frame(Ime::Preedit("新".to_owned(), Some((0, 3)), Vec::new()));
+    rt.ime_frame(Ime::Commit("新".to_owned()));
+    let active_text = rt
+        .state
+        .workspace
+        .document(rt.active_doc())
+        .unwrap()
+        .text()
+        .to_string();
+    assert!(
+        active_text.contains('新'),
+        "fresh IME commit after zombie guard must insert text (got {active_text:?})"
+    );
+
+    // 3. Switching tabs while composing cancels IME cleanly.
+    rt.ime_frame(Ime::Preedit("切".to_owned(), Some((0, 3)), Vec::new()));
+    assert!(rt.main_win().composition_doc().is_some());
+    let first_doc = rt.main_win().pane.tabs().tabs()[0];
+    rt.with_tx(|s, _| {
+        s.route(crate::state::MAIN_WINDOW_KEY, |w| {
+            let _ = w.activate(first_doc);
+        });
+    });
+    assert!(
+        rt.main_win().composition_doc().is_none(),
+        "switching tabs must cancel active IME composition"
+    );
+}
+
+#[test]
+fn wave2_553_overlay_z_order_escape_and_toggle_symmetry() {
+    let mut rt = TestWorkbench::new()
+        .with_file("z.md", "# Z-Order\n\nParagraph text.\n")
+        .open_markdown("z.md")
+        .boot((1100.0, 700.0), true);
+    rt.focus_editor();
+
+    // Mod+Shift+P toggles Command Palette symmetrically; Mod+P toggles Quick Open symmetrically.
+    rt.press(cmd_shift_key('p'));
+    assert!(rt.main_win().palette.is_open());
+    rt.press(cmd_shift_key('p'));
+    assert!(!rt.main_win().palette.is_open());
+    assert!(rt.element(EDITOR_KEY).focused);
+
+    rt.press(cmd_key('p'));
+    assert!(rt.main_win().sub.quick_open.is_open());
+    if cfg!(any(target_os = "macos", target_os = "ios")) {
+        rt.press(cmd_key('p'));
+    } else {
+        rt.press_key(Key::Escape);
+    }
+    assert!(!rt.main_win().sub.quick_open.is_open());
+    assert!(rt.element(EDITOR_KEY).focused);
+
+    // Stacked Find + Export drawer + Export format dropdown unwind strictly top-down.
+    rt.press(cmd_key('f'));
+    assert!(rt.main_win().find.is_open());
+    rt.with_tx(|s, tx| {
+        crate::workbench_host::dispatch_command_effect(
+            s,
+            crate::state::MAIN_WINDOW_KEY,
+            crate::commands::CommandEffect::ExportDocument,
+            tx,
+        );
+    });
+    rt.settle_frames(2);
+    assert!(rt.main_win().sub.export_panel.is_open());
+    // Open the format picker dropdown inside Export panel.
+    let picker_key = rt
+        .elements()
+        .into_iter()
+        .find(|e| {
+            !e.exiting
+                && e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("export-format"))
+        })
+        .and_then(|e| e.key)
+        .expect("export-format trigger key");
+    rt.click_frame(&picker_key);
+    assert!(rt.main_win().sub.export_panel.format_picker_is_open());
+
+    // Esc 1: closes format dropdown only.
+    rt.press_key(Key::Escape);
+    assert!(!rt.main_win().sub.export_panel.format_picker_is_open());
+    assert!(rt.main_win().sub.export_panel.is_open());
+    assert!(rt.main_win().find.is_open());
+
+    // Esc 2: closes Export drawer only.
+    rt.press_key(Key::Escape);
+    assert!(!rt.main_win().sub.export_panel.is_open());
+    assert!(rt.main_win().find.is_open());
+
+    // Esc 3: closes Find and restores editor focus.
+    rt.press_key(Key::Escape);
+    assert!(!rt.main_win().find.is_open());
+    assert!(rt.element(EDITOR_KEY).focused);
 }
 
 #[test]

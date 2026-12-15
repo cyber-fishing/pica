@@ -320,7 +320,7 @@ pub(crate) fn navigate_table(
         return Err(SessionError::UnknownPane(pane));
     };
     let projection = pane_state.projection();
-    if projection.is_read_only() {
+    if projection.is_read_only() || pane_state.marked_range().is_some() {
         return Ok(false);
     }
     if matches!(direction, TableNavigation::Above | TableNavigation::Below)

@@ -498,10 +498,18 @@ pub(crate) trait WorkbenchRead {
         self.document_and_pane(self.active_document()?)
             .map(|(_, pane)| pane.projection())
     }
+    #[cfg(test)]
     fn composition_text(&self) -> Option<&str> {
         self.window()
             .composition
             .as_ref()
+            .map(|value| value.text.as_str())
+    }
+    fn composition_text_for(&self, id: DocumentId, pane: PaneId) -> Option<&str> {
+        self.window()
+            .composition
+            .as_ref()
+            .filter(|value| value.document == id && value.pane == pane)
             .map(|value| value.text.as_str())
     }
     fn status(&self) -> Option<&str> {

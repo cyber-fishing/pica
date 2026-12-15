@@ -1143,7 +1143,6 @@ fn launcher_settings_view(
         .w_full()
         .h_full()
         .fill(theme.canvas)
-        .on_key(input::key::<WorkbenchState>)
         .on_layout_tx(wk.on_action_tx(record_launcher_layout))
         .child(col().key("workspace-chrome").w_full().child(titlebar))
         .child(menubar)
@@ -1175,7 +1174,6 @@ fn launcher_syntax_studio_view(
         .w_full()
         .h_full()
         .fill(theme.canvas)
-        .on_key(input::key::<WorkbenchState>)
         .on_layout_tx(wk.on_action_tx(record_launcher_layout))
         .child(
             col()

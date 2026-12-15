@@ -230,6 +230,7 @@ fn cycle(rt: &mut TestRuntime) {
 
 #[test]
 fn comparison_and_split_keep_their_viewports_on_focus_changes() {
+    let _locale = crate::i18n::lock_global_locale_for_test();
     for compare in [true, false] {
         let mut rt = TestWorkbench::new()
             .unwatched()

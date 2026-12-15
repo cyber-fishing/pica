@@ -946,6 +946,7 @@ fn switch_active_pane_tab(
         if !switched {
             return None;
         }
+        ctx.window.cancel_composition_in(ctx.workspace);
         ctx.window.sub.begin_navigation();
         sync_active_surface_from_dock(ctx.window);
         if persist_layout {

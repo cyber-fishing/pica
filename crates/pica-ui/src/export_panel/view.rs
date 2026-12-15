@@ -217,6 +217,7 @@ pub(crate) fn view<S: 'static>(
     Some(
         el().key("export-panel-anchor")
             .pin(None, Some(56.0), Some(16.0), None)
+            .modal(true, |_: &mut S| {})
             .child(card),
     )
 }

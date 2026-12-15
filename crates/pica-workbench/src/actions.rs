@@ -27,7 +27,7 @@ pub const FORMAT_DOCUMENT_ID: &str = "editor.format_document";
 /// Stable identifier of the live table operations menu command.
 pub const TABLE_OPERATIONS_ID: &str = "editor.table_operations";
 /// Stable identifier of the PDF page link insertion command.
-pub(crate) const INSERT_PDF_PAGE_LINK_ID: &str = "editor.insert_pdf_page_link";
+pub const INSERT_PDF_PAGE_LINK_ID: &str = "editor.insert_pdf_page_link";
 /// Stable identifier of the new workbench window command.
 pub const NEW_WINDOW_ID: &str = "workbench.new_window";
 /// Stable identifier of the settings command.

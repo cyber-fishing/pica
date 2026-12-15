@@ -122,6 +122,7 @@ impl WindowViewMut<'_> {
     fn detach_document(&mut self, id: DocumentId) -> Option<DocumentId> {
         self.ime_cancel();
         self.clear_vertical_goal();
+        self.window.sub.close_transient_popovers();
         let extra_panes: Vec<PaneId> = self
             .window
             .sub
@@ -222,6 +223,7 @@ impl WindowViewMut<'_> {
         if known && self.window.pane.tabs().active() != Some(id) {
             self.ime_cancel();
             self.clear_vertical_goal();
+            self.window.sub.close_transient_popovers();
         }
         let changed = self.window.pane.activate(id);
         if known {

@@ -151,6 +151,8 @@ pub(crate) struct MenuSnapshot {
     pub target: ActionTarget,
     /// Whether the active editor pane is in read-only Reading mode.
     pub is_read_only: bool,
+    /// Whether the current window is in full Workspace mode (enables `F2` rename).
+    pub is_workspace: bool,
     /// Recent files/folders for File → Open Recent.
     pub recents: Vec<RecentEntry>,
     /// Whether the active document can undo.
@@ -407,10 +409,10 @@ fn build_menu_specs(snapshot: &MenuSnapshot) -> Vec<MenuSpec> {
                 item "native-file-open-file", tr("menu.open_file"), S::ModShift("O"), true => C::OpenFile;
                 item "native-file-open-folder", tr("menu.open_folder"), S::Mod("O"), true => C::OpenFolder;
                 recents;
-                item "native-file-save", tr("menu.save"), S::Mod("S"), has_doc => C::Save;
+                item "native-file-save", tr("menu.save"), S::Mod("S"), editable => C::Save;
                 item "native-file-save-as", tr("menu.save_as"), S::ModShift("S"), has_doc => C::SaveAs;
                 item "native-file-print", tr("menu.print"), S::None, has_doc || is_pdf => C::PrintDocument;
-                item "native-file-rename", tr("menu.rename_entry"), S::Fixed("F2"), has_doc => C::RenameEntry;
+                item "native-file-rename", tr("menu.rename_entry"), S::Fixed("F2"), has_doc && snapshot.is_workspace => C::RenameEntry;
                 plugins MenuSection::File;
                 sep;
                 bar tr("menu.settings"), S::Action(actions::OPEN_SETTINGS_ID), true => C::Action(actions::OPEN_SETTINGS_ID);
@@ -514,7 +516,7 @@ fn build_menu_specs(snapshot: &MenuSnapshot) -> Vec<MenuSpec> {
             entries: menu_entries![
                 item "native-window-split-right", tr("menu.split_right"), S::Mod("\\"), snapshot.can_split => C::SplitRight;
                 item "native-window-close-pane", tr("menu.close_pane"), S::ModShift("W"), snapshot.can_close_pane => C::ClosePane;
-                item "native-window-focus-next-pane", tr("menu.focus_next_pane"), S::Platform { disp_mac: "⌘Alt+→", disp_other: "Ctrl+Alt+→", native_mac: "Cmd+Alt+Right", native_other: "Ctrl+Alt+Right" }, snapshot.can_close_pane => C::FocusNextPane;
+                item "native-window-focus-next-pane", tr("menu.focus_next_pane"), S::Platform { disp_mac: "⌥⌘→", disp_other: "Ctrl+Alt+→", native_mac: "Cmd+Alt+Right", native_other: "Ctrl+Alt+Right" }, snapshot.can_close_pane => C::FocusNextPane;
                 sep;
                 item "native-window-prev-tab", tr("menu.previous_tab"), S::ModShift("["), true => C::PrevTab;
                 item "native-window-next-tab", tr("menu.next_tab"), S::ModShift("]"), true => C::NextTab;

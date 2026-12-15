@@ -213,7 +213,10 @@ pub(super) fn apply_code_language_choice(
             let _ = w.set_code_block_language(&clean);
         }
     });
-    tx.focus(crate::view::EDITOR_KEY, false);
+    state.with_window_mut(window_key, |w| {
+        w.sub.code_lang_popover = None;
+        crate::window::shortcuts::restore_surface_focus(w, tx);
+    });
 }
 
 pub(super) fn mount_code_lang_popover(

@@ -58,11 +58,22 @@ pub(crate) fn dispatch_status_action(
             {
                 state.toast_info(window_key, crate::i18n::tr("status.notice_empty"), tx);
             } else {
-                state.with_window_mut(window_key, |w| w.sub.notifications.toggle());
+                state.with_window_mut(window_key, |w| {
+                    let was_open = w.sub.notifications.is_open();
+                    if !was_open {
+                        crate::window::shortcuts::capture_overlay_origin(w, tx);
+                    }
+                    if !w.sub.notifications.toggle() && was_open {
+                        crate::window::shortcuts::restore_surface_focus(w, tx);
+                    }
+                });
             }
         }
         StatusAction::CloseNotificationCenter => {
-            state.with_window_mut(window_key, |w| w.sub.notifications.set_open(false));
+            state.with_window_mut(window_key, |w| {
+                w.sub.notifications.set_open(false);
+                crate::window::shortcuts::restore_surface_focus(w, tx);
+            });
         }
         StatusAction::DismissNotice(id) => {
             state.with_window_mut(window_key, |w| w.sub.notifications.dismiss(id));

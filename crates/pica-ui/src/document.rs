@@ -423,6 +423,7 @@ pub(crate) fn update_snapshot_for_reveal(
 /// `ViewportProjection` still resolves blocks on demand internally, but this
 /// function asks for every block; it is therefore a correct first Rune slice,
 /// not viewport virtualization.
+#[cfg(test)]
 #[must_use]
 pub fn snapshot(
     document: &DocumentSession,

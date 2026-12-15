@@ -580,13 +580,6 @@ fn shared_window(key: String) -> SharedWindowSpec<WorkbenchState> {
 fn command_key_capture(state: &mut WorkbenchState, event: &KeyEvent, tx: &mut Tx) -> bool {
     let key = WorkbenchState::event_key(tx).to_owned();
 
-    if event.key == rune::Key::Escape
-        && let Some(w) = state.windows.get_mut(&key)
-        && w.file_menu_open
-    {
-        w.file_menu_open = false;
-        return true;
-    }
     // Never intercept chords or Escape while a ShortcutRecorder in Settings is recording.
     if state
         .windows
@@ -606,7 +599,10 @@ fn command_key_capture(state: &mut WorkbenchState, event: &KeyEvent, tx: &mut Tx
         use crate::plugin_approval_ui::ApprovalKeyAction;
         match action {
             ApprovalKeyAction::Deny => {
-                state.with_window_mut(&key, |w| w.sub.plugin_approval_modal = None);
+                state.with_window_mut(&key, |w| {
+                    w.sub.plugin_approval_modal = None;
+                    crate::window::shortcuts::restore_surface_focus(w, tx);
+                });
                 return true;
             }
             ApprovalKeyAction::BlockedBySettleGuard => {
@@ -621,6 +617,7 @@ fn command_key_capture(state: &mut WorkbenchState, event: &KeyEvent, tx: &mut Tx
                             let plugin_id = active.plugin_id.clone();
                             let pending = active.pending_command.clone();
                             w.sub.plugin_approval_modal = None;
+                            crate::window::shortcuts::restore_surface_focus(w, tx);
                             Some(Ok((plugin_id, pending)))
                         }
                         Ok(false) => None,
@@ -646,18 +643,6 @@ fn command_key_capture(state: &mut WorkbenchState, event: &KeyEvent, tx: &mut Tx
 
     // 0. Keyboard navigation & Escape dismissal for lightweight popovers / modals.
     if !event.mods.cmd && !event.mods.ctrl && !event.mods.alt && !event.mods.logo {
-        if matches!(event.key, Key::Escape)
-            && let Some(w) = state.windows.get_mut(&key)
-            && (w.sub.tab_context_menu.take().is_some()
-                || w.sub.tab_overflow_open.take().is_some()
-                || w.sub.location_siblings.take().is_some()
-                || w.sub.quickfix_popover.take().is_some()
-                || w.sub.spell.close_popover()
-                || w.sub.definition_popover.take().is_some()
-                || w.sub.code_lang_popover.take().is_some())
-        {
-            return true;
-        }
         if matches!(event.key, Key::Escape)
             && state.windows.get(&key).is_some_and(|w| {
                 w.syntax_studio.is_open()
@@ -798,6 +783,9 @@ fn command_key_capture(state: &mut WorkbenchState, event: &KeyEvent, tx: &mut Tx
             .match_key_event_with_tx(event, tx, Instant::now());
     match chord_match {
         crate::keybindings::ChordMatch::Matched(action_id) => {
+            if !shortcuts::action_chord_allowed(state, &key, &action_id, tx) {
+                return false;
+            }
             if !tx.key_repeat() {
                 dispatch_action_id(state, &key, &action_id, tx);
             }
@@ -811,8 +799,9 @@ fn command_key_capture(state: &mut WorkbenchState, event: &KeyEvent, tx: &mut Tx
 
     // 2. Non-primary global navigation / rename keys.
     if !primary && !event.mods.cmd && !event.mods.ctrl && !event.mods.logo {
-        // Alt+Left / Alt+Right navigate history on Linux/Windows (and macOS fallback).
-        if event.mods.alt && !event.mods.shift {
+        // Alt+Left / Alt+Right navigate history on Linux/Windows only (macOS uses Option+Arrow for word motion).
+        #[cfg(not(target_os = "macos"))]
+        if event.mods.alt && !event.mods.shift && !tx.text_focused() {
             match event.key {
                 Key::Left => {
                     dispatch_menu_command(state, &key, MenuCommand::GoBack, tx);
@@ -825,12 +814,14 @@ fn command_key_capture(state: &mut WorkbenchState, event: &KeyEvent, tx: &mut Tx
                 _ => {}
             }
         }
-        // F2 renames the active entry when no blocking modal/palette/settings/find is open.
+        // F2 renames the active entry when no text input or blocking modal is active.
         if !event.mods.alt
             && !event.mods.shift
+            && !tx.text_focused()
             && matches!(event.key, Key::Function(2))
             && state.windows.get(&key).is_some_and(|w| {
-                !w.palette.is_open()
+                w.sub.session_mode.is_workspace()
+                    && !w.palette.is_open()
                     && !w.find.is_open()
                     && !w.settings_panel.is_open()
                     && !w.syntax_studio.is_open()
@@ -920,7 +911,8 @@ fn command_key_capture(state: &mut WorkbenchState, event: &KeyEvent, tx: &mut Tx
                     return true;
                 }
                 if state.windows.get(&key).is_some_and(|w| {
-                    !w.palette.is_open()
+                    w.composition_doc().is_none()
+                        && !w.palette.is_open()
                         && !w.sub.quick_open.is_open()
                         && !w.sub.export_panel.is_open()
                         && !w.sub.files_panel.has_active_dialog()
@@ -1299,6 +1291,7 @@ fn titlebar_icon_btn(
         .help(help)
         .on_press(on_press)
         .build(&kit)
+        .preserve_focus_on_press(true)
         .key(key)
 }
 

@@ -110,6 +110,7 @@ pub(in crate::view) fn open_definition_popover(
             }
         }
     }
+    popover.doc_id = Some(doc_id);
     if let Some(w) = state.windows.get_mut(window_key) {
         toggle_definition_popover(&mut w.sub.definition_popover, popover);
     }

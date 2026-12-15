@@ -293,12 +293,7 @@ pub(super) fn render_dock_pane(
                 && ev.x <= ev.w
                 && ev.y <= ev.h
                 && s.with_window_ctx(&k_focus, |ctx| {
-                    if ctx.window.focus_dock_slot(slot, tx) {
-                        ctx.window.sub.sync_visibility(ctx.workspace);
-                        true
-                    } else {
-                        false
-                    }
+                    ctx.window.focus_dock_slot(ctx.workspace, slot, tx)
                 })
                 .unwrap_or(false);
             if !switched {

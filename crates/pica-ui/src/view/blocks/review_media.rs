@@ -138,6 +138,7 @@ pub(in crate::view) fn wrap_block_with_inline_review(
     block_el: El,
     hunks: &[&crate::agent_inline_review::InlineHunkSnapshot],
     is_active: bool,
+    is_read_only: bool,
     mode: crate::agent_inline_review::InlineDiffViewMode,
     theme: WorkbenchTheme,
 ) -> El {
@@ -180,7 +181,7 @@ pub(in crate::view) fn wrap_block_with_inline_review(
                         undo_label,
                         crate::ui_kit::Tone::Danger,
                         false,
-                        false,
+                        is_read_only,
                         theme,
                         move |s: &mut WorkbenchState, _tx| {
                             let _ =

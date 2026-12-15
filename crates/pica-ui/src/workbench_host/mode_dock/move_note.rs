@@ -64,6 +64,9 @@ pub(crate) fn open_move_to_workspace_modal(
             .find(|p| p.is_dir() && **p != current_root)
             .cloned();
 
+        if ctx.window.sub.move_to_workspace_modal.is_none() {
+            crate::window::shortcuts::capture_overlay_origin(ctx.window, tx);
+        }
         ctx.window.sub.move_to_workspace_modal = Some(MoveToWorkspaceModal {
             document,
             target_workspace: default_target,

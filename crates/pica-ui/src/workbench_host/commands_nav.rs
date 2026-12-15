@@ -33,6 +33,7 @@ pub(crate) fn build_menu_snapshot(
             plugins: pica_settings::PluginSettings::default(),
             target,
             is_read_only: false,
+            is_workspace: false,
             recents: Vec::new(),
             can_undo: false,
             can_redo: false,
@@ -55,6 +56,7 @@ pub(crate) fn build_menu_snapshot(
         plugins: applied.plugins.clone(),
         target,
         is_read_only,
+        is_workspace: window.sub.session_mode.is_workspace(),
         recents: window.sub.session_persistence.app_state.recents().to_vec(),
         can_undo,
         can_redo,
@@ -327,11 +329,11 @@ pub(super) fn open_workspace_path_inner(
         PaneTab::Resource(resolved.clone())
     };
     let target_slot = state
-        .with_window_mut(window_key, |w| {
-            if reuse_existing_pane && let Some(slot) = w.sub.dock.pane_containing(&tab) {
-                w.focus_dock_slot(slot, tx);
+        .with_window_ctx(window_key, |ctx| {
+            if reuse_existing_pane && let Some(slot) = ctx.window.sub.dock.pane_containing(&tab) {
+                ctx.window.focus_dock_slot(ctx.workspace, slot, tx);
             }
-            w.sub.dock.active_pane
+            ctx.window.sub.dock.active_pane
         })
         .ok_or_else(|| WorkbenchError::Host("unknown window".to_owned()))?;
     if let Some(PaneTab::Document(id)) = state
@@ -713,14 +715,12 @@ pub(crate) fn dispatch_command_effect(
         CommandEffect::FocusNextPane => {
             let focused_doc = state
                 .with_window_ctx(window_key, |ctx| {
-                    if let Some(slot) = ctx.window.sub.dock.next_pane()
-                        && ctx.window.focus_dock_slot(slot, tx)
-                    {
-                        ctx.window.sub.sync_visibility(ctx.workspace);
-                        matches!(ctx.window.sub.active_surface, ActiveSurface::Document)
-                    } else {
-                        false
-                    }
+                    ctx.window
+                        .sub
+                        .dock
+                        .next_pane()
+                        .is_some_and(|slot| ctx.window.focus_dock_slot(ctx.workspace, slot, tx))
+                        && matches!(ctx.window.sub.active_surface, ActiveSurface::Document)
                 })
                 .unwrap_or(false);
             if focused_doc {
@@ -846,6 +846,12 @@ pub(crate) fn dispatch_command_effect(
                     .sub
                     .reload_glossary_now(&root, global_dir.as_deref());
                 ctx.window.sub.glossary_browser.open_modal();
+                let focus_key = if ctx.window.sub.workspace_glossary_records.is_empty() {
+                    "glossary-browser-close"
+                } else {
+                    "glossary-browser-search"
+                };
+                tx.focus_when_shown(focus_key, false);
             });
         }
         CommandEffect::OpenReview if state.is_workspace_session(window_key) => {
@@ -891,6 +897,7 @@ pub(crate) fn dispatch_command_effect(
                 }
             });
             open_export_for_active(state, window_key);
+            tx.focus_when_shown(crate::export_panel::EXPORT_OUTPUT_INPUT_KEY, false);
         }
         CommandEffect::ExportSite if state.is_workspace_session(window_key) => {
             start_site_export(state, window_key, tx);
@@ -1360,6 +1367,9 @@ pub(crate) fn dispatch_action_id(
                 state.toast_info(window_key, crate::i18n::tr("table.current_scope"), tx);
             }
         }
+        actions::INSERT_PDF_PAGE_LINK_ID => {
+            crate::window::shortcuts::dispatch_insert_pdf_page_link(state, window_key, tx);
+        }
         actions::GITHUB_SIGN_OUT_ID => state.app.github.sign_out(),
         other => {
             if let Some(cmd) = FeishuCommand::from_id(other) {
@@ -1580,7 +1590,10 @@ pub(crate) fn dispatch_quick_open_action(
     action: QuickOpenAction,
     tx: &mut Tx,
 ) {
-    state.with_window_mut(window_key, |w| w.sub.quick_open.close());
+    state.with_window_mut(window_key, |w| {
+        w.sub.quick_open.close();
+        w.overlay_return_focus.pop();
+    });
     match action {
         QuickOpenAction::OpenPath(path) => {
             let _ = open_workspace_path_interactive(state, window_key, &path, false, tx);
@@ -1731,6 +1744,9 @@ pub(crate) fn open_code_lang_popover_at_caret(
         .flatten();
     if let Some((doc_id, block_index, rel_offset, current_language)) = found {
         state.with_window_mut(window_key, |w| {
+            if w.sub.code_lang_popover.is_none() {
+                crate::window::shortcuts::capture_overlay_origin(w, tx);
+            }
             w.sub.code_lang_popover = Some(CodeLanguagePopover {
                 doc_id,
                 block_index,

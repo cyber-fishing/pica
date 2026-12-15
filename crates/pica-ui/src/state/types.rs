@@ -290,6 +290,9 @@ pub(crate) struct WindowState {
     /// consecutive `Up`/`Down` presses so key repeats never race or drop.
     pub(crate) visual_motion_queue: crate::editor_motion::VisualMotionQueue,
     pub(super) composition: Option<Composition>,
+    /// Set when Pica cancels an active IME composition internally (blur, tab/split switch, Esc)
+    /// so a stale `Ime::Commit` flushed later by Rune's `AppComposition` is ignored once.
+    pub(crate) ime_cancelled_waiting_reset: bool,
     pub(crate) status: Option<String>,
     pub(crate) notice: Option<String>,
     /// Explicit error severity flag for `status` / `notice` (replacing fragile prefix heuristics).
@@ -466,6 +469,7 @@ impl WindowState {
             caret_affinity: None,
             visual_motion_queue: crate::editor_motion::VisualMotionQueue::default(),
             composition: None,
+            ime_cancelled_waiting_reset: false,
             status: None,
             notice: None,
             status_is_error: false,
@@ -563,6 +567,45 @@ impl WindowState {
     /// Document currently holding an active IME preedit, if any.
     pub(crate) fn composition_doc(&self) -> Option<DocumentId> {
         self.composition.as_ref().map(|c| c.document)
+    }
+
+    /// Whether a blocking modal, drawer, palette, or settings/studio overlay currently
+    /// prevents editor keyboard, paste, or IME input from mutating background documents.
+    #[must_use]
+    pub(crate) fn has_blocking_overlay(&self) -> bool {
+        self.palette.is_open()
+            || self.settings_panel.is_open()
+            || self.syntax_studio.is_open()
+            || self.sub.quick_open.is_open()
+            || self.sub.export_panel.is_open()
+            || self.sub.history_ui.open
+            || self.sub.glossary_browser.open
+            || self.sub.move_to_workspace_modal.is_some()
+            || self.sub.unsaved_prompt.is_some()
+            || self.sub.discard_recovery_confirm.is_some()
+            || self.sub.plugin_approval_modal.is_some()
+            || self.sub.comparison.is_open()
+            || self.sub.files_panel.has_active_dialog()
+            || self.sub.site_visibility.is_open()
+            || self.sub.site_export.is_active()
+            || self.sub.publish_wizard.is_open()
+            || self.sub.publish_sidebar.confirming_remove()
+            || self.sub.feishu.modal().is_some()
+    }
+
+    /// Cancels any active IME composition on `self`, clearing its `marked_range` in `workspace`
+    /// and arming zombie-commit suppression.
+    pub(crate) fn cancel_composition_in(&mut self, workspace: &mut WorkspaceSession) {
+        let Some(composition) = self.composition.take() else {
+            return;
+        };
+        self.ime_cancelled_waiting_reset = true;
+        if let Some(pane) = workspace
+            .document_mut(composition.document)
+            .and_then(|document| document.pane_mut(composition.pane))
+        {
+            pane.set_marked_range(None);
+        }
     }
 
     /// Resolves the active [`DocumentId`] in the focused split pane, falling back

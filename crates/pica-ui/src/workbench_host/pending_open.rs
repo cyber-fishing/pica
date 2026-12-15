@@ -55,9 +55,25 @@ impl PendingOpen {
 }
 
 impl WindowSubsystems {
+    /// Dismisses all transient floating popovers, context menus, and dropdowns so
+    /// switching tabs, panes, or surfaces or losing window focus never leaves
+    /// floating popovers orphaned over unrelated content (#553).
+    pub(crate) fn close_transient_popovers(&mut self) {
+        self.tab_context_menu = None;
+        self.tab_overflow_open = None;
+        self.location_siblings = None;
+        self.code_lang_popover = None;
+        self.quickfix_popover = None;
+        self.spell.close_popover();
+        self.definition_popover = None;
+        self.notifications.set_open(false);
+        self.table_menu.close();
+    }
+
     /// Supersede only the interactive load. Queued session tabs may still
     /// attach in the background without taking focus from this navigation.
     pub(crate) fn begin_navigation(&mut self) {
+        self.close_transient_popovers();
         self.restore_nav_gen = self.restore_nav_gen.wrapping_add(1);
         self.staged_open.cancel();
         if let Some(token) = self.pending_open.take().and_then(|open| open.token) {

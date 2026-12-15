@@ -189,7 +189,11 @@ impl WorkbenchState {
                 modal.pending_command = Some(command_id.to_owned());
                 modal.settle = crate::plugin_approval_ui::SettleGuard::new(Some(tx.clock()));
                 self.with_window_mut(window_key, |w| {
+                    if w.sub.plugin_approval_modal.is_none() {
+                        crate::window::shortcuts::capture_overlay_origin(w, tx);
+                    }
                     w.sub.plugin_approval_modal = Some(*modal);
+                    tx.focus_when_shown(crate::plugin_approval_ui::APPROVAL_DENY_BTN_KEY, false);
                 });
             }
             Some(Err(err)) => {

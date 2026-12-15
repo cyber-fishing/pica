@@ -542,6 +542,7 @@ pub(crate) fn decision_card_modal<S: 'static>(
         .py(20.0)
         .fill(theme.kit().c.scrim)
         .center()
+        .modal(true, |_: &mut S| {})
         .on_press(move |s: &mut S, tx: &mut Tx| dismiss_cb(s, tx))
         .child(dialog_card)
 }
