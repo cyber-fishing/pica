@@ -67,10 +67,10 @@ fn interactive_nested_unordered_list_full_keyboard_flow() {
     commit_and_check_undo(&mut ed, &tx);
     assert_eq!(ed.render(), "- item 1\n  - sub 1\n- |");
 
-    // Enter on empty top-level item exits list cleanly.
+    // Enter on empty top-level item exits list cleanly with a paragraph separator (#541).
     let tx = enter(&ed.session, ed.pane_state()).unwrap();
     commit_and_check_undo(&mut ed, &tx);
-    assert_eq!(ed.render(), "- item 1\n  - sub 1\n|");
+    assert_eq!(ed.render(), "- item 1\n  - sub 1\n\n|");
 }
 
 #[test]
@@ -103,11 +103,11 @@ fn soft_enter_trailing_space_and_multi_paragraph_list_exit() {
     check("> quote|", "> quote\n> |", soft_enter);
 
     // Trailing space after empty list marker still exits on Enter.
-    check("- a\n- | ", "- a\n|", enter);
+    check("- a\n- | ", "- a\n\n|", enter);
     check("- a\n  - | ", "- a\n- | ", enter);
 
     // Empty continuation line in a multi-paragraph list item exits cleanly.
-    check("- a\n\n  b\n  |", "- a\n\n  b\n|", enter);
+    check("- a\n\n  b\n  |", "- a\n\n  b\n\n|", enter);
 }
 
 #[test]

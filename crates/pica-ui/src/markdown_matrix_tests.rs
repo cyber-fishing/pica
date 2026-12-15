@@ -260,7 +260,10 @@ fn runtime_keyboard_flows_lists_left_arrow_tables_shortcuts_and_cjk_smart_pairs(
     lrt.press(shift_key(Key::Tab));
     assert_eq!(lrt.doc_text(lid), "- item 1\n  - sub 1\n- ");
     lrt.press_key(Key::Enter);
-    assert_eq!(lrt.doc_text(lid), "- item 1\n  - sub 1\n");
+    assert_eq!(lrt.doc_text(lid), "- item 1\n  - sub 1\n\n");
+    lrt.press_key(Key::Text("正文".to_owned()));
+    lrt.press_key(Key::Enter);
+    assert_eq!(lrt.doc_text(lid), "- item 1\n  - sub 1\n\n正文\n");
     assert_editor_still_focused(&lrt, "3-level list full keyboard flow");
 
     // 1. Live list Left-arrow anti-trap across nested task list & nested blockquote.

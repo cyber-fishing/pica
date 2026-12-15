@@ -3,8 +3,10 @@
 mod commands_support;
 
 use commands_support::{check, check_none, commit_and_check_undo, open};
-use pica_buffer::BufferOffset;
-use pica_editor::commands::{backspace, enter};
+use pica_buffer::{BufferOffset, Timestamp};
+use pica_editor::ProjectionPolicy;
+use pica_editor::commands::{backspace, enter, insert_text, soft_enter};
+use pica_markdown::{DialectFlags, SyntaxKind, SyntaxTree};
 
 fn table(cases: &[(&str, &str)]) {
     for (input, expected) in cases {
@@ -184,20 +186,25 @@ fn enter_in_a_later_paragraph_of_an_item_keeps_the_indentation() {
 #[test]
 fn an_empty_item_ends_the_list_or_moves_out() {
     table(&[
-        ("- a\n- |", "- a\n|"),
+        ("- a\n- |", "- a\n\n|"),
         ("- |", "|"),
-        ("1. a\n2. |", "1. a\n|"),
+        ("- a\n\n- |", "- a\n\n|"),
+        ("1. a\n2. |", "1. a\n\n|"),
         ("- a\n  - b\n  - |", "- a\n  - b\n- |"),
+        ("- a\n  - b\n- |", "- a\n  - b\n\n|"),
         ("- a\n  - b\n    - c\n    - |", "- a\n  - b\n    - c\n  - |"),
         ("1. a\n   1. b\n   1. |\n", "1. a\n   1. b\n1. |\n"),
         ("> - |", "> |"),
+        ("> - a\n> - |", "> - a\n>\n> |"),
+        ("> - a\n>\n> - |", "> - a\n>\n> |"),
         ("> - a\n>   - b\n>   - |", "> - a\n>   - b\n> - |"),
-        ("- [ ] a\n- [ ] |", "- [ ] a\n|"),
+        ("> > - a\n> > - |", "> > - a\n> >\n> > |"),
+        ("- [ ] a\n- [ ] |", "- [ ] a\n\n|"),
         ("- [x] |", "|"),
         ("- [x]|", "|"),
         ("> - [ ]|\n> - Next", "> |\n> - Next"),
         ("  - |", "|"),
-        ("- a\n- |\n- b\n", "- a\n|\n- b\n"),
+        ("- a\n- |\n- b\n", "- a\n\n|\n- b\n"),
     ]);
 }
 
@@ -232,4 +239,148 @@ fn an_empty_quoted_line_leaves_the_quote() {
 fn the_ime_composition_owns_the_key() {
     check_none("- ⟦a⟧|", enter);
     check_none("```|⟦x⟧", enter);
+    check_none("- 甲\n- ⟦正文⟧|", enter);
+}
+
+#[test]
+fn exiting_list_starts_independent_paragraph_for_subsequent_typing_and_enter() {
+    for crlf in [false, true] {
+        for projection in [ProjectionPolicy::LiveWysiwyg, ProjectionPolicy::RawSource] {
+            let mut ed = open("- 甲|", crlf);
+            ed.session
+                .pane_mut(ed.pane)
+                .unwrap()
+                .set_projection(projection);
+
+            let tx1 = enter(&ed.session, ed.pane_state()).unwrap();
+            commit_and_check_undo(&mut ed, &tx1);
+            let tx2 = enter(&ed.session, ed.pane_state()).unwrap();
+            commit_and_check_undo(&mut ed, &tx2);
+            let tx3 = insert_text(&ed.session, ed.pane_state(), "正文").unwrap();
+            commit_and_check_undo(&mut ed, &tx3);
+
+            let eol = if crlf { "\r\n" } else { "\n" };
+            let after_text = format!("- 甲{eol}{eol}正文");
+            assert_eq!(ed.session.text().to_string(), after_text);
+
+            // Incremental CST and fresh full reparse both place `正文` in a
+            // top-level Paragraph outside the List (#541).
+            let full = SyntaxTree::parse(&after_text, DialectFlags::pica());
+            assert_eq!(ed.session.syntax().root().green(), full.root().green());
+            let top_kinds: Vec<SyntaxKind> = (0..ed.session.syntax().top_level_count())
+                .filter_map(|i| ed.session.syntax().top_level_kind(i))
+                .collect();
+            assert_eq!(
+                top_kinds,
+                vec![SyntaxKind::List, SyntaxKind::Paragraph],
+                "expected independent paragraph outside list (crlf={crlf}, projection={projection:?})"
+            );
+
+            // Next Return stays in normal text without re-creating a list bullet.
+            let tx4 = enter(&ed.session, ed.pane_state()).unwrap();
+            commit_and_check_undo(&mut ed, &tx4);
+            assert_eq!(
+                ed.session.text().to_string(),
+                format!("- 甲{eol}{eol}正文{eol}")
+            );
+            assert_eq!(
+                ed.pane_state().selections().primary().head,
+                ed.session.text().end()
+            );
+
+            // Undo/redo across all four steps cleanly restores every state.
+            for _ in 0..4 {
+                ed.session.undo(Some(ed.pane)).unwrap();
+            }
+            assert_eq!(ed.session.text().to_string(), "- 甲");
+            for _ in 0..4 {
+                ed.session.redo(Some(ed.pane)).unwrap();
+            }
+            assert_eq!(
+                ed.session.text().to_string(),
+                format!("- 甲{eol}{eol}正文{eol}")
+            );
+        }
+    }
+}
+
+#[test]
+fn nested_three_level_blockquote_midlist_and_shift_enter_list_exit() {
+    // 3-level nested list steps out level-by-level, then exits into top-level paragraph.
+    let mut nested = open("- a\n  - b\n    - c|", false);
+    let tx = enter(&nested.session, nested.pane_state()).unwrap();
+    commit_and_check_undo(&mut nested, &tx);
+    assert_eq!(nested.render(), "- a\n  - b\n    - c\n    - |");
+
+    let tx = enter(&nested.session, nested.pane_state()).unwrap();
+    commit_and_check_undo(&mut nested, &tx);
+    assert_eq!(nested.render(), "- a\n  - b\n    - c\n  - |");
+
+    let tx = enter(&nested.session, nested.pane_state()).unwrap();
+    commit_and_check_undo(&mut nested, &tx);
+    assert_eq!(nested.render(), "- a\n  - b\n    - c\n- |");
+
+    let tx = enter(&nested.session, nested.pane_state()).unwrap();
+    commit_and_check_undo(&mut nested, &tx);
+    assert_eq!(nested.render(), "- a\n  - b\n    - c\n\n|");
+
+    let tx = insert_text(&nested.session, nested.pane_state(), "独立段落").unwrap();
+    commit_and_check_undo(&mut nested, &tx);
+    let tx = enter(&nested.session, nested.pane_state()).unwrap();
+    commit_and_check_undo(&mut nested, &tx);
+    assert_eq!(nested.render(), "- a\n  - b\n    - c\n\n独立段落\n|");
+
+    // Blockquote list exit keeps the quote level and places typed text outside the list.
+    let mut quoted = open("> - 甲|", false);
+    for _ in 0..2 {
+        let tx = enter(&quoted.session, quoted.pane_state()).unwrap();
+        commit_and_check_undo(&mut quoted, &tx);
+    }
+    assert_eq!(quoted.render(), "> - 甲\n>\n> |");
+    let tx = insert_text(&quoted.session, quoted.pane_state(), "引用正文").unwrap();
+    commit_and_check_undo(&mut quoted, &tx);
+    let tx = enter(&quoted.session, quoted.pane_state()).unwrap();
+    commit_and_check_undo(&mut quoted, &tx);
+    assert_eq!(quoted.render(), "> - 甲\n>\n> 引用正文\n> |");
+    let quote_children: Vec<SyntaxKind> = quoted
+        .session
+        .syntax()
+        .root()
+        .child_nodes()
+        .find(|n| n.kind() == SyntaxKind::BlockQuote)
+        .unwrap()
+        .child_nodes()
+        .map(|n| n.kind())
+        .filter(|k| !matches!(k, SyntaxKind::BlankLines | SyntaxKind::QuoteMarker))
+        .collect();
+    assert_eq!(
+        quote_children,
+        vec![SyntaxKind::List, SyntaxKind::Paragraph]
+    );
+
+    // Mid-list exit preserves following items and their nested hierarchy.
+    let mut mid = open("- 一\n- |\n- 二\n  - 二之一\n", false);
+    let tx = enter(&mid.session, mid.pane_state()).unwrap();
+    commit_and_check_undo(&mut mid, &tx);
+    let tx = insert_text(&mid.session, mid.pane_state(), "插段").unwrap();
+    commit_and_check_undo(&mut mid, &tx);
+    let tx = enter(&mid.session, mid.pane_state()).unwrap();
+    commit_and_check_undo(&mut mid, &tx);
+    assert_eq!(mid.render(), "- 一\n\n插段\n|\n- 二\n  - 二之一\n");
+    let mid_kinds: Vec<SyntaxKind> = (0..mid.session.syntax().top_level_count())
+        .filter_map(|i| mid.session.syntax().top_level_kind(i))
+        .filter(|k| *k != SyntaxKind::BlankLines)
+        .collect();
+    assert_eq!(
+        mid_kinds,
+        vec![SyntaxKind::List, SyntaxKind::Paragraph, SyntaxKind::List]
+    );
+
+    // Shift+Return keeps continuation inside the current list item.
+    let mut soft = open("- 甲|", false);
+    let tx = soft_enter(&soft.session, soft.pane_state()).unwrap();
+    soft.session
+        .commit(Some(soft.pane), &tx, None, Timestamp::from_millis(1))
+        .unwrap();
+    assert_eq!(soft.render(), "- 甲\n  |");
 }

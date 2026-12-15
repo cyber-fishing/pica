@@ -7,8 +7,8 @@ use pica_buffer::{
 use pica_markdown::{RedNode, SyntaxKind, TokenKind};
 
 use super::context::{
-    Context, Segment, SegmentKind, continuation_text, line_ending_of, prefix_end, row_of,
-    single_caret, snapped_selections,
+    Context, Segment, SegmentKind, continuation_text, line_ending_of, line_segments, prefix_end,
+    row_of, single_caret, snapped_selections,
 };
 use super::edit::{finish, replace_each};
 use super::fence;
@@ -175,11 +175,7 @@ fn continue_list(ctx: &Context<'_>) -> Option<Transaction> {
                 .rfind(|segment| segment.kind == SegmentKind::Quote)
                 .map_or(ctx.line().start, |segment| segment.range.end);
             if keep_end < ctx.line().end {
-                return finish(
-                    vec![TextEdit::delete(keep_end..ctx.line().end)],
-                    SelectionSet::caret(keep_end),
-                    UndoPolicy::Boundary,
-                );
+                return finish_list_exit(ctx, keep_end);
             }
         }
     }
@@ -255,11 +251,67 @@ fn exit_empty_item(ctx: &Context<'_>, item: &RedNode, parts: &ItemParts) -> Opti
         .iter()
         .rfind(|segment| segment.kind == SegmentKind::Quote)
         .map_or(ctx.line().start, |segment| segment.range.end);
+    finish_list_exit(ctx, keep_end)
+}
+
+/// Completes exiting a top-level (or blockquote-direct) list item at `keep_end`.
+///
+/// When the immediately preceding line holds non-blank content inside the same
+/// list, inserts a blank separator line (preserving any enclosing quote prefix)
+/// so text typed immediately after exiting starts a fresh paragraph instead of
+/// lazily continuing the preceding list item (CommonMark §5.2, #541).
+fn finish_list_exit(ctx: &Context<'_>, keep_end: BufferOffset) -> Option<Transaction> {
+    if let Some(eol) = list_exit_separator_eol(ctx) {
+        let line = ctx.line();
+        if keep_end > line.start {
+            let quote_prefix = ctx.text().slice(line.start..keep_end).into_owned();
+            let blank_quote = quote_prefix.trim_end();
+            let replacement = format!("{blank_quote}{eol}{quote_prefix}");
+            let caret = line.start + replacement.len();
+            return finish(
+                vec![TextEdit::replace(line, replacement)],
+                SelectionSet::caret(caret),
+                UndoPolicy::Boundary,
+            );
+        }
+        let caret = keep_end + eol.len();
+        return finish(
+            vec![TextEdit::replace(keep_end..line.end, eol.to_owned())],
+            SelectionSet::caret(caret),
+            UndoPolicy::Boundary,
+        );
+    }
     finish(
         vec![TextEdit::delete(keep_end..ctx.line().end)],
         SelectionSet::caret(keep_end),
         UndoPolicy::Boundary,
     )
+}
+
+/// Returns the line ending to use for a blank separator line when exiting a
+/// list immediately after a non-blank line inside the same list, or `None` when
+/// no separator is needed (first item, or already preceded by a blank line).
+fn list_exit_separator_eol(ctx: &Context<'_>) -> Option<&'static str> {
+    let prev_row = ctx.row().checked_sub(1)?;
+    let list = ctx.enclosing(&[SyntaxKind::List])?;
+    let text = ctx.text();
+    let prev_line = text.line_range(prev_row)?;
+    if prev_line.end <= list.range().start {
+        return None;
+    }
+    let prev_segments = line_segments(ctx.session(), &prev_line);
+    let after_quotes = prev_segments
+        .iter()
+        .rfind(|segment| segment.kind == SegmentKind::Quote)
+        .map_or(prev_line.start, |segment| segment.range.end);
+    let prev_is_blank = text
+        .slice(after_quotes..prev_line.end.max(after_quotes))
+        .chars()
+        .all(char::is_whitespace);
+    if prev_is_blank {
+        return None;
+    }
+    Some(line_ending_of(ctx.session(), &prev_line).as_str())
 }
 
 fn continue_quote(ctx: &Context<'_>) -> Option<Transaction> {

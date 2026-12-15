@@ -124,9 +124,12 @@ fn full_list_keyboard_flow_three_levels_empty_tab_backspace_outdent_and_exit() {
         assert_eq!(norm(ed.render()), "- top\n  - child\n- |");
         assert!(outdent(&ed.session, ed.pane_state()).is_none());
 
-        // 6. Enter on empty level-1 item exits list cleanly.
+        // 6. Enter on empty level-1 item exits list cleanly with a paragraph separator (#541).
         apply_step(&mut ed, enter);
-        assert_eq!(norm(ed.render()), "- top\n  - child\n|");
+        assert_eq!(norm(ed.render()), "- top\n  - child\n\n|");
+        apply_step(&mut ed, |s, p| insert_text(s, p, "正文"));
+        apply_step(&mut ed, enter);
+        assert_eq!(norm(ed.render()), "- top\n  - child\n\n正文\n|");
     }
 }
 
