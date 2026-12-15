@@ -514,8 +514,7 @@ def main() -> int:
                 cfg_zh,
                 "dark",
                 [
-                    {"t": 0.12, "type": "key", "name": "p", "cmd": True, "ctrl": True, "shift": True},
-                    {"t": 0.3, "type": "click", "key": "desk-all"},
+                    {"t": 0.12, "type": "click", "key": "desk-all"},
                 ],
                 55,
             ),

@@ -115,6 +115,22 @@ pub(in crate::view) fn mount_live_math_edit_previews(
     let math_size = ctx.sheet.inline_math_size(&leaf.kind);
     let math_color = ctx.sheet.block_for_leaf(&leaf.kind).color;
 
+    // Table cell formulas anchor to the outer table container (`rich-table-*`) rather than an
+    // inline token inside the cell so the live preview never occludes the active cell, adjacent
+    // rows/columns, headers, or table controls (#536).
+    if matches!(leaf.kind, LeafKind::Table) {
+        mount_table_live_math_preview(
+            ctx,
+            block_index,
+            leaf,
+            spans,
+            math_size,
+            math_color,
+            overlays,
+        );
+        return;
+    }
+
     for (span_idx, sp) in spans.into_iter().enumerate() {
         if !range_touches_reveal(&sp.range, ctx.reveal) {
             continue;
@@ -178,6 +194,125 @@ pub(in crate::view) fn mount_live_math_edit_previews(
                 .anchored_margin(6.0),
         );
     }
+}
+
+/// Mounts a single non-overlapping live LaTeX preview card for revealed `$...$`
+/// span(s) inside an active table cell, anchored outside the entire table container
+/// (`rich-table-*`) and bounded inside `document-scroll` (#536).
+fn mount_table_live_math_preview(
+    ctx: &BlockRenderCtx<'_>,
+    block_index: usize,
+    leaf: &LeafSnapshot,
+    spans: Vec<crate::rich_islands::math::InlineMathSpan>,
+    math_size: f32,
+    math_color: Color,
+    overlays: &mut Vec<El>,
+) {
+    let theme = ctx.theme;
+    let max_card_w = ctx.avail_width.clamp(120.0, 560.0);
+    let inner_max_w = (max_card_w - 22.0).max(80.0);
+
+    let mut first_span_idx = None;
+    let mut items: Vec<El> = Vec::new();
+    let mut natural_w = 0.0_f32;
+    let mut max_item_h = 26.0_f32;
+
+    for (span_idx, sp) in spans.into_iter().enumerate() {
+        if !range_touches_reveal(&sp.range, ctx.reveal) {
+            continue;
+        }
+        let body = ctx.document.text().slice(sp.body).to_string();
+        let trimmed = body.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if first_span_idx.is_none() {
+            first_span_idx = Some(span_idx);
+        }
+        if let Some((w, h, _, img_el)) = inline_math_box_sized_mode(
+            &ctx.host.app.islands.math,
+            trimmed,
+            sp.display,
+            math_size,
+            math_color,
+            ctx.scale,
+            true,
+        ) {
+            natural_w = natural_w.max(w);
+            max_item_h = max_item_h.max(h + 12.0);
+            let lane = row()
+                .w(w)
+                .h(h)
+                .shrink_by(0.0)
+                .items_center()
+                .child(img_el.shrink_by(0.0));
+            if w > inner_max_w {
+                items.push(
+                    el().key(format!(
+                        "{}math-live-preview-scroll-x-b{block_index}-l{}-s{span_idx}",
+                        ctx.key_prefix, leaf.index
+                    ))
+                    .max_w(inner_max_w)
+                    .scroll_x()
+                    .child(lane),
+                );
+            } else {
+                items.push(lane);
+            }
+        } else {
+            natural_w = natural_w.max(60.0);
+            items.push(
+                row()
+                    .gap(4.0)
+                    .items_center()
+                    .child(text("LaTeX …").font(theme.mono_sm).color(theme.muted)),
+            );
+        }
+    }
+
+    let Some(first_idx) = first_span_idx else {
+        return;
+    };
+
+    let key = format!(
+        "{}math-live-preview-table-b{block_index}-l{}-s{first_idx}",
+        ctx.key_prefix, leaf.index
+    );
+    let table_key =
+        crate::rich_islands::table::table_element_key(ctx.document.revision(), leaf.range.start);
+    let scroll_boundary = format!("{}document-scroll", ctx.key_prefix);
+    let card_min_w = (natural_w + 22.0).min(max_card_w).max(76.0);
+
+    let mut content = col().gap(6.0).min_w(0.0);
+    for item in items {
+        content = content.child(item);
+    }
+
+    let card = col()
+        .key(key)
+        .min_w(card_min_w)
+        .max_w(max_card_w)
+        .min_h(max_item_h)
+        .px(10.0)
+        .py(6.0)
+        .fill(theme.raised)
+        .radius(8.0)
+        .border(1.0, theme.rule)
+        .box_shadow(Shadow {
+            x: 0.0,
+            y: 6.0,
+            blur: 18.0,
+            spread: -4.0,
+            color: Color::BLACK.alpha(if theme.dark { 0.36 } else { 0.14 }),
+            inset: false,
+        })
+        .child(content);
+
+    overlays.push(
+        card.anchored_fit(table_key, rune::Side::Bottom, rune::Align::Start, 6.0)
+            .anchored_in(scroll_boundary)
+            .anchored_margin(8.0),
+    );
 }
 
 /// Resolves a block-relative UTF-8 offset into the active document's live

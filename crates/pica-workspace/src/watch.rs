@@ -123,13 +123,22 @@ impl FileWatcher {
     }
 }
 
-/// Excludes cache writes before they can fill the bounded watcher queue.
+/// Excludes cache writes and atomic-save `.pica-save-*.tmp` sibling files before
+/// they can trigger redundant watcher refreshes (#540).
 fn discard_cache_paths(root: &Path, event: &mut Event) -> bool {
     if event.paths.is_empty() {
         return false;
     }
-    event.paths.retain(|path| !is_workspace_cache(root, path));
+    event
+        .paths
+        .retain(|path| !is_workspace_cache(root, path) && !is_atomic_save_temp(path));
     event.paths.is_empty()
+}
+
+fn is_atomic_save_temp(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with(".pica-save-") && name.ends_with(".tmp"))
 }
 
 impl WorkspaceSession {

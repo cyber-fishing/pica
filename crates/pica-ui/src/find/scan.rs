@@ -256,6 +256,10 @@ pub(crate) fn open(state: &mut WorkbenchState, key: &str, replace: bool, tx: &mu
             let doc = view.workspace.document(target.doc)?;
             let pane = doc.pane(target.pane)?;
             let selection = pane.selections().primary().range();
+            let was_visible = view.window.find.visible;
+            if !was_visible {
+                crate::window::shortcuts::capture_overlay_origin(view.window, tx);
+            }
             let panel = &mut view.window.find;
             // A short literal selection is a useful query. Never flatten a long
             // selection, put newlines in a single-line input, or reinterpret a

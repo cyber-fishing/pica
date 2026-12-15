@@ -272,8 +272,8 @@ impl AgentActivityTracker {
     }
 
     fn prune_expired(&mut self, now_ms: u64) {
-        let cutoff = now_ms.saturating_sub(self.window_ms);
-        self.touches.retain(|entry| entry.timestamp_ms >= cutoff);
+        self.touches
+            .retain(|entry| now_ms.saturating_sub(entry.timestamp_ms) < self.window_ms);
     }
 
     fn collect_warnings(&self, current: &AgentTouch) -> Vec<ConcurrentAgentWarning> {
@@ -394,17 +394,28 @@ pub(crate) fn workspace_touch(
     }
 }
 
-/// Returns recent touches recorded for `workspace_root`.
-pub(crate) fn workspace_recent_touches(workspace_root: &Path) -> Vec<AgentTouch> {
+/// Returns non-expired recent touches recorded for `workspace_root` at `now_ms`,
+/// pruning any expired entries from the workspace tracker first (#535).
+pub(crate) fn workspace_recent_touches_at(workspace_root: &Path, now_ms: u64) -> Vec<AgentTouch> {
     let key = canonical_workspace_key(workspace_root);
-    let guard = match workspace_registry().lock() {
+    let mut guard = match workspace_registry().lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
-    guard
-        .get(&key)
-        .map(|tracker| tracker.touches.clone())
-        .unwrap_or_default()
+    let Some(tracker) = guard.get_mut(&key) else {
+        return Vec::new();
+    };
+    tracker.prune_expired(now_ms);
+    let touches = tracker.touches.clone();
+    if tracker.touches.is_empty() {
+        guard.remove(&key);
+    }
+    touches
+}
+
+/// Returns recent touches recorded for `workspace_root` pruned against real current time.
+pub(crate) fn workspace_recent_touches(workspace_root: &Path) -> Vec<AgentTouch> {
+    workspace_recent_touches_at(workspace_root, crate::clock::now_millis())
 }
 
 #[cfg(test)]
@@ -527,5 +538,55 @@ mod tests {
             is_write: false,
         });
         assert!(expired.is_empty());
+        // Exact expiry boundary (`elapsed == window_ms`) expires the older touch.
+        let mut boundary = AgentActivityTracker::new(10_000);
+        assert!(
+            boundary
+                .record_and_check(AgentTouch {
+                    doc_path: "guide.md".to_owned(),
+                    target: None,
+                    agent_name: "Claude Code".to_owned(),
+                    timestamp_ms: 1_000,
+                    command: "doc_read".to_owned(),
+                    is_write: false,
+                })
+                .is_empty()
+        );
+        let at_edge = boundary.check(&AgentTouch {
+            doc_path: "guide.md".to_owned(),
+            target: None,
+            agent_name: "Codex".to_owned(),
+            timestamp_ms: 10_999,
+            command: "doc_read".to_owned(),
+            is_write: false,
+        });
+        assert_eq!(at_edge.len(), 1);
+        let exact_expired = boundary.check(&AgentTouch {
+            doc_path: "guide.md".to_owned(),
+            target: None,
+            agent_name: "Codex".to_owned(),
+            timestamp_ms: 11_000,
+            command: "doc_read".to_owned(),
+            is_write: false,
+        });
+        assert!(exact_expired.is_empty());
+
+        // Reading workspace_recent_touches_at prunes expired entries without any new agent call.
+        let fake_ws = Path::new("/tmp/pica-test-prune-recent-touches-535");
+        let _ = workspace_touch(
+            fake_ws,
+            5_000,
+            AgentTouch {
+                doc_path: "notes/example.md".to_owned(),
+                target: None,
+                agent_name: "Claude Code".to_owned(),
+                timestamp_ms: 10_000,
+                command: "doc_read".to_owned(),
+                is_write: false,
+            },
+            true,
+        );
+        assert_eq!(workspace_recent_touches_at(fake_ws, 14_999).len(), 1);
+        assert!(workspace_recent_touches_at(fake_ws, 15_000).is_empty());
     }
 }

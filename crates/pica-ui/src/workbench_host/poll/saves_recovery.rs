@@ -30,7 +30,9 @@ pub(super) fn handle_save_outcome(
                 .workspace
                 .document(doc_id)
                 .is_some_and(pica_editor::DocumentSession::is_dirty);
-            if ctx.window.active_document_id() == Some(doc_id) {
+            if completed.trigger == crate::persistence::SaveTrigger::Manual
+                && ctx.window.active_document_id() == Some(doc_id)
+            {
                 ctx.window.status = (!newer_edits).then(|| format!("Saved {path_label}"));
             }
             if ctx.window.notice.is_some() {
@@ -69,7 +71,9 @@ pub(super) fn handle_save_outcome(
                 {
                     ctx.window.sub.doc_flash = None;
                 }
-            } else if ctx.window.active_document_id() == Some(doc_id) {
+            } else if completed.trigger == crate::persistence::SaveTrigger::Manual
+                && ctx.window.active_document_id() == Some(doc_id)
+            {
                 let flash_until = now + DOC_FLASH_SECS;
                 ctx.window.sub.toasts.dismiss_top_center(now, Some(tx));
                 ctx.window.sub.doc_flash = Some(DocActionFlash {
@@ -223,7 +227,11 @@ pub(super) fn poll_saves_recovery_and_media_import(
         .autosave
         .take_due(&applied.files, now_inst, composing_doc);
     for doc_id in due_autosave {
-        let _ = ctx.window.sub.save_flow.start(ctx.workspace, doc_id);
+        let _ = ctx
+            .window
+            .sub
+            .save_flow
+            .start_autosave(ctx.workspace, doc_id);
     }
     changed |= ctx.window.sub.recovery.poll_scan();
     if let Some(issue) = ctx.window.sub.recovery.take_startup_issue() {

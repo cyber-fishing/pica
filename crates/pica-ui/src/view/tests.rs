@@ -337,8 +337,8 @@ fn command_palette_shortcut_filters_and_executes_in_the_originating_window() {
         .boot((900.0, 650.0), true);
     let id = rt.active_doc();
     rt.press(cmd_shift_key('p'));
-    assert!(rt.has_key("actions-panel"));
-    assert!(rt.element("actions-query").focused);
+    assert!(rt.has_key(crate::commands::PALETTE_KEY));
+    assert!(rt.element(crate::commands::QUERY_KEY).focused);
 
     rt.press_key(Key::Text("实时".to_owned()));
     rt.press_key(Key::Enter);
@@ -1053,6 +1053,263 @@ fn virtualized_large_doc_uses_scrollbar_keys_sidebar_and_keeps_wide_tables_non_o
     assert!(
         c0[0] + c0[2] <= c1[0] + 0.5,
         "table columns overlapped: c0={c0:?}, c1={c1:?}"
+    );
+}
+
+#[test]
+fn document_vertical_scrollbar_always_visible_on_overflow_hidden_on_short_and_preserves_selection()
+{
+    let mut long_md = String::from("# Long Document\n\n");
+    for i in 0..80 {
+        long_md.push_str(&format!(
+            "Paragraph {i}: scrollable content line for vertical scrollbar verification.\n\n"
+        ));
+    }
+
+    // 1. Long doc: visible scrollbar thumb at rest (no hover, no scroll) across Source, Live, Read-Only.
+    for dark in [true, false] {
+        let mut rt = TestWorkbench::new()
+            .with_files(&[
+                ("long.md", long_md.as_str()),
+                ("short.md", "# Short\n\nOne short line.\n"),
+            ])
+            .open_markdown("long.md")
+            .live()
+            .boot_strict((1100.0, 680.0), dark);
+
+        let doc_id = rt.active_doc();
+        for proj in [
+            pica_editor::ProjectionPolicy::LiveWysiwyg,
+            pica_editor::ProjectionPolicy::RawSource,
+            pica_editor::ProjectionPolicy::Reading,
+        ] {
+            rt.with_tx(|s, _| {
+                s.set_projection(proj);
+            });
+            rt.frame(1.2);
+            rt.frame(0.1);
+
+            let vp = rt.element_rect("document-scroll");
+            let els = rt.elements();
+            let thumb = els
+                .iter()
+                .find(|e| {
+                    !e.exiting
+                        && e.key.as_deref() == Some("thumb")
+                        && e.path.contains("document-scrollbar")
+                })
+                .unwrap_or_else(|| {
+                    panic!("expected visible scrollbar thumb at rest for {proj:?} dark={dark}")
+                });
+            assert!(
+                thumb.opacity > 0.5,
+                "scrollbar thumb must remain visible at rest (opacity={}, proj={proj:?}, dark={dark})",
+                thumb.opacity
+            );
+            assert!(
+                thumb.rect[2] >= 4.0 && thumb.rect[3] >= 24.0,
+                "scrollbar thumb geometry must be non-zero: {:?}",
+                thumb.rect
+            );
+            assert!(
+                thumb.rect[0] >= vp[0] + vp[2] - 24.0
+                    && thumb.rect[0] + thumb.rect[2] <= vp[0] + vp[2] + 2.0,
+                "scrollbar thumb {:?} must sit at right edge of document-scroll {:?}",
+                thumb.rect,
+                vp
+            );
+        }
+
+        // 2. Clicking the scrollbar track scrolls the viewport without moving text selection.
+        rt.with_tx(|s, _| {
+            s.set_projection(pica_editor::ProjectionPolicy::LiveWysiwyg);
+        });
+        rt.focus_editor();
+        rt.place_caret(5);
+        let sel_before = rt.primary_selection(doc_id);
+        let scroll_before = rt.main_win().editor_scroll_y.get();
+        let vp = rt.element_rect("document-scroll");
+        let track_x = vp[0] + vp[2] - 5.0;
+        let track_y = vp[1] + vp[3] * 0.75;
+        rt.pointer_move(track_x, track_y);
+        rt.pointer_down(track_x, track_y);
+        rt.pointer_up(track_x, track_y);
+        rt.frame(0.05);
+        rt.frame(0.05);
+        assert!(
+            rt.main_win().editor_scroll_y.get() > scroll_before + 10.0,
+            "clicking scrollbar track must scroll document down (before={scroll_before}, after={})",
+            rt.main_win().editor_scroll_y.get()
+        );
+        assert_eq!(
+            rt.primary_selection(doc_id),
+            sel_before,
+            "scrollbar track click must not move text selection"
+        );
+
+        // 3. Short document fitting within one screen hides the thumb.
+        rt.with_tx(|s, tx| {
+            crate::workbench_host::open_workspace_path(
+                s,
+                crate::state::MAIN_WINDOW_KEY,
+                "short.md",
+                false,
+                tx,
+            )
+            .expect("open short.md");
+        });
+        rt.frame(0.2);
+        rt.frame(0.2);
+        let short_thumb_visible = rt.elements().iter().any(|e| {
+            !e.exiting
+                && e.key.as_deref() == Some("thumb")
+                && e.path.contains("document-scrollbar")
+                && e.opacity > 0.05
+                && e.rect[3] > 1.0
+        });
+        assert!(
+            !short_thumb_visible,
+            "short non-overflowing document must hide the vertical scrollbar thumb"
+        );
+    }
+}
+
+#[test]
+fn issue_540_save_keeps_sidebar_rows_document_viewport_and_autosave_toasts_stable() {
+    let mut long_body = String::from("# 第二节\n\n");
+    for i in 0..45 {
+        long_body.push_str(&format!(
+            "第 {i} 段正文内容，用于测试保存时双行文件列表与正文视口稳定性。\n\n"
+        ));
+    }
+    let mut rt = TestWorkbench::new()
+        .with_files(&[
+            ("01.md", "# 第一节\n\n开篇内容。\n"),
+            ("02.md", &long_body),
+            ("03.md", "# 第三节\n\n结尾内容。\n"),
+        ])
+        .open_markdown("02.md")
+        .live()
+        .boot_strict((1200.0, 760.0), false);
+    rt.open_navigation();
+    rt.frame(0.1);
+
+    let p2 = rt.state.workspace.resolve("02.md").unwrap();
+    let p3 = rt.state.workspace.resolve("03.md").unwrap();
+    let row2_key = crate::files_panel::row_key(&p2);
+    let row3_key = crate::files_panel::row_key(&p3);
+    assert_eq!(
+        rt.main_win().sub.files_panel.cached_note_title("02.md"),
+        Some("第二节")
+    );
+
+    // Scroll document to middle, record baseline sidebar row heights & Y positions.
+    let doc_id = rt.active_doc();
+    let rev_before = rt.state.workspace.document(doc_id).unwrap().revision();
+    let r2_before = rt.element_rect(&row2_key);
+    let r3_before = rt.element_rect(&row3_key);
+    assert!(
+        r2_before[3] > 32.0,
+        "expected double-line row for 02.md (# 第二节), got height {}",
+        r2_before[3]
+    );
+
+    // Edit body (keep title unchanged), verify row geometry stays identical while dirty.
+    rt.focus_editor();
+    let edit_pos = long_body.find("第 2 段").unwrap();
+    rt.place_caret(edit_pos);
+    rt.press_key(rune::Key::Text("改".to_owned()));
+    rt.frame(0.05);
+    let r2_dirty = rt.element_rect(&row2_key);
+    let r3_dirty = rt.element_rect(&row3_key);
+    assert!(
+        (r2_dirty[3] - r2_before[3]).abs() <= 0.5 && (r3_dirty[1] - r3_before[1]).abs() <= 0.5,
+        "dirty transition shifted sidebar rows: r2={r2_before:?}->{r2_dirty:?}, r3={r3_before:?}->{r3_dirty:?}"
+    );
+    let rev_after_edit = rt.state.workspace.document(doc_id).unwrap().revision();
+    assert_ne!(rev_after_edit, rev_before);
+    let sel_after_edit = rt.primary_selection(doc_id);
+    let scroll_before_save = rt.main_win().editor_scroll_y.get();
+
+    // Push a Top-Center "Copied" toast, then trigger silent background auto-save (#542 #3 + #540).
+    rt.with_tx(|s, tx| {
+        let now = tx.clock();
+        if let Some(w) = s.windows.get_mut(crate::state::MAIN_WINDOW_KEY) {
+            w.sub.toasts.push_info("Copied".to_owned(), now, Some(tx));
+            let _ = w.sub.save_flow.start_autosave(&mut s.workspace, doc_id);
+        }
+    });
+    for _ in 0..20 {
+        rt.frame(0.05);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        if !rt.main_win().sub.save_flow.has_in_flight() {
+            break;
+        }
+    }
+    rt.frame(0.05);
+
+    // Auto-save must NOT clobber the "Copied" toast or flash `doc_flash`.
+    assert!(
+        rt.main_win().sub.doc_flash.is_none(),
+        "background auto-save must not flash top-center Saved toast"
+    );
+    assert!(
+        rt.main_win()
+            .sub
+            .toasts
+            .latest()
+            .is_some_and(|t| t.title == "Copied"),
+        "background auto-save must not dismiss active top-center Copied toast"
+    );
+
+    // Simulate watcher Paths + Rescan events arriving after save; verify zero intermediate-frame
+    // title disappearance or vertical row jump!
+    for changes in [
+        pica_workspace::FileChanges::Paths(std::collections::BTreeSet::from([p2.clone()])),
+        pica_workspace::FileChanges::Rescan,
+    ] {
+        rt.with_tx(|s, _| {
+            if let Some(w) = s.windows.get_mut(crate::state::MAIN_WINDOW_KEY) {
+                w.sub.files_panel.refresh_changes(&changes, &s.workspace);
+            }
+        });
+        rt.frame(0.016);
+        assert_eq!(
+            rt.main_win().sub.files_panel.cached_note_title("02.md"),
+            Some("第二节"),
+            "title must never disappear on intermediate frame after {changes:?}"
+        );
+        let r2_now = rt.element_rect(&row2_key);
+        let r3_now = rt.element_rect(&row3_key);
+        assert!(
+            (r2_now[3] - r2_before[3]).abs() <= 0.5 && (r3_now[1] - r3_before[1]).abs() <= 0.5,
+            "sidebar row jumped on {changes:?}: r2={r2_before:?}->{r2_now:?}, r3={r3_before:?}->{r3_now:?}"
+        );
+    }
+
+    // Document revision, selection, and scroll remain untouched across save + reconcile.
+    assert_eq!(
+        rt.state.workspace.document(doc_id).unwrap().revision(),
+        rev_after_edit
+    );
+    assert_eq!(rt.primary_selection(doc_id), sel_after_edit);
+    assert!((rt.main_win().editor_scroll_y.get() - scroll_before_save).abs() <= 0.5);
+
+    // Real title change updates immediately on refresh!
+    rt.place_caret("# 第二节".len());
+    rt.press_key(rune::Key::Text("新".to_owned()));
+    rt.with_tx(|s, _| {
+        if let Some(w) = s.windows.get_mut(crate::state::MAIN_WINDOW_KEY) {
+            w.sub.files_panel.refresh_changes(
+                &pica_workspace::FileChanges::Paths(std::collections::BTreeSet::from([p2.clone()])),
+                &s.workspace,
+            );
+        }
+    });
+    rt.frame(0.05);
+    assert_eq!(
+        rt.main_win().sub.files_panel.cached_note_title("02.md"),
+        Some("第二节新")
     );
 }
 

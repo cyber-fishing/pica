@@ -335,23 +335,29 @@ pub(super) fn poll_active_doc_and_channels(
     if let Some(rx) = &ctx.window.sub.glossary_rx
         && let Ok((entries, records)) = rx.try_recv()
     {
-        ctx.window.sub.workspace_glossary = entries;
-        ctx.window.sub.workspace_glossary_records = records;
-        ctx.window.sub.glossary_epoch = ctx.window.sub.glossary_epoch.wrapping_add(1);
+        if ctx.window.sub.workspace_glossary != entries
+            || ctx.window.sub.workspace_glossary_records != records
+        {
+            ctx.window.sub.workspace_glossary = entries;
+            ctx.window.sub.workspace_glossary_records = records;
+            ctx.window.sub.glossary_epoch = ctx.window.sub.glossary_epoch.wrapping_add(1);
+            changed = true;
+        }
         ctx.window.sub.glossary_rx = None;
-        changed = true;
     }
     if let Some(rx) = &ctx.window.sub.custom_syntax_rx
         && let Ok(rules) = rx.try_recv()
     {
-        ctx.window.sub.workspace_custom_syntax = rules.clone();
-        ctx.window.sub.custom_syntax_rx = None;
-        ctx.window.snapshot_cache.borrow_mut().clear();
-        if !ctx.window.syntax_studio.is_dirty() {
-            let committed = ctx.window.settings_panel.applied_settings();
-            ctx.window.syntax_studio.sync_baselines(&committed, &rules);
+        if ctx.window.sub.workspace_custom_syntax != rules {
+            ctx.window.sub.workspace_custom_syntax = rules.clone();
+            ctx.window.snapshot_cache.borrow_mut().clear();
+            if !ctx.window.syntax_studio.is_dirty() {
+                let committed = ctx.window.settings_panel.applied_settings();
+                ctx.window.syntax_studio.sync_baselines(&committed, &rules);
+            }
+            changed = true;
         }
-        changed = true;
+        ctx.window.sub.custom_syntax_rx = None;
     }
     changed |= ctx.window.sub.files_panel.poll_note_titles();
     changed |= ctx.window.sub.inbox_panel.poll();

@@ -36,6 +36,8 @@ pub const OPEN_SETTINGS_ID: &str = "workbench.open_settings";
 pub const TOGGLE_PROJECTION_ID: &str = "editor.toggle_projection";
 /// Stable identifier of the command palette itself.
 pub const SHOW_COMMAND_PALETTE_ID: &str = "workbench.show_command_palette";
+/// Stable identifier of the persistent right Actions sidebar toggle (#542).
+pub const TOGGLE_ACTIONS_PANEL_ID: &str = "workbench.toggle_actions_panel";
 /// Stable identifier of the workspace search command.
 pub const WORKSPACE_SEARCH_ID: &str = "workspace.search";
 /// Stable identifier of the GitHub sign-in command.

@@ -188,43 +188,6 @@ impl SettingsPanel {
         self.preview_draft()
     }
 
-    /// Updates `(page_margin, max_line_width)` on the draft + live preview, and optionally
-    /// persists asynchronously to `settings.toml` when an interactive drag releases.
-    pub(crate) fn set_page_column_geometry(
-        &mut self,
-        page_margin: f32,
-        max_line_width: f32,
-        commit: bool,
-    ) {
-        let pm = page_margin.round().clamp(
-            pica_settings::PAGE_MARGIN_MIN,
-            pica_settings::PAGE_MARGIN_MAX,
-        );
-        let mw = max_line_width.round().clamp(
-            pica_settings::MAX_LINE_WIDTH_MIN,
-            pica_settings::MAX_LINE_WIDTH_MAX,
-        );
-        Rc::make_mut(&mut self.draft).typography.page_margin = pm;
-        Rc::make_mut(&mut self.draft).typography.max_line_width = mw;
-        sync_number_state(
-            &mut self.typography_form.numbers[TypographyField::PageMargin.index()],
-            TypographyField::PageMargin.spec(),
-            f64::from(pm),
-        );
-        sync_number_state(
-            &mut self.typography_form.numbers[TypographyField::MaxLineWidth.index()],
-            TypographyField::MaxLineWidth.spec(),
-            f64::from(mw),
-        );
-        let _ = self.preview_draft();
-        if commit {
-            self.session.borrow_mut().persist_page_geometry(pm, mw);
-            let baseline = Rc::make_mut(&mut self.baseline);
-            baseline.typography.page_margin = pm;
-            baseline.typography.max_line_width = mw;
-        }
-    }
-
     /// Selects the default Markdown projection mode and previews the draft.
     pub(crate) fn set_default_markdown_view(&mut self, mode: MarkdownViewMode) -> bool {
         Rc::make_mut(&mut self.draft).editor.default_markdown_view = mode;

@@ -209,6 +209,7 @@ pub(crate) fn audit_elements(elements: &[ElementInfo], viewport: (f32, f32)) -> 
     checks::audit_split_panes(&live, &mut report);
     checks::audit_document_blocks_and_leaves(&live, &by_path, &mut report);
     checks::audit_tables(&live, &mut report);
+    checks::audit_table_math_live_previews(&live, &mut report);
     checks::audit_math_boxes(&live, &by_path, &mut report);
     checks::audit_outline_rows(&live, &mut report);
     checks::audit_settings_studio(&live, &mut report);

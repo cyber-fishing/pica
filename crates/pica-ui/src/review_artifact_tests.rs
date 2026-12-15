@@ -672,3 +672,112 @@ fn bilingual_theme_and_narrow_layout_audit_zero_violations() {
         assert_eq!(crate::i18n::current_locale(), expected);
     }
 }
+
+#[test]
+fn collision_banner_auto_expires_on_redraw_and_supports_manual_dismiss() {
+    let mut rt = TestWorkbench::new()
+        .with_file("notes/example.md", "# Example\n\nBody text.\n")
+        .enable_all_plugins()
+        .open_markdown("notes/example.md")
+        .live()
+        .boot_strict((1200.0, 800.0), false);
+    let _en = enter_locale(&mut rt, Language::English);
+
+    // Two distinct agents read the same document (no active inline review hunks).
+    let read1 = rt
+        .state
+        .workspace
+        .mcp_mut()
+        .execute_command(
+            "claude-code",
+            "doc_read",
+            json!({ "path": "notes/example.md" }),
+            None,
+        )
+        .unwrap();
+    assert!(read1.is_object());
+    let read2 = rt
+        .state
+        .workspace
+        .mcp_mut()
+        .execute_command(
+            "pica-cli",
+            "doc_read",
+            json!({ "path": "notes/example.md" }),
+            None,
+        )
+        .unwrap();
+    assert!(read2.is_object());
+    settle_math_and_layout(&mut rt);
+
+    // Banner appears + unified Bottom-Right warning toast is surfaced.
+    assert!(rt.has_key("agent-collision-banner"));
+    assert!(rt.has_key("agent-collision-dismiss"));
+    assert!(
+        rt.main_win()
+            .sub
+            .toasts
+            .latest()
+            .is_some_and(|t| t.title.contains("notes/example.md")),
+        "expected unified Bottom-Right toast for collision alert"
+    );
+
+    // Advancing wall-clock time past the passive display TTL + polling removes the banner
+    // on redraw without needing a new agent command or app restart (#535).
+    let latest_ts = rt
+        .state
+        .workspace
+        .mcp()
+        .recent_agent_touches()
+        .iter()
+        .map(|t| t.timestamp_ms)
+        .max()
+        .unwrap();
+    rt.main_win_mut().sub.collision_ui.clock_override_ms =
+        Some(latest_ts + crate::agent_inline_review::PASSIVE_COLLISION_DISPLAY_TTL_MS + 1);
+    rt.frame(0.2);
+    rt.frame(0.05);
+    assert!(
+        !rt.has_key("agent-collision-banner"),
+        "collision banner must disappear after expiry without user or agent action"
+    );
+
+    // Reset clock and trigger an active multi-agent inline-review collision:
+    // persists past passive TTL, and clicking the dismiss button hides it immediately!
+    rt.main_win_mut().sub.collision_ui.clock_override_ms = None;
+    edit_doc(
+        &mut rt,
+        "notes/example.md",
+        "claude-code",
+        Some("inline-review"),
+        (11, 21),
+        "Updated A.",
+    )
+    .unwrap();
+    edit_doc(
+        &mut rt,
+        "notes/example.md",
+        "codex",
+        Some("inline-review"),
+        (0, 9),
+        "# Title B",
+    )
+    .unwrap();
+    settle_math_and_layout(&mut rt);
+    assert!(rt.has_key("agent-collision-banner"));
+
+    rt.main_win_mut().sub.collision_ui.clock_override_ms =
+        Some(crate::agent_inline_review::current_epoch_ms() + 600_000);
+    rt.frame(0.2);
+    rt.frame(0.05);
+    assert!(
+        rt.has_key("agent-collision-banner"),
+        "active multi-agent inline review collision must persist until resolved or dismissed"
+    );
+
+    rt.click_settle("agent-collision-dismiss");
+    assert!(
+        !rt.has_key("agent-collision-banner"),
+        "clicking dismiss must immediately remove the collision banner"
+    );
+}

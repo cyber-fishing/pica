@@ -63,6 +63,22 @@ pub const ACTIONS: &[ActionSpec] = &[
         rebindable: true,
     },
     ActionSpec {
+        id: TOGGLE_ACTIONS_PANEL_ID,
+        title_key: "menu.toggle_actions_panel",
+        accessibility_key: "menu.toggle_actions_panel",
+        default_binding: Some(DefaultBinding {
+            mac: "cmd-alt-k",
+            other: "ctrl-alt-k",
+            context: None,
+        }),
+        target: ANY_TARGET,
+        unavailable: UnavailablePolicy::Disable,
+        unavailable_key: None,
+        menu_section: Some(MenuSection::View),
+        command_palette: true,
+        rebindable: true,
+    },
+    ActionSpec {
         id: TOGGLE_PROJECTION_ID,
         title_key: "menu.toggle_projection",
         accessibility_key: "menu.toggle_projection",

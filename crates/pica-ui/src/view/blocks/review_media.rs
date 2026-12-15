@@ -374,6 +374,33 @@ pub(in crate::view) fn make_media_callbacks(
             );
             cb
         }),
+        on_open_original: ctx.doc_path.cloned().map(|open_doc_path| {
+            let wk_open = ctx.wk.clone();
+            Rc::new(
+                move |s: &mut WorkbenchState, _doc: String, dest: String, tx: &mut rune::Tx| {
+                    let Some(rel) = crate::rich_islands::local_destination(&dest) else {
+                        return;
+                    };
+                    let Some(abs) = s
+                        .workspace
+                        .media_files(&open_doc_path)
+                        .resolve_local_preview(rel)
+                    else {
+                        return;
+                    };
+                    if let Ok(ws_rel) = abs.strip_prefix(s.workspace.root()) {
+                        let rel_str = ws_rel.to_string_lossy().replace('\\', "/");
+                        let _ = crate::workbench_host::open_workspace_path(
+                            s,
+                            wk_open.as_str(),
+                            &rel_str,
+                            false,
+                            tx,
+                        );
+                    }
+                },
+            ) as _
+        }),
     }
 }
 

@@ -40,8 +40,8 @@ pub(super) use self::navigation::{
 };
 pub(crate) use self::reconcile::{
     compare_recovery_draft, confirm_discard_recovery_draft, hide_conflict_banner,
-    load_disk_for_conflict, reconcile_open_documents, request_discard_recovery_draft,
-    restore_recovery_draft,
+    load_disk_for_conflict, reconcile_open_documents, reconcile_open_documents_for_changes,
+    request_discard_recovery_draft, restore_recovery_draft,
 };
 #[allow(unused_imports)]
 pub(super) use self::reconcile::{load_compared_disk_version, poll_disk_backup};

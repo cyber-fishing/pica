@@ -279,6 +279,37 @@ pub(crate) fn poll_all(
     changed |= poll_tray_actions(state, window_key, tx);
     changed |= poll_staged_opens(state, window_key, now, tx);
     changed |= poll_session_restore_and_flush(state, window_key, now, tx);
+    let active_collision_ctx = state.windows.get(window_key).and_then(|w| {
+        let doc_id = w.active_document_id()?;
+        let path = state.workspace.document_path(doc_id)?.as_str().to_owned();
+        let clients = state.app.inline_review.clients_for_doc(doc_id);
+        Some((path, clients))
+    });
+    let recent_touches = if active_collision_ctx.is_some() {
+        state.workspace.mcp().recent_agent_touches()
+    } else {
+        Vec::new()
+    };
+    if let Some(w) = state.windows.get_mut(window_key) {
+        let (path_ref, clients_slice) = match active_collision_ctx.as_ref() {
+            Some((p, c)) => (Some(p.as_str()), c.as_slice()),
+            None => (None, &[][..]),
+        };
+        let sub = &mut *w.sub;
+        changed |= sub.collision_ui.poll_active_doc(
+            path_ref,
+            &recent_touches,
+            clients_slice,
+            &mut sub.toasts,
+            now,
+            tx,
+        );
+    }
+    let reduced_motion = state
+        .with_window(window_key, |w| w.system_reduced_motion.get())
+        .unwrap_or(false);
+    tx.set_animated_images_paused(!tx.window_visible() || reduced_motion);
+
     apply_deferred_transitions_and_actions(state, window_key, deferred, gh_actions, tx);
     sync_native_menu(state, window_key);
     changed
@@ -458,7 +489,7 @@ pub(super) fn poll_github_and_fs(
                 }
             }
         }
-        reconcile_open_documents(state, window_key, tx);
+        reconcile_open_documents_for_changes(state, window_key, Some(&fs_update.changes), tx);
         match &fs_update.changes {
             pica_workspace::FileChanges::None => {}
             pica_workspace::FileChanges::Rescan => {

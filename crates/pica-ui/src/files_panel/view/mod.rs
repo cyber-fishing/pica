@@ -9,6 +9,21 @@ use self::{menus_dialogs::*, rows::*, toolbar_tree::*};
 #[allow(unused_imports)]
 use super::{panel_ops::*, *};
 
+/// Key of the fixed sidebar `[Gallery]` button visible across root/subfolders (#543).
+pub(crate) const FILES_SIDEBAR_GALLERY_KEY: &str = "files-sidebar-gallery";
+
+/// Crisp 2×2 grid icon used for explicit Gallery entry buttons (#543).
+pub(crate) static ICON_GALLERY_GRID: Icon = Icon {
+    name: "pica-gallery-grid",
+    view: 16.0,
+    body: concat!(
+        r#"<rect x="2" y="2" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.35"/>"#,
+        r#"<rect x="9" y="2" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.35"/>"#,
+        r#"<rect x="2" y="9" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.35"/>"#,
+        r#"<rect x="9" y="9" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.35"/>"#,
+    ),
+};
+
 /// View configuration passed to [`view`].
 #[derive(Clone, Debug)]
 pub(crate) struct FilesViewConfig {
@@ -22,6 +37,8 @@ pub(crate) struct FilesViewConfig {
     pub pinned_notes: Vec<String>,
     /// Up to 5 recently edited workspace Markdown notes `(rel_path, title)`.
     pub recent_notes: Vec<(String, String)>,
+    /// Workspace-relative folder currently open in Gallery mode (`Some("")` = root), if any.
+    pub gallery_active_folder: Option<String>,
 }
 
 pub(in crate::files_panel) trait EditHook<S>:
@@ -155,11 +172,15 @@ pub(super) fn dialog_error_text(err: &str, theme: WorkbenchTheme) -> El {
         .wrap_anywhere()
 }
 
-pub(super) fn dirty_dot(theme: WorkbenchTheme) -> El {
-    el().key("dirty-dot")
+pub(super) fn dirty_dot(theme: WorkbenchTheme, dirty: bool) -> El {
+    el().key(if dirty { "dirty-dot" } else { "dirty-dot-idle" })
         .size(6.0, 6.0)
         .radius(3.0)
-        .fill(theme.accent)
+        .fill(if dirty {
+            theme.accent
+        } else {
+            Color::TRANSPARENT
+        })
         .shrink_by(0.0)
         .a11y_hidden()
 }
@@ -277,6 +298,7 @@ pub(crate) fn view<S: 'static>(
     let kit = theme.kit();
     let hooks = PanelHooks::new(edit, on_action);
     let toolbar = build_toolbar(panel, &config, &kit, overlays, &hooks);
+    let scope_bar = build_scope_bar(panel, &config, &hooks);
     let tree_region = build_tree_region(panel, &config, &kit, overlays, read_panel, &hooks);
     build_active_dialog(panel, &config, &kit, overlays, &hooks);
 
@@ -285,7 +307,8 @@ pub(crate) fn view<S: 'static>(
         .w_full()
         .h_full()
         .min_h(0.0)
-        .child(toolbar);
+        .child(toolbar)
+        .child(scope_bar);
     if let Some(site_err) = panel.site_config_error() {
         root = root.child(error_banner(FILES_SITE_CONFIG_ERROR_KEY, site_err, theme));
     }

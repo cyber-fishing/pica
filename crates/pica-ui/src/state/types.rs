@@ -322,6 +322,10 @@ pub(crate) struct WindowState {
     pub(crate) last_pointer_press: Option<(std::time::Instant, [f32; 2], u8)>,
     /// Whether the OS window hosting this workbench currently has focus.
     pub(crate) window_focused: bool,
+    /// Last observed OS Reduce Motion preference (controls animated raster image pause, #545).
+    pub(crate) system_reduced_motion: std::cell::Cell<bool>,
+    /// Stack of element keys to restore focus to when transient overlays cancel (#542).
+    pub(crate) overlay_return_focus: Vec<String>,
     /// Whether the main editor surface currently has keyboard focus (for caret hiding/blink).
     pub(crate) editor_focused: bool,
     /// Rune clock timestamp of the last caret activity (typing, navigation, click, focus).
@@ -479,6 +483,8 @@ impl WindowState {
             pointer_reveal_frozen: None,
             last_pointer_press: None,
             window_focused: true,
+            system_reduced_motion: std::cell::Cell::new(false),
+            overlay_return_focus: Vec::new(),
             editor_focused: true,
             caret_activity_at: 0.0,
             caret_blink_visible: true,

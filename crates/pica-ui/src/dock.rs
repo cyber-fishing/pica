@@ -118,6 +118,11 @@ pub(crate) enum NavPlace {
         /// Workspace-relative path.
         path: String,
     },
+    /// The Folder Browser viewing a specific workspace-relative directory (`""` = root, #544).
+    Folder {
+        /// Normalized workspace-relative directory path (`""` = root).
+        folder: String,
+    },
 }
 
 impl Place for NavPlace {
@@ -137,6 +142,7 @@ impl Place for NavPlace {
                 a == b && pa == pb
             }
             (Self::Resource { path: a }, Self::Resource { path: b }) => a == b,
+            (Self::Folder { folder: a }, Self::Folder { folder: b }) => a == b,
             _ => false,
         }
     }
@@ -486,6 +492,13 @@ impl WindowDock {
             | NavPlace::Resource { path } => {
                 if let Some(updated) = rewrite_str(path) {
                     *path = updated;
+                }
+            }
+            NavPlace::Folder { folder } => {
+                if !folder.is_empty()
+                    && let Some(updated) = rewrite_str(folder)
+                {
+                    *folder = updated;
                 }
             }
         });

@@ -3,11 +3,7 @@ use super::*;
 use crate::local_history::{HistoryAction, HistoryReason, commit_restore};
 
 /// Opens the Local History Timeline & Three-View Editorial Diff modal for the active document.
-pub(crate) fn open_local_history_dialog(
-    state: &mut WorkbenchState,
-    window_key: &str,
-    _tx: &mut Tx,
-) {
+pub(crate) fn open_local_history_dialog(state: &mut WorkbenchState, window_key: &str, tx: &mut Tx) {
     let Some(doc_id) = state.active_doc_id(window_key) else {
         return;
     };
@@ -23,6 +19,9 @@ pub(crate) fn open_local_history_dialog(
     };
     state.with_window_ctx(window_key, |ctx| {
         let window = &mut *ctx.window;
+        if !window.sub.history_ui.open {
+            crate::window::shortcuts::capture_overlay_origin(window, tx);
+        }
         let _ = window.sub.local_history.drain_updates();
         if window.sub.local_history.is_disk_backed() {
             window
@@ -141,8 +140,10 @@ pub(crate) fn handle_history_action(
 ) {
     match action {
         HistoryAction::Close => {
-            state.with_window_mut(window_key, |w| w.sub.history_ui.dismiss());
-            tx.focus(crate::view::EDITOR_KEY, false);
+            state.with_window_mut(window_key, |w| {
+                w.sub.history_ui.dismiss();
+                crate::window::shortcuts::restore_surface_focus(w, tx);
+            });
         }
         HistoryAction::Select(id) => {
             tx.scroll_to_instant("history-diff-scroll", 0., 0.);

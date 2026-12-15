@@ -32,7 +32,8 @@ pub(super) fn gallery_view<S: 'static>(
     let (count, version) = (browser.entries.len(), browser.list_version);
     let selected_key = browser.selected_path().map(entry_key);
     let scroll_live = browser.scroll_live.clone();
-    let (key_read, build_write, vis_write) = (read.clone(), write.clone(), write);
+    let (key_read, build_write, col_write, vis_write) =
+        (read.clone(), write.clone(), write.clone(), write);
 
     col()
         .key(FOLDER_GALLERY_SCROLL_KEY)
@@ -52,6 +53,19 @@ pub(super) fn gallery_view<S: 'static>(
                 .pt(6.0)
                 .pb(16.0)
                 .gaps(14.0, 14.0)
+                .on_layout_tx(move |s: &mut S, rect, tx| {
+                    if rect[2].is_finite() && rect[2] > 0.0 {
+                        let cols = ((rect[2] + 14.0) / (GALLERY_CARD_WIDTH + 14.0))
+                            .floor()
+                            .max(1.0) as usize;
+                        let fb = col_write(s);
+                        if fb.gallery_columns != cols.clamp(1, 6) {
+                            fb.set_gallery_columns(cols);
+                            return;
+                        }
+                    }
+                    tx.live_only();
+                })
                 .virtual_overscan(1.0, 0.5)
                 .virtual_rows_version(version)
                 .virtual_selected_row(selected_key.as_deref())

@@ -27,6 +27,8 @@ mod export_panel;
 mod feishu_panel;
 mod files_panel;
 mod find;
+#[cfg(test)]
+mod folder_nav_tests;
 mod folders;
 #[cfg(test)]
 mod full_parity_tests;

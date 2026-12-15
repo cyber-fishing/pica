@@ -417,6 +417,10 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
         )
     });
 
+    window_view
+        .window
+        .system_reduced_motion
+        .set(cx.system_reduced_motion());
     mount_overlays(state, &window_view, cx, &window_key, theme, &mut overlays);
 
     let titlebar = titlebar::titlebar(

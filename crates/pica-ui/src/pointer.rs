@@ -651,46 +651,24 @@ enum LeafHit {
 /// Returns `true` when `key` belongs to an interactive widget or floating
 /// overlay sitting above a document leaf that owns its own pointer clicks.
 fn is_opaque_above_leaf(key: &str) -> bool {
+    const PREFIXES: &str = "inline-math- heading-level- source-line-gutter- code-line-gutter- \
+        math-eq-num- footnote-ref- glossary-term- glossary-card- glossary-toggle- glossary-edit- \
+        definition-popover code-copy-btn- code-lang-btn- code-lang-popover html-details- \
+        math-live-preview- agent-hunk- agent-inline- task-checkbox- rich-table- table- \
+        diag-squiggle- spell-quickfix- media- rich-media- frontmatter- find- toast- \
+        image-resize- callout- style-studio- command-palette quick-open";
     let (_, base) = split_pane_prefix(key);
-    base.starts_with("inline-math-")
-        || base.starts_with("heading-level-")
-        || base.starts_with("source-line-gutter-")
-        || base.starts_with("code-line-gutter-")
-        || base.starts_with("math-eq-num-")
-        || base.starts_with("footnote-ref-")
-        || base.starts_with("glossary-term-")
-        || base.starts_with("glossary-card-")
-        || base.starts_with("glossary-toggle-")
-        || base.starts_with("glossary-edit-")
-        || base.starts_with("definition-popover")
-        || base.starts_with("code-copy-btn-")
-        || base.starts_with("code-lang-btn-")
-        || base.starts_with("code-lang-popover")
-        || base.starts_with("html-details-")
-        || base.starts_with("math-live-preview-")
-        || base.starts_with("agent-hunk-")
-        || base.starts_with("agent-inline-")
-        || base.starts_with("task-checkbox-")
-        || base.starts_with("rich-table-")
-        || base.starts_with("table-")
-        || base.starts_with("diag-squiggle-")
-        || base.starts_with("spell-quickfix-")
-        || base.starts_with("media-")
-        || base.starts_with("rich-media-")
-        || base.starts_with("document-margin-drag")
-        || base.starts_with("frontmatter-")
-        || base.starts_with("find-")
-        || base.starts_with("toast-")
-        || base.starts_with("image-resize-")
-        || base.starts_with("callout-")
-        || base.starts_with("style-studio-")
-        || base.starts_with("command-palette")
-        || base.starts_with("quick-open")
-        || base.contains("-scrim")
-        || base.contains("-popover")
-        || base.contains("-menu")
-        || base.contains("-dialog")
-        || base.contains("-modal")
+    PREFIXES
+        .split_ascii_whitespace()
+        .any(|p| base.starts_with(p))
+        || matches!(
+            base,
+            "scroll-bar" | "thumb-slot" | "thumb" | "press-strip" | "press-hover"
+        )
+        || base.ends_with("document-scrollbar")
+        || "-scrim -popover -menu -dialog -modal"
+            .split_ascii_whitespace()
+            .any(|s| base.contains(s))
 }
 
 /// Walks `picks` topmost-first and returns the first document `leaf-*` unless

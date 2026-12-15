@@ -42,6 +42,13 @@ impl<L: Place> History<L> {
         self.entries.get(self.cursor)
     }
 
+    /// The place immediately before the current one, if any.
+    pub fn previous(&self) -> Option<&L> {
+        self.cursor
+            .checked_sub(1)
+            .and_then(|idx| self.entries.get(idx))
+    }
+
     /// Whether an earlier place exists.
     pub fn has_previous(&self) -> bool {
         self.cursor > 0

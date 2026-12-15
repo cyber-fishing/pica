@@ -31,6 +31,8 @@ pub(crate) const FOLDER_MODE_SWITCH_KEY: &str = "folder-mode-switch";
 pub(crate) const FOLDER_SORT_KEY: &str = "folder-sort-toggle";
 pub(crate) const FOLDER_NEW_NOTE_KEY: &str = "folder-new-note";
 pub(crate) const FOLDER_UP_KEY: &str = "folder-up";
+pub(crate) const FOLDER_BACK_KEY: &str = "folder-go-back";
+pub(crate) const FOLDER_FORWARD_KEY: &str = "folder-go-forward";
 pub(crate) const FOLDER_GITIGNORED_KEY: &str = "folder-toggle-gitignored";
 
 /// Bounded LRU capacity for decoded Markdown & directory excerpts.
@@ -69,15 +71,17 @@ pub(crate) use self::types::{
     ExcerptBlock, ExcerptBlockKind, ExcerptSpan, FolderAction, FolderEntry, FolderEntryKind,
     FolderPlace, FolderSort, FolderViewMode, MarkdownExcerpt, breadcrumb_segments, workspace_name,
 };
+#[cfg(test)]
 #[allow(unused_imports)]
 pub(crate) use self::view::view;
+#[allow(unused_imports)]
+pub(crate) use self::view::view_with_nav;
 /// Formats a byte count into a compact human-readable label.
 #[allow(unused_imports)]
 pub(crate) use crate::ui_kit::format_bytes as format_size_bytes;
 
 /// Active scroll viewport key for a given [`FolderViewMode`].
 #[must_use]
-#[cfg(test)]
 pub(crate) const fn active_scroll_key(mode: FolderViewMode) -> &'static str {
     match mode {
         FolderViewMode::Gallery => FOLDER_GALLERY_SCROLL_KEY,

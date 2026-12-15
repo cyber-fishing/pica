@@ -254,6 +254,9 @@ fn finish_close_studio(state: &mut WorkbenchState, window_key: &str, tx: Option<
     if let Some(tx) = tx {
         super::restore_after_tool(state, window_key, tx);
         crate::window::sync_launcher_window_size(state, window_key, tx);
+        state.with_window_mut(window_key, |w| {
+            crate::window::shortcuts::restore_surface_focus(w, tx);
+        });
     }
 }
 

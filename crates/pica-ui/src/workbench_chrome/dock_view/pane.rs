@@ -107,14 +107,13 @@ pub(super) fn render_dock_pane(
                 })
                 .children(parent.map(|name| crate::view::tab_parent_label(name, theme)))
                 .child(label.font(title_font).color(tc.label).min_w(0.).truncate());
-            if dirty {
-                label_row = label_row.child(
-                    el().size(5.0, 5.0)
-                        .shrink_by(0.0)
-                        .radius(3.0)
-                        .fill(theme.accent),
-                );
-            }
+            label_row = label_row.child(el().size(5.0, 5.0).shrink_by(0.0).radius(3.0).fill(
+                if dirty {
+                    theme.accent
+                } else {
+                    Color::TRANSPARENT
+                },
+            ));
             let mut split_pill = row()
                 .key(format!("{}-tab-{}", slot.key(), tab.tab_key()))
                 .w(if parent.is_some() { 192. } else { 148. })

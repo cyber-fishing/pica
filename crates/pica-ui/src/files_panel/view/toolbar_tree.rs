@@ -155,6 +155,150 @@ pub(in crate::files_panel) fn build_toolbar<S: 'static, E: EditHook<S>, A: Actio
         )
 }
 
+/// Sticky scope bar pinned above the scrollable Files list showing the active
+/// target directory, optional Drill-Down `‹ Up` control, and a directly visible
+/// `[▦ Gallery]` button (#543).
+pub(in crate::files_panel) fn build_scope_bar<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
+    panel: &FilesPanel,
+    config: &FilesViewConfig,
+    hooks: &PanelHooks<S, E, A>,
+) -> El {
+    let theme = config.theme;
+    let target_dir = panel.target_gallery_dir();
+    let target_rel = target_dir.as_ref().map(|p| p.as_str().to_owned());
+    let target_name = target_dir.as_ref().map_or_else(
+        || panel.workspace_label.clone(),
+        |p| p.file_name().to_owned(),
+    );
+    let target_key = target_rel.as_deref().unwrap_or("");
+    let gallery_active = config.gallery_active_folder.as_deref() == Some(target_key);
+
+    let mut left = row().grow(1.0).min_w(0.0).items_center().gap(5.0);
+    if panel.nav_mode == FilesNavMode::DrillDown && panel.focused_dir.is_some() {
+        let ed_up = hooks.edit.clone();
+        left = left
+            .child(
+                button_base(FILES_DRILL_UP_KEY, tr("files.nav_up"), theme)
+                    .px(5.0)
+                    .h(22.0)
+                    .shrink_by(0.0)
+                    .items_center()
+                    .radius(4.0)
+                    .hover_fill(theme.active_tab)
+                    .on_press(move |s: &mut S| {
+                        let (p, ws) = ed_up(s);
+                        p.drill_up(ws);
+                    })
+                    .child(
+                        text(format!("‹ {}", tr("files.nav_up")))
+                            .font(theme.caption_strong)
+                            .color(theme.ink)
+                            .shrink_by(0.0)
+                            .a11y_hidden(),
+                    ),
+            )
+            .child(
+                text(&target_name)
+                    .key("files-scope-dir-label")
+                    .font(theme.label_sm)
+                    .color(theme.ink)
+                    .truncate()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .help(target_rel.clone().unwrap_or_else(|| target_name.clone())),
+            );
+    } else {
+        left = left
+            .child(
+                icon(&glyphs::FOLDER, 12.0)
+                    .color(theme.muted)
+                    .shrink_by(0.0)
+                    .a11y_hidden(),
+            )
+            .child(
+                text(&target_name)
+                    .key("files-scope-dir-label")
+                    .font(theme.caption_strong)
+                    .color(theme.ink)
+                    .truncate()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .help(target_rel.clone().unwrap_or_else(|| target_name.clone())),
+            );
+    }
+
+    let gallery_a11y = tr_fmt!("files.open_folder_gallery_target", name => target_name);
+    let act_gallery = hooks.on_action.clone();
+    let gallery_btn = button_base(FILES_SIDEBAR_GALLERY_KEY, gallery_a11y.clone(), theme)
+        .help(gallery_a11y)
+        .checked(gallery_active)
+        .h(22.0)
+        .px(7.0)
+        .gap(4.0)
+        .shrink_by(0.0)
+        .items_center()
+        .radius(5.0)
+        .fill(if gallery_active {
+            theme.accent.alpha(if theme.dark { 0.22 } else { 0.14 })
+        } else if theme.dark {
+            theme.raised
+        } else {
+            theme.paper
+        })
+        .border(
+            1.0,
+            if gallery_active {
+                theme.accent.alpha(0.45)
+            } else {
+                theme.rule.alpha(0.65)
+            },
+        )
+        .hover_fill(if gallery_active {
+            theme.accent.alpha(if theme.dark { 0.28 } else { 0.20 })
+        } else {
+            theme.active_tab
+        })
+        .on_press(move |s: &mut S, tx: &mut rune::Tx| {
+            act_gallery(s, FilesAction::OpenFolderGallery(target_rel.clone()), tx);
+        })
+        .child(
+            icon(&ICON_GALLERY_GRID, 11.5)
+                .color(if gallery_active {
+                    theme.accent
+                } else {
+                    theme.muted
+                })
+                .shrink_by(0.0)
+                .a11y_hidden(),
+        )
+        .child(
+            text(tr("folders.gallery"))
+                .font(theme.caption_strong)
+                .color(if gallery_active {
+                    theme.accent
+                } else {
+                    theme.ink
+                })
+                .shrink_by(0.0)
+                .a11y_hidden(),
+        );
+
+    row()
+        .key("files-scope-bar")
+        .w_full()
+        .min_w(0.0)
+        .h(30.0)
+        .px(8.0)
+        .gap(6.0)
+        .shrink_by(0.0)
+        .items_center()
+        .justify_between()
+        .fill(theme.sunken.alpha(0.62))
+        .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.45))
+        .child(left)
+        .child(gallery_btn)
+}
+
 pub(in crate::files_panel) fn build_workspace_menu<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
     panel: &FilesPanel,
     config: &FilesViewConfig,

@@ -50,31 +50,59 @@ impl MediaIslandStore {
             if std::mem::take(&mut inner.pending_commit) {
                 changed = true;
             }
+            let effective_budget = self
+                .shared
+                .budget
+                .effective_limit(self.shared.max_decoded_bytes);
+            let anim_cap = MAX_ANIMATED_IMAGE_DECODED_BYTES.min(effective_budget / 2);
+            let mut static_retries: Vec<(MediaKey, Arc<[u8]>, f32, bool)> = Vec::new();
             for (key, entry) in &mut inner.slots {
                 if std::mem::take(&mut entry.needs_commit) {
                     changed = true;
                 }
+                let entry_size_pt = entry.size_pt;
                 match &mut entry.state {
-                    EntryState::DecodingImage { image } => {
+                    EntryState::DecodingImage {
+                        image,
+                        source_bytes,
+                        static_fallback,
+                    } => {
                         if !image.is_ready() {
                             in_flight_decodes = in_flight_decodes.saturating_add(1);
                         } else if let Some(error) = image.error() {
-                            finished_promotions.push((
-                                key.clone(),
-                                EntryState::Failed {
-                                    message: format!("cannot decode image: {error}"),
-                                    kind: Some(MediaKind::Image),
-                                },
-                            ));
+                            if !*static_fallback && let Some(bytes) = source_bytes.take() {
+                                static_retries.push((key.clone(), bytes, entry_size_pt, false));
+                            } else {
+                                finished_promotions.push((
+                                    key.clone(),
+                                    EntryState::Failed {
+                                        message: format!("cannot decode image: {error}"),
+                                        kind: Some(MediaKind::Image),
+                                    },
+                                ));
+                            }
                         } else if let Some(size) = image.size() {
-                            finished_promotions.push((
-                                key.clone(),
-                                EntryState::ImageReady {
-                                    pixels: image.pixels().clone(),
-                                    size,
-                                    cost: image.decoded_bytes(),
-                                },
-                            ));
+                            let cost = image.decoded_bytes();
+                            if !*static_fallback
+                                && image.is_animated()
+                                && cost > anim_cap
+                                && let Some(bytes) = source_bytes.take()
+                            {
+                                static_retries.push((key.clone(), bytes, entry_size_pt, false));
+                            } else {
+                                *source_bytes = None;
+                                finished_promotions.push((
+                                    key.clone(),
+                                    EntryState::ImageReady {
+                                        pixels: image.pixels().clone(),
+                                        size,
+                                        cost,
+                                        static_fallback: *static_fallback,
+                                        #[cfg(test)]
+                                        frame_count: image.frame_count(),
+                                    },
+                                ));
+                            }
                         }
                     }
                     EntryState::RasterizingSvg => {
@@ -89,7 +117,14 @@ impl MediaIslandStore {
                                     let pixels = Pixels::from_rgba(size[0], size[1], raster.rgba);
                                     finished_promotions.push((
                                         key.clone(),
-                                        EntryState::ImageReady { pixels, size, cost },
+                                        EntryState::ImageReady {
+                                            pixels,
+                                            size,
+                                            cost,
+                                            static_fallback: false,
+                                            #[cfg(test)]
+                                            frame_count: 1,
+                                        },
                                     ));
                                 }
                                 Err(error) => {
@@ -122,21 +157,42 @@ impl MediaIslandStore {
                     | EntryState::Failed { .. } => {}
                 }
                 match &mut entry.upgrade {
-                    Some(UpgradeState::DecodingImage { image }) => {
+                    Some(UpgradeState::DecodingImage {
+                        image,
+                        source_bytes,
+                        static_fallback,
+                    }) => {
                         if !image.is_ready() {
                             in_flight_decodes = in_flight_decodes.saturating_add(1);
                         } else if image.error().is_some() {
-                            cleared_upgrades.push(key.clone());
+                            if !*static_fallback && let Some(bytes) = source_bytes.take() {
+                                static_retries.push((key.clone(), bytes, entry_size_pt, true));
+                            } else {
+                                cleared_upgrades.push(key.clone());
+                            }
                         } else if let Some(size) = image.size() {
-                            finished_promotions.push((
-                                key.clone(),
-                                EntryState::ImageReady {
-                                    pixels: image.pixels().clone(),
-                                    size,
-                                    cost: image.decoded_bytes(),
-                                },
-                            ));
-                            cleared_upgrades.push(key.clone());
+                            let cost = image.decoded_bytes();
+                            if !*static_fallback
+                                && image.is_animated()
+                                && cost > anim_cap
+                                && let Some(bytes) = source_bytes.take()
+                            {
+                                static_retries.push((key.clone(), bytes, entry_size_pt, true));
+                            } else {
+                                *source_bytes = None;
+                                finished_promotions.push((
+                                    key.clone(),
+                                    EntryState::ImageReady {
+                                        pixels: image.pixels().clone(),
+                                        size,
+                                        cost,
+                                        static_fallback: *static_fallback,
+                                        #[cfg(test)]
+                                        frame_count: image.frame_count(),
+                                    },
+                                ));
+                                cleared_upgrades.push(key.clone());
+                            }
                         }
                     }
                     Some(UpgradeState::RasterizingSvg) => {
@@ -150,7 +206,14 @@ impl MediaIslandStore {
                                 let pixels = Pixels::from_rgba(size[0], size[1], raster.rgba);
                                 finished_promotions.push((
                                     key.clone(),
-                                    EntryState::ImageReady { pixels, size, cost },
+                                    EntryState::ImageReady {
+                                        pixels,
+                                        size,
+                                        cost,
+                                        static_fallback: false,
+                                        #[cfg(test)]
+                                        frame_count: 1,
+                                    },
                                 ));
                             }
                             cleared_upgrades.push(key.clone());
@@ -160,6 +223,31 @@ impl MediaIslandStore {
                         decode_candidates.push((entry.last_used, key.clone(), true));
                     }
                     Some(UpgradeState::Pending) | None => {}
+                }
+            }
+            for (key, bytes, size_pt, is_upgrade) in static_retries {
+                let image = self.shared.image_cache.load_scaled_with_limits(
+                    bytes,
+                    size_pt,
+                    scale,
+                    static_fallback_limits(),
+                );
+                if let Some(entry) = inner.slots.get_mut(&key) {
+                    if is_upgrade {
+                        entry.upgrade = Some(UpgradeState::DecodingImage {
+                            image,
+                            source_bytes: None,
+                            static_fallback: true,
+                        });
+                    } else {
+                        entry.state = EntryState::DecodingImage {
+                            image,
+                            source_bytes: None,
+                            static_fallback: true,
+                        };
+                    }
+                    in_flight_decodes = in_flight_decodes.saturating_add(1);
+                    changed = true;
                 }
             }
             if any_playing {
@@ -197,7 +285,7 @@ impl MediaIslandStore {
             // strictly bounded by `MAX_IN_FLIGHT_DECODES` to prevent multi-hundred-MiB spikes.
             if in_flight_decodes < MAX_IN_FLIGHT_DECODES && !decode_candidates.is_empty() {
                 decode_candidates.sort_by_key(|a| std::cmp::Reverse(a.0));
-                let mut started: Vec<(MediaKey, Image, bool)> = Vec::new();
+                let mut started: Vec<(MediaKey, Image, Arc<[u8]>, bool)> = Vec::new();
                 let mut started_svg: Vec<(MediaKey, bool)> = Vec::new();
                 for (_, key, is_upgrade) in decode_candidates {
                     if in_flight_decodes >= MAX_IN_FLIGHT_DECODES {
@@ -230,22 +318,31 @@ impl MediaIslandStore {
                         });
                         started_svg.push((key, is_upgrade));
                     } else {
+                        let source_bytes = Arc::clone(bytes);
                         let image = self.shared.image_cache.load_scaled_with_limits(
                             bytes.clone(),
                             entry.size_pt,
                             scale,
                             decode_limits(),
                         );
-                        started.push((key, image, is_upgrade));
+                        started.push((key, image, source_bytes, is_upgrade));
                     }
                     in_flight_decodes = in_flight_decodes.saturating_add(1);
                 }
-                for (key, image, is_upgrade) in started {
+                for (key, image, source_bytes, is_upgrade) in started {
                     if let Some(entry) = inner.slots.get_mut(&key) {
                         if is_upgrade {
-                            entry.upgrade = Some(UpgradeState::DecodingImage { image });
+                            entry.upgrade = Some(UpgradeState::DecodingImage {
+                                image,
+                                source_bytes: Some(source_bytes),
+                                static_fallback: false,
+                            });
                         } else {
-                            entry.state = EntryState::DecodingImage { image };
+                            entry.state = EntryState::DecodingImage {
+                                image,
+                                source_bytes: Some(source_bytes),
+                                static_fallback: false,
+                            };
                         }
                     }
                     changed = true;
@@ -313,10 +410,20 @@ impl MediaIslandStore {
             | EntryState::RasterizedSvg { .. } => MediaSlot::Pending {
                 revision: entry.requested_at,
             },
-            EntryState::ImageReady { pixels, size, .. } => MediaSlot::ImageReady {
+            EntryState::ImageReady {
+                pixels,
+                size,
+                static_fallback,
+                #[cfg(test)]
+                frame_count,
+                ..
+            } => MediaSlot::ImageReady {
                 pixels: pixels.clone(),
                 size: *size,
                 revision: entry.requested_at,
+                static_fallback: *static_fallback,
+                #[cfg(test)]
+                frame_count: *frame_count,
             },
             EntryState::PlayerReady { player, .. } => MediaSlot::PlayerReady {
                 player: player.clone(),

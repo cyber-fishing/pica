@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use pica_mcp::{
-    AgentTouch, DecisionActor, McpError, McpServer, PreviewStatus, ProposalAction, ProposalId,
+    DecisionActor, McpError, McpServer, PreviewStatus, ProposalAction, ProposalId,
     ProposalManifest, ProposalState, ReviewDecision,
 };
 use pica_workbench::review_engine::{
@@ -12,18 +12,13 @@ use pica_workbench::{ReviewError, ReviewSession};
 use rune::{El, Tx, col, el, icon, row, text};
 use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Kit, glyphs};
 
-use crate::agent_inline_review::collision_alert_for_doc;
 use crate::i18n::{SIMPLIFIED_CHINESE, current_locale, tr, tr_fmt};
 use crate::theme::WorkbenchTheme;
 
 use super::state::ReviewState;
 use super::types::{DocReviewSnapshot, ReviewCommand};
 
-pub(super) fn capture_doc_snapshot(
-    server: &McpServer,
-    normalized_path: &str,
-    recent_touches: &[AgentTouch],
-) -> DocReviewSnapshot {
+pub(super) fn capture_doc_snapshot(server: &McpServer, normalized_path: &str) -> DocReviewSnapshot {
     let ws = server.workspace();
     let (content, revision) = ws
         .resolve(normalized_path)
@@ -43,11 +38,9 @@ pub(super) fn capture_doc_snapshot(
     } else {
         content_fingerprint(&content)
     };
-    let collision = collision_alert_for_doc(normalized_path, recent_touches, &[]);
     DocReviewSnapshot {
         fingerprint,
         revision,
-        collision,
     }
 }
 
@@ -284,9 +277,11 @@ pub(super) fn render_decisions(
     section
 }
 
-pub(super) fn render_review_collision_banner(
+pub(super) fn render_review_collision_banner<S: 'static>(
     collision: &CollisionAlertSummary,
     theme: WorkbenchTheme,
+    kit: &rune_kit::Kit,
+    on_dismiss: impl Fn(&mut S, &mut rune::Tx) + 'static,
 ) -> El {
     let banner = if current_locale() == SIMPLIFIED_CHINESE {
         collision.banner_zh.clone()
@@ -298,6 +293,15 @@ pub(super) fn render_review_collision_banner(
     } else {
         theme.warning
     };
+    let dismiss_label = tr("status.notice_dismiss");
+    let close_btn = rune_kit::IconButton::new(&glyphs::CLOSE)
+        .variant(rune_kit::IconButtonVariant::Ghost)
+        .control_size(ControlSize::Small)
+        .label(dismiss_label)
+        .build(kit)
+        .on_press(on_dismiss)
+        .key("agent-review-collision-dismiss")
+        .shrink_by(0.0);
     row()
         .key("agent-review-collision-banner")
         .role("status")
@@ -324,6 +328,7 @@ pub(super) fn render_review_collision_banner(
                 .color(tone)
                 .wrap_anywhere(),
         )
+        .child(close_btn)
 }
 
 pub(super) fn render_viewport_read_bar(

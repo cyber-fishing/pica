@@ -521,62 +521,17 @@ pub(crate) fn frosted_dialog_kit(theme: WorkbenchTheme) -> Kit {
     kit
 }
 
-fn overlay_transition(initial_scale: f32) -> Transition {
+pub(crate) fn overlay_transition(initial_scale: f32) -> Transition {
     Transition::scale(initial_scale)
         .combined(Transition::opacity())
         .springs(SpringPair::new(Spring::SNAPPY, Spring::SMOOTH))
 }
 
-/// Centered frosted modal overlay shell with scrim, focus trap, and spring entrance.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn modal_shell<S: 'static>(
-    overlay_key: &'static str,
-    panel_key: &'static str,
-    a11y_label: impl Into<String>,
-    max_w: f32,
-    max_h: f32,
-    theme: WorkbenchTheme,
-    on_dismiss: impl Fn(&mut S) + 'static,
-    panel: El,
-) -> El {
-    let label = a11y_label.into();
-    let card = frosted_surface(
-        panel
-            .key(panel_key)
-            .role("dialog")
-            .label(label.clone())
-            .w_full()
-            .max_w(max_w)
-            .h_full()
-            .max_h(max_h)
-            .clip_rounded(10.0)
-            .transition(overlay_transition(0.97)),
-        theme,
-        10.0,
-    );
-    row()
-        .key(overlay_key)
-        .role("dialog")
-        .label(label)
-        .w_full()
-        .h_full()
-        .px(20.0)
-        .py(20.0)
-        .absolute(0.0, 0.0)
-        .fill(theme.kit().c.scrim)
-        .center()
-        .modal(true, on_dismiss)
-        .child(card)
-}
-
-type ModalDismissFn<S> = Box<dyn Fn(&mut S)>;
 type BackdropDismissTxFn<S> = Box<dyn Fn(&mut S, &mut Tx)>;
 
 /// Dismissal strategy for [`spotlight_modal`].
 pub(crate) enum SpotlightDismiss<S: 'static> {
-    /// Traps focus and dismisses on outside click via Rune's `.modal(true, ...)`.
-    Modal(ModalDismissFn<S>),
-    /// Dismisses on scrim press with `&mut Tx` (e.g. to restore editor focus).
+    /// Traps focus and dismisses on scrim click with `&mut Tx` (e.g. restoring prior focus).
     BackdropTx(BackdropDismissTxFn<S>),
 }
 
@@ -628,7 +583,8 @@ pub(crate) fn spotlight_modal<S: 'static>(
     panel = panel.child(body);
 
     let card = frosted_surface(panel, theme, config.radius)
-        .transition(overlay_transition(config.initial_scale));
+        .transition(overlay_transition(config.initial_scale))
+        .on_press(|_: &mut S| {});
 
     let mut overlay = col()
         .key(config.overlay_key)
@@ -644,8 +600,7 @@ pub(crate) fn spotlight_modal<S: 'static>(
         None => overlay.center(),
     };
     overlay = match dismiss {
-        SpotlightDismiss::Modal(cb) => overlay.modal(true, cb),
-        SpotlightDismiss::BackdropTx(cb) => overlay.on_press(cb),
+        SpotlightDismiss::BackdropTx(cb) => overlay.modal(true, |_: &mut S| {}).on_press(cb),
     };
     overlay.on_key_preview(on_key_preview).child(card)
 }

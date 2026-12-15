@@ -5,7 +5,7 @@ use pica_export::CancelToken;
 use pica_mcp::{
     ExportApprovalResult, ProposalId, ProposalManifest, ProposalOutcome, ProposalPreviewPage,
 };
-use pica_workbench::review_engine::{CollisionAlertSummary, ReviewVerdict, RiskAssessment};
+use pica_workbench::review_engine::{ReviewVerdict, RiskAssessment};
 
 use crate::diff_ui::{DiffLayoutMode, VirtualDiffFile};
 use crate::i18n::tr_fmt;
@@ -57,6 +57,8 @@ pub(crate) enum ReviewCommand {
     ToggleTechnicalDetails,
     /// Dismiss the last rename-update reference summary banner.
     DismissRenameSummary,
+    /// Dismiss the active multi-agent collision alert banner in the review detail header (#535).
+    DismissCollision { path: String, fingerprint: String },
     /// Record a revision-pinned review verdict (`Approved` / `Dismissed`) on the selected proposal.
     MarkVerdict(ReviewVerdict),
     /// Record a revision-pinned review verdict on a queued standalone re-review item.
@@ -70,12 +72,11 @@ pub(crate) enum ReviewCommand {
     RemoveRereview(String),
 }
 
-/// Cached live content/revision/collision snapshot for a workspace document in the review queue.
+/// Cached live content/revision snapshot for a workspace document in the review queue.
 #[derive(Clone, Debug)]
 pub(super) struct DocReviewSnapshot {
     pub(super) fingerprint: String,
     pub(super) revision: Option<u64>,
-    pub(super) collision: Option<CollisionAlertSummary>,
 }
 
 /// Standalone document or published artifact queued for explicit human re-review.

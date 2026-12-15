@@ -303,9 +303,17 @@ pub(super) fn mount_location_siblings_popover(
         .shrink_by(0.0)
         .fill(theme.hover)
         .hover_fill(theme.active_tab)
-        .on_press(wk.on_state(move |s, k| {
+        .on_press(wk.on_tx(move |s, k, tx| {
             s.with_window_mut(k, |w| w.sub.location_siblings = None);
-            crate::workbench_host::open_folder_browser(s, k, Some(&dir_gallery));
+            crate::workbench_host::open_folder_browser_mode(
+                s,
+                k,
+                Some(&dir_gallery),
+                Some(crate::folders::FolderViewMode::Gallery),
+                None,
+                true,
+                tx,
+            );
         }))
         .child(
             text(browse_label)

@@ -32,7 +32,7 @@ pub(crate) const RECOVERY_DEBOUNCE: Duration = Duration::from_millis(400);
 pub(crate) const SESSION_DEBOUNCE: Duration = Duration::from_millis(1_500);
 
 mod save;
-pub(crate) use save::{FinishedSave, SaveFlow};
+pub(crate) use save::{FinishedSave, SaveFlow, SaveTrigger};
 
 /// Autosave state machine (`Off` / `AfterDelay` / `OnFocusChange`).
 #[derive(Clone, Debug, Default)]

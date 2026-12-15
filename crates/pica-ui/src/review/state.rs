@@ -7,9 +7,8 @@ use pica_mcp::{
     AgentTouch, McpServer, PreviewStatus, ProposalId, ProposalManifest, ReviewDecision,
 };
 use pica_workbench::review_engine::{
-    CollisionAlertSummary, EffectiveVerdict, ReviewSortKey, VerdictStore, ViewportReadProgress,
-    ViewportReadStore, classify_path, content_fingerprint, normalize_workspace_path,
-    sort_review_queue_by,
+    EffectiveVerdict, ReviewSortKey, VerdictStore, ViewportReadProgress, ViewportReadStore,
+    classify_path, content_fingerprint, normalize_workspace_path, sort_review_queue_by,
 };
 use pica_workbench::{PanelGate, ReviewSession};
 use rune::Waker;
@@ -49,6 +48,7 @@ pub(crate) struct ReviewState {
     pub(super) error: Option<String>,
     pub(super) last_server_error: Option<String>,
     pub(super) rename_summary: Option<RenameUpdateSummary>,
+    pub(super) dismissed_collisions: HashMap<String, String>,
 }
 
 impl Default for ReviewState {
@@ -95,6 +95,7 @@ impl ReviewState {
             error: None,
             last_server_error: None,
             rename_summary: None,
+            dismissed_collisions: HashMap::new(),
         }
     }
 
@@ -235,7 +236,6 @@ impl ReviewState {
             .or_insert_with(|| DocReviewSnapshot {
                 fingerprint: fp,
                 revision,
-                collision: None,
             });
         self.sort_rereview_queue();
     }
@@ -275,7 +275,6 @@ impl ReviewState {
             .or_insert_with(|| DocReviewSnapshot {
                 fingerprint: fp,
                 revision,
-                collision: None,
             });
         self.sort_rereview_queue();
     }
@@ -341,14 +340,30 @@ impl ReviewState {
         Some(self.effective_verdict_for_manifest(manifest))
     }
 
-    /// Active multi-agent collision alert for the currently selected proposal, if any.
+    /// Active multi-agent collision alert for the currently selected proposal, evaluated against
+    /// real wall-clock time and excluding manually dismissed occurrences (#535).
     #[must_use]
-    pub(crate) fn selected_collision(&self) -> Option<&CollisionAlertSummary> {
+    pub(crate) fn selected_collision(
+        &self,
+    ) -> Option<(String, crate::agent_inline_review::ActiveCollisionAlert)> {
         let id = self.selected?;
         let manifest = self.manifests.iter().find(|m| m.id == id)?;
+        let now_ms = crate::agent_inline_review::current_epoch_ms();
         manifest.paths.iter().find_map(|path| {
             let norm = normalize_workspace_path(path);
-            self.doc_snapshots.get(&norm)?.collision.as_ref()
+            let alert = crate::agent_inline_review::evaluate_collision_alert_at(
+                &norm,
+                &self.recent_touches,
+                &[],
+                now_ms,
+                pica_mcp::DEFAULT_COLLISION_WINDOW_MS,
+                Some(crate::agent_inline_review::PASSIVE_COLLISION_DISPLAY_TTL_MS),
+            )?;
+            let dismissed = self
+                .dismissed_collisions
+                .get(&norm)
+                .is_some_and(|saved| saved == &alert.fingerprint);
+            (!dismissed).then_some((norm, alert))
         })
     }
 

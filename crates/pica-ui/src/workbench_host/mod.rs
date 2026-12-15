@@ -967,6 +967,8 @@ pub(crate) struct WindowSubsystems {
     pub(crate) discard_recovery_confirm: Option<pica_workspace::RecoveryEntry>,
     /// Documents whose top Disk Conflict banner was explicitly hidden by the user.
     pub(crate) hidden_conflict_docs: BTreeSet<DocumentId>,
+    /// Multi-agent collision banner dismissal, toast dedup, and real-time expiry tracking (#535).
+    pub(crate) collision_ui: crate::agent_inline_review::CollisionUiState,
     /// Last watcher degradation reason surfaced to Notification Center / Toast.
     pub(crate) watch_degraded_reported: Option<String>,
     /// Debounced OS window-frame save deadline & rectangle (full Workbench only).
@@ -1251,6 +1253,7 @@ impl WindowSubsystems {
             unsaved_prompt: None,
             discard_recovery_confirm: None,
             hidden_conflict_docs: BTreeSet::new(),
+            collision_ui: crate::agent_inline_review::CollisionUiState::default(),
             watch_degraded_reported: None,
             pending_frame_save: None,
             pending_notebook_size_save: None,

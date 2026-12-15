@@ -70,6 +70,8 @@ pub(super) enum UpgradeState {
     },
     DecodingImage {
         image: Image,
+        source_bytes: Option<Arc<[u8]>>,
+        static_fallback: bool,
     },
     RasterizingSvg,
     RasterizedSvg {
@@ -85,6 +87,8 @@ pub(super) enum EntryState {
     },
     DecodingImage {
         image: Image,
+        source_bytes: Option<Arc<[u8]>>,
+        static_fallback: bool,
     },
     RasterizingSvg,
     RasterizedSvg {
@@ -94,6 +98,9 @@ pub(super) enum EntryState {
         pixels: Pixels,
         size: [u32; 2],
         cost: usize,
+        static_fallback: bool,
+        #[cfg(test)]
+        frame_count: usize,
     },
     PlayerReady {
         player: EmbeddedPlayer,

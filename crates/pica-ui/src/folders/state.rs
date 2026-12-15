@@ -59,6 +59,7 @@ pub(crate) struct FolderBrowserState {
     pub(super) preview_generation: u64,
     pub(super) preview_in_flight: bool,
     pub(super) open_gesture: FileOpenGesture,
+    pub(super) has_opened: bool,
 }
 
 impl Default for FolderBrowserState {
@@ -105,6 +106,7 @@ impl FolderBrowserState {
             preview_generation: 0,
             preview_in_flight: false,
             open_gesture: FileOpenGesture::default(),
+            has_opened: false,
         }
     }
 
@@ -113,6 +115,7 @@ impl FolderBrowserState {
     pub(crate) fn new(workspace: &WorkspaceSession) -> Self {
         let mut state = Self::empty();
         state.bind_workspace(workspace);
+        state.has_opened = true;
         state.refresh(workspace);
         state
     }
@@ -139,9 +142,25 @@ impl FolderBrowserState {
     }
 
     /// Updates the Gallery grid column count used for keyboard `Up`/`Down` stride.
-    #[cfg(test)]
     pub(crate) fn set_gallery_columns(&mut self, columns: usize) {
         self.gallery_columns = columns.clamp(1, 6);
+    }
+
+    /// Saves the active folder's `{mode, sort, selected, scroll}` snapshot into `places`
+    /// before navigating away to a document or another folder (#544).
+    pub(crate) fn save_current_place(&mut self) {
+        if !self.has_opened {
+            return;
+        }
+        self.places.insert(
+            self.folder.clone(),
+            FolderPlace {
+                mode: self.mode,
+                sort: self.sort,
+                selected: self.selected_path().map(str::to_owned),
+                scroll: self.current_scroll(),
+            },
+        );
     }
 
     /// Currently selected entry, if any.
@@ -158,7 +177,6 @@ impl FolderBrowserState {
 
     /// Consumes a pending `(scroll_viewport_key, y_offset)` after navigating into
     /// a folder with a remembered [`FolderPlace`].
-    #[cfg(test)]
     pub(crate) fn take_pending_scroll_restore(&mut self) -> Option<(&'static str, f32)> {
         self.pending_scroll_restore
             .take()
@@ -177,42 +195,104 @@ impl FolderBrowserState {
         if v.is_finite() && v >= 0.0 { v } else { 0.0 }
     }
 
+    #[cfg(test)]
+    pub(crate) fn current_scroll_for_test(&self) -> f32 {
+        self.current_scroll()
+    }
+
     /// Navigates into `folder` (`""` for workspace root), saving the outgoing
     /// [`FolderPlace`], restoring any remembered destination [`FolderPlace`],
     /// refreshing entries, and scheduling excerpt previews.
     pub(crate) fn open_folder(&mut self, workspace: &WorkspaceSession, folder: &str) {
+        self.open_folder_with_mode(workspace, folder, None, None);
+    }
+
+    /// Navigates into `folder` (`""` for workspace root) with optional explicit
+    /// view mode override (`force_mode`, e.g. Gallery entry button) and optional
+    /// preferred entry selection (`preferred_selection`, e.g. active note, #543/#544).
+    pub(crate) fn open_folder_with_mode(
+        &mut self,
+        workspace: &WorkspaceSession,
+        folder: &str,
+        force_mode: Option<FolderViewMode>,
+        preferred_selection: Option<&str>,
+    ) {
         self.bind_workspace(workspace);
         let target = normalize_folder(folder);
-        if target != self.folder {
-            let mut outgoing_selected = self.selected_path().map(str::to_owned);
-            if !target.is_empty() && parent_folder(&target) == self.folder {
-                outgoing_selected = Some(target.clone());
+        let switching = target != self.folder || !self.has_opened;
+        if switching {
+            let previous = self.folder.clone();
+            let was_opened = self.has_opened;
+            if was_opened {
+                let mut outgoing_selected = self.selected_path().map(str::to_owned);
+                if !target.is_empty() && parent_folder(&target) == previous {
+                    outgoing_selected = Some(target.clone());
+                }
+                let outgoing = FolderPlace {
+                    mode: self.mode,
+                    sort: self.sort,
+                    selected: outgoing_selected,
+                    scroll: self.current_scroll(),
+                };
+                self.places.insert(previous.clone(), outgoing);
             }
-            let outgoing = FolderPlace {
-                mode: self.mode,
-                sort: self.sort,
-                selected: outgoing_selected,
-                scroll: self.current_scroll(),
-            };
-            let inherited = self.mode;
-            let previous = std::mem::replace(&mut self.folder, target.clone());
-            self.places.insert(previous, outgoing);
+            self.folder = target.clone();
+            self.has_opened = true;
 
-            let incoming = self.places.remove(&target).unwrap_or(FolderPlace {
-                mode: inherited,
+            let inherited_mode = if !target.is_empty() {
+                let parent = parent_folder(&target);
+                self.places
+                    .get(&parent)
+                    .map_or(FolderViewMode::Gallery, |p| p.mode)
+            } else {
+                FolderViewMode::Gallery
+            };
+            let mut incoming = self.places.remove(&target).unwrap_or(FolderPlace {
+                mode: inherited_mode,
                 sort: FolderSort::Name,
                 selected: None,
                 scroll: 0.0,
             });
+            if let Some(forced) = force_mode {
+                if incoming.mode != forced {
+                    incoming.scroll = 0.0;
+                }
+                incoming.mode = forced;
+            }
+            let returning_to_parent =
+                was_opened && !previous.is_empty() && parent_folder(&previous) == target;
+            let select_target = preferred_selection
+                .or_else(|| returning_to_parent.then_some(previous.as_str()))
+                .or(incoming.selected.as_deref());
+
             self.mode = incoming.mode;
             self.sort = incoming.sort;
             self.scroll_live.snap(incoming.scroll);
             self.pending_scroll_restore = Some(incoming.scroll);
             self.hovered_path = None;
             self.error = None;
-            self.refresh_with_preferred_selection(workspace, incoming.selected.as_deref());
-        } else if self.error.is_some() || self.dirty || self.entries.is_empty() {
-            self.refresh(workspace);
+            self.refresh_with_preferred_selection(workspace, select_target);
+        } else {
+            let mode_changed = force_mode.is_some_and(|forced| self.set_mode(forced));
+            if self.error.is_some() || self.dirty || self.entries.is_empty() {
+                let fallback = self.selected_path().map(str::to_owned);
+                let sel = preferred_selection.or(fallback.as_deref());
+                self.refresh_with_preferred_selection(workspace, sel);
+            } else if let Some(sel) = preferred_selection
+                && let Some(idx) = self.entries.iter().position(|e| e.path == sel)
+            {
+                self.selected = Some(idx);
+                self.list_version = self.list_version.wrapping_add(1);
+            }
+            if !mode_changed {
+                if let Some(saved) = self.places.get(&target) {
+                    let y = saved.scroll;
+                    self.scroll_live.snap(y);
+                    self.pending_scroll_restore = Some(y);
+                } else {
+                    self.pending_scroll_restore = Some(self.current_scroll());
+                }
+            }
         }
     }
 
@@ -307,9 +387,16 @@ impl FolderBrowserState {
         }
 
         self.rules = Some(rules);
+        let prev_index = self.selected;
         self.selected = preferred_selected
             .and_then(|path| self.entries.iter().position(|e| e.path == path))
-            .or_else(|| (!self.entries.is_empty()).then_some(0));
+            .or_else(|| {
+                if self.entries.is_empty() {
+                    None
+                } else {
+                    Some(prev_index.map_or(0, |i| i.min(self.entries.len() - 1)))
+                }
+            });
         self.clear_previews();
         self.dirty = false;
         self.list_version = self.list_version.wrapping_add(1);
@@ -320,11 +407,15 @@ impl FolderBrowserState {
     }
 
     /// Switches layout mode (Gallery / List) and schedules previews.
+    /// Resets pixel scroll offset so callers anchor to the selected item instead
+    /// of blindly reusing a pixel offset across incompatible layouts (#544).
     pub(crate) fn set_mode(&mut self, mode: FolderViewMode) -> bool {
         if self.mode == mode {
             return false;
         }
         self.mode = mode;
+        self.scroll_live.snap(0.0);
+        self.pending_scroll_restore = None;
         self.preview_generation = self.preview_generation.wrapping_add(1);
         self.preview_in_flight = false;
         self.hovered_path = None;

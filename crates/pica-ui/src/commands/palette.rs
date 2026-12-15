@@ -237,9 +237,13 @@ pub fn view<S: WindowHost>(
         field,
         true,
         scrolled_list,
-        SpotlightDismiss::Modal(Box::new({
+        SpotlightDismiss::BackdropTx(Box::new({
             let lens = Rc::clone(&lens);
-            move |host: &mut S| lens(host).close()
+            let sink = Rc::clone(&sink);
+            move |host: &mut S, tx: &mut Tx| {
+                lens(host).close();
+                sink(host, CommandEffect::RestoreFocus, tx);
+            }
         })),
         move |host: &mut S, event: &KeyEvent, tx: &mut Tx| match &event.key {
             Key::Up | Key::Down => {
@@ -255,6 +259,7 @@ pub fn view<S: WindowHost>(
             }
             Key::Escape if !tx.key_repeat() => {
                 lens(host).close();
+                sink(host, CommandEffect::RestoreFocus, tx);
                 true
             }
             _ => false,

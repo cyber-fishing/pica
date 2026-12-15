@@ -538,13 +538,30 @@ pub(crate) fn dispatch_location_action(
 ) {
     match action {
         LocationAction::ReturnBack => {
+            let has_history = state
+                .windows
+                .get(window_key)
+                .is_some_and(|w| w.sub.dock.history.has_previous());
+            if has_history {
+                state.with_window_mut(window_key, |w| w.sub.return_origin = None);
+                dispatch_menu_command(state, window_key, MenuCommand::GoBack, tx);
+                return;
+            }
             let origin = state
                 .with_window_mut(window_key, |w| w.sub.return_origin.take())
                 .flatten();
             if let Some(origin) = origin {
                 match origin {
                     ReturnOrigin::Folder { folder } => {
-                        open_folder_browser(state, window_key, Some(&folder));
+                        open_folder_browser_mode(
+                            state,
+                            window_key,
+                            Some(&folder),
+                            None,
+                            None,
+                            true,
+                            tx,
+                        );
                     }
                     ReturnOrigin::Tab(PaneTab::Document(id)) => {
                         state.route(window_key, |w| {
@@ -557,8 +574,6 @@ pub(crate) fn dispatch_location_action(
                     }
                     ReturnOrigin::Tab(_) => {}
                 }
-            } else {
-                dispatch_menu_command(state, window_key, MenuCommand::GoBack, tx);
             }
         }
         LocationAction::GoForward => {
@@ -566,7 +581,19 @@ pub(crate) fn dispatch_location_action(
         }
         LocationAction::OpenFolder(folder) => {
             state.with_window_mut(window_key, |w| w.sub.location_siblings = None);
-            open_folder_browser(state, window_key, Some(&folder));
+            open_folder_browser_mode(state, window_key, Some(&folder), None, None, true, tx);
+        }
+        LocationAction::OpenFolderGallery { folder, select } => {
+            state.with_window_mut(window_key, |w| w.sub.location_siblings = None);
+            open_folder_browser_mode(
+                state,
+                window_key,
+                Some(&folder),
+                Some(crate::folders::FolderViewMode::Gallery),
+                select.as_deref(),
+                true,
+                tx,
+            );
         }
         LocationAction::ToggleSiblings { dir, anchor_key } => {
             toggle_location_siblings_popover(state, window_key, &dir, &anchor_key);

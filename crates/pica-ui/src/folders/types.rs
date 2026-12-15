@@ -206,6 +206,8 @@ pub(crate) enum FolderAction {
     OpenFile { path: String, preview: bool },
     NewNoteInFolder(String),
     ToggleGitIgnored,
+    GoBack,
+    GoForward,
 }
 
 /// Returns the display name of a workspace root path.

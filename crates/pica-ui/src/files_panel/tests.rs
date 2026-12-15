@@ -377,6 +377,7 @@ fn harness_view(state: &Harness, _cx: &mut Cx<Harness>) -> El {
             open_gesture: FileOpenGesture::Preview,
             pinned_notes: Vec::new(),
             recent_notes: Vec::new(),
+            gallery_active_folder: None,
         },
         &mut overlays,
         |s: &Harness| Some(&s.panel),

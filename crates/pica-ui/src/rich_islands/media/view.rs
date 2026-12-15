@@ -66,6 +66,8 @@ pub(crate) struct MediaCallbacks<S: 'static> {
     pub on_resize_image: Option<MediaResizeCb<S>>,
     /// Selects the exact embed for inspection without opening a toolbar in the note.
     pub on_select_image: Option<MediaSelectImageCb<S>>,
+    /// Opens the original local media file in the standalone resource viewer (#545).
+    pub on_open_original: Option<MediaSimpleCb<S>>,
 }
 
 /// Renders one media embed (image preview, embedded audio/video player, loading card,
@@ -111,7 +113,12 @@ pub(crate) fn media_island_view_interactive<S: 'static>(
     };
 
     match slot {
-        Some(MediaSlot::ImageReady { pixels, size, .. }) => {
+        Some(MediaSlot::ImageReady {
+            pixels,
+            size,
+            static_fallback,
+            ..
+        }) => {
             let max_w = available_width.clamp(160.0, IMAGE_BOX_POINTS);
             let (width, height) = if let Some(drag_w) = live_drag_width {
                 scale_image_to_width(*size, drag_w.clamp(80.0, max_w))
@@ -220,6 +227,39 @@ pub(crate) fn media_island_view_interactive<S: 'static>(
                 .gap(5.0)
                 .items_center()
                 .child(framed);
+            if *static_fallback {
+                let kit = theme.kit();
+                let mut notice = row()
+                    .key(format!("{key}-static-fallback"))
+                    .gap(8.0)
+                    .items_center()
+                    .child(
+                        Badge::new("GIF")
+                            .variant(BadgeVariant::Subtle)
+                            .mono()
+                            .build(&kit),
+                    )
+                    .child(
+                        text(tr("media.static_fallback_hint"))
+                            .font(theme.detail)
+                            .color(theme.muted),
+                    );
+                if let Some(on_open) = &callbacks.on_open_original {
+                    let doc_open = document.to_owned();
+                    let dest_open = embed.destination.clone();
+                    let cb_open = Rc::clone(on_open);
+                    let open_btn = Button::new(tr("media.open_original"))
+                        .variant(ButtonVariant::Outline)
+                        .control_size(ControlSize::Small)
+                        .on_press(move |s: &mut S, tx: &mut Tx| {
+                            cb_open(s, doc_open.clone(), dest_open.clone(), tx);
+                        })
+                        .build(&kit)
+                        .key(format!("{key}-open-original"));
+                    notice = notice.child(open_btn);
+                }
+                figure = figure.child(notice);
+            }
             if show_caption {
                 figure = figure.child(
                     text(embed.alt.trim().to_owned())
@@ -493,6 +533,45 @@ pub(super) fn media_error_card<S: 'static>(
         .build(&kit)
         .key(format!("{key}-retry"));
 
+    let mut header = row()
+        .key(format!("{key}-error-header"))
+        .w_full()
+        .gap(8.0)
+        .items_center()
+        .child(
+            Badge::new(badge_text)
+                .variant(BadgeVariant::Danger)
+                .mono()
+                .build(&kit),
+        )
+        .child(
+            text(name)
+                .font(theme.ui)
+                .color(theme.ink)
+                .truncate()
+                .shrink(),
+        )
+        .child(spacer());
+    if kind == Some(MediaKind::Image)
+        && local_destination(destination).is_some()
+        && let Some(on_open) = &callbacks.on_open_original
+    {
+        let doc_open = document.to_owned();
+        let dest_open = destination.to_owned();
+        let cb_open = Rc::clone(on_open);
+        header = header.child(
+            Button::new(tr("media.open_original"))
+                .variant(ButtonVariant::Outline)
+                .control_size(ControlSize::Small)
+                .on_press(move |s: &mut S, tx: &mut Tx| {
+                    cb_open(s, doc_open.clone(), dest_open.clone(), tx);
+                })
+                .build(&kit)
+                .key(format!("{key}-open-original")),
+        );
+    }
+    header = header.child(retry_btn);
+
     island_error_shell(
         Some(key.to_owned()),
         format!("Media unavailable: {name}"),
@@ -503,28 +582,7 @@ pub(super) fn media_error_card<S: 'static>(
         theme,
     )
     .help(message.to_owned())
-    .child(
-        row()
-            .key(format!("{key}-error-header"))
-            .w_full()
-            .gap(8.0)
-            .items_center()
-            .child(
-                Badge::new(badge_text)
-                    .variant(BadgeVariant::Danger)
-                    .mono()
-                    .build(&kit),
-            )
-            .child(
-                text(name)
-                    .font(theme.ui)
-                    .color(theme.ink)
-                    .truncate()
-                    .shrink(),
-            )
-            .child(spacer())
-            .child(retry_btn),
-    )
+    .child(header)
     .child(
         text(message)
             .key(format!("{key}-error-message"))

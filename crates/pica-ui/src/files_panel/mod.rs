@@ -37,6 +37,7 @@ use crate::ui_kit::{
     single_line_input,
 };
 
+mod note_titles;
 mod panel_ops;
 #[cfg(test)]
 mod tests;
@@ -155,8 +156,9 @@ pub(crate) enum FilesAction {
     OpenNewWindow(String),
     /// Open an audio or video file and start media playback.
     PlayMedia(String),
-    /// Open the Folder Browser at `Some(relative_dir)` or `None` (workspace root).
+    /// Open Folder Browser (remembered view) or explicitly in Gallery mode (#543).
     OpenFolderBrowser(Option<String>),
+    OpenFolderGallery(Option<String>),
     /// Prune empty directories (including `.DS_Store`-only folders) inside the workspace.
     CleanEmptyFolders,
     /// Export the chosen Markdown file.
@@ -677,8 +679,10 @@ impl FilesTree {
             0,
             &mut rows,
         );
-        self.rows = rows;
-        self.version = self.version.wrapping_add(1);
+        if self.rows != rows {
+            self.rows = rows;
+            self.version = self.version.wrapping_add(1);
+        }
     }
 }
 
@@ -927,14 +931,10 @@ pub(crate) struct FilesPanel {
     focused_dir: Option<WorkspacePath>,
     /// Cached direct children of `focused_dir` (folders first, then files).
     scoped_entries: Vec<TreeEntry>,
-    /// Bounded cache of extracted H1 / frontmatter titles for Markdown notes (zero I/O in `view()`).
-    note_titles: HashMap<String, Option<String>>,
-    /// Background channel delivering extracted H1/frontmatter titles off-thread.
-    note_titles_rx: Option<std::sync::mpsc::Receiver<NoteTitleBatch>>,
+    /// Bounded stale-while-revalidate H1 / frontmatter title cache (zero I/O in `view()`).
+    note_titles: note_titles::NoteTitleCache,
     /// Optional Rune waker waking `poll_all` when background note titles finish loading.
     waker: Option<rune::Waker>,
     /// Whether the top ★ Starred & Recent section is collapsed.
     quick_access_collapsed: bool,
 }
-
-type NoteTitleBatch = Vec<(String, Option<String>)>;

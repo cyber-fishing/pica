@@ -3,6 +3,14 @@ use super::*;
 use crate::async_slot::EventChannel;
 use pica_workspace::{SaveOutcome, SavePlan, SaveReceipt};
 
+/// Whether a background save was explicitly requested by the user or triggered
+/// automatically in the background (`AfterDelay` / `OnFocusChange`, #540 / #542).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SaveTrigger {
+    Manual,
+    AutoSave,
+}
+
 /// Result emitted when a background atomic save finishes.
 #[derive(Debug)]
 pub(crate) struct SaveCompletion {
@@ -10,6 +18,8 @@ pub(crate) struct SaveCompletion {
     pub document: DocumentId,
     /// This write was explicitly approved against a compared disk version.
     pub reviewed: bool,
+    /// Origin of the save request (manual confirmation vs silent background autosave).
+    pub trigger: SaveTrigger,
     /// The immutable revision requested by the user.
     pub text: pica_buffer::Rope,
     /// Outcome of `SavePlan::write`.
@@ -19,6 +29,7 @@ pub(crate) struct SaveCompletion {
 pub(crate) struct FinishedSave {
     pub document: DocumentId,
     pub reviewed: bool,
+    pub trigger: SaveTrigger,
     pub text: pica_buffer::Rope,
     pub outcome: Result<SaveOutcome, WorkspaceError>,
 }
@@ -105,13 +116,22 @@ impl SaveFlow {
         self.in_flight.contains(&document)
     }
 
-    /// Starts a non-blocking atomic save of `document` on Rune's background pool.
+    /// Starts a non-blocking manual atomic save of `document` on Rune's background pool.
     pub(crate) fn start(
         &mut self,
         workspace: &mut WorkspaceSession,
         document: DocumentId,
     ) -> Result<bool, WorkspaceError> {
-        self.start_checked(workspace, document, None)
+        self.start_with_trigger(workspace, document, None, SaveTrigger::Manual)
+    }
+
+    /// Starts a non-blocking silent background autosave of `document` (#540 / #542).
+    pub(crate) fn start_autosave(
+        &mut self,
+        workspace: &mut WorkspaceSession,
+        document: DocumentId,
+    ) -> Result<bool, WorkspaceError> {
+        self.start_with_trigger(workspace, document, None, SaveTrigger::AutoSave)
     }
 
     /// Keep the editor responsive while resolving a comparison against a
@@ -122,6 +142,16 @@ impl SaveFlow {
         document: DocumentId,
         reviewed: Option<pica_workspace::RecoveryBase>,
     ) -> Result<bool, WorkspaceError> {
+        self.start_with_trigger(workspace, document, reviewed, SaveTrigger::Manual)
+    }
+
+    fn start_with_trigger(
+        &mut self,
+        workspace: &mut WorkspaceSession,
+        document: DocumentId,
+        reviewed: Option<pica_workspace::RecoveryBase>,
+        trigger: SaveTrigger,
+    ) -> Result<bool, WorkspaceError> {
         let plan = if reviewed.is_some() {
             workspace.begin_save(document)?
         } else if let Some(plan) = workspace.request_save(document)? {
@@ -129,7 +159,7 @@ impl SaveFlow {
         } else {
             return Ok(false);
         };
-        self.submit(workspace, plan, reviewed)?;
+        self.submit(workspace, plan, reviewed, trigger)?;
         Ok(true)
     }
 
@@ -138,6 +168,7 @@ impl SaveFlow {
         workspace: &mut WorkspaceSession,
         plan: SavePlan,
         reviewed: Option<pica_workspace::RecoveryBase>,
+        trigger: SaveTrigger,
     ) -> Result<(), WorkspaceError> {
         let document = plan.document();
         self.in_flight.insert(document);
@@ -163,6 +194,7 @@ impl SaveFlow {
             SaveCompletion {
                 document,
                 reviewed: reviewed.is_some(),
+                trigger,
                 text,
                 result,
             }
@@ -197,15 +229,17 @@ impl SaveFlow {
             results.push(FinishedSave {
                 document: done.document,
                 reviewed: done.reviewed,
+                trigger: done.trigger,
                 text: done.text,
                 outcome,
             });
             if let Some(plan) = queued {
                 let text = plan.text().clone();
-                if let Err(error) = self.submit(workspace, plan, None) {
+                if let Err(error) = self.submit(workspace, plan, None, done.trigger) {
                     results.push(FinishedSave {
                         document: done.document,
                         reviewed: false,
+                        trigger: done.trigger,
                         text,
                         outcome: Err(error),
                     });

@@ -351,7 +351,7 @@ pub(crate) fn document_view(
 
     let main_w = crate::workbench_chrome::estimated_pane_width(state.window, pane_slot);
     let typography = crate::settings_host::applied_typography(state);
-    let (horiz_pad, outer_max_w, avail_content_w) =
+    let (horiz_pad, outer_max_w, _avail_content_w) =
         compute_page_column_geometry(main_w, &typography);
 
     if studio_preview {
@@ -445,7 +445,7 @@ pub(crate) fn document_view(
                             composing,
                         );
                         for id in eligible {
-                            let _ = w.window.sub.save_flow.start(w.workspace, id);
+                            let _ = w.window.sub.save_flow.start_autosave(w.workspace, id);
                         }
                     }
                 });
@@ -457,109 +457,20 @@ pub(crate) fn document_view(
                     || crate::workbench_host::comparison::editor_escape(s, event, tx)
             });
     }
-    let editor = if main_w >= 580.0 {
-        let reading_col = col()
-            .w_full()
-            .min_w(0.0)
-            .max_w(avail_content_w)
-            .pt(32.0)
-            // Generous typewriter bottom breathing room so writing at the end
-            // of a document glides naturally instead of pinning against the bezel.
-            .pb(240.0)
-            .child(body);
-        let build_margin_handle = |side_key: &'static str, sign: f32| -> El {
-            let wk_drag = wk.clone();
-            let key = format!("{key_prefix}document-margin-drag-{side_key}");
-            el().key(key)
-                .no_scroll_anchor()
-                .role("separator")
-                .label(crate::i18n::tr("settings.page_margin"))
-                .preserve_focus_on_press(true)
-                .w(6.0)
-                .shrink_by(0.0)
-                .cursor(Cursor::ResizeEw)
-                .hover(theme.accent.alpha(0.26))
-                .on_drag(move |s: &mut WorkbenchState, drag, tx| {
-                    let Some(w) = s.windows.get_mut(wk_drag.as_str()) else {
-                        return;
-                    };
-                    match drag.phase {
-                        rune::Phase::Down if drag.clicks >= 2 => {
-                            w.settings_panel.set_page_column_geometry(
-                                pica_settings::PAGE_MARGIN_DEFAULT,
-                                pica_settings::MAX_LINE_WIDTH_DEFAULT,
-                                true,
-                            );
-                            tx.instant();
-                        }
-                        rune::Phase::Down => {
-                            let cur = &w.settings_panel.applied_settings().typography;
-                            let (_, _, cur_avail) = compute_page_column_geometry(main_w, cur);
-                            drag.data = cur_avail;
-                        }
-                        rune::Phase::Move => {
-                            let target_avail = (drag.data + sign * drag.dx * 2.0).clamp(
-                                pica_settings::MAX_LINE_WIDTH_MIN,
-                                (main_w - pica_settings::PAGE_MARGIN_MIN * 2.0)
-                                    .max(pica_settings::MAX_LINE_WIDTH_MIN),
-                            );
-                            let implied_margin = ((main_w - target_avail) * 0.5).clamp(
-                                pica_settings::PAGE_MARGIN_MIN,
-                                pica_settings::PAGE_MARGIN_MAX,
-                            );
-                            w.settings_panel.set_page_column_geometry(
-                                implied_margin,
-                                target_avail,
-                                false,
-                            );
-                            tx.instant();
-                        }
-                        rune::Phase::Up => {
-                            let target_avail = if drag.cancelled() {
-                                drag.data
-                            } else {
-                                (drag.data + sign * drag.dx * 2.0).clamp(
-                                    pica_settings::MAX_LINE_WIDTH_MIN,
-                                    (main_w - pica_settings::PAGE_MARGIN_MIN * 2.0)
-                                        .max(pica_settings::MAX_LINE_WIDTH_MIN),
-                                )
-                            };
-                            let implied_margin = ((main_w - target_avail) * 0.5).clamp(
-                                pica_settings::PAGE_MARGIN_MIN,
-                                pica_settings::PAGE_MARGIN_MAX,
-                            );
-                            w.settings_panel.set_page_column_geometry(
-                                implied_margin,
-                                target_avail,
-                                true,
-                            );
-                            tx.instant();
-                        }
-                    }
-                })
-        };
-        let outer_gutter = (horiz_pad - 6.0).max(0.0);
-        editor.child(
-            row()
-                .w_full()
-                .min_w(0.0)
-                .px(outer_gutter)
-                .justify_center()
-                .items_stretch()
-                .child(build_margin_handle("left", -1.0))
-                .child(reading_col)
-                .child(build_margin_handle("right", 1.0)),
-        )
-    } else {
-        let reading_col = col()
-            .w_full()
-            .max_w(outer_max_w)
-            .px(horiz_pad)
-            .pt(32.0)
-            .pb(240.0)
-            .child(body);
-        editor.child(reading_col.self_center())
-    };
+    // Body reading width and page side margins are controlled exclusively from
+    // Settings -> Typography (`typography.page_margin` / `typography.max_line_width`, #538).
+    let reading_col = col()
+        .key(format!("{key_prefix}document-reading-column"))
+        .w_full()
+        .min_w(0.0)
+        .max_w(outer_max_w)
+        .px(horiz_pad)
+        .pt(32.0)
+        // Generous typewriter bottom breathing room so writing at the end
+        // of a document glides naturally instead of pinning against the bezel.
+        .pb(240.0)
+        .child(body);
+    let editor = editor.child(reading_col.self_center());
 
     // Keep the dock's per-pane offset current even while only one pane is
     // visible. Splits and tab switches capture it before the next layout.
@@ -645,19 +556,58 @@ pub(crate) fn document_view(
     if is_focused_pane && let Some(doc_path) = host.workspace.document_path(id) {
         let recent_touches = host.workspace.mcp().recent_agent_touches();
         let inline_clients = host.app.inline_review.clients_for_doc(id);
-        if let Some(collision) = crate::agent_inline_review::collision_alert_for_doc(
+        let now_ms = state.window.sub.collision_ui.now_ms();
+        if let Some(alert) = crate::agent_inline_review::evaluate_collision_alert_at(
             doc_path.as_str(),
             &recent_touches,
             &inline_clients,
-        ) {
-            doc_col = doc_col.child(build_collision_alert_banner(&collision, theme));
+            now_ms,
+            pica_mcp::DEFAULT_COLLISION_WINDOW_MS,
+            Some(crate::agent_inline_review::PASSIVE_COLLISION_DISPLAY_TTL_MS),
+        ) && !state
+            .window
+            .sub
+            .collision_ui
+            .is_dismissed(doc_path.as_str(), &alert.fingerprint)
+        {
+            doc_col = doc_col.child(build_collision_alert_banner(
+                window_key,
+                doc_path.as_str(),
+                &alert.fingerprint,
+                &alert.summary,
+                theme,
+            ));
         }
     }
     doc_col.child(
         scroll_viewport
-            .scroll_bar_styled(rune_kit::ScrollBarStyle::scroll_view(&kit))
+            .scroll_bar_styled(document_scrollbar_style(&kit, theme))
             .key(scrollbar_key)
             .grow(1.0)
             .min_h(0.0),
     )
+}
+
+/// Builds the document right-edge vertical scrollbar style (#537):
+/// - Always visible whenever the document overflows the viewport (auto-hidden when it fits),
+/// - Clear contrast against `theme.paper` in both dark and light themes,
+/// - Interactive track clicks & thumb dragging enabled (`thumb_only = false`).
+fn document_scrollbar_style(
+    kit: &rune_kit::Kit,
+    theme: WorkbenchTheme,
+) -> rune_kit::ScrollBarStyle {
+    let (thumb_alpha, hover_alpha, track_alpha) = if theme.dark {
+        (0.32, 0.54, 0.06)
+    } else {
+        (0.28, 0.48, 0.05)
+    };
+    rune_kit::ScrollBarStyle::from_kit(kit)
+        .always_visible()
+        .width(6.0)
+        .hover_width(9.0)
+        .min_thumb(32.0)
+        .thumb(theme.ink.alpha(thumb_alpha))
+        .thumb_hover(theme.ink.alpha(hover_alpha))
+        .thumb_press(theme.accent.alpha(0.78))
+        .track_hover(theme.ink.alpha(track_alpha))
 }

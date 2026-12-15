@@ -1020,9 +1020,14 @@ $$
     }));
     assert_eq!(rt.keys_with_prefix("math-live-preview-").len(), 1);
 
-    // 3. Adjustable page margins & max reading width + margin drag handles.
-    assert!(rt.has_key("document-margin-drag-left") && rt.has_key("document-margin-drag-right"));
-    let col_before = rt.element_rect("document-margin-drag-right")[0];
+    // 3. Body reading width & page side margins live exclusively in Settings -> Typography;
+    //    no document-margin-drag handles exist on the document canvas (#538).
+    assert!(
+        !rt.has_key("document-margin-drag-left") && !rt.has_key("document-margin-drag-right"),
+        "margin drag handles must be removed from the document canvas (#538)"
+    );
+    assert!(rt.has_key("document-reading-column"));
+    let col_w_before = rt.element_rect("document-reading-column")[2];
     rt.with_tx(|s, _| {
         let w = s.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
         w.settings_panel.update_typography(|t| {
@@ -1032,7 +1037,10 @@ $$
         assert!(w.settings_panel.save());
     });
     audit_runtime(&rt).assert_clean("rl-widened-reading-column");
-    assert!(rt.element_rect("document-margin-drag-right")[0] >= col_before + 20.0);
+    assert!(
+        rt.element_rect("document-reading-column")[2] >= col_w_before + 40.0,
+        "saving Settings -> Typography width/margin must widen document-reading-column"
+    );
 
     // 4. Interactive image resizing (`50%` preset click + Undo roundtrip).
     rt.place_caret(0);

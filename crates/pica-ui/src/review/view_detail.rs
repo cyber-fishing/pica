@@ -172,8 +172,24 @@ pub(super) fn render_detail_pane<S: 'static>(
         .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule)
         .child(header_meta);
 
-    if let Some(collision) = panel.selected_collision() {
-        manifest_box = manifest_box.child(render_review_collision_banner(collision, theme));
+    if let Some((path, alert)) = panel.selected_collision() {
+        let on_dismiss = on_command.clone();
+        let fp = alert.fingerprint.clone();
+        manifest_box = manifest_box.child(render_review_collision_banner(
+            &alert.summary,
+            theme,
+            kit,
+            move |s: &mut S, tx: &mut Tx| {
+                on_dismiss(
+                    s,
+                    ReviewCommand::DismissCollision {
+                        path: path.clone(),
+                        fingerprint: fp.clone(),
+                    },
+                    tx,
+                );
+            },
+        ));
     }
 
     let vp_progress = panel.viewport_read_progress();

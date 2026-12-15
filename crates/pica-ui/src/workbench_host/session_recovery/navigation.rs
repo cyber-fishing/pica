@@ -494,6 +494,7 @@ pub(crate) fn activate_pane_tab(
         _ => None,
     };
     if w.sub.dock.active_pane != slot || dest.active_tab() != Some(tab) {
+        record_current_nav_place(state, window_key);
         state.route(window_key, |view| view.ime_cancel());
     }
     let incoming_doc = match tab {
@@ -541,6 +542,16 @@ pub(crate) fn activate_pane_tab(
         tx.focus(crate::view::EDITOR_KEY, false);
     } else if matches!(tab, PaneTab::Resource(_)) {
         tx.focus(crate::resource_viewer::RESOURCE_VIEWER_KEY, false);
+    } else if matches!(tab, PaneTab::Folders) {
+        tx.focus_when_shown(crate::folders::FOLDER_BROWSER_KEY, false);
+        if let Some((scroll_key, y)) = state
+            .with_window_mut(window_key, |w| {
+                w.sub.folder_browser.take_pending_scroll_restore()
+            })
+            .flatten()
+        {
+            tx.scroll_to_instant(scroll_key, 0.0, y);
+        }
     }
 }
 

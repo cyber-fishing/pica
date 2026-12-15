@@ -70,7 +70,20 @@ pub(super) fn prune_unwanted_slots(inner: &mut MediaInner) -> bool {
     changed
 }
 
+/// Decode limits for inline Markdown images: preserves GIF/WebP/APNG animation
+/// within bounded memory via Rune's streaming threshold (`with_stream_animations_over`),
+/// while enforcing max side, pixel, and allocation ceilings (#545).
 pub(super) fn decode_limits() -> ImageLimits {
+    ImageLimits::new()
+        .with_max_side(PREVIEW_MAX_SIDE)
+        .with_max_pixels(PREVIEW_MAX_PIXELS)
+        .with_max_alloc(PREVIEW_MAX_ALLOC)
+        .with_stream_animations_over(STREAM_ANIMATIONS_OVER_BYTES)
+}
+
+/// Static first-frame fallback limits used when an animated image exceeds the
+/// per-image animation budget or fails animated allocation limits (#545).
+pub(super) fn static_fallback_limits() -> ImageLimits {
     ImageLimits::new()
         .with_max_side(PREVIEW_MAX_SIDE)
         .with_max_pixels(PREVIEW_MAX_PIXELS)

@@ -86,6 +86,12 @@ pub enum CommandEffect {
     ReopenClosedTab,
     /// Toggle sidebar collapse.
     ToggleSidebar,
+    /// Toggle the persistent right Actions sidebar (#542).
+    ToggleActionsPanel,
+    /// Restore keyboard focus to the originating surface after canceling an overlay (#542).
+    RestoreFocus,
+    /// Browse the active document's folder explicitly in Gallery mode (#543).
+    BrowseCurrentFolderGallery,
     /// Toggle the Notification Center popover.
     ToggleNotifications,
     /// Open the Folder Browser view.
@@ -258,6 +264,8 @@ registry![
     FocusNextPane: "pane.focus_next", "Focus next pane", "切换分屏 next pane", ("⌥⌘→", "Ctrl+Alt+Right"), Some("menu.focus_next_pane"), 0, None, Some(CommandEffect::FocusNextPane);
     ReopenClosedTab: "tab.reopen_closed", "Reopen closed tab", "恢复标签 reopen tab", ("⇧⌘T", "Ctrl+Shift+T"), Some("menu.reopen_closed_tab"), NO_DOC, None, Some(CommandEffect::ReopenClosedTab);
     ToggleSidebar: "workbench.toggle_sidebar", "Toggle sidebar", "侧边栏 sidebar", ("⇧⌘B", "Ctrl+Shift+B"), Some("menu.toggle_sidebar"), WS_ONLY | NO_DOC, None, Some(CommandEffect::ToggleSidebar);
+    ToggleActionsPanel: wb_actions::TOGGLE_ACTIONS_PANEL_ID, "Toggle actions sidebar", "操作栏 右栏 面板 actions sidebar inspector", ("⌥⌘K", "Ctrl+Alt+K"), Some("menu.toggle_actions_panel"), WS_ONLY | NO_DOC, None, Some(CommandEffect::ToggleActionsPanel);
+    BrowseCurrentFolderGallery: "workbench.browse_current_gallery", "Browse current folder in gallery", "画廊 当前目录 文件夹卡片 gallery current folder", ("", ""), Some("files.browse_current_gallery"), WS_ONLY | NO_DOC, None, Some(CommandEffect::BrowseCurrentFolderGallery);
     ToggleComments: wb_actions::TOGGLE_COMMENTS_ID, "Toggle comments", "批注 评论 侧栏 comments sidebar", ("", ""), Some("menu.toggle_comments"), NO_DOC, None, Some(CommandEffect::ToggleComments);
     AddComment: wb_actions::ADD_COMMENT_ID, "Add comment", "添加批注 新建批注 评论 add comment annotate", ("⇧⌘M", "Ctrl+Shift+M"), Some("menu.add_comment"), MD_ONLY, None, Some(CommandEffect::AddComment);
     ToggleNotifications: "workbench.notifications", "Notifications", "通知中心 notifications", ("⇧⌘N", "Ctrl+Shift+N"), Some("menu.view_notifications"), NO_DOC, None, Some(CommandEffect::ToggleNotifications);

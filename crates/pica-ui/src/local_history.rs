@@ -31,7 +31,7 @@ use crate::diff_ui::{
 };
 use crate::i18n::{tr, tr_fmt};
 use crate::theme::WorkbenchTheme;
-use crate::ui_kit::{Tone, action_chip_tx, empty_state, icon_button_tx, modal_shell, sunken_card};
+use crate::ui_kit::{Tone, action_chip_tx, empty_state, icon_button_tx, sunken_card};
 
 /// Maximum snapshots kept per document path.
 const MAX_SNAPSHOTS_PER_DOC: usize = 40;

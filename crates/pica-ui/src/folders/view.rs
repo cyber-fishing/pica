@@ -10,12 +10,13 @@ use super::state::FolderBrowserState;
 use super::types::{FolderAction, FolderEntryKind, FolderViewMode, breadcrumb_segments};
 use super::view_items::{empty_folder_view, error_view, gallery_view, list_view};
 use super::{
-    FOLDER_BROWSER_KEY, FOLDER_GITIGNORED_KEY, FOLDER_MODE_SWITCH_KEY, FOLDER_NEW_NOTE_KEY,
-    FOLDER_SORT_KEY, FOLDER_UP_KEY, entry_key,
+    FOLDER_BACK_KEY, FOLDER_BROWSER_KEY, FOLDER_FORWARD_KEY, FOLDER_GITIGNORED_KEY,
+    FOLDER_MODE_SWITCH_KEY, FOLDER_NEW_NOTE_KEY, FOLDER_SORT_KEY, FOLDER_UP_KEY, entry_key,
 };
 
 /// Builds the complete Rune-native Folder Browser view (header + Gallery / List
 /// layout).
+#[cfg(test)]
 pub(crate) fn view<S: 'static>(
     state: &S,
     theme: WorkbenchTheme,
@@ -23,9 +24,30 @@ pub(crate) fn view<S: 'static>(
     write: impl Fn(&mut S) -> &mut FolderBrowserState + Clone + 'static,
     on_action: impl Fn(&mut S, FolderAction, &mut Tx) + Clone + 'static,
 ) -> El {
+    view_with_nav(state, theme, false, false, read, write, on_action)
+}
+
+/// Builds the Folder Browser view with navigation history Back/Forward controls (#544).
+pub(crate) fn view_with_nav<S: 'static>(
+    state: &S,
+    theme: WorkbenchTheme,
+    can_go_back: bool,
+    can_go_forward: bool,
+    read: impl Fn(&S) -> &FolderBrowserState + Clone + 'static,
+    write: impl Fn(&mut S) -> &mut FolderBrowserState + Clone + 'static,
+    on_action: impl Fn(&mut S, FolderAction, &mut Tx) + Clone + 'static,
+) -> El {
     let browser = read(state);
     let kit = theme.kit();
-    let header = header_view(browser, theme, &kit, write.clone(), on_action.clone());
+    let header = header_view(
+        browser,
+        can_go_back,
+        can_go_forward,
+        theme,
+        &kit,
+        write.clone(),
+        on_action.clone(),
+    );
 
     let content = if let Some(err) = &browser.error {
         error_view(err, &browser.folder, theme, &kit, on_action.clone())
@@ -113,6 +135,8 @@ pub(super) fn wire_entry_clicks<S: 'static>(
 
 fn header_view<S: 'static>(
     browser: &FolderBrowserState,
+    can_go_back: bool,
+    can_go_forward: bool,
     theme: WorkbenchTheme,
     kit: &Kit,
     write: impl Fn(&mut S) -> &mut FolderBrowserState + Clone + 'static,
@@ -125,6 +149,36 @@ fn header_view<S: 'static>(
         .items_center()
         .gap(4.0)
         .flex_wrap();
+    if can_go_back {
+        let back_action = on_action.clone();
+        crumbs = crumbs.child(
+            Button::new("←")
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .help(tr("menu.go_back"))
+                .on_press(move |s: &mut S, tx: &mut Tx| {
+                    back_action(s, FolderAction::GoBack, tx);
+                })
+                .build(kit)
+                .key(FOLDER_BACK_KEY)
+                .label(tr("menu.go_back")),
+        );
+    }
+    if can_go_forward {
+        let fwd_action = on_action.clone();
+        crumbs = crumbs.child(
+            Button::new("→")
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .help(tr("menu.go_forward"))
+                .on_press(move |s: &mut S, tx: &mut Tx| {
+                    fwd_action(s, FolderAction::GoForward, tx);
+                })
+                .build(kit)
+                .key(FOLDER_FORWARD_KEY)
+                .label(tr("menu.go_forward")),
+        );
+    }
     if !browser.folder.is_empty() {
         let (up_target, up_action) = (parent_folder(&browser.folder), on_action.clone());
         crumbs = crumbs.child(
@@ -283,8 +337,13 @@ fn header_view<S: 'static>(
                 } else {
                     theme.hover
                 })
-                .on_press(move |s: &mut S| {
-                    mode_write(s).set_mode(mode);
+                .on_press(move |s: &mut S, tx: &mut Tx| {
+                    let fb = mode_write(s);
+                    if fb.set_mode(mode)
+                        && let Some(sel) = fb.selected_path()
+                    {
+                        tx.scroll_into_view(entry_key(sel));
+                    }
                 })
                 .child(
                     text(label)

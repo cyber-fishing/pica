@@ -179,9 +179,11 @@ pub(super) fn render_surface(
         )
     };
     match surface {
-        ActiveSurface::FolderBrowser => crate::folders::view::<WorkbenchState>(
+        ActiveSurface::FolderBrowser => crate::folders::view_with_nav::<WorkbenchState>(
             state,
             theme,
+            window.sub.dock.history.has_previous(),
+            window.sub.dock.history.has_next(),
             wk.read(|w| &w.sub.folder_browser),
             wk.lens(|w| &mut w.sub.folder_browser),
             wk.on_action_tx(dispatch_folder_action),
@@ -528,6 +530,10 @@ pub(super) fn location_bar_for_path(
         relative_path: relative_path.to_owned(),
         return_origin: window.sub.return_origin.clone(),
         can_go_back: window.sub.dock.history.has_previous(),
+        previous_is_folder: matches!(
+            window.sub.dock.history.previous(),
+            Some(crate::dock::NavPlace::Folder { .. })
+        ),
         can_go_forward: window.sub.dock.history.has_next(),
         key_prefix,
         save_state,

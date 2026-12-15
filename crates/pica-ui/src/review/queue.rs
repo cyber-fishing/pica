@@ -37,11 +37,11 @@ impl ReviewState {
                 let norm = normalize_workspace_path(path);
                 snapshots
                     .entry(norm.clone())
-                    .or_insert_with(|| capture_doc_snapshot(server, &norm, &self.recent_touches));
+                    .or_insert_with(|| capture_doc_snapshot(server, &norm));
             }
         }
         for item in &mut self.rereview_queue {
-            let snap = capture_doc_snapshot(server, &item.path, &self.recent_touches);
+            let snap = capture_doc_snapshot(server, &item.path);
             if !snap.fingerprint.is_empty() {
                 item.content_fingerprint = snap.fingerprint.clone();
                 if snap.revision.is_some() {
@@ -464,6 +464,11 @@ impl ReviewState {
                 self.rename_summary = None;
                 Vec::new()
             }
+            ReviewCommand::DismissCollision { path, fingerprint } => {
+                self.dismissed_collisions
+                    .insert(normalize_workspace_path(&path), fingerprint);
+                Vec::new()
+            }
             ReviewCommand::MarkVerdict(verdict) => {
                 if let Some(id) = self.selected
                     && let Some(manifest) = self.manifests.iter().find(|m| m.id == id).cloned()
@@ -474,7 +479,7 @@ impl ReviewState {
                         .map(|p| normalize_workspace_path(p))
                         .unwrap_or_default();
                     if !primary.is_empty() {
-                        let snap = capture_doc_snapshot(server, &primary, &self.recent_touches);
+                        let snap = capture_doc_snapshot(server, &primary);
                         let fp = if snap.fingerprint.is_empty() {
                             manifest.plan_hash.clone()
                         } else {

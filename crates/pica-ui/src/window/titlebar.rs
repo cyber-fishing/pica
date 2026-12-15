@@ -136,19 +136,21 @@ pub(crate) fn new_window_button(theme: WorkbenchTheme) -> El {
     )
 }
 
-/// Opens the closed command registry in the originating native window.
-pub(crate) fn command_palette_button(theme: WorkbenchTheme) -> El {
-    let shortcut = if cfg!(target_os = "macos") {
-        "⌘K"
-    } else {
-        "Ctrl+K"
-    };
+/// Opens the closed command registry in the originating native window, displaying
+/// its live bound shortcut from `KeybindingStore` rather than a hardcoded chord (#542).
+pub(crate) fn command_palette_button(state: &WorkbenchState, theme: WorkbenchTheme) -> El {
+    let shortcut = state
+        .app
+        .keybindings
+        .borrow()
+        .label(pica_workbench::actions::SHOW_COMMAND_PALETTE_ID);
     let label = crate::i18n::tr("command_palette.title");
+    let help = match shortcut.as_deref() {
+        Some(sc) => format!("{}  {sc}", crate::i18n::tr("menu.command_palette")),
+        None => crate::i18n::tr("menu.command_palette"),
+    };
     button_base(COMMANDS_KEY, label, theme)
-        .help(format!(
-            "{}  {shortcut}",
-            crate::i18n::tr("menu.command_palette")
-        ))
+        .help(help)
         .h(26.0)
         .px(8.0)
         .gap(5.0)
@@ -162,10 +164,10 @@ pub(crate) fn command_palette_button(theme: WorkbenchTheme) -> El {
             open_command_palette(state, &key, tx);
         })
         .child(icon(&glyphs::SEARCH, 12.0).color(theme.muted).a11y_hidden())
-        .child(
-            text(shortcut)
+        .children(shortcut.map(|sc| {
+            text(sc)
                 .font(theme.mono_xs)
                 .color(theme.muted)
-                .a11y_hidden(),
-        )
+                .a11y_hidden()
+        }))
 }

@@ -393,6 +393,12 @@ pub(crate) enum MediaSlot {
         size: [u32; 2],
         /// Revision that requested this slot.
         revision: Revision,
+        /// `true` when an animated image exceeded the inline animation budget and
+        /// degraded to a static first-frame preview (#545).
+        static_fallback: bool,
+        /// Number of decoded animation frames (`> 1` for animated GIF/WebP/APNG).
+        #[cfg(test)]
+        frame_count: usize,
     },
     /// Embedded audio or video player ready to mount.
     PlayerReady {

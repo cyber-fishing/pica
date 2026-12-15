@@ -208,7 +208,12 @@ impl ResourceTabState {
             return;
         }
         self.raster_requested_px = desired;
-        let next = cache.file_scaled(&self.abs_path, desired as f32, 1.0);
+        let next = cache.file_scaled_with_limits(
+            &self.abs_path,
+            desired as f32,
+            1.0,
+            rune::ImageLimits::new().with_stream_animations_over(8 * 1024 * 1024),
+        );
         if self.decoded_image.as_ref().is_some_and(Image::is_ready) {
             self.pending_raster = Some(next);
         } else {

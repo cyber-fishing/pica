@@ -153,73 +153,6 @@ pub(in crate::files_panel) fn build_drill_down_list<
         .py(4.0)
         .gap(2.0);
 
-    // Sticky scope header when drilled into a subfolder.
-    if let Some(dir) = panel.focused_dir.as_ref() {
-        let ed_up = hooks.edit.clone();
-        let act_gallery = hooks.on_action.clone();
-        let dir_str = dir.as_str().to_owned();
-        let dir_label = dir.file_name().to_owned();
-        container = container.child(
-            row()
-                .key("files-drill-scope-header")
-                .w_full()
-                .min_w(0.0)
-                .h(28.0)
-                .px(4.0)
-                .mb(4.0)
-                .gap(6.0)
-                .items_center()
-                .radius(6.0)
-                .fill(theme.sunken)
-                .child(
-                    button_base(FILES_DRILL_UP_KEY, tr("files.nav_up"), theme)
-                        .px(6.0)
-                        .h(22.0)
-                        .items_center()
-                        .radius(4.0)
-                        .hover_fill(theme.active_tab)
-                        .on_press(move |s: &mut S| {
-                            let (p, ws) = ed_up(s);
-                            p.drill_up(ws);
-                        })
-                        .child(
-                            text(format!("← {}", tr("files.nav_up")))
-                                .font(theme.caption_strong)
-                                .color(theme.ink)
-                                .a11y_hidden(),
-                        ),
-                )
-                .child(
-                    text(dir_label)
-                        .font(theme.label_sm)
-                        .color(theme.ink)
-                        .truncate()
-                        .grow(1.0)
-                        .min_w(0.0),
-                )
-                .child(
-                    button_base(
-                        "files-drill-gallery",
-                        tr("files.open_folder_gallery"),
-                        theme,
-                    )
-                    .help(tr("files.open_folder_gallery"))
-                    .size(22.0, 22.0)
-                    .center()
-                    .radius(4.0)
-                    .hover_fill(theme.active_tab)
-                    .on_press(move |s: &mut S, tx: &mut rune::Tx| {
-                        act_gallery(s, FilesAction::OpenFolderBrowser(Some(dir_str.clone())), tx);
-                    })
-                    .child(
-                        icon(&glyphs::FOLDER_OPEN, 12.0)
-                            .color(theme.muted)
-                            .a11y_hidden(),
-                    ),
-                ),
-        );
-    }
-
     if panel.scoped_entries.is_empty() {
         return container.child(
             col()
@@ -316,8 +249,8 @@ pub(in crate::files_panel) fn build_drill_down_row<S: 'static, E: EditHook<S>, A
         )
         .child(label_col);
 
-    if vis.dirty {
-        row_el = row_el.child(dirty_dot(theme));
+    if !is_dir {
+        row_el = row_el.child(dirty_dot(theme, vis.dirty));
     }
     if is_dir {
         row_el = row_el.child(
@@ -491,8 +424,8 @@ pub(in crate::files_panel) fn build_tree_row<S: 'static, E: EditHook<S>, A: Acti
                 .truncate(),
         );
 
-    if vis.dirty {
-        row_el = row_el.child(dirty_dot(theme));
+    if !is_dir {
+        row_el = row_el.child(dirty_dot(theme, vis.dirty));
     }
     if vis.hidden.is_some() {
         row_el = row_el.child(

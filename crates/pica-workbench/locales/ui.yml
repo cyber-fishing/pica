@@ -208,6 +208,9 @@ menu:
   command_palette:
     en: "Command Palette…"
     zh-CN: "命令面板…"
+  toggle_actions_panel:
+    en: "Toggle Actions Sidebar"
+    zh-CN: "显示/隐藏操作栏"
   format_document:
     en: "Format Document"
     zh-CN: "格式化文档"
@@ -642,6 +645,9 @@ activity:
   sync:
     en: "Backup & Sync"
     zh-CN: "备份与同步"
+  folders:
+    en: "Folders"
+    zh-CN: "文件夹"
 
 files:
   nav_drill_down:
@@ -665,6 +671,12 @@ files:
   open_folder_gallery:
     en: "Browse in gallery"
     zh-CN: "在画廊中浏览"
+  browse_current_gallery:
+    en: "Browse current folder in gallery"
+    zh-CN: "在画廊中浏览当前目录"
+  open_folder_gallery_target:
+    en: "Browse %{name} in gallery"
+    zh-CN: "在画廊中浏览「%{name}」"
   empty_folder_hint:
     en: "This folder has no notes yet."
     zh-CN: "此目录暂无笔记。"
@@ -3345,6 +3357,12 @@ media:
   corrupt:
     en: "The file is damaged or cannot be opened"
     zh-CN: "文件已损坏或无法打开"
+  static_fallback_hint:
+    en: "Static preview (animation budget exceeded)"
+    zh-CN: "静态预览（动图超出内存预算）"
+  open_original:
+    en: "Open original"
+    zh-CN: "打开原图"
   retry:
     en: "Retry"
     zh-CN: "重试"

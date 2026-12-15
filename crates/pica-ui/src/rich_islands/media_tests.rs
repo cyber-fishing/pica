@@ -245,6 +245,7 @@ fn audio_player_island_renders_controls_and_accessible_sliders_in_runtime() {
             on_key: Rc::new(|_, _, _, _, _| false),
             on_resize_image: None,
             on_select_image: None,
+            on_open_original: None,
         };
         media_island_view(
             "note.md",
@@ -1375,4 +1376,232 @@ fn svg_embed_rasterizes_with_system_fonts_tracks_budget_and_upgrades_on_resize()
     };
     assert_eq!(full_size[0], 800);
     assert!(full_size[0] > small_size[0]);
+}
+
+/// Builds a valid uncompressed GIF89a with `frames` solid-color frames (1x1 or 4x4)
+/// and optional NETSCAPE2.0 loop count (`Some(0)` = infinite loop, `Some(n)` = n repeats, `None` = once).
+fn make_test_gif(
+    width: u16,
+    height: u16,
+    colors: &[[u8; 3]],
+    delay_cs: u16,
+    loop_count: Option<u16>,
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    // Header
+    out.extend_from_slice(b"GIF89a");
+    // Logical Screen Descriptor (no global color table; each frame carries a 2-color local table)
+    out.extend_from_slice(&width.to_le_bytes());
+    out.extend_from_slice(&height.to_le_bytes());
+    out.push(0x00); // packed: no GCT
+    out.push(0x00); // bg index
+    out.push(0x00); // aspect ratio
+    // Optional NETSCAPE2.0 Application Extension
+    if let Some(loops) = loop_count {
+        out.extend_from_slice(&[0x21, 0xFF, 0x0B]);
+        out.extend_from_slice(b"NETSCAPE2.0");
+        out.push(0x03);
+        out.push(0x01);
+        out.extend_from_slice(&loops.to_le_bytes());
+        out.push(0x00);
+    }
+    let pixel_count = usize::from(width) * usize::from(height);
+    for rgb in colors {
+        // Graphic Control Extension
+        out.extend_from_slice(&[0x21, 0xF9, 0x04, 0x04]); // disposal=none
+        out.extend_from_slice(&delay_cs.to_le_bytes());
+        out.push(0x00); // transparent index
+        out.push(0x00); // block terminator
+        // Image Descriptor (with 2-entry local color table: bit7=1, size=0 -> 2 entries)
+        out.push(0x2C);
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&width.to_le_bytes());
+        out.extend_from_slice(&height.to_le_bytes());
+        out.push(0x80); // local color table of 2 entries
+        out.extend_from_slice(rgb);
+        out.extend_from_slice(&[0, 0, 0]);
+        // LZW data with min code size = 2 (clear=4, eoi=5, color0=0):
+        // Emit clear code every 2 pixels so code width stays strictly 3 bits (valid for any size).
+        out.push(2);
+        let mut bits: u32 = 0;
+        let mut nbits: u32 = 0;
+        let mut lzw = Vec::new();
+        let mut push_code = |code: u32| {
+            bits |= code << nbits;
+            nbits += 3;
+            while nbits >= 8 {
+                lzw.push((bits & 0xFF) as u8);
+                bits >>= 8;
+                nbits -= 8;
+            }
+        };
+        push_code(4); // clear
+        for idx in 0..pixel_count {
+            push_code(0); // color 0
+            if (idx + 1) % 2 == 0 && idx + 1 < pixel_count {
+                push_code(4); // reset table before code size grows past 3 bits
+            }
+        }
+        push_code(5); // EOI
+        if nbits > 0 {
+            lzw.push((bits & 0xFF) as u8);
+        }
+        for chunk in lzw.chunks(255) {
+            out.push(chunk.len() as u8);
+            out.extend_from_slice(chunk);
+        }
+        out.push(0x00); // sub-block terminator
+    }
+    out.push(0x3B); // GIF trailer
+    out
+}
+
+#[test]
+fn issue_545_animated_gif_preserves_frames_single_frame_stays_static_and_over_budget_falls_back() {
+    let loop_gif = make_test_gif(16, 12, &[[255, 0, 0], [0, 255, 0]], 50, Some(0));
+    let single_gif = make_test_gif(16, 12, &[[0, 0, 255]], 50, None);
+
+    let (_temp, _session, media) =
+        workspace(&[("loop.gif", &loop_gif), ("still.gif", &single_gif)]);
+    let (doc, pane) = doc_at_end("# GIF test\n\n![loop](./loop.gif)\n\n![still](./still.gif)\n");
+    let embeds = detect_media_embeds(&doc, doc.pane(pane).unwrap());
+    assert_eq!(embeds.len(), 2);
+
+    let store = MediaIslandStore::new_silent_for_test();
+    assert!(store.sync_media("main", "test.md", doc.revision(), &media, &embeds, 640.0));
+    settle(&store);
+
+    // 1. Multi-frame looping GIF decodes all frames (animated!) without static fallback.
+    let Some(MediaSlot::ImageReady {
+        pixels: loop_pixels,
+        size: loop_size,
+        static_fallback: loop_fallback,
+        frame_count: loop_frames,
+        ..
+    }) = store.snapshot("test.md", "./loop.gif")
+    else {
+        panic!("expected animated GIF to reach ImageReady");
+    };
+    assert_eq!(loop_size, [16, 12]);
+    assert!(!loop_fallback);
+    assert_eq!(
+        loop_frames, 2,
+        "animated GIF must preserve all frames (#545)"
+    );
+
+    // 2. Single-frame GIF stays static (frame_count == 1).
+    let Some(MediaSlot::ImageReady {
+        static_fallback: still_fallback,
+        frame_count: still_frames,
+        ..
+    }) = store.snapshot("test.md", "./still.gif")
+    else {
+        panic!("expected single-frame GIF to reach ImageReady");
+    };
+    assert!(!still_fallback);
+    assert_eq!(still_frames, 1);
+
+    // 3. Adjacent paragraph edit bumps document revision, yet keeps the EXACT same Pixels
+    //    identity so Rune never restarts the GIF animation from frame 0!
+    let (doc2, pane2) =
+        doc_at_end("# GIF test updated\n\n![loop](./loop.gif)\n\n![still](./still.gif)\n");
+    let embeds2 = detect_media_embeds(&doc2, doc2.pane(pane2).unwrap());
+    let next_rev = Revision::new(doc.revision().get() + 1);
+    let embeds2_rev: Vec<MediaEmbed> = embeds2
+        .into_iter()
+        .map(|mut e| {
+            e.revision = next_rev;
+            e
+        })
+        .collect();
+    store.sync_media("main", "test.md", next_rev, &media, &embeds2_rev, 640.0);
+    settle(&store);
+    let Some(MediaSlot::ImageReady {
+        pixels: loop_pixels_after,
+        ..
+    }) = store.snapshot("test.md", "./loop.gif")
+    else {
+        panic!("expected animated GIF to stay ready after adjacent edit");
+    };
+    assert_eq!(
+        loop_pixels.signature(),
+        loop_pixels_after.signature(),
+        "adjacent edits must keep identical Pixels handle without restarting GIF animation"
+    );
+
+    // 4. Over-budget animated GIF degrades to an identifiable static fallback with Open Original UI.
+    let tiny_budget = RichIslandMemoryBudget::new(2048);
+    let tight_store = MediaIslandStore::create(true, 1024, &tiny_budget);
+    assert!(tight_store.sync_media("main", "test.md", doc.revision(), &media, &embeds, 640.0));
+    settle(&tight_store);
+    let Some(MediaSlot::ImageReady {
+        static_fallback,
+        frame_count,
+        ..
+    }) = tight_store.snapshot("test.md", "./loop.gif")
+    else {
+        panic!("expected over-budget GIF to degrade to static ImageReady fallback");
+    };
+    assert!(static_fallback, "over-budget GIF must flag static_fallback");
+    assert_eq!(frame_count, 1, "static fallback must decode frame 0 only");
+
+    // Verify static fallback renders badge + Open Original button.
+    let fallback_slot = tight_store.snapshot("test.md", "./loop.gif").unwrap();
+    struct FallbackApp {
+        embed: MediaEmbed,
+        slot: MediaSlot,
+        opened: bool,
+    }
+    fn fallback_view(s: &FallbackApp, _cx: &mut Cx<FallbackApp>) -> El {
+        let callbacks = MediaCallbacks::<FallbackApp> {
+            on_toggle_play: Rc::new(|_, _, _, _| {}),
+            on_seek: Rc::new(|_, _, _, _, _, _| {}),
+            on_toggle_mute: Rc::new(|_, _, _, _| {}),
+            on_volume: Rc::new(|_, _, _, _, _| {}),
+            on_retry: Rc::new(|_, _, _, _| {}),
+            on_key: Rc::new(|_, _, _, _, _| false),
+            on_resize_image: None,
+            on_select_image: None,
+            on_open_original: Some(Rc::new(|app, _, _, _| app.opened = true)),
+        };
+        media_island_view(
+            "test.md",
+            &s.embed,
+            Some(&s.slot),
+            WorkbenchTheme::new(false),
+            640.0,
+            &callbacks,
+        )
+    }
+    let mut rt = Runtime::new(
+        FallbackApp {
+            embed: embeds[0].clone(),
+            slot: fallback_slot,
+            opened: false,
+        },
+        fallback_view,
+        (720.0, 480.0),
+        Env::default(),
+    );
+    rt.frame(0.0);
+    let base_key = media_instance_element_key("test.md", &embeds[0]);
+    let fallback_key = format!("{base_key}-static-fallback");
+    let open_key = format!("{base_key}-open-original");
+    let els = rt.elements();
+    assert!(
+        els.iter()
+            .any(|e| e.key.as_deref() == Some(fallback_key.as_str()))
+    );
+    assert!(
+        els.iter()
+            .any(|e| e.key.as_deref() == Some(open_key.as_str()))
+    );
+    drop(els);
+    rt.click(&open_key);
+    rt.frame(0.0);
+    assert!(
+        rt.state.opened,
+        "clicking Open Original must invoke callback"
+    );
 }

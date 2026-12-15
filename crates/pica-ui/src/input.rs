@@ -416,7 +416,7 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
             Key::Escape if state.window.sub.spell.close_popover() => true,
             Key::Escape if state.window.find.is_open() => {
                 state.close_find();
-                tx.focus(crate::view::EDITOR_KEY, false);
+                crate::window::shortcuts::restore_surface_focus(state.window, tx);
                 true
             }
             _ => false,

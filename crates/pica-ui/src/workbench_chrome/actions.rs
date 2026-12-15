@@ -4,10 +4,10 @@ use super::*;
 use crate::commands::{self, CommandId as Cmd};
 use crate::state::{RightInspectorTab as Tab, WindowState};
 use crate::view::EDITOR_KEY;
-use pica_workbench::actions::SHOW_COMMAND_PALETTE_ID;
+use pica_workbench::actions::TOGGLE_ACTIONS_PANEL_ID;
 use rune::{Key, ScrollSpec};
 
-const QUERY: &str = "actions-query";
+pub(crate) const QUERY: &str = "actions-query";
 static LIST: Icon = Icon {
     name: "action-list",
     view: 16.,
@@ -117,26 +117,41 @@ pub(crate) fn available_commands(s: &WorkbenchState, k: &str) -> commands::Palet
     }
     palette
 }
+/// Opens the transient modal Command Palette without mutating Focus Mode or
+/// persistent right-sidebar layout (#542).
 pub(crate) fn invoke(s: &mut WorkbenchState, k: &str, tx: &mut Tx) {
-    if let Some(w) = s.windows.get_mut(k)
-        && writing(w)
-        && document_tools_fit(w)
-    {
-        w.agent_draft = None;
-        show(w, Tab::Actions);
-        tx.focus(QUERY, false);
-        return;
-    }
-    let palette = available_commands(s, k);
-    if let Some(w) = s.windows.get_mut(k) {
-        w.focus_writing = false;
-        w.palette = palette;
-        tx.focus(commands::QUERY_KEY, false);
+    crate::window::open_command_palette(s, k, tx);
+}
+
+/// Explicitly shows or hides the persistent right Actions sidebar (#542).
+pub(crate) fn toggle_panel(s: &mut WorkbenchState, k: &str, tx: &mut Tx) {
+    let open_palette = {
+        let Some(w) = s.windows.get_mut(k) else {
+            return;
+        };
+        let active = outline_inspector_visible(w) && w.right_inspector_tab == Tab::Actions;
+        if active {
+            w.outline_inspector_open = false;
+            crate::window::shortcuts::restore_surface_focus(w, tx);
+            false
+        } else if writing(w) && document_tools_fit(w) {
+            crate::window::shortcuts::capture_overlay_origin(w, tx);
+            w.agent_draft = None;
+            show(w, Tab::Actions);
+            tx.focus(QUERY, false);
+            false
+        } else {
+            true
+        }
+    };
+    if open_palette {
+        crate::window::open_command_palette(s, k, tx);
     }
 }
+
 pub(crate) fn toggle(s: &WorkbenchState, w: &WindowState, wk: &WinKey, t: WorkbenchTheme) -> El {
     let active = outline_inspector_visible(w) && w.right_inspector_tab == Tab::Actions;
-    let shortcut = s.app.keybindings.borrow().label(SHOW_COMMAND_PALETTE_ID);
+    let shortcut = s.app.keybindings.borrow().label(TOGGLE_ACTIONS_PANEL_ID);
     let label = if focused(w) {
         tr("desk.leave_focus")
     } else {
@@ -157,19 +172,16 @@ pub(crate) fn toggle(s: &WorkbenchState, w: &WindowState, wk: &WinKey, t: Workbe
         })
         .hover(t.hover)
         .on_press(wk.on_tx(move |s, k, tx| {
-            if let Some(w) = s.windows.get_mut(k) {
+            let leave_focus = s.windows.get_mut(k).is_some_and(|w| {
                 if focused(w) {
                     w.focus_writing = false;
-                    return;
-                }
-                if active {
-                    w.outline_inspector_open = false;
-                    tx.focus(EDITOR_KEY, false);
-                } else if document_tools_fit(w) {
-                    show(w, Tab::Actions);
+                    true
                 } else {
-                    invoke(s, k, tx);
+                    false
                 }
+            });
+            if !leave_focus {
+                toggle_panel(s, k, tx);
             }
         }))
         .child(icon(&LIST, 15.).color(t.accent))

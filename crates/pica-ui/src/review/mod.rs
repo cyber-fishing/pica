@@ -33,7 +33,6 @@ pub(crate) use self::view::view;
 #[cfg(test)]
 #[allow(unused_imports)]
 use {
-    crate::agent_inline_review::collision_alert_for_doc,
     crate::diff_ui::{
         DiffLayoutMode, VirtualDiffFile, VirtualDiffState, diff_mode_toggle, diff_stat_badges,
         virtual_diff_view_tracked,

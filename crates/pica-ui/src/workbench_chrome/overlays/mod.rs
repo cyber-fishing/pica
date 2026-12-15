@@ -160,7 +160,7 @@ pub(crate) fn mount_overlays(
             wk.on_action_tx(dispatch_quick_open_action),
             wk.on_win_tx(|w, tx| {
                 w.sub.quick_open.close();
-                tx.focus(crate::view::EDITOR_KEY, false);
+                crate::window::shortcuts::restore_surface_focus(w, tx);
             }),
         )
     {
@@ -201,7 +201,7 @@ pub(crate) fn mount_overlays(
             }),
             close: Rc::new(wk.on_win_tx(|w, tx| {
                 w.sub.export_panel.close();
-                tx.focus(crate::view::EDITOR_KEY, false);
+                crate::window::shortcuts::restore_surface_focus(w, tx);
             })),
         };
         if let Some(panel_el) = crate::export_panel::view::<WorkbenchState>(
@@ -488,7 +488,10 @@ pub(crate) fn mount_overlays(
                 on_toggle_mastered: Rc::new(move |s, path_str, next_mastered, tx| {
                     toggle_glossary_note_mastered(s, &k_master, &path_str, next_mastered, tx);
                 }),
-                on_close: Rc::new(wk.on_win_tx(|w, _| w.sub.glossary_browser.close())),
+                on_close: Rc::new(wk.on_win_tx(|w, tx| {
+                    w.sub.glossary_browser.close();
+                    crate::window::shortcuts::restore_surface_focus(w, tx);
+                })),
             },
         ));
     }
@@ -514,7 +517,10 @@ pub(crate) fn mount_overlays(
             &window.sub.history_ui,
             read_only,
             theme,
-            wk.on_win(|w| w.sub.history_ui.dismiss()),
+            wk.on_win_tx(|w, tx| {
+                w.sub.history_ui.dismiss();
+                crate::window::shortcuts::restore_surface_focus(w, tx);
+            }),
             wk.on_action_tx(crate::workbench_host::handle_history_action),
         ));
     }
@@ -599,7 +605,8 @@ pub(crate) fn mount_overlays(
     let has_banner = window
         .active_document_id()
         .is_some_and(|id| window.sub.autosave.is_conflicted(id))
-        || !state.app.inline_review.is_empty();
+        || !state.app.inline_review.is_empty()
+        || window.sub.collision_ui.active_doc_has_banner;
     let toast_top_offset = crate::window::titlebar_band_height(cx.chrome_insets()) + 10.0;
     if let Some(top_pill) = window.sub.toasts.top_center_view::<WorkbenchState>(
         theme,
@@ -618,12 +625,17 @@ pub(crate) fn mount_overlays(
             top_pill
         });
     } else if let Some(flash) = window.sub.doc_flash {
-        overlays.push(doc_action_toast_view(
-            window_key,
-            flash.kind,
-            toast_top_offset,
-            theme,
-        ));
+        let flash_pill = doc_action_toast_view(window_key, flash.kind, toast_top_offset, theme);
+        overlays.push(if has_banner {
+            flash_pill.pin(
+                Some(0.),
+                None,
+                Some(0.),
+                Some(crate::status_chrome::STATUS_BAR_HEIGHT + 12.),
+            )
+        } else {
+            flash_pill
+        });
     }
 
     // 12. Bottom-Right Live Progress Cards (long-running active tasks) + Actionable Warnings/Errors

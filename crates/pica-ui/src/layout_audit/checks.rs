@@ -436,6 +436,21 @@ pub(super) fn audit_document_blocks_and_leaves(
                         let pk = key_of(p);
                         pk.starts_with("code-scroll-x-") || pk.starts_with("source-scroll-x-")
                     });
+                let in_table_scroll_x = {
+                    let mut cur = parent_path(&leaf.path);
+                    let mut found = false;
+                    while let Some(pp) = cur {
+                        if let Some(anc) = by_path.get(pp)
+                            && key_of(anc).starts_with("rich-table-")
+                            && key_of(anc).ends_with("-scroll")
+                        {
+                            found = true;
+                            break;
+                        }
+                        cur = parent_path(pp);
+                    }
+                    found
+                };
                 if parent_is_scroll_x {
                     // Horizontally scrollable code block: the scroll-x viewport itself must
                     // stay strictly inside `block`, and the inner code leaf must stay inside
@@ -476,6 +491,38 @@ pub(super) fn audit_document_blocks_and_leaves(
                                     "scroll-x code leaf '{}' {} escapes vertical/left bounds of {}",
                                     key_of(leaf),
                                     rect_fmt(lr),
+                                    rect_fmt(pr)
+                                ),
+                            );
+                        }
+                    }
+                } else if in_table_scroll_x {
+                    // Active cell inside a horizontally scrollable wide table: the leaf must
+                    // stay vertically inside the block and fully inside its own cell container.
+                    if lr.y < br.y - 1.5 || lr.bottom() > br.bottom() + 1.5 {
+                        report.push(
+                            "leaf_escapes_block",
+                            format!(
+                                "scroll-x table cell leaf '{}' {} escapes vertical bounds of block '{}' {}",
+                                key_of(leaf),
+                                rect_fmt(lr),
+                                key_of(blk),
+                                rect_fmt(br)
+                            ),
+                        );
+                    }
+                    if let Some(pp) = parent_path(&leaf.path)
+                        && let Some(parent_el) = by_path.get(pp)
+                    {
+                        let pr = AuditRect::from_raw(parent_el.rect);
+                        if !pr.contains(lr, 2.0) {
+                            report.push(
+                                "leaf_escapes_parent_box",
+                                format!(
+                                    "table cell leaf '{}' {} escapes cell '{}' {}",
+                                    key_of(leaf),
+                                    rect_fmt(lr),
+                                    key_of(parent_el),
                                     rect_fmt(pr)
                                 ),
                             );
@@ -705,6 +752,82 @@ pub(super) fn audit_tables(live: &[&ElementInfo], report: &mut LayoutAuditReport
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/// 7b. Table cell inline LaTeX live preview cards (`math-live-preview-table-*`) must
+///     stay horizontally contained inside `document-scroll`, never occlude any table
+///     cell/row/header/control when space permits above or below the table, and never
+///     occlude the active cell even on oversized scrolled tables (#536).
+pub(super) fn audit_table_math_live_previews(
+    live: &[&ElementInfo],
+    report: &mut LayoutAuditReport,
+) {
+    let previews: Vec<&ElementInfo> = live
+        .iter()
+        .copied()
+        .filter(|el| key_of(el).starts_with("math-live-preview-table-"))
+        .collect();
+    if previews.is_empty() {
+        return;
+    }
+    let scroll_vp = live
+        .iter()
+        .copied()
+        .find(|el| key_of(el) == "document-scroll")
+        .map(|el| AuditRect::from_raw(el.rect));
+    let tables: Vec<&ElementInfo> = live
+        .iter()
+        .copied()
+        .filter(|el| el.role == "table" && key_of(el).starts_with("rich-table-"))
+        .collect();
+
+    for preview in previews {
+        let pr = AuditRect::from_raw(preview.rect);
+        if pr.w < 4.0 || pr.h < 4.0 {
+            report.push(
+                "table_math_preview_degenerate",
+                format!(
+                    "table math preview '{}' has degenerate rect {}",
+                    key_of(preview),
+                    rect_fmt(pr)
+                ),
+            );
+            continue;
+        }
+        if let Some(vp) = scroll_vp
+            && !vp.contains_horizontally(pr, 2.0)
+        {
+            report.push(
+                "table_math_preview_overflow",
+                format!(
+                    "table math preview '{}' {} overflows document-scroll {}",
+                    key_of(preview),
+                    rect_fmt(pr),
+                    rect_fmt(vp)
+                ),
+            );
+        }
+        for table in &tables {
+            let tr = AuditRect::from_raw(table.rect);
+            let fits_outside = scroll_vp.is_none_or(|vp| {
+                let space_below = vp.bottom() - tr.bottom();
+                let space_above = tr.y - vp.y;
+                space_below >= pr.h + 14.0 || space_above >= pr.h + 14.0
+            });
+            if fits_outside && pr.overlaps(tr, 1.0) {
+                report.push(
+                    "table_math_preview_occludes_table",
+                    format!(
+                        "table math preview '{}' {} overlaps table '{}' {}",
+                        key_of(preview),
+                        rect_fmt(pr),
+                        key_of(table),
+                        rect_fmt(tr)
+                    ),
+                );
             }
         }
     }

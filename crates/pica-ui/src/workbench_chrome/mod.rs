@@ -478,12 +478,16 @@ pub(crate) fn sidebar_view(
                 .iter()
                 .map(|n| (n.rel_path.clone(), n.title.clone()))
                 .collect();
+            let gallery_active_folder = (effective_surface(window) == ActiveSurface::FolderBrowser
+                && window.sub.folder_browser.mode == crate::folders::FolderViewMode::Gallery)
+                .then(|| window.sub.folder_browser.folder.clone());
             let files_cfg = FilesViewConfig {
                 theme,
                 plugins: applied.plugins.clone(),
                 open_gesture: applied.files.open_gesture,
                 pinned_notes,
                 recent_notes,
+                gallery_active_folder,
             };
             let k_read = wk.clone();
             let k_edit = wk.clone();

@@ -8,8 +8,19 @@ use super::super::{
 use super::{attach_capture::*, dirty_guard::*, navigation::*, restore::*};
 
 /// Reconciles every open Markdown/text document, PDF tab, and resource tab against disk
-/// after filesystem watcher events or Git operations (checkout / pull / discard).
+/// after explicit workspace operations (checkout / pull / discard).
 pub(crate) fn reconcile_open_documents(state: &mut WorkbenchState, window_key: &str, tx: &mut Tx) {
+    reconcile_open_documents_for_changes(state, window_key, None, tx);
+}
+
+/// Reconciles open documents and only the PDF/resource tabs actually touched by `changes`,
+/// preventing unrelated split-pane image/media viewers from blanking on a `.md` save (#540).
+pub(crate) fn reconcile_open_documents_for_changes(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    changes: Option<&pica_workspace::FileChanges>,
+    tx: &mut Tx,
+) {
     let docs: Vec<(DocumentId, WorkspacePath)> = state
         .workspace
         .open_documents()
@@ -18,11 +29,15 @@ pub(crate) fn reconcile_open_documents(state: &mut WorkbenchState, window_key: &
     let now = tx.clock();
 
     for (doc_id, rel) in docs {
-        if state
-            .windows
-            .values()
-            .any(|w| w.sub.save_flow.is_saving(doc_id))
+        if state.workspace.is_saving(doc_id)
+            || state
+                .windows
+                .values()
+                .any(|w| w.sub.save_flow.is_saving(doc_id))
         {
+            continue;
+        }
+        if changes.is_some_and(|c| !state.workspace.document_touched_by(doc_id, c)) {
             continue;
         }
         match state.workspace.reconcile_with_disk(doc_id) {
@@ -67,11 +82,15 @@ pub(crate) fn reconcile_open_documents(state: &mut WorkbenchState, window_key: &
 
     for window in state.windows.values_mut() {
         for ((_, path), pdf) in &mut window.sub.pdf_tabs {
-            let abs = state.workspace.absolute(path);
-            let _ = pdf.reload_if_changed(&abs);
+            if changes.is_none_or(|c| c.affects(path)) {
+                let abs = state.workspace.absolute(path);
+                let _ = pdf.reload_if_changed(&abs);
+            }
         }
-        for res in window.sub.resource_tabs.values_mut() {
-            res.refresh();
+        for (path, res) in &mut window.sub.resource_tabs {
+            if changes.is_none_or(|c| c.affects(path)) {
+                res.refresh();
+            }
         }
     }
 }

@@ -47,8 +47,7 @@ impl FilesPanel {
             nav_mode: FilesNavMode::Tree,
             focused_dir: None,
             scoped_entries: Vec::new(),
-            note_titles: HashMap::new(),
-            note_titles_rx: None,
+            note_titles: note_titles::NoteTitleCache::new(),
             waker: None,
             quick_access_collapsed: false,
         };
@@ -64,27 +63,14 @@ impl FilesPanel {
 
     /// Drains any completed off-thread Markdown note-title batch, returning `true` when changed.
     pub(crate) fn poll_note_titles(&mut self) -> bool {
-        let Some(rx) = &self.note_titles_rx else {
-            return false;
-        };
-        let Ok(batch) = rx.try_recv() else {
-            return false;
-        };
-        self.note_titles_rx = None;
-        let mut changed = false;
-        for (rel, title) in batch {
-            if self.note_titles.insert(rel, title.clone()) != Some(title) {
-                changed = true;
-            }
-        }
-        changed
+        self.note_titles.poll()
     }
 
     /// Whether off-thread Markdown note-title probing has completed and drained.
     #[cfg(test)]
     #[must_use]
-    pub(crate) const fn is_note_titles_settled(&self) -> bool {
-        self.note_titles_rx.is_none()
+    pub(crate) fn is_note_titles_settled(&self) -> bool {
+        self.note_titles.is_settled()
     }
 
     /// Current Files sidebar navigation mode (`DrillDown` or `Tree`).
@@ -114,7 +100,56 @@ impl FilesPanel {
     /// Cached extracted H1/frontmatter title for a workspace-relative Markdown path.
     #[must_use]
     pub(crate) fn cached_note_title(&self, rel: &str) -> Option<&str> {
-        self.note_titles.get(rel).and_then(|v| v.as_deref())
+        self.note_titles.get(rel)
+    }
+
+    /// Currently focused directory in [`FilesNavMode::DrillDown`] (`None` = root).
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn focused_dir(&self) -> Option<&WorkspacePath> {
+        self.focused_dir.as_ref()
+    }
+
+    /// Target directory acted on by the sidebar's visible `[Gallery]` button (#543).
+    #[must_use]
+    pub(crate) fn target_gallery_dir(&self) -> Option<WorkspacePath> {
+        match self.nav_mode {
+            FilesNavMode::DrillDown => self.focused_dir.clone(),
+            FilesNavMode::Tree => match self.selected_kind {
+                Some(EntryKind::Directory) => self.selected.clone(),
+                _ => self.selected.as_ref().and_then(WorkspacePath::parent),
+            },
+        }
+    }
+
+    /// Synchronizes the sidebar scope/selection to `folder` after explicit main-pane
+    /// folder navigation, expanding only ancestors without collapsing unrelated branches (#544).
+    pub(crate) fn sync_active_folder(
+        &mut self,
+        folder: Option<&WorkspacePath>,
+        session: &WorkspaceSession,
+    ) {
+        match self.nav_mode {
+            FilesNavMode::DrillDown => {
+                let target = folder.cloned();
+                if self.focused_dir != target {
+                    self.focused_dir = target;
+                    self.reload_scoped_entries(session);
+                    self.rebuild_row_hidden(session);
+                }
+            }
+            FilesNavMode::Tree => {
+                if let Some(dir) = folder {
+                    let _ = self.tree.reveal_path(dir, session);
+                    self.selected = Some(dir.clone());
+                    self.selected_kind = Some(EntryKind::Directory);
+                    self.rebuild_row_hidden(session);
+                } else {
+                    self.selected = None;
+                    self.selected_kind = None;
+                }
+            }
+        }
     }
 
     /// Drills into `dir` (`None` = workspace root) in [`FilesNavMode::DrillDown`].
@@ -152,41 +187,8 @@ impl FilesPanel {
                 .list_dir_for_tree(None, self.tree.show_gitignored())
                 .unwrap_or_default();
         }
-        // Populate bounded H1/frontmatter title cache for visible Markdown children off-thread
-        // in live UI windows (zero main-thread file opens!).
-        let mut to_probe: Vec<(String, PathBuf)> = Vec::new();
-        for entry in &entries {
-            if entry.kind == EntryKind::Markdown && to_probe.len() < 120 {
-                let key = entry.path.as_str().to_owned();
-                if !self.note_titles.contains_key(&key) {
-                    to_probe.push((key, session.absolute(&entry.path)));
-                }
-            }
-        }
-        if !to_probe.is_empty() {
-            if self.waker.is_some() && !(cfg!(test) || rune::is_headless()) {
-                for (key, _) in &to_probe {
-                    self.note_titles.insert(key.clone(), None);
-                }
-                let (tx, rx) = std::sync::mpsc::channel();
-                self.note_titles_rx = Some(rx);
-                let waker = self.waker.clone();
-                let _ = rune::task::spawn("pica-files-note-titles", move || {
-                    let results: Vec<(String, Option<String>)> = to_probe
-                        .into_iter()
-                        .map(|(k, abs)| (k, read_markdown_head_title(&abs)))
-                        .collect();
-                    let _ = tx.send(results);
-                    if let Some(w) = waker {
-                        w();
-                    }
-                });
-            } else {
-                for (key, abs) in to_probe {
-                    self.note_titles.insert(key, read_markdown_head_title(&abs));
-                }
-            }
-        }
+        self.note_titles
+            .refresh_visible(&entries, session, self.waker.as_ref());
         self.scoped_entries = entries;
     }
 
@@ -388,11 +390,13 @@ impl FilesPanel {
     pub(crate) fn refresh(&mut self, session: &WorkspaceSession) {
         self.workspace_label = workspace_name(session.root());
         self.tree.refresh(session);
-        self.note_titles.clear();
+        self.note_titles.mark_all_stale();
         if self.nav_mode == FilesNavMode::DrillDown {
             self.reload_scoped_entries(session);
         }
-        self.reload_site_marks(session);
+        if self.site_enabled {
+            self.reload_site_marks(session);
+        }
         self.sync_open_documents(session);
         self.rebuild_row_hidden(session);
     }
@@ -400,19 +404,13 @@ impl FilesPanel {
     /// Applies an incremental watcher batch to the tree and site marks.
     pub(crate) fn refresh_changes(&mut self, changes: &FileChanges, session: &WorkspaceSession) {
         self.tree.apply_changes(changes, session);
-        match changes {
-            FileChanges::None => {}
-            FileChanges::Rescan => self.note_titles.clear(),
-            FileChanges::Paths(paths) => {
-                for p in paths {
-                    self.note_titles.remove(p.as_str());
-                }
-            }
-        }
+        self.note_titles.mark_changes_stale(changes);
         if self.nav_mode == FilesNavMode::DrillDown {
             self.reload_scoped_entries(session);
         }
-        self.reload_site_marks(session);
+        if self.site_enabled {
+            self.reload_site_marks(session);
+        }
         self.sync_open_documents(session);
         self.rebuild_row_hidden(session);
     }
@@ -461,7 +459,8 @@ impl FilesPanel {
         self.select_or_open(path, open_action, click_count == 1, session)
     }
 
-    /// Activates `path` via keyboard (`Enter`): toggles folders, opens files.
+    /// Activates `path` via keyboard (`Enter`): in Tree mode opens folders in the
+    /// main pane (matching clicking the folder name, #543/#544) and opens files.
     pub(crate) fn activate_row(
         &mut self,
         path: &WorkspacePath,
@@ -469,8 +468,7 @@ impl FilesPanel {
     ) -> Option<FilesAction> {
         let kind = self.kind_of(path)?;
         if kind == EntryKind::Directory {
-            self.toggle_directory(path, session);
-            None
+            self.select_or_open(path, None, true, session)
         } else {
             self.select_or_open(path, Some(FilesAction::OpenFile), false, session)
         }
@@ -1534,13 +1532,4 @@ pub(super) fn collect_move_folders(
         }
     }
     out
-}
-
-pub(super) fn read_markdown_head_title(path: &Path) -> Option<String> {
-    use std::io::Read as _;
-    let mut file = std::fs::File::open(path).ok()?;
-    let mut buf = [0u8; 2048];
-    let n = file.read(&mut buf).ok()?;
-    let head = String::from_utf8_lossy(&buf[..n]);
-    pica_workspace::extract_markdown_title(&head)
 }

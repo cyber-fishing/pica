@@ -310,6 +310,7 @@ fn plugin_actions_for(
                     actions::OPEN_SETTINGS_ID
                         | actions::NEW_WINDOW_ID
                         | actions::SHOW_COMMAND_PALETTE_ID
+                        | actions::TOGGLE_ACTIONS_PANEL_ID
                         | actions::TOGGLE_PROJECTION_ID
                 )
         })
@@ -483,6 +484,7 @@ fn build_menu_specs(snapshot: &MenuSnapshot) -> Vec<MenuSpec> {
                 check "native-view-comments", tr("menu.toggle_comments"), S::Action(actions::TOGGLE_COMMENTS_ID), true, snapshot.comments_visible => C::ToggleComments;
                 item "native-view-notifications", tr("menu.view_notifications"), S::ModShift("N"), true => C::ToggleNotifications;
                 item "native-view-palette", tr("command_palette.title"), S::Action(actions::SHOW_COMMAND_PALETTE_ID), true => C::Action(actions::SHOW_COMMAND_PALETTE_ID);
+                item "native-view-actions-panel", tr("menu.toggle_actions_panel"), S::Action(actions::TOGGLE_ACTIONS_PANEL_ID), true => C::Action(actions::TOGGLE_ACTIONS_PANEL_ID);
                 sep;
                 item "native-view-projection", tr("menu.toggle_projection"), S::Action(actions::TOGGLE_PROJECTION_ID), snapshot.target.is_markdown() => C::Action(actions::TOGGLE_PROJECTION_ID);
                 item "native-view-theme", tr("menu.toggle_theme"), S::None, true => C::ToggleTheme;

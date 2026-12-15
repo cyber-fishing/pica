@@ -273,6 +273,7 @@ impl SettingsSession {
     }
 
     /// Commit page geometry independently of other typography previews.
+    #[cfg(test)]
     pub(crate) fn persist_page_geometry(&mut self, page_margin: f32, max_line_width: f32) {
         let margin = page_margin.clamp(
             pica_settings::PAGE_MARGIN_MIN,

@@ -1285,3 +1285,68 @@ fn issue_490_491_rich_table_and_syntax_layout_audit_bilingual_light_dark_narrow(
         audit_runtime(&rt).assert_clean(&format!("issue-490-491-reading-{label}"));
     }
 }
+
+#[test]
+fn issue_536_table_cell_math_preview_never_occludes_table_content() {
+    let md = concat!(
+        "# 表格公式预览回归\n\n",
+        "| 名称 | 公式 | 相邻公式 | 备注 |\n",
+        "| --- | --- | --- | --- |\n",
+        "| 首行 | $\\frac{a}{b} + \\sqrt{x^2 + y^2}$ | $\\alpha + \\beta$ | 编辑时保持可读 |\n",
+        "| 长公式 | $\\int_{-\\infty}^{\\infty} e^{-x^2}\\,dx = \\sqrt{\\pi} + \\sum_{k=1}^{n} \\frac{1}{k^2}$ | $O(n \\log n)$ | 不可水平溢出 |\n",
+        "| 末行 | $E = mc^2$ | $\\lambda_i \\ge 0$ | 不应被预览遮挡 |\n\n",
+        "后续正文段落，确认表格高度与布局稳定。\n",
+    );
+
+    for (size, dark, label) in [
+        ((1280.0, 820.0), true, "wide-dark"),
+        ((640.0, 720.0), false, "narrow-light"),
+    ] {
+        let mut rt = boot_audit(&[("table_math.md", md)], "table_math.md", size, dark);
+        settle_math_and_layout(&mut rt);
+
+        let table_key = rt
+            .elements()
+            .iter()
+            .find(|e| e.role == "table" && key_of(e).starts_with("rich-table-"))
+            .and_then(|e| e.key.clone())
+            .expect("table element key");
+        let table_rect_before = rt.element_rect(&table_key);
+
+        for (needle, case_name) in [
+            ("\\frac{a}{b}", "first-row-col1"),
+            ("\\alpha + \\beta", "first-row-col2"),
+            ("\\int_{-\\infty}", "long-formula"),
+            ("E = mc^2", "last-row-col1"),
+        ] {
+            let off = md.find(needle).unwrap() + 1;
+            rt.place_caret(off);
+            settle_math_and_layout(&mut rt);
+
+            let preview_key = rt
+                .keys_with_prefix("math-live-preview-table-")
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| panic!("expected table math preview for {case_name} ({label})"));
+            let pr = AuditRect::from_raw(rt.element_rect(&preview_key));
+            let tr = AuditRect::from_raw(rt.element_rect(&table_key));
+            let vp = AuditRect::from_raw(rt.element_rect("document-scroll"));
+
+            assert!(
+                !pr.overlaps(tr, 0.5),
+                "preview {pr:?} overlapped table {tr:?} in {case_name} ({label})"
+            );
+            assert!(
+                vp.contains_horizontally(pr, 2.0),
+                "preview {pr:?} overflowed document-scroll {vp:?} in {case_name} ({label})"
+            );
+            assert!(
+                (tr.w - table_rect_before[2]).abs() <= 1.0,
+                "table width jumped from {} to {} in {case_name} ({label})",
+                table_rect_before[2],
+                tr.w
+            );
+            audit_runtime(&rt).assert_clean(&format!("issue-536-{label}-{case_name}"));
+        }
+    }
+}

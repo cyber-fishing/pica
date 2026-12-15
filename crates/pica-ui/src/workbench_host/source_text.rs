@@ -57,9 +57,35 @@ pub(super) fn revisit(
     tx: &mut Tx,
 ) -> Result<(), WorkbenchError> {
     let target = state.workspace.resolve(relative)?;
+    let has_saved_scroll = state
+        .workspace
+        .open_documents()
+        .find(|(_, p)| *p == &target)
+        .and_then(|(id, _)| {
+            let w = state.windows.get(key)?;
+            let slot = w
+                .sub
+                .dock
+                .pane_containing(&PaneTab::Document(id))
+                .unwrap_or(w.sub.dock.active_pane);
+            w.sub
+                .saved_doc_scroll_anchors
+                .contains_key(&(slot, id))
+                .then_some(true)
+        })
+        .unwrap_or(false);
     state.with_window_mut(key, |w| w.sub.begin_navigation());
     let prefer_async = !target.is_markdown() && !state.isolated && !rune::is_headless();
-    open_known_text(state, key, &target, false, prefer_async, true, false, tx)?;
+    open_known_text(
+        state,
+        key,
+        &target,
+        false,
+        prefer_async,
+        true,
+        has_saved_scroll,
+        tx,
+    )?;
     pending_open::after_document_open(state, key, target, tx, move |state, key, tx| {
         state.route(key, |w| {
             if let Some(doc) = w.active_document().and_then(|id| w.workspace.document(id)) {
@@ -70,7 +96,9 @@ pub(super) fn revisit(
                 w.select_buffer_range(pos..pos, false);
             }
         });
-        crate::view::scroll_to_caret_center_always(state, key, tx);
+        if !has_saved_scroll {
+            crate::view::scroll_to_caret_center_always(state, key, tx);
+        }
     });
     Ok(())
 }

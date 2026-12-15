@@ -294,3 +294,122 @@ fn reverting_agent_hunk_never_force_saves_preexisting_user_draft_and_surfaces_co
         pica_workspace::WorkspaceError::DiskChanged { .. }
     ));
 }
+
+#[test]
+fn collision_alert_respects_real_time_window_boundaries_scopes_and_active_inline_review() {
+    use pica_mcp::{AgentTouch, DEFAULT_COLLISION_WINDOW_MS};
+    use pica_workbench::review_engine::CollisionScope;
+
+    let touch = |agent: &str, ts: u64, target: Option<&str>, is_write: bool| AgentTouch {
+        doc_path: "notes/example.md".to_owned(),
+        target: target.map(str::to_owned),
+        agent_name: agent.to_owned(),
+        timestamp_ms: ts,
+        command: if is_write {
+            "doc_apply_edits"
+        } else {
+            "doc_read"
+        }
+        .to_owned(),
+        is_write,
+    };
+
+    let window = DEFAULT_COLLISION_WINDOW_MS; // 300_000 ms (5 min)
+    let touches = vec![
+        touch("claude-code", 10_000, Some("#1~abcd"), true),
+        touch("pica-cli", 20_000, Some("#1~abcd"), false),
+    ];
+
+    // Within window: produces collision alert with block scope.
+    let inside = collision_alert_for_doc_at("notes/example.md", &touches, &[], 309_999, window)
+        .expect("expected active collision within 5 min window");
+    assert_eq!(inside.scope, CollisionScope::Block);
+    assert!(inside.has_peer_write);
+
+    // Exact expiry boundary for the earlier touch (10_000 + 300_000 = 310_000): only 1 agent
+    // remains in window -> alert disappears!
+    assert!(
+        collision_alert_for_doc_at("notes/example.md", &touches, &[], 310_000, window).is_none(),
+        "collision must expire at exact window boundary"
+    );
+    // Past window for both touches -> still None.
+    assert!(
+        collision_alert_for_doc_at("notes/example.md", &touches, &[], 500_000, window).is_none(),
+        "collision must remain None past window"
+    );
+
+    // Single normalized agent (alias deduplication) never produces a collision.
+    let single_agent = vec![
+        touch("claude-code", 10_000, None, true),
+        touch("Claude Code", 12_000, None, false),
+    ];
+    assert!(
+        collision_alert_for_doc_at("notes/example.md", &single_agent, &[], 15_000, window)
+            .is_none()
+    );
+
+    // Section & document overlap scopes are preserved.
+    let section_touches = vec![
+        touch("codex", 10_000, Some("overview"), false),
+        touch("cursor", 11_000, Some("overview"), false),
+    ];
+    let sec = collision_alert_for_doc_at("notes/example.md", &section_touches, &[], 12_000, window)
+        .expect("section overlap expected");
+    assert_eq!(sec.scope, CollisionScope::Section);
+    assert!(!sec.has_peer_write);
+
+    let doc_touches = vec![
+        touch("codex", 10_000, Some("intro"), false),
+        touch("cursor", 11_000, Some("summary"), false),
+    ];
+    let doc_level =
+        collision_alert_for_doc_at("notes/example.md", &doc_touches, &[], 12_000, window)
+            .expect("document overlap expected");
+    assert_eq!(doc_level.scope, CollisionScope::Document);
+
+    // Active multi-agent inline review keeps alerting even after historical touches expire!
+    let inline = vec!["claude-code".to_owned(), "codex".to_owned()];
+    let active_inline = evaluate_collision_alert_at(
+        "notes/example.md",
+        &touches,
+        &inline,
+        900_000,
+        window,
+        Some(PASSIVE_COLLISION_DISPLAY_TTL_MS),
+    )
+    .expect("active multi-agent inline review must remain visible");
+    assert!(active_inline.expires_at_ms.is_none());
+
+    // One active inline client + one historical peer: alerts while peer is in window, expires
+    // when peer leaves the 5 min window.
+    let one_inline = vec!["codex".to_owned()];
+    let one_peer = vec![touch("pica-cli", 10_000, None, false)];
+    assert!(
+        collision_alert_for_doc_at("notes/example.md", &one_peer, &one_inline, 309_999, window)
+            .is_some()
+    );
+    assert!(
+        collision_alert_for_doc_at("notes/example.md", &one_peer, &one_inline, 310_000, window)
+            .is_none()
+    );
+
+    // Passive touch-only collision obeys the quick display TTL in UI evaluation.
+    let passive_fresh = evaluate_collision_alert_at(
+        "notes/example.md",
+        &touches,
+        &[],
+        20_000 + PASSIVE_COLLISION_DISPLAY_TTL_MS - 1,
+        window,
+        Some(PASSIVE_COLLISION_DISPLAY_TTL_MS),
+    );
+    assert!(passive_fresh.is_some());
+    let passive_expired = evaluate_collision_alert_at(
+        "notes/example.md",
+        &touches,
+        &[],
+        20_000 + PASSIVE_COLLISION_DISPLAY_TTL_MS,
+        window,
+        Some(PASSIVE_COLLISION_DISPLAY_TTL_MS),
+    );
+    assert!(passive_expired.is_none());
+}

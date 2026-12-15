@@ -12,7 +12,7 @@ use super::{
 /// while editing text directly inside `DocumentSession`.
 pub(in crate::view) fn build_active_table_cell(
     ctx: &BlockRenderCtx<'_>,
-    block_index: usize,
+    _block_index: usize,
     leaf: &LeafSnapshot,
     table_view: &TableView,
 ) -> Option<ActiveCellDisplay> {
@@ -32,36 +32,6 @@ pub(in crate::view) fn build_active_table_cell(
     } else {
         ctx.sheet.table_body_font
     };
-    let anchor_h = cell_font.size.max(1.0);
-
-    // Stamp zero-width anchors for revealed `$math$` spans inside this active table cell
-    // so `mount_live_math_edit_previews` floats a live preview right below the formula.
-    let mut pending_math_anchors: Vec<(BufferOffset, Option<El>)> = if ctx.math_enabled {
-        let raw_runs = leaf.to_editor_runs();
-        inline_math_spans(ctx.document.text(), &raw_runs)
-            .into_iter()
-            .enumerate()
-            .filter_map(|(span_idx, sp)| {
-                if sp.range.end <= cell_range.start || sp.range.start >= cell_range.end {
-                    return None;
-                }
-                if ctx.policy.is_read_only() || !range_touches_reveal(&sp.range, ctx.reveal) {
-                    return None;
-                }
-                let anchor_key = format!(
-                    "{}math-inline-anchor-b{block_index}-l{}-s{span_idx}",
-                    ctx.key_prefix, leaf.index
-                );
-                Some((
-                    sp.range.start.max(cell_range.start),
-                    Some(el().key(anchor_key).size(0.0, anchor_h).a11y_hidden()),
-                ))
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
-
     let mut content = String::new();
     let mut spans = Vec::new();
     let mut strikes = Vec::new();
@@ -85,19 +55,6 @@ pub(in crate::view) fn build_active_table_cell(
         let start = content.len();
         content.push_str(slice);
         let end = content.len();
-        for (anchor_off, slot) in &mut pending_math_anchors {
-            if *anchor_off >= ov_start
-                && *anchor_off <= ov_end
-                && let Some(anchor_el) = slot.take()
-            {
-                let delta = (anchor_off.get() - ov_start.get()).min(end - start);
-                let mut at = start + delta;
-                while at > start && !content.is_char_boundary(at) {
-                    at -= 1;
-                }
-                inline_anchors.push((at, anchor_h, anchor_el));
-            }
-        }
         if end > start {
             spans.push(run_span(
                 run,

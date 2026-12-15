@@ -138,7 +138,7 @@ pub(super) fn titlebar(
         .trailing(if studio {
             row().key("titlebar-studio-spacer")
         } else if prefs || tool || window.search_open {
-            crate::window::command_palette_button(theme)
+            crate::window::command_palette_button(state, theme)
         } else if writing {
             crate::workbench_chrome::actions::toggle(state, window, window_key, theme)
         } else {
@@ -156,7 +156,7 @@ pub(super) fn titlebar(
                 .shrink_by(0.0)
                 .gap(4.0)
                 .items_center()
-                .child(crate::window::command_palette_button(theme));
+                .child(crate::window::command_palette_button(state, theme));
             if window_view.window.sub.session_mode.is_workspace() {
                 tr_row = tr_row.child(crate::window::new_window_button(theme));
             }
@@ -186,6 +186,7 @@ pub(crate) fn tab_is_title(v: &WindowView<'_>, id: DocumentId) -> bool {
     crate::workbench_chrome::actions::writing(w)
         && (w.sub.sidebar_collapsed || w.focus_writing)
         && !w.menu_expanded
+        && !w.sub.dock.history.has_previous()
         && !w.sub.dock.history.has_next()
         && w.sub.return_origin.is_none()
         && v.document_path(id).is_some_and(|p| p.is_markdown())

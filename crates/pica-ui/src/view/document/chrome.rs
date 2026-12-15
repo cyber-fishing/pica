@@ -254,6 +254,9 @@ pub(in crate::view) fn build_inline_review_bar(
 }
 
 pub(super) fn build_collision_alert_banner(
+    window_key: &str,
+    doc_path: &str,
+    fingerprint: &str,
     collision: &pica_workbench::review_engine::CollisionAlertSummary,
     theme: WorkbenchTheme,
 ) -> El {
@@ -267,6 +270,23 @@ pub(super) fn build_collision_alert_banner(
     } else {
         theme.warning
     };
+    let kit = theme.kit();
+    let wk = window_key.to_owned();
+    let path_owned = doc_path.to_owned();
+    let fp_owned = fingerprint.to_owned();
+    let dismiss_label = crate::i18n::tr("status.notice_dismiss");
+    let close_btn = rune_kit::IconButton::new(&rune_kit::glyphs::CLOSE)
+        .variant(rune_kit::IconButtonVariant::Ghost)
+        .control_size(rune_kit::ControlSize::Small)
+        .label(dismiss_label)
+        .on_press(move |s: &mut WorkbenchState| {
+            if let Some(w) = s.windows.get_mut(wk.as_str()) {
+                w.sub.collision_ui.dismiss(&path_owned, fp_owned.clone());
+            }
+        })
+        .build(&kit)
+        .key("agent-collision-dismiss")
+        .shrink_by(0.0);
     row()
         .key("agent-collision-banner")
         .role("status")
@@ -292,6 +312,7 @@ pub(super) fn build_collision_alert_banner(
                 .color(tone)
                 .wrap_anywhere(),
         )
+        .child(close_btn)
 }
 
 pub(crate) fn projection_control(

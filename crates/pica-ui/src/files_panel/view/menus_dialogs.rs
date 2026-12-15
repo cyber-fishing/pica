@@ -33,7 +33,12 @@ pub(in crate::files_panel) fn build_context_menu<S: 'static, E: EditHook<S>, A: 
     {
         let entry_kind = ctx.entry_kind;
         let entry_str = entry.as_str().to_owned();
-        if entry_kind != Some(EntryKind::Directory) {
+        if entry_kind == Some(EntryKind::Directory) {
+            menu = menu.separator().item(hooks.action_item(
+                tr("files.open_folder_gallery"),
+                FilesAction::OpenFolderGallery(Some(entry_str.clone())),
+            ));
+        } else {
             menu = menu
                 .separator()
                 .item(hooks.action_item(
@@ -185,6 +190,10 @@ pub(in crate::files_panel) fn build_context_menu<S: 'static, E: EditHook<S>, A: 
                         }),
                 );
     } else {
+        menu = menu.separator().item(hooks.action_item(
+            tr("files.open_folder_gallery"),
+            FilesAction::OpenFolderGallery(directory.as_ref().map(|d| d.as_str().to_owned())),
+        ));
         menu = append_workspace_plugin_items(menu, &config.plugins, None, hooks);
     }
 

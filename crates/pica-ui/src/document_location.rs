@@ -7,10 +7,11 @@
 //!   `Conflict` with Compare Versions)
 //! - Responsive compact mode when pane width `< 440px`
 
-use rune::{El, Tx, el, row, text};
+use rune::{El, Tx, el, icon, row, text};
 
 use crate::dock::ReturnOrigin;
-use crate::i18n::tr;
+use crate::files_panel::ICON_GALLERY_GRID;
+use crate::i18n::{tr, tr_fmt};
 use crate::theme::WorkbenchTheme;
 use crate::ui_kit::{Tone, action_chip_tx, button_base, status_badge};
 
@@ -51,8 +52,14 @@ pub(crate) enum LocationAction {
     ReturnBack,
     /// Step forward in navigation history (`Go -> Forward`).
     GoForward,
-    /// Open the Folder Browser at the clicked ancestor directory (`""` = root).
+    /// Open the Folder Browser at the clicked ancestor directory (`""` = root) restoring its remembered view.
     OpenFolder(String),
+    /// Explicitly open the Folder Browser in Gallery mode at `folder` (`""` = root),
+    /// optionally prioritizing selecting `select` (e.g. the active document, #543/#544).
+    OpenFolderGallery {
+        folder: String,
+        select: Option<String>,
+    },
     /// Toggle the frosted sibling-switcher dropdown anchored to a folder path (`""` = root).
     ToggleSiblings {
         /// Target workspace-relative directory (`""` = root).
@@ -82,6 +89,8 @@ pub(crate) struct LocationBarProps {
     pub return_origin: Option<ReturnOrigin>,
     /// Whether history back is available if no explicit origin is set.
     pub can_go_back: bool,
+    /// Whether the immediate previous history entry is a folder view.
+    pub previous_is_folder: bool,
     /// Whether history forward is available.
     pub can_go_forward: bool,
     /// Optional key prefix for non-active split panes so keys stay unique.
@@ -179,7 +188,6 @@ pub(crate) fn view_with_projection<S: 'static>(
                     accum.push_str(segment);
                     let folder_path = accum.clone();
                     let crumb_key = format!("{pfx}location-crumb-{idx}");
-                    let crumb_anchor = crumb_key.clone();
                     let cb = on_action.clone();
                     left = left
                         .child(text("/").font(theme.detail).color(slash_color))
@@ -189,14 +197,7 @@ pub(crate) fn view_with_projection<S: 'static>(
                                 .py(2.0)
                                 .radius(4.0)
                                 .on_press(move |s: &mut S, tx: &mut Tx| {
-                                    cb(
-                                        s,
-                                        LocationAction::ToggleSiblings {
-                                            dir: folder_path.clone(),
-                                            anchor_key: crumb_anchor.clone(),
-                                        },
-                                        tx,
-                                    );
+                                    cb(s, LocationAction::OpenFolder(folder_path.clone()), tx);
                                 })
                                 .child(text(*segment).font(theme.detail).color(theme.muted)),
                         );
@@ -234,37 +235,90 @@ pub(crate) fn view_with_projection<S: 'static>(
 
     if props.mode == LocationBarMode::Workspace {
         let parent_dir = dirs.join("/");
+        let gallery_dir = parent_dir.clone();
+        let gallery_target_name = dirs
+            .last()
+            .copied()
+            .unwrap_or(&props.workspace_name)
+            .to_owned();
+        let gallery_a11y = tr_fmt!("files.open_folder_gallery_target", name => gallery_target_name);
+        let active_rel = props.relative_path.clone();
         let trig_key = format!("{pfx}location-siblings-trigger");
         let trig_anchor = trig_key.clone();
         let cb_sib = on_action.clone();
-        left = left.child(
-            button_base(trig_key, filename, theme)
-                .items_center()
+        let cb_gallery = on_action.clone();
+        left = left
+            .child(
+                button_base(trig_key, filename, theme)
+                    .items_center()
+                    .gap(4.0)
+                    .px(5.0)
+                    .py(2.0)
+                    .radius(4.0)
+                    .min_w(0.0)
+                    .shrink()
+                    .on_press(move |s: &mut S, tx: &mut Tx| {
+                        cb_sib(
+                            s,
+                            LocationAction::ToggleSiblings {
+                                dir: parent_dir.clone(),
+                                anchor_key: trig_anchor.clone(),
+                            },
+                            tx,
+                        );
+                    })
+                    .child(doc_title)
+                    .child(
+                        text("▾")
+                            .font(theme.micro)
+                            .color(theme.muted.alpha(0.75))
+                            .shrink_by(0.0)
+                            .a11y_hidden(),
+                    ),
+            )
+            .child({
+                let mut btn = button_base(
+                    format!("{pfx}location-open-gallery"),
+                    gallery_a11y.clone(),
+                    theme,
+                )
+                .help(gallery_a11y)
+                .h(22.0)
+                .px(if compact { 5.0 } else { 7.0 })
                 .gap(4.0)
-                .px(5.0)
-                .py(2.0)
-                .radius(4.0)
-                .min_w(0.0)
-                .shrink()
+                .shrink_by(0.0)
+                .items_center()
+                .radius(5.0)
+                .fill(theme.sunken)
+                .border(1.0, theme.rule.alpha(0.55))
+                .hover_fill(theme.active_tab)
                 .on_press(move |s: &mut S, tx: &mut Tx| {
-                    cb_sib(
+                    cb_gallery(
                         s,
-                        LocationAction::ToggleSiblings {
-                            dir: parent_dir.clone(),
-                            anchor_key: trig_anchor.clone(),
+                        LocationAction::OpenFolderGallery {
+                            folder: gallery_dir.clone(),
+                            select: Some(active_rel.clone()),
                         },
                         tx,
                     );
                 })
-                .child(doc_title)
                 .child(
-                    text("▾")
-                        .font(theme.micro)
-                        .color(theme.muted.alpha(0.75))
+                    icon(&ICON_GALLERY_GRID, 11.5)
+                        .color(theme.muted)
                         .shrink_by(0.0)
                         .a11y_hidden(),
-                ),
-        );
+                );
+                if !compact {
+                    btn = btn.child(
+                        text(tr("folders.gallery"))
+                            .font(theme.caption_strong)
+                            .color(theme.ink)
+                            .shrink_by(0.0)
+                            .a11y_hidden(),
+                    );
+                }
+                btn
+            });
     } else if props.mode != LocationBarMode::QuickNote {
         left = left.child(doc_title);
     }
@@ -324,10 +378,16 @@ pub(crate) fn view_with_projection<S: 'static>(
 }
 
 fn return_label(props: &LocationBarProps) -> Option<String> {
+    if props.can_go_back {
+        return Some(if props.previous_is_folder {
+            tr("folders.title")
+        } else {
+            tr("menu.go_back")
+        });
+    }
     match &props.return_origin {
         Some(ReturnOrigin::Tab(_)) => Some(tr("menu.go_back")),
-        Some(ReturnOrigin::Folder { .. }) => Some(tr("panels.files")),
-        None if props.can_go_back => Some(tr("menu.go_back")),
+        Some(ReturnOrigin::Folder { .. }) => Some(tr("folders.title")),
         None => None,
     }
 }

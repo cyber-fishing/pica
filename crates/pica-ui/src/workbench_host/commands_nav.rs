@@ -277,12 +277,27 @@ pub(super) fn open_workspace_path_inner(
     tx: &mut Tx,
 ) -> Result<(), WorkbenchError> {
     let resolved = state.workspace.resolve(relative)?;
+    if state
+        .windows
+        .get(window_key)
+        .is_some_and(|w| !w.sub.navigating_history)
+    {
+        record_current_nav_place(state, window_key);
+    }
     state.with_window_mut(window_key, |w| {
         w.sub.begin_navigation();
     });
     let abs = state.workspace.absolute(&resolved);
     if abs.is_dir() {
-        open_folder_browser(state, window_key, Some(resolved.as_str()));
+        open_folder_browser_mode(
+            state,
+            window_key,
+            Some(resolved.as_str()),
+            None,
+            None,
+            true,
+            tx,
+        );
         return Ok(());
     }
     let applied = state.applied_settings(window_key);
@@ -423,26 +438,153 @@ pub(super) fn open_singleton_surface(
     });
 }
 
-/// Opens the Folder Browser surface at `folder` (`None` = workspace root).
-pub(crate) fn open_folder_browser(
+/// Updates the current [`crate::dock::NavPlace`] entry in `dock.history` with
+/// the live caret offset / PDF page / Folder Browser place before navigating away
+/// so Back/Forward restores exact reading & editing state (#544).
+pub(super) fn record_current_nav_place(state: &mut WorkbenchState, window_key: &str) {
+    use crate::dock::NavPlace;
+    state.with_window_ctx(window_key, |ctx| {
+        let place = match &ctx.window.sub.active_surface {
+            ActiveSurface::Document => ctx.window.active_document_id().and_then(|id| {
+                let path = ctx.workspace.document_path(id)?.as_str().to_owned();
+                let offset = ctx
+                    .window
+                    .active_pane_id(id)
+                    .and_then(|pid| ctx.workspace.document(id)?.pane(pid))
+                    .map_or(0, |p| p.selections().primary().head.get());
+                Some(NavPlace::Document { path, offset })
+            }),
+            ActiveSurface::Pdf(path) => {
+                let page = ctx
+                    .window
+                    .sub
+                    .pdf_tab(ctx.window.sub.dock.active_pane, path)
+                    .map_or(1, crate::pdf_viewer::PdfTabState::current_page);
+                Some(NavPlace::Pdf {
+                    path: path.as_str().to_owned(),
+                    page,
+                })
+            }
+            ActiveSurface::Resource(path) => Some(NavPlace::Resource {
+                path: path.as_str().to_owned(),
+            }),
+            ActiveSurface::FolderBrowser => {
+                ctx.window.sub.folder_browser.save_current_place();
+                Some(NavPlace::Folder {
+                    folder: ctx.window.sub.folder_browser.folder.clone(),
+                })
+            }
+            _ => None,
+        };
+        if let Some(place) = place {
+            let matches_current = match (ctx.window.sub.dock.history.current(), &place) {
+                (None, _) => true,
+                (Some(NavPlace::Document { path: a, .. }), NavPlace::Document { path: b, .. }) => {
+                    a == b
+                }
+                (Some(NavPlace::Pdf { path: a, .. }), NavPlace::Pdf { path: b, .. }) => a == b,
+                (Some(NavPlace::Resource { path: a }), NavPlace::Resource { path: b }) => a == b,
+                (Some(NavPlace::Folder { folder: a }), NavPlace::Folder { folder: b }) => a == b,
+                _ => false,
+            };
+            if matches_current {
+                ctx.window.sub.dock.history.update_current(place);
+            }
+        }
+    });
+}
+
+/// Opens the Folder Browser surface at `folder` (`None` = workspace root),
+/// optionally forcing a view mode (e.g. explicit Gallery entry, #543),
+/// preferring an initial entry selection, syncing visible sidebar scope, and
+/// recording/restoring Back/Forward navigation history and scroll (#544).
+pub(crate) fn open_folder_browser_mode(
     state: &mut WorkbenchState,
     window_key: &str,
     folder: Option<&str>,
+    force_mode: Option<crate::folders::FolderViewMode>,
+    select_path: Option<&str>,
+    sync_sidebar: bool,
+    tx: &mut Tx,
 ) {
-    state.with_window_ctx(window_key, |ctx| {
-        ctx.window.settings_panel.set_open(false);
-        ctx.window
+    let target_str = folder.unwrap_or("");
+    let navigating_history = state
+        .windows
+        .get(window_key)
+        .is_some_and(|w| w.sub.navigating_history);
+    if !navigating_history {
+        record_current_nav_place(state, window_key);
+    }
+    let outgoing = state.windows.get(window_key).and_then(|w| {
+        let slot = w
             .sub
-            .folder_browser
-            .open_folder(ctx.workspace, folder.unwrap_or(""));
+            .dock
+            .pane_containing(&PaneTab::Folders)
+            .unwrap_or(w.sub.dock.active_pane);
+        match w.sub.dock.panes.get(&slot).and_then(|p| p.active_tab()) {
+            Some(PaneTab::Document(id)) => Some((slot, *id)),
+            _ => None,
+        }
+    });
+    if let Some((slot, doc_id)) = outgoing {
+        capture_outgoing_doc_scroll(state, window_key, slot, doc_id, tx);
+    }
+    let scroll_restore = state.with_window_ctx(window_key, |ctx| {
+        ctx.window.settings_panel.set_open(false);
+        ctx.window.sub.folder_browser.open_folder_with_mode(
+            ctx.workspace,
+            target_str,
+            force_mode,
+            select_path,
+        );
+        let normalized = ctx.window.sub.folder_browser.folder.clone();
         ctx.window.sub.active_surface = ActiveSurface::FolderBrowser;
         ctx.window.sub.open_tool(PaneTab::Folders);
+        ctx.window.sub.return_origin = None;
+        if !ctx.window.sub.navigating_history {
+            ctx.window
+                .sub
+                .dock
+                .history
+                .visit(crate::dock::NavPlace::Folder {
+                    folder: normalized.clone(),
+                });
+        }
+        if sync_sidebar && !ctx.window.sub.sidebar_collapsed {
+            let target_ws = (!normalized.is_empty())
+                .then(|| ctx.workspace.resolve(&normalized).ok())
+                .flatten();
+            ctx.window
+                .sub
+                .files_panel
+                .sync_active_folder(target_ws.as_ref(), ctx.workspace);
+        }
         ctx.window.settings_panel.persist_layout(
             ctx.window.sub.sidebar_width,
             ctx.window.sub.sidebar_collapsed,
         );
         ctx.window.sub.sync_visibility(ctx.workspace);
+        let pending_scroll = ctx.window.sub.folder_browser.take_pending_scroll_restore();
+        let reveal_selected = select_path
+            .is_some()
+            .then(|| {
+                ctx.window
+                    .sub
+                    .folder_browser
+                    .selected_path()
+                    .map(str::to_owned)
+            })
+            .flatten();
+        (pending_scroll, reveal_selected)
     });
+    tx.focus_when_shown(crate::folders::FOLDER_BROWSER_KEY, false);
+    if let Some((pending_scroll, reveal_selected)) = scroll_restore {
+        if let Some(sel) = reveal_selected {
+            tx.scroll_into_view(crate::folders::entry_key(&sel));
+        } else if let Some((scroll_key, y)) = pending_scroll {
+            tx.scroll_to_instant(scroll_key, 0.0, y);
+        }
+    }
 }
 
 /// Switches the active sidebar tab (expanding sidebar if collapsed).
@@ -513,6 +655,9 @@ pub(crate) fn dispatch_command_effect(
                 return;
             }
             state.with_window_ctx(window_key, |ctx| {
+                if !ctx.window.sub.quick_open.is_open() && !ctx.window.palette.is_open() {
+                    crate::window::shortcuts::capture_overlay_origin(ctx.window, tx);
+                }
                 ctx.window.palette.close();
                 let recents = ctx
                     .window
@@ -583,6 +728,43 @@ pub(crate) fn dispatch_command_effect(
             }
         }
         CommandEffect::ReopenClosedTab => reopen_closed_tab(state, window_key, tx),
+        CommandEffect::ToggleActionsPanel => {
+            crate::workbench_chrome::actions::toggle_panel(state, window_key, tx);
+        }
+        CommandEffect::RestoreFocus => {
+            state.with_window_mut(window_key, |w| {
+                crate::window::shortcuts::restore_surface_focus(w, tx);
+            });
+        }
+        CommandEffect::BrowseCurrentFolderGallery => {
+            let target = state
+                .with_window(window_key, |w| {
+                    if let Some(doc_path) = w
+                        .active_document_id()
+                        .and_then(|id| state.workspace.document_path(id))
+                    {
+                        let dir = doc_path.parent().map(|p| p.as_str().to_owned());
+                        (dir, Some(doc_path.as_str().to_owned()))
+                    } else {
+                        let dir = w
+                            .sub
+                            .files_panel
+                            .target_gallery_dir()
+                            .map(|p| p.as_str().to_owned());
+                        (dir, None)
+                    }
+                })
+                .unwrap_or((None, None));
+            open_folder_browser_mode(
+                state,
+                window_key,
+                target.0.as_deref(),
+                Some(crate::folders::FolderViewMode::Gallery),
+                target.1.as_deref(),
+                true,
+                tx,
+            );
+        }
         CommandEffect::ToggleSidebar => {
             if state.is_workspace_session(window_key) {
                 state.with_window_ctx(window_key, |ctx| {
@@ -642,7 +824,7 @@ pub(crate) fn dispatch_command_effect(
             open_code_lang_popover_at_caret(state, window_key, tx);
         }
         CommandEffect::OpenFolders if state.is_workspace_session(window_key) => {
-            open_folder_browser(state, window_key, None);
+            open_folder_browser_mode(state, window_key, None, None, None, true, tx);
         }
         CommandEffect::OpenProblems if state.is_workspace_session(window_key) => {
             open_singleton_surface(
@@ -655,6 +837,9 @@ pub(crate) fn dispatch_command_effect(
         }
         CommandEffect::OpenGlossaryBrowser if state.is_workspace_session(window_key) => {
             state.with_window_ctx(window_key, |ctx| {
+                if !ctx.window.sub.glossary_browser.open {
+                    crate::window::shortcuts::capture_overlay_origin(ctx.window, tx);
+                }
                 let root = ctx.workspace.root().to_path_buf();
                 let global_dir = ctx.applied_settings().glossary.global_dir_path();
                 ctx.window
@@ -699,7 +884,14 @@ pub(crate) fn dispatch_command_effect(
                 w.sub.workspace_stats.start_clean_empty_dirs();
             });
         }
-        CommandEffect::ExportDocument => open_export_for_active(state, window_key),
+        CommandEffect::ExportDocument => {
+            state.with_window_mut(window_key, |w| {
+                if !w.sub.export_panel.is_open() {
+                    crate::window::shortcuts::capture_overlay_origin(w, tx);
+                }
+            });
+            open_export_for_active(state, window_key);
+        }
         CommandEffect::ExportSite if state.is_workspace_session(window_key) => {
             start_site_export(state, window_key, tx);
         }
@@ -991,13 +1183,29 @@ pub(crate) fn dispatch_menu_command(
             });
         }
         MenuCommand::GoBack | MenuCommand::GoForward => {
+            record_current_nav_place(state, window_key);
             let is_back = matches!(command, MenuCommand::GoBack);
             let place = state
-                .with_window_mut(window_key, |w| {
+                .with_window_ctx(window_key, |ctx| {
+                    let ws = &ctx.workspace;
+                    let usable = |place: &crate::dock::NavPlace| match place {
+                        crate::dock::NavPlace::Folder { folder } => {
+                            folder.is_empty()
+                                || ws.resolve(folder).is_ok_and(|p| ws.absolute(&p).is_dir())
+                        }
+                        crate::dock::NavPlace::Document { path, .. }
+                        | crate::dock::NavPlace::Pdf { path, .. }
+                        | crate::dock::NavPlace::Resource { path } => {
+                            ws.resolve(path).is_ok_and(|p| {
+                                ws.absolute(&p).is_file()
+                                    || ws.open_documents().any(|(_, open)| open == &p)
+                            })
+                        }
+                    };
                     if is_back {
-                        w.sub.dock.history.back(|_| true)
+                        ctx.window.sub.dock.history.back(usable)
                     } else {
-                        w.sub.dock.history.forward(|_| true)
+                        ctx.window.sub.dock.history.forward(usable)
                     }
                 })
                 .flatten();
@@ -1042,6 +1250,9 @@ pub(super) fn navigate_to_place(
         }
         NavPlace::Resource { path } => {
             let _ = open_workspace_path(state, window_key, &path, false, tx);
+        }
+        NavPlace::Folder { folder } => {
+            open_folder_browser_mode(state, window_key, Some(&folder), None, None, true, tx);
         }
     }
     state.with_window_mut(window_key, |w| w.sub.navigating_history = false);
@@ -1096,6 +1307,9 @@ pub(crate) fn dispatch_action_id(
     match action_id {
         actions::SHOW_COMMAND_PALETTE_ID => {
             crate::workbench_chrome::actions::invoke(state, window_key, tx);
+        }
+        actions::TOGGLE_ACTIONS_PANEL_ID => {
+            crate::workbench_chrome::actions::toggle_panel(state, window_key, tx);
         }
         actions::TOGGLE_PROJECTION_ID => {
             state.route(window_key, |w| {
@@ -1210,7 +1424,18 @@ pub(crate) fn dispatch_files_action(
             }
         }
         FilesAction::OpenFolderBrowser(folder) => {
-            open_folder_browser(state, window_key, folder.as_deref());
+            open_folder_browser_mode(state, window_key, folder.as_deref(), None, None, false, tx);
+        }
+        FilesAction::OpenFolderGallery(folder) => {
+            open_folder_browser_mode(
+                state,
+                window_key,
+                folder.as_deref(),
+                Some(crate::folders::FolderViewMode::Gallery),
+                None,
+                false,
+                tx,
+            );
         }
         FilesAction::ExportFile(path) => {
             let _ = open_document_then(state, window_key, &path, true, tx, |state, key, _| {
@@ -1293,12 +1518,7 @@ pub(crate) fn dispatch_folder_action(
 ) {
     match action {
         FolderAction::OpenFolder(folder) => {
-            state.with_window_ctx(window_key, |ctx| {
-                ctx.window
-                    .sub
-                    .folder_browser
-                    .open_folder(ctx.workspace, &folder);
-            });
+            open_folder_browser_mode(state, window_key, Some(&folder), None, None, true, tx);
         }
         FolderAction::OpenFile { path, preview } => {
             let open_new_window = !preview
@@ -1308,6 +1528,7 @@ pub(crate) fn dispatch_folder_action(
                 crate::window::open_workspace_window_with_path(state, Some(&path), tx);
                 return;
             }
+            record_current_nav_place(state, window_key);
             state.with_window_mut(window_key, |window| {
                 let folder = window.sub.folder_browser.folder.clone();
                 window.sub.return_origin = Some(ReturnOrigin::Folder { folder });
@@ -1331,11 +1552,23 @@ pub(crate) fn dispatch_folder_action(
         FolderAction::ToggleGitIgnored => {
             state.with_window_ctx(window_key, |ctx| {
                 let next = !ctx.window.sub.folder_browser.show_gitignored;
+                ctx.window.sub.session_persistence.show_gitignored = next;
                 ctx.window
                     .sub
                     .folder_browser
                     .set_show_gitignored(ctx.workspace, next);
+                ctx.window
+                    .sub
+                    .files_panel
+                    .restore_gitignore_visibility(next, ctx.workspace);
             });
+            mark_session_dirty(state, window_key);
+        }
+        FolderAction::GoBack => {
+            dispatch_menu_command(state, window_key, MenuCommand::GoBack, tx);
+        }
+        FolderAction::GoForward => {
+            dispatch_menu_command(state, window_key, MenuCommand::GoForward, tx);
         }
     }
 }

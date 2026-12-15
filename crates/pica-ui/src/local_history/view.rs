@@ -23,7 +23,7 @@ pub(crate) fn local_history_overlay_view<S: 'static>(
     ui: &LocalHistoryUiState,
     read_only: bool,
     theme: WorkbenchTheme,
-    on_dismiss: impl Fn(&mut S) + 'static,
+    on_dismiss: impl Fn(&mut S, &mut Tx) + 'static,
     on_action: impl Fn(&mut S, HistoryAction, &mut Tx) + Clone + 'static,
 ) -> El {
     let kit = theme.kit();
@@ -409,16 +409,36 @@ pub(crate) fn local_history_overlay_view<S: 'static>(
                 .child(right_stage),
         );
 
-    modal_shell(
-        "local-history-overlay",
-        "local-history-dialog",
-        tr("history.title"),
-        if large && rows.is_empty() { 460. } else { 920. },
-        if large && rows.is_empty() { 146. } else { 580. },
+    let label = tr("history.title");
+    let card = crate::theme::frosted_surface(
+        panel
+            .key("local-history-dialog")
+            .role("dialog")
+            .label(label.clone())
+            .w_full()
+            .max_w(if large && rows.is_empty() { 460. } else { 920. })
+            .h_full()
+            .max_h(if large && rows.is_empty() { 146. } else { 580. })
+            .clip_rounded(10.0)
+            .transition(crate::ui_kit::overlay_transition(0.97))
+            .on_press(|_: &mut S| {}),
         theme,
-        on_dismiss,
-        panel,
-    )
+        10.0,
+    );
+    row()
+        .key("local-history-overlay")
+        .role("dialog")
+        .label(label)
+        .w_full()
+        .h_full()
+        .px(20.0)
+        .py(20.0)
+        .absolute(0.0, 0.0)
+        .fill(theme.kit().c.scrim)
+        .center()
+        .modal(true, |_: &mut S| {})
+        .on_press(on_dismiss)
+        .child(card)
 }
 
 fn build_history_hunk_card<S: 'static>(

@@ -86,6 +86,12 @@ pub(super) const MAX_VIDEO_HEIGHT: f32 = 420.0;
 pub(super) const PREVIEW_MAX_SIDE: u32 = MAX_RASTER_DIMENSION;
 pub(super) const PREVIEW_MAX_PIXELS: u64 = 32 * 1024 * 1024;
 pub(super) const PREVIEW_MAX_ALLOC: u64 = 128 * 1024 * 1024;
+/// Animations whose full RGBA frame set fits within 8 MiB decode eagerly in memory;
+/// larger animations stream on Rune's shared animation thread (#545).
+pub(super) const STREAM_ANIMATIONS_OVER_BYTES: u64 = 8 * 1024 * 1024;
+/// Maximum decoded memory allowed for a single inline animated image before falling
+/// back to a static first-frame preview with an "Open original" entry (#545).
+pub(super) const MAX_ANIMATED_IMAGE_DECODED_BYTES: usize = 24 * 1024 * 1024;
 
 pub(super) const REMOTE_MESSAGE: &str =
     "remote, scheme or absolute media destinations are not fetched";
