@@ -1,0 +1,93 @@
+name: Nightly fuzz & export visuals
+
+on:
+  schedule:
+    # Daily at 19:00 UTC (03:00 CST)
+    - cron: '0 19 * * *'
+  workflow_dispatch:
+    inputs:
+      seeds:
+        description: 'Number of deterministic fuzz seeds'
+        required: false
+        default: '120'
+      steps:
+        description: 'Steps per fuzz seed'
+        required: false
+        default: '400'
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: '0'
+
+jobs:
+  deep-interaction-fuzz:
+    name: Deep deterministic UI fuzz (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: 'true'
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libfontconfig1-dev libfreetype6-dev libx11-dev libx11-xcb-dev \
+            libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxcb-xkb-dev libxi-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libxrandr-dev libwayland-dev libdbus-1-dev pkg-config
+      - name: Run deep deterministic workbench fuzz
+        env:
+          PICA_FUZZ_SEEDS: ${{ inputs.seeds || '120' }}
+          PICA_FUZZ_STEPS: ${{ inputs.steps || '400' }}
+        run: |
+          cargo test --locked -p pica-ui --lib interaction_audit_tests::fuzz_deep_nightly -- --ignored --nocapture
+
+  export-visual-check:
+    name: Kitchen-sink PDF/HTML export & Typst PNG render
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: 'true'
+      - name: Fetch pinned Linux export runtime beside debug CLI
+        run: python3 -I scripts/fetch-export-runtime.py x86_64-unknown-linux-gnu target/debug/export-runtime
+      - name: Build pica CLI
+        run: cargo build --locked --package pica-cli
+      - name: Export acceptance fixture and render PDF pages to PNG via bundled Typst
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/pica-export-visuals/stage /tmp/pica-export-visuals/pages
+          cp export-runtime/acceptance/pic.png /tmp/pica-export-visuals/stage/
+          cp export-runtime/acceptance/fixture.md /tmp/pica-export-visuals/stage/
+          ./target/debug/pica export /tmp/pica-export-visuals/stage/fixture.md \
+            --to pdf \
+            -o /tmp/pica-export-visuals/fixture.pdf
+          ./target/debug/pica export /tmp/pica-export-visuals/stage/fixture.md \
+            --to html --standalone \
+            -o /tmp/pica-export-visuals/fixture.html
+          ./target/debug/pica export /tmp/pica-export-visuals/stage/fixture.md \
+            --to typst --standalone \
+            -o /tmp/pica-export-visuals/stage/fixture.typ
+          HTTPS_PROXY=http://127.0.0.1:9 ALL_PROXY=http://127.0.0.1:9 \
+            target/debug/export-runtime/bin/typst compile \
+              --format=png --ppi=144 \
+              --root /tmp/pica-export-visuals/stage \
+              --font-path target/debug/export-runtime/fonts \
+              --ignore-system-fonts \
+              /tmp/pica-export-visuals/stage/fixture.typ \
+              '/tmp/pica-export-visuals/pages/page-{p}.png'
+          ls -la /tmp/pica-export-visuals/ /tmp/pica-export-visuals/pages/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: export-visual-acceptance
+          path: /tmp/pica-export-visuals/
+          retention-days: 14

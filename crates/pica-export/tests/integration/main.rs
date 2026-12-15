@@ -15,6 +15,7 @@ mod batch;
 mod custom_syntax_export;
 #[cfg(unix)]
 mod decoys;
+mod differential;
 mod environment_job;
 mod glossary_export;
 mod media_embeds;

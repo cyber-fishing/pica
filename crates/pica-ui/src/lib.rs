@@ -39,6 +39,8 @@ mod inbox_panel;
 mod input;
 #[cfg(test)]
 mod input_runtime;
+#[cfg(test)]
+mod interaction_audit_tests;
 mod ipc_mcp_host;
 mod keybindings;
 #[cfg(test)]

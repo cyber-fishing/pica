@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+"""Mechanical UI-interaction & async-hygiene guards for Pica (#557).
+
+Fast (< 50 ms), deterministic, zero-dependency static checks wired into
+`scripts/check.sh` and `.github/workflows/ci.yml` (`governance` job).
+
+Enforces monotonic ratchets so newly introduced anti-patterns fail CI before
+compilation, while existing tracked sites shrink toward zero as issues close:
+
+  1. Bare `"document-scroll"` in `scroll_to_*` calls inside production
+     `crates/pica-ui/src/` (tracked in #546 / #549; ratchet: 1).
+  2. Inline `.on_drag(...)` closures in production `crates/pica-ui/src/` that
+     omit `Phase::Up` or `.cancelled()` handling (tracked in #550; ratchet: 1).
+  3. Ignored `let _ = ...spawn(` calls in production `crates/pica-ui/src/`
+     (tracked in #551; ratchet: 16).
+"""
+
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass
+from pathlib import Path
+import re
+import sys
+
+# Monotonic ratchets: tighten downward as tracked issues (#546, #550, #551) land.
+MAX_BARE_DOCUMENT_SCROLL = 1
+MAX_INCOMPLETE_ON_DRAG = 1
+MAX_IGNORED_SPAWN = 16
+
+TEST_ONLY_DIRS = frozenset({"tests", "benches", "examples", "layout_audit"})
+TEST_ONLY_FILES = frozenset(
+    {
+        "tests.rs",
+        "test_support.rs",
+        "input_runtime.rs",
+        "full_parity_tests.rs",
+        "perf_tests.rs",
+    }
+)
+
+BARE_DOC_SCROLL_RE = re.compile(r'scroll_to_[a-z_]+\(\s*"document-scroll"')
+IGNORED_SPAWN_RE = re.compile(r"\blet\s+_\s*=\s*(?:[A-Za-z0-9_]+::)*spawn\s*\(")
+ON_DRAG_CLOSURE_RE = re.compile(r"\.on_drag\(\s*(?:move\s*)?\|")
+
+
+@dataclass(frozen=True)
+class Finding:
+    rule: str
+    rel_path: str
+    line: int
+    snippet: str
+
+
+def is_test_only_file(path: Path) -> bool:
+    if any(part in TEST_ONLY_DIRS for part in path.parts):
+        return True
+    name = path.name
+    return name in TEST_ONLY_FILES or name.endswith("_tests.rs")
+
+
+def strip_inline_test_tail(text: str) -> str:
+    """Drop trailing `#[cfg(test)]` module sections so unit tests aren't flagged."""
+    match = re.search(r"^\s*#\[cfg\(test\)\]\s*mod\s+", text, re.MULTILINE)
+    if match:
+        return text[: match.start()]
+    return text
+
+
+def line_number_at(text: str, offset: int) -> int:
+    return text.count("\n", 0, offset) + 1
+
+
+def extract_balanced_call(text: str, open_paren_idx: int) -> str:
+    """Extract text from `(` at `open_paren_idx` through its matching `)`."""
+    depth = 0
+    in_str = False
+    escape = False
+    i = open_paren_idx
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if in_str:
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_str = False
+        else:
+            if ch == '"':
+                in_str = True
+            elif ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    return text[open_paren_idx : i + 1]
+        i += 1
+    return text[open_paren_idx:]
+
+
+def scan_source(rel_path: str, raw_text: str) -> list[Finding]:
+    text = strip_inline_test_tail(raw_text)
+    findings: list[Finding] = []
+    lines = text.splitlines()
+
+    for m in BARE_DOC_SCROLL_RE.finditer(text):
+        ln = line_number_at(text, m.start())
+        findings.append(
+            Finding(
+                rule="bare-document-scroll",
+                rel_path=rel_path,
+                line=ln,
+                snippet=lines[ln - 1].strip() if ln <= len(lines) else "",
+            )
+        )
+
+    for m in IGNORED_SPAWN_RE.finditer(text):
+        ln = line_number_at(text, m.start())
+        findings.append(
+            Finding(
+                rule="ignored-spawn",
+                rel_path=rel_path,
+                line=ln,
+                snippet=lines[ln - 1].strip() if ln <= len(lines) else "",
+            )
+        )
+
+    for m in ON_DRAG_CLOSURE_RE.finditer(text):
+        open_paren = text.find("(", m.start())
+        body = extract_balanced_call(text, open_paren)
+        has_up = "Phase::Up" in body
+        has_cancelled = ".cancelled()" in body
+        if not (has_up and has_cancelled):
+            ln = line_number_at(text, m.start())
+            findings.append(
+                Finding(
+                    rule="incomplete-on-drag",
+                    rel_path=rel_path,
+                    line=ln,
+                    snippet=lines[ln - 1].strip() if ln <= len(lines) else "",
+                )
+            )
+
+    return findings
+
+
+def scan_ui_crate(repo_root: Path) -> list[Finding]:
+    ui_src = repo_root / "crates" / "pica-ui" / "src"
+    if not ui_src.is_dir():
+        return []
+    findings: list[Finding] = []
+    for rs in sorted(ui_src.rglob("*.rs")):
+        rel = rs.relative_to(repo_root)
+        if is_test_only_file(rel):
+            continue
+        findings.extend(scan_source(rel.as_posix(), rs.read_text(encoding="utf-8")))
+    return findings
+
+
+def check_repo(
+    repo_root: Path,
+    *,
+    max_bare_scroll: int = MAX_BARE_DOCUMENT_SCROLL,
+    max_incomplete_drag: int = MAX_INCOMPLETE_ON_DRAG,
+    max_ignored_spawn: int = MAX_IGNORED_SPAWN,
+) -> tuple[bool, list[str]]:
+    findings = scan_ui_crate(repo_root)
+    by_rule: dict[str, list[Finding]] = {
+        "bare-document-scroll": [],
+        "incomplete-on-drag": [],
+        "ignored-spawn": [],
+    }
+    for f in findings:
+        by_rule[f.rule].append(f)
+
+    limits = {
+        "bare-document-scroll": (max_bare_scroll, "#546/#549"),
+        "incomplete-on-drag": (max_incomplete_drag, "#550"),
+        "ignored-spawn": (max_ignored_spawn, "#551"),
+    }
+
+    ok = True
+    messages: list[str] = []
+    for rule, (limit, issue) in limits.items():
+        items = by_rule[rule]
+        count = len(items)
+        if count > limit:
+            ok = False
+            messages.append(
+                f"FAIL  [{rule}] count {count} exceeds ratchet {limit} (tracked in {issue}):"
+            )
+            for item in items:
+                messages.append(f"        {item.rel_path}:{item.line}: {item.snippet}")
+        elif count < limit:
+            messages.append(
+                f"note  [{rule}] count dropped to {count} (ratchet {limit}); tighten limit in scripts/check-ui-invariants.py"
+            )
+
+    if ok:
+        messages.append(
+            "ok    ui-invariant guards "
+            f"(bare-document-scroll={len(by_rule['bare-document-scroll'])}/{max_bare_scroll}, "
+            f"incomplete-on-drag={len(by_rule['incomplete-on-drag'])}/{max_incomplete_drag}, "
+            f"ignored-spawn={len(by_rule['ignored-spawn'])}/{max_ignored_spawn})"
+        )
+    return ok, messages
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--root",
+        type=Path,
+        default=Path(__file__).resolve().parents[1],
+        help="Repository root directory",
+    )
+    args = parser.parse_args(argv)
+    ok, messages = check_repo(args.root)
+    for line in messages:
+        print(line, file=sys.stderr if not ok and line.startswith("FAIL") else sys.stdout)
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

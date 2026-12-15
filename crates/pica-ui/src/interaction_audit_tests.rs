@@ -1,0 +1,967 @@
+//! Automated interaction-lifecycle invariant watchdog, deterministic seeded
+//! stateful fuzz harness, and core UX contract tests (`#557`).
+//!
+//! Runs directly against the real headless `rune::Runtime<WorkbenchState>`
+//! without mocking input routing or layout. Every fuzz run is 100% deterministic
+//! and reproducible via `PICA_FUZZ_SEED=<u64>`.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::collections::{BTreeMap, HashMap};
+use std::time::Duration;
+
+use pica_buffer::Revision;
+use pica_editor::ProjectionPolicy;
+use pica_settings::AutoSaveMode;
+use pica_workspace::DocumentId;
+use rune::{Ime, Key};
+
+use crate::layout_audit::AuditRect;
+use crate::test_support::{
+    FRAME_DT, RICH_AUDIT_MD, TestRuntime, TestWorkbench, cmd_key, cmd_shift_key,
+};
+use crate::view::EDITOR_KEY;
+
+// ---------------------------------------------------------------------------
+// Layer 1: Global per-frame invariant watchdog
+// ---------------------------------------------------------------------------
+
+/// Controls which invariants [`assert_workbench_invariants`] enforces for a step.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct InvariantOptions<'a> {
+    /// Check that all live (non-exiting) full element paths (`el.path`) are unique.
+    pub unique_paths: bool,
+    /// Check that all live (non-exiting) global Pica keys (`el.key`) are unique.
+    pub unique_keys: bool,
+    /// Temporary allowlist for known duplicate keys tracked by an open issue (e.g. `#549`).
+    pub allowed_duplicate_keys: &'a [&'a str],
+    /// When `!rt.pressing()`, assert all transient pointer/drag/resize state is clear.
+    pub clean_gestures_when_not_pressing: bool,
+}
+
+impl Default for InvariantOptions<'_> {
+    fn default() -> Self {
+        Self {
+            unique_paths: true,
+            unique_keys: true,
+            allowed_duplicate_keys: &[],
+            clean_gestures_when_not_pressing: true,
+        }
+    }
+}
+
+/// Captures `(DocumentId -> (Revision, String))` for every currently open document.
+pub(crate) fn snapshot_open_docs(rt: &TestRuntime) -> BTreeMap<DocumentId, (Revision, String)> {
+    rt.state
+        .workspace
+        .open_documents()
+        .filter_map(|(id, _)| {
+            let doc = rt.state.workspace.document(id)?;
+            Some((id, (doc.revision(), doc.text().to_string())))
+        })
+        .collect()
+}
+
+/// Asserts that no open document changed revision or text since `before`.
+#[track_caller]
+pub(crate) fn assert_docs_unchanged(
+    rt: &TestRuntime,
+    before: &BTreeMap<DocumentId, (Revision, String)>,
+    context: &str,
+) {
+    let after = snapshot_open_docs(rt);
+    assert_eq!(
+        before.len(),
+        after.len(),
+        "[{context}] open document count changed unexpectedly"
+    );
+    for (id, (prev_rev, prev_text)) in before {
+        let (cur_rev, cur_text) = after
+            .get(id)
+            .unwrap_or_else(|| panic!("[{context}] document {id:?} disappeared"));
+        assert_eq!(
+            cur_rev, prev_rev,
+            "[{context}] document {id:?} revision changed ({prev_rev:?} -> {cur_rev:?})"
+        );
+        assert_eq!(
+            cur_text, prev_text,
+            "[{context}] document {id:?} text mutated unexpectedly"
+        );
+    }
+}
+
+/// Internal local sub-element keys emitted by `rune-kit` widgets inside their
+/// own keyed parents (unique by `ElementInfo.path`, intentionally shared across
+/// sibling widget instances).
+const RUNE_KIT_LOCAL_SUBKEYS: &[&str] = &[
+    "bar",
+    "badge",
+    "body",
+    "box",
+    "caret",
+    "chevron",
+    "close",
+    "content",
+    "dot",
+    "fill",
+    "footer",
+    "handle",
+    "header",
+    "icon",
+    "indicator",
+    "input",
+    "knob",
+    "label",
+    "placeholder",
+    "prefix",
+    "press-hover",
+    "press-strip",
+    "scroll-bar",
+    "suffix",
+    "text",
+    "thumb",
+    "thumb-slot",
+    "track",
+    "value",
+    "viewport",
+];
+
+fn is_rune_kit_local_subkey(key: &str) -> bool {
+    RUNE_KIT_LOCAL_SUBKEYS.contains(&key)
+        || ["key", "segment", "option", "item", "step"]
+            .iter()
+            .any(|prefix| {
+                key.strip_prefix(prefix).is_some_and(|rest| {
+                    !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit())
+                })
+            })
+}
+
+/// Asserts universal runtime, layout, selection, key-uniqueness, and gesture-state
+/// invariants on the active headless `TestRuntime`.
+#[track_caller]
+pub(crate) fn assert_workbench_invariants(
+    rt: &mut TestRuntime,
+    opts: InvariantOptions<'_>,
+    context: &str,
+) {
+    // 1. Panic-recovery must never silently swallow a view/handler panic.
+    assert!(
+        rt.panic_report().is_none(),
+        "[{context}] Rune panic recovery tripped: {:?}",
+        rt.panic_report()
+    );
+
+    // 2. Retained paint region consistency self-check.
+    let retained_errors = rt.verify_retained_regions();
+    assert!(
+        retained_errors.is_empty(),
+        "[{context}] retained region integrity errors: {retained_errors:?}"
+    );
+
+    // 3. Finite, non-negative element geometry, unique full paths, and unique Pica keys.
+    let elements = rt.elements();
+    let mut seen_paths: HashMap<String, usize> = HashMap::new();
+    let mut seen_keys: HashMap<String, usize> = HashMap::new();
+    for el in &elements {
+        if el.exiting {
+            continue;
+        }
+        let rect = AuditRect::from_raw(el.rect);
+        assert!(
+            rect.is_finite_non_negative(),
+            "[{context}] invalid non-finite or negative rect {:?} on key={:?} path={:?}",
+            el.rect,
+            el.key,
+            el.path
+        );
+        if opts.unique_paths {
+            *seen_paths.entry(el.path.clone()).or_insert(0) += 1;
+        }
+        if opts.unique_keys
+            && let Some(key) = el.key.as_deref()
+            && !is_rune_kit_local_subkey(key)
+        {
+            *seen_keys.entry(key.to_owned()).or_insert(0) += 1;
+        }
+    }
+    if opts.unique_paths {
+        let mut dup_paths: Vec<(String, usize)> = seen_paths
+            .into_iter()
+            .filter(|(_, count)| *count > 1)
+            .collect();
+        dup_paths.sort_by(|a, b| a.0.cmp(&b.0));
+        assert!(
+            dup_paths.is_empty(),
+            "[{context}] duplicate live element paths in window tree: {dup_paths:?}"
+        );
+    }
+    if opts.unique_keys {
+        let mut duplicates: Vec<(String, usize)> = seen_keys
+            .into_iter()
+            .filter(|(k, count)| *count > 1 && !opts.allowed_duplicate_keys.contains(&k.as_str()))
+            .collect();
+        duplicates.sort_by(|a, b| a.0.cmp(&b.0));
+        assert!(
+            duplicates.is_empty(),
+            "[{context}] duplicate live Pica element keys found in window tree: {duplicates:?}"
+        );
+    }
+
+    // 4. All open document/pane selections stay within bounds and on UTF-8 char boundaries.
+    for (doc_id, _) in rt.state.workspace.open_documents() {
+        let Some(doc) = rt.state.workspace.document(doc_id) else {
+            continue;
+        };
+        let text = doc.text().to_string();
+        let len = text.len();
+        for pane_id in doc.pane_ids() {
+            let Some(pane) = doc.pane(pane_id) else {
+                continue;
+            };
+            for sel in pane.selections().iter() {
+                let a = sel.anchor.get();
+                let h = sel.head.get();
+                assert!(
+                    a <= len && text.is_char_boundary(a),
+                    "[{context}] invalid selection anchor {a} for doc {doc_id:?} len {len}"
+                );
+                assert!(
+                    h <= len && text.is_char_boundary(h),
+                    "[{context}] invalid selection head {h} for doc {doc_id:?} len {len}"
+                );
+            }
+            if let Some(marked) = pane.marked_range() {
+                let s = marked.start.get();
+                let e = marked.end.get();
+                assert!(
+                    s <= e && e <= len && text.is_char_boundary(s) && text.is_char_boundary(e),
+                    "[{context}] invalid IME marked_range {s}..{e} for doc {doc_id:?} len {len}"
+                );
+            }
+        }
+    }
+
+    // 5. When no pointer press is held, no transient drag/resize state may linger.
+    if opts.clean_gestures_when_not_pressing && !rt.pressing() {
+        for (win_key, win) in &rt.state.windows {
+            assert!(
+                !win.pointer_pressing,
+                "[{context}] window {win_key:?} leaked pointer_pressing=true after release"
+            );
+            assert!(
+                win.pointer_anchor.is_none(),
+                "[{context}] window {win_key:?} leaked pointer_anchor={:?} after release",
+                win.pointer_anchor
+            );
+            assert!(
+                win.pointer_reveal_frozen.is_none(),
+                "[{context}] window {win_key:?} leaked pointer_reveal_frozen after release"
+            );
+            assert!(
+                win.sub.dragging_tab.is_none(),
+                "[{context}] window {win_key:?} leaked dragging_tab={:?} after release",
+                win.sub.dragging_tab
+            );
+            assert!(
+                win.image_resize_preview.is_none(),
+                "[{context}] window {win_key:?} leaked image_resize_preview={:?}",
+                win.image_resize_preview
+            );
+            assert!(
+                win.sub.table_resize_preview.is_none(),
+                "[{context}] window {win_key:?} leaked table_resize_preview={:?}",
+                win.sub.table_resize_preview
+            );
+        }
+    }
+}
+
+/// Advances idle time on an unfocused window and asserts no busy wake / rebuild loop spins.
+#[track_caller]
+pub(crate) fn assert_idle_settles_without_busy_loop(rt: &mut TestRuntime, context: &str) {
+    rt.window_focus(false);
+    rt.frame(FRAME_DT);
+    rt.settle_all();
+    // Let one-shot startup/fade/scroll timers expire cleanly.
+    for _ in 0..30 {
+        rt.frame(0.1);
+    }
+    // Jump across 1.0s of virtual idle time following `next_wake()` deadlines:
+    // a healthy idle window has 0 animating frames and no high-frequency busy loop
+    // (<= 10 wakes/s), whereas a frame-thrash / self-wake loop fires 15-60+ times/s.
+    let mut elapsed = 0.0_f64;
+    let mut wake_fires = 0usize;
+    let mut animating_frames = 0usize;
+    while elapsed < 1.0 && wake_fires <= 20 {
+        let step = match rt.next_wake() {
+            Some(d) => {
+                let secs = d.as_secs_f64();
+                if elapsed + secs > 1.0 {
+                    1.0 - elapsed
+                } else {
+                    wake_fires += 1;
+                    secs.max(0.001)
+                }
+            }
+            None => 1.0 - elapsed,
+        };
+        rt.frame(step);
+        elapsed += step;
+        if rt.animating() {
+            animating_frames += 1;
+        }
+    }
+    assert!(
+        animating_frames == 0 && wake_fires <= 10,
+        "[{context}] idle unfocused window stayed busy (animating={animating_frames}, wake_fires_per_sec={wake_fires}, next_wake={:?}, clock={:.3})",
+        rt.next_wake(),
+        rt.clock()
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Layer 2: Deterministic Seeded Stateful Fuzz Harness (zero external deps)
+// ---------------------------------------------------------------------------
+
+struct SplitMix64(u64);
+
+impl SplitMix64 {
+    const fn new(seed: u64) -> Self {
+        Self(seed)
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    fn range(&mut self, upper: usize) -> usize {
+        if upper <= 1 {
+            0
+        } else {
+            (self.next_u64() as usize) % upper
+        }
+    }
+
+    fn f32_range(&mut self, lo: f32, hi: f32) -> f32 {
+        let unit = ((self.next_u64() >> 40) as f32) / ((1u32 << 24) as f32);
+        lo + (hi - lo) * unit
+    }
+}
+
+fn boot_fuzz_workbench() -> TestRuntime {
+    let long_prose = (0..18)
+        .map(|i| {
+            format!(
+                "第 {i} 段：中英混排测试 **粗体**、`code_{i}`、行内公式 $x_{i}^2 + y_{i}^2$ 与普通文本。\n\n"
+            )
+        })
+        .collect::<String>();
+    let second_note = "\
+# 第二篇笔记
+
+- [ ] 待办事项一
+- [x] 已完成事项二
+
+> [!TIP]
+> 提示卡片用于验证切换文档、滚动与浮层组合状态。
+
+```rust
+fn demo() -> usize { 42 }
+```
+";
+    let mut rt = TestWorkbench::new()
+        .with_files(&[
+            ("alpha.md", &format!("{RICH_AUDIT_MD}\n{long_prose}")),
+            ("beta.md", second_note),
+            ("notes/gamma.md", "# 子目录笔记\n\n简短段落。\n"),
+        ])
+        .open_markdown("alpha.md")
+        .open_markdown("beta.md")
+        .boot((1120.0, 700.0), true);
+    rt.focus_editor();
+    rt
+}
+
+fn format_trace(seed: u64, steps: usize, trace: &[String]) -> String {
+    let start = trace.len().saturating_sub(30);
+    let recent = trace[start..].join("\n  ");
+    format!(
+        "fuzz seed={seed} steps={steps} (reproduce with: PICA_FUZZ_SEED={seed} PICA_FUZZ_STEPS={steps} cargo test -p pica-ui --lib interaction_audit_tests::fuzz_repro_from_env -- --ignored --nocapture)\nLast steps:\n  {recent}"
+    )
+}
+
+fn run_fuzz_seed(seed: u64, steps: usize) {
+    let mut rng = SplitMix64::new(seed);
+    let mut rt = boot_fuzz_workbench();
+    let mut trace = Vec::with_capacity(steps);
+
+    let viewports = [
+        (1280.0_f32, 760.0_f32),
+        (1024.0, 680.0),
+        (860.0, 560.0),
+        (1120.0, 700.0),
+    ];
+    let typed_chars = ['a', 'b', ' ', '中', '文', '*', '#', '-', '1'];
+
+    for step in 0..steps {
+        let (vw, vh) = rt.viewport();
+        let action = rng.range(100);
+        let desc = match action {
+            // 0..18: Click inside document viewport
+            0..=17 => {
+                if let Some(rect) = rt
+                    .elements()
+                    .into_iter()
+                    .find(|e| !e.exiting && e.key.as_deref() == Some("document-scroll"))
+                    .map(|e| e.rect)
+                {
+                    let x = rng.f32_range(
+                        rect[0] + 12.0,
+                        (rect[0] + rect[2] - 24.0).max(rect[0] + 16.0),
+                    );
+                    let y = rng.f32_range(
+                        rect[1] + 12.0,
+                        (rect[1] + rect[3] - 16.0).max(rect[1] + 16.0),
+                    );
+                    rt.pointer_move(x, y);
+                    rt.pointer_down(x, y);
+                    rt.frame(FRAME_DT);
+                    rt.pointer_up(x, y);
+                    rt.frame(FRAME_DT);
+                    format!("#{step} click({x:.1}, {y:.1})")
+                } else {
+                    rt.frame(FRAME_DT);
+                    format!("#{step} click(no document-scroll)")
+                }
+            }
+            // 18..30: Drag-select inside document (including dragging past viewport / window edge)
+            18..=29 => {
+                if let Some(rect) = rt
+                    .elements()
+                    .into_iter()
+                    .find(|e| !e.exiting && e.key.as_deref() == Some("document-scroll"))
+                    .map(|e| e.rect)
+                {
+                    let x0 = rng.f32_range(
+                        rect[0] + 40.0,
+                        (rect[0] + rect[2] - 40.0).max(rect[0] + 48.0),
+                    );
+                    let y0 = rng.f32_range(
+                        rect[1] + 24.0,
+                        (rect[1] + rect[3] * 0.6).max(rect[1] + 32.0),
+                    );
+                    let leave_window = rng.range(3) == 0;
+                    let (x1, y1) = if leave_window {
+                        let y_out = if rng.range(2) == 0 { -28.0 } else { vh + 36.0 };
+                        (x0 + rng.f32_range(-80.0, 80.0), y_out)
+                    } else {
+                        (
+                            rng.f32_range(
+                                rect[0] + 24.0,
+                                (rect[0] + rect[2] - 24.0).max(rect[0] + 32.0),
+                            ),
+                            rng.f32_range(
+                                rect[1] + 16.0,
+                                (rect[1] + rect[3] - 16.0).max(rect[1] + 24.0),
+                            ),
+                        )
+                    };
+                    rt.pointer_move(x0, y0);
+                    rt.pointer_down(x0, y0);
+                    rt.frame(FRAME_DT);
+                    rt.pointer_move((x0 + x1) * 0.5, (y0 + y1) * 0.5);
+                    rt.frame(FRAME_DT);
+                    rt.pointer_move(x1, y1);
+                    if leave_window {
+                        rt.pointer_leave();
+                    }
+                    rt.frame(FRAME_DT);
+                    rt.pointer_up(x1, y1);
+                    rt.frame(FRAME_DT);
+                    format!(
+                        "#{step} drag(({x0:.1},{y0:.1})->({x1:.1},{y1:.1}) leave={leave_window})"
+                    )
+                } else {
+                    rt.frame(FRAME_DT);
+                    format!("#{step} drag(no document-scroll)")
+                }
+            }
+            // 30..42: Scroll wheel
+            30..=41 => {
+                let delta = if rng.range(2) == 0 { -180.0 } else { 180.0 };
+                rt.wheel(vw * 0.55, vh * 0.5, delta);
+                rt.frame(FRAME_DT);
+                rt.frame(0.05);
+                format!("#{step} wheel({delta})")
+            }
+            // 42..58: Typing & basic editing keys (when editor focused)
+            42..=57 => {
+                let kind = rng.range(6);
+                match kind {
+                    0..=2 => {
+                        let ch = typed_chars[rng.range(typed_chars.len())];
+                        rt.press_key(Key::Text(ch.to_string()));
+                        format!("#{step} type({ch:?})")
+                    }
+                    3 => {
+                        rt.press_key(Key::Backspace);
+                        format!("#{step} key(Backspace)")
+                    }
+                    4 => {
+                        rt.press_key(Key::Enter);
+                        format!("#{step} key(Enter)")
+                    }
+                    _ => {
+                        let (arrow, name) = match rng.range(4) {
+                            0 => (Key::Left, "Left"),
+                            1 => (Key::Right, "Right"),
+                            2 => (Key::Up, "Up"),
+                            _ => (Key::Down, "Down"),
+                        };
+                        rt.press_key(arrow);
+                        format!("#{step} key({name})")
+                    }
+                }
+            }
+            // 58..68: Undo / Redo / SelectAll / Escape
+            58..=67 => match rng.range(4) {
+                0 => {
+                    rt.press(cmd_key('z'));
+                    format!("#{step} cmd(z)")
+                }
+                1 => {
+                    rt.press(cmd_shift_key('z'));
+                    format!("#{step} cmd_shift(z)")
+                }
+                2 => {
+                    rt.press(cmd_key('a'));
+                    format!("#{step} cmd(a)")
+                }
+                _ => {
+                    rt.press_key(Key::Escape);
+                    format!("#{step} key(Escape)")
+                }
+            },
+            // 68..78: Open / toggle overlays (Find, Palette, QuickOpen, Settings) and dismiss
+            68..=77 => match rng.range(5) {
+                0 => {
+                    rt.press(cmd_key('f'));
+                    format!("#{step} toggle(Find)")
+                }
+                1 => {
+                    rt.press(cmd_key('k'));
+                    format!("#{step} toggle(Palette)")
+                }
+                2 => {
+                    rt.press(cmd_key('p'));
+                    format!("#{step} toggle(QuickOpen)")
+                }
+                3 => {
+                    rt.press(cmd_key(','));
+                    format!("#{step} toggle(Settings)")
+                }
+                _ => {
+                    rt.press_key(Key::Escape);
+                    rt.press_key(Key::Escape);
+                    format!("#{step} dismiss(Escape x2)")
+                }
+            },
+            // 78..85: Switch projection policy (Live / Source / Reading)
+            78..=84 => {
+                let policy = [
+                    ProjectionPolicy::LiveWysiwyg,
+                    ProjectionPolicy::RawSource,
+                    ProjectionPolicy::Reading,
+                ][rng.range(3)];
+                rt.set_projection(policy);
+                format!("#{step} projection({policy:?})")
+            }
+            // 85..90: Window resize
+            85..=89 => {
+                let next_vp = viewports[rng.range(viewports.len())];
+                rt.set_viewport(next_vp, 1.0);
+                rt.frame(FRAME_DT);
+                format!("#{step} resize({next_vp:?})")
+            }
+            // 90..95: Window blur / refocus
+            90..=94 => {
+                let focused = rng.range(2) == 0;
+                rt.window_focus(focused);
+                rt.frame(FRAME_DT);
+                format!("#{step} window_focus({focused})")
+            }
+            // 95..98: IME preedit / commit / disabled cycle
+            95..=97 => {
+                rt.ime_frame(Ime::Enabled);
+                rt.ime_frame(Ime::Preedit("拼音".to_owned(), Some((0, 6)), Vec::new()));
+                if rng.range(2) == 0 {
+                    rt.ime_frame(Ime::Commit("拼音".to_owned()));
+                } else {
+                    rt.ime_frame(Ime::Preedit(String::new(), None, Vec::new()));
+                    rt.ime_frame(Ime::Disabled);
+                }
+                format!("#{step} ime_cycle")
+            }
+            // 98..100: Advance virtual clock
+            _ => {
+                rt.frame(0.25);
+                format!("#{step} advance_clock(0.25s)")
+            }
+        };
+        trace.push(desc);
+
+        // Enforce hard universal invariants after every step.
+        // Multi-pane duplicate global keys (`block-DocumentId-*`, etc.) are tracked in `#549`,
+        // while full `el.path` uniqueness is strictly enforced in every mode.
+        let multi_pane = rt.main_win().sub.dock.panes.len() > 1;
+        let ctx = format_trace(seed, steps, &trace);
+        assert_workbench_invariants(
+            &mut rt,
+            InvariantOptions {
+                unique_paths: true,
+                unique_keys: !multi_pane,
+                allowed_duplicate_keys: &[],
+                clean_gestures_when_not_pressing: false,
+            },
+            &ctx,
+        );
+    }
+
+    // Close overlays cleanly and verify idle window settles without busy wake loops.
+    for _ in 0..3 {
+        rt.press_key(Key::Escape);
+    }
+    let ctx = format_trace(seed, steps, &trace);
+    assert_idle_settles_without_busy_loop(&mut rt, &ctx);
+}
+
+// ---------------------------------------------------------------------------
+// Active CI Invariant, Fuzz & Contract Tests (must stay 100% green on main)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn rich_document_satisfies_all_invariants_across_modes_and_themes() {
+    for dark in [true, false] {
+        let mut rt = TestWorkbench::new()
+            .with_file("audit.md", RICH_AUDIT_MD)
+            .open_markdown("audit.md")
+            .boot_strict((1200.0, 760.0), dark);
+        for policy in [
+            ProjectionPolicy::LiveWysiwyg,
+            ProjectionPolicy::RawSource,
+            ProjectionPolicy::Reading,
+        ] {
+            rt.set_projection(policy);
+            rt.settle_frames(3);
+            let ctx = format!("dark={dark} policy={policy:?}");
+            assert_workbench_invariants(&mut rt, InvariantOptions::default(), &ctx);
+        }
+        assert_idle_settles_without_busy_loop(&mut rt, &format!("idle dark={dark}"));
+    }
+}
+
+#[test]
+fn read_only_mode_keeps_document_immutable_under_typing_and_edit_shortcuts() {
+    let mut rt = TestWorkbench::new()
+        .with_file("ro.md", "# 只读测试\n\n第一行正文。\n")
+        .open_markdown("ro.md")
+        .projection(ProjectionPolicy::Reading)
+        .boot((1000.0, 650.0), true);
+    rt.focus_editor();
+    let before = snapshot_open_docs(&rt);
+
+    for ch in ['x', 'y', '中'] {
+        rt.press_key(Key::Text(ch.to_string()));
+    }
+    rt.press_key(Key::Backspace);
+    rt.press_key(Key::Delete);
+    rt.press_key(Key::Enter);
+    rt.press(cmd_key('x'));
+    rt.press(cmd_key('b'));
+
+    assert_docs_unchanged(&rt, &before, "read-only typing & shortcuts");
+    assert_workbench_invariants(&mut rt, InvariantOptions::default(), "read-only end");
+}
+
+#[test]
+fn normal_editor_drag_select_cleans_all_gesture_state_on_release() {
+    let mut rt = TestWorkbench::new()
+        .with_file(
+            "drag.md",
+            "Alpha beta gamma delta epsilon zeta.\n\nSecond paragraph here.\n",
+        )
+        .open_markdown("drag.md")
+        .boot((1000.0, 650.0), true);
+    rt.focus_editor();
+
+    let leaf_rect = rt
+        .elements()
+        .into_iter()
+        .find(|e| {
+            !e.exiting
+                && e.text
+                    .as_deref()
+                    .is_some_and(|t| t.contains("Alpha beta gamma"))
+        })
+        .expect("presented text leaf")
+        .rect;
+
+    let x0 = leaf_rect[0] + 8.0;
+    let y0 = leaf_rect[1] + leaf_rect[3] * 0.5;
+    let x1 = leaf_rect[0] + 120.0;
+    rt.pointer_move(x0, y0);
+    rt.pointer_down(x0, y0);
+    rt.settle_frames(3);
+    rt.pointer_move(x1, y0);
+    rt.settle_frames(3);
+    rt.pointer_up(x1, y0);
+    rt.settle_frames(3);
+
+    let sel = rt.primary_selection(rt.active_doc());
+    assert!(
+        sel.anchor != sel.head,
+        "in-bounds drag over text must produce a non-empty selection: {sel:?}"
+    );
+    assert_workbench_invariants(&mut rt, InvariantOptions::default(), "post-drag release");
+}
+
+#[test]
+fn overlay_escape_restores_focus_without_corrupting_document() {
+    let mut rt = TestWorkbench::new()
+        .with_file("note.md", "# Overlay Focus\n\nBody text.\n")
+        .open_markdown("note.md")
+        .boot((1100.0, 700.0), true);
+    rt.focus_editor();
+    let before = snapshot_open_docs(&rt);
+
+    // Command Palette open -> Escape
+    rt.press(cmd_key('k'));
+    assert!(rt.main_win().palette.is_open());
+    rt.press_key(Key::Escape);
+    assert!(!rt.main_win().palette.is_open());
+    assert!(
+        rt.element(EDITOR_KEY).focused,
+        "Escape from Command Palette must return focus to editor"
+    );
+
+    // Quick Open -> Escape
+    rt.press(cmd_key('p'));
+    assert!(rt.main_win().sub.quick_open.is_open());
+    rt.press_key(Key::Escape);
+    assert!(!rt.main_win().sub.quick_open.is_open());
+    assert!(
+        rt.element(EDITOR_KEY).focused,
+        "Escape from Quick Open must return focus to editor"
+    );
+
+    assert_docs_unchanged(&rt, &before, "palette & quick-open round-trip");
+    assert_workbench_invariants(&mut rt, InvariantOptions::default(), "overlay round-trip");
+}
+
+#[test]
+fn idle_unfocused_window_reaches_settled_with_zero_busy_wakes() {
+    let mut rt = TestWorkbench::new()
+        .with_file("idle.md", RICH_AUDIT_MD)
+        .open_markdown("idle.md")
+        .boot((1100.0, 700.0), true);
+    assert_idle_settles_without_busy_loop(&mut rt, "idle unfocused rich doc");
+}
+
+#[test]
+fn fuzz_deterministic_12_seeds_workbench_invariants() {
+    for seed in 1..=12_u64 {
+        run_fuzz_seed(seed, 100);
+    }
+}
+
+#[test]
+#[ignore = "nightly deep fuzz; configure with PICA_FUZZ_SEEDS and PICA_FUZZ_STEPS"]
+fn fuzz_deep_nightly() {
+    let seeds: u64 = std::env::var("PICA_FUZZ_SEEDS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(100);
+    let steps: usize = std::env::var("PICA_FUZZ_STEPS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(400);
+    for seed in 1..=seeds {
+        run_fuzz_seed(seed.wrapping_mul(0x517C_C1B7_2722_0A95) ^ seed, steps);
+    }
+}
+
+#[test]
+#[ignore = "on-demand single-seed replay via PICA_FUZZ_SEED and PICA_FUZZ_STEPS"]
+fn fuzz_repro_from_env() {
+    let seed: u64 = std::env::var("PICA_FUZZ_SEED")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1);
+    let steps: usize = std::env::var("PICA_FUZZ_STEPS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(200);
+    run_fuzz_seed(seed, steps);
+}
+
+// ---------------------------------------------------------------------------
+// Open-Bug Contract Sentinels (remove #[ignore] as each tracked issue is fixed)
+// ---------------------------------------------------------------------------
+
+#[test]
+#[ignore = "tracked in #546: drag selection outside viewport/window does not auto-scroll"]
+fn sentinel_546_drag_outside_window_auto_scrolls_and_extends_selection() {
+    let body = (0..80)
+        .map(|i| format!("Line {i:02} — dragging beyond the window bottom must auto-scroll.\n\n"))
+        .collect::<String>();
+    let mut rt = TestWorkbench::new()
+        .with_file("long.md", &body)
+        .open_markdown("long.md")
+        .boot((1000.0, 560.0), true);
+    rt.focus_editor();
+
+    let first_rect = rt
+        .elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.text.as_deref().is_some_and(|t| t.contains("Line 00")))
+        .expect("Line 00 leaf")
+        .rect;
+
+    let x0 = first_rect[0] + 10.0;
+    let y0 = first_rect[1] + first_rect[3] * 0.5;
+    rt.pointer_move(x0, y0);
+    rt.pointer_down(x0, y0);
+    rt.settle_frames(3);
+    // Drag past the bottom of the window and hold still while advancing frames.
+    rt.pointer_move(x0, 640.0);
+    rt.pointer_leave();
+    for _ in 0..30 {
+        rt.frame(FRAME_DT);
+    }
+    let scrolled_y = rt.main_win().editor_scroll_y.get();
+    rt.pointer_up(x0, 640.0);
+    rt.settle_frames(3);
+
+    assert!(
+        scrolled_y > 80.0,
+        "dragging outside window bottom must continuously auto-scroll (got scroll_y={scrolled_y})"
+    );
+    let sel = rt.primary_selection(rt.active_doc());
+    assert!(
+        sel.head.get() > 200,
+        "selection head must extend into newly scrolled content (got {sel:?})"
+    );
+}
+
+#[test]
+#[ignore = "tracked in #548: non-editor keystrokes on buttons/sidebar silently mutate background document"]
+fn sentinel_548_non_editor_button_space_and_typing_must_not_mutate_background_doc() {
+    let mut rt = TestWorkbench::new()
+        .with_file("bg.md", "# Background\n\nDo not corrupt me.\n")
+        .open_markdown("bg.md")
+        .boot((1100.0, 700.0), true);
+    rt.focus_editor();
+    let before = snapshot_open_docs(&rt);
+
+    // Expand navigation and move focus off the editor onto a non-text button.
+    rt.open_navigation();
+    rt.with_tx(|_, tx| tx.focus("activity-files", false));
+    assert!(
+        !rt.element(EDITOR_KEY).focused,
+        "editor must not be focused when activity-files has focus"
+    );
+
+    rt.press_key(Key::Text(" ".to_owned()));
+    rt.press_key(Key::Enter);
+    rt.press_key(Key::Backspace);
+    rt.press_key(Key::Text("Z".to_owned()));
+
+    assert_docs_unchanged(&rt, &before, "typing while non-editor button is focused");
+}
+
+#[test]
+#[ignore = "tracked in #549: split-pane right doc click cancelled & duplicate keys emitted"]
+fn sentinel_549_split_pane_right_doc_accepts_click_and_emits_zero_duplicate_keys() {
+    let mut rt = TestWorkbench::new()
+        .with_files(&[
+            ("left.md", "# Left\n\nLeft body paragraph.\n"),
+            ("right.md", "# Right\n\nRight body paragraph target.\n"),
+        ])
+        .open_markdown("left.md")
+        .open_markdown("right.md")
+        .boot((1280.0, 720.0), true);
+
+    // Split right so both panes render side-by-side.
+    rt.press(cmd_key('\\'));
+    rt.settle_frames(4);
+
+    assert_workbench_invariants(&mut rt, InvariantOptions::default(), "split pane keys");
+}
+
+#[test]
+#[ignore = "tracked in #550: sidebar resize double-click overwrites reset with min_w on Phase::Up"]
+fn sentinel_550_sidebar_resize_double_click_resets_to_default_width() {
+    let mut rt = TestWorkbench::new()
+        .with_file("a.md", "# A\n")
+        .open_markdown("a.md")
+        .boot((1200.0, 700.0), true);
+    rt.open_navigation();
+    let initial_w = rt.main_win().sub.sidebar_width;
+    let rect = rt.element_rect("sidebar-resize-handle");
+    let (cx, cy) = (rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5);
+
+    // Double-click the resize handle.
+    rt.pointer_move(cx, cy);
+    rt.pointer_down(cx, cy);
+    rt.frame(FRAME_DT);
+    rt.pointer_up(cx, cy);
+    rt.frame(FRAME_DT);
+    rt.pointer_down(cx, cy);
+    rt.frame(FRAME_DT);
+    rt.pointer_up(cx, cy);
+    rt.settle_frames(3);
+
+    let after_w = rt.main_win().sub.sidebar_width;
+    assert!(
+        (after_w - initial_w).abs() < 2.0,
+        "double-click must reset sidebar to default width (~{initial_w}), not clamp to min_w (got {after_w})"
+    );
+}
+
+#[test]
+#[ignore = "tracked in #551: AfterDelay autosave lacks tx.wake_at when window loses focus"]
+fn sentinel_551_after_delay_autosave_schedules_wake_when_unfocused() {
+    let mut rt = TestWorkbench::new()
+        .with_file("auto.md", "# Auto\n\nInitial.\n")
+        .open_markdown("auto.md")
+        .auto_save(AutoSaveMode::AfterDelay)
+        .boot((1000.0, 650.0), true);
+    rt.focus_editor();
+
+    rt.press_key(Key::Text("!".to_owned()));
+    // Blur immediately before the 1s autosave delay expires and settle UI transitions.
+    rt.window_focus(false);
+    rt.frame(FRAME_DT);
+    rt.settle_all();
+    rt.frame(0.1);
+
+    assert!(
+        rt.state
+            .workspace
+            .document(rt.active_doc())
+            .unwrap()
+            .is_dirty(),
+        "document should still be pending AfterDelay autosave"
+    );
+    assert!(
+        rt.next_wake()
+            .is_some_and(|d| d <= Duration::from_millis(1_100)),
+        "pending AfterDelay autosave must schedule tx.wake_at within ~1s even when unfocused (got {:?})",
+        rt.next_wake()
+    );
+}
