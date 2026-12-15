@@ -32,18 +32,6 @@ tempfile.workspace = true
 workspace = true
 
 [[test]]
-name = "publish"
-path = "tests/publish.rs"
-
-[[test]]
-name = "safety"
-path = "tests/safety.rs"
-
-[[test]]
-name = "send_pack"
-path = "tests/send_pack.rs"
-
-[[test]]
 name = "real_push"
 path = "tests/real_push.rs"
 required-features = ["push-tests"]
