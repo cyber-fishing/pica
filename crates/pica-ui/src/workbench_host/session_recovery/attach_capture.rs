@@ -89,7 +89,7 @@ pub(in crate::workbench_host) fn finish_attaching_markdown_doc(
             let slot = if reuse_existing_pane
                 && let Some(existing_slot) = window.sub.dock.pane_containing(&tab)
             {
-                window.focus_dock_slot(ctx.workspace, existing_slot, tx);
+                window.focus_dock_slot(ctx.workspace, &mut ctx.app.save_flow, existing_slot, tx);
                 existing_slot
             } else {
                 window.sub.dock.active_pane
@@ -443,6 +443,12 @@ pub(crate) fn flush_session_now(state: &mut WorkbenchState, window_key: &str) {
     }
     let session = capture_session_state(state, window_key);
     state.with_window_mut(window_key, |w| {
+        if let Some((_, frame)) = w.sub.pending_frame_save.take() {
+            w.sub.session_persistence.set_window_frame(frame);
+        }
+        if let Some((_, size)) = w.sub.pending_notebook_size_save.take() {
+            w.sub.session_persistence.set_notebook_window_size(size);
+        }
         let _ = w.sub.session_persistence.save_session_now(&session);
     });
 }
@@ -468,6 +474,9 @@ pub(crate) fn schedule_window_frame_save(
     maximized: bool,
 ) {
     if maximized || !width.is_finite() || !height.is_finite() || width < 320.0 || height < 240.0 {
+        if maximized {
+            window.sub.pending_frame_save = None;
+        }
         return;
     }
     let rounded = [width.round(), height.round()];

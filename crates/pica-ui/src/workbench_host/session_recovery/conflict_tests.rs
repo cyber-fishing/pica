@@ -33,12 +33,7 @@ fn external_conflict() -> TestRuntime {
 fn compared_keep_mine_writes_over_only_the_reviewed_disk_version() {
     let mut rt = external_conflict();
     rt.click_frame("comparison-keep-mine");
-    assert!(rt.settle_until(3000, 3, |r| {
-        !r.state.windows[MAIN_WINDOW_KEY]
-            .sub
-            .save_flow
-            .has_in_flight()
-    }));
+    assert!(rt.settle_until(3000, 3, |r| !r.state.app.save_flow.has_in_flight()));
     assert_eq!(
         fs::read_to_string(rt.root().join("note.md")).unwrap(),
         "local initial\n"
@@ -54,12 +49,7 @@ fn compared_keep_mine_and_reload_both_require_a_new_review_if_disk_moves_again()
         let file = rt.root().join("note.md");
         fs::write(&file, "external-v3\n").unwrap();
         rt.click_frame(key);
-        assert!(rt.settle_until(3000, 3, |r| {
-            !r.state.windows[MAIN_WINDOW_KEY]
-                .sub
-                .save_flow
-                .has_in_flight()
-        }));
+        assert!(rt.settle_until(3000, 3, |r| !r.state.app.save_flow.has_in_flight()));
         assert_eq!(fs::read_to_string(file).unwrap(), "external-v3\n");
         assert_eq!(rt.active_text(), "local initial\n");
         assert!(rt.main_win().sub.autosave.is_conflicted(rt.active_doc()));

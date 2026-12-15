@@ -123,19 +123,28 @@ pub(crate) fn dispatch_status_action(
                     Some(TaskKind::Export) => window.sub.export_panel.cancel_export(),
                     Some(TaskKind::SiteExport) => window.sub.site_export.cancel_and_queue(),
                     Some(TaskKind::Publish) => window.sub.publish_wizard.cancel_work(),
-                    Some(TaskKind::Sync) => window.sub.sync_panel.cancel_running(),
+                    Some(TaskKind::Sync) => {
+                        window.sub.sync_panel.cancel_running();
+                        window.sub.feishu.cancel_active_job();
+                    }
                     Some(TaskKind::Check) => window.sub.problems.cancel_workspace_scan(),
                     Some(TaskKind::Search) => window.search_host.cancel_search(),
                     Some(TaskKind::Import) => {
                         window.sub.media_import.cancel_active();
-                        window.sub.feishu.cancel_active_job();
+                        window.sub.workspace_stats.cancel_media_collect();
                     }
                     _ => {}
                 }
+                // Cooperative Export / SiteExport workers retire their own tracked task token
+                // when their terminal `Cancelled` event lands, avoiding a duplicate running row.
                 if let Some(k) = kind {
-                    let _ = take_tracked_task(&mut window.sub.tracked_tasks, k);
+                    if !matches!(k, TaskKind::Export | TaskKind::SiteExport) {
+                        let _ = take_tracked_task(&mut window.sub.tracked_tasks, k);
+                        window.sub.tasks.cancel(task_id);
+                    }
+                } else {
+                    window.sub.tasks.cancel(task_id);
                 }
-                window.sub.tasks.cancel(task_id);
             });
         }
         StatusAction::DismissTask(task_id) => {

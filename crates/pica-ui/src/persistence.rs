@@ -162,6 +162,28 @@ impl AutosaveController {
         due
     }
 
+    /// Earliest pending `AfterDelay` deadline across eligible non-conflicted,
+    /// non-composing documents so `poll` can schedule `tx.wake_at(...)` (#551).
+    #[must_use]
+    pub(crate) fn next_deadline(
+        &self,
+        files: &FilesSettings,
+        composing_doc: Option<DocumentId>,
+    ) -> Option<Instant> {
+        if files.auto_save != AutoSaveMode::AfterDelay {
+            return None;
+        }
+        self.pending_deadlines
+            .iter()
+            .filter_map(|(&id, &deadline)| {
+                (!self.conflicted.contains(&id)
+                    && !self.restored_unedited.contains(&id)
+                    && composing_doc != Some(id))
+                .then_some(deadline)
+            })
+            .min()
+    }
+
     /// Returns eligible dirty documents to save on focus loss (`OnFocusChange`).
     #[must_use]
     pub(crate) fn eligible_on_focus_change(
@@ -429,6 +451,12 @@ impl SessionPersistence {
     #[must_use]
     pub(crate) fn is_due(&self, now: Instant) -> bool {
         !self.suspended && self.pending_save_at.is_some_and(|due| due <= now)
+    }
+
+    /// Pending debounced session write deadline for `tx.wake_at(...)` (#551).
+    #[must_use]
+    pub(crate) fn next_deadline(&self) -> Option<Instant> {
+        (!self.suspended).then_some(self.pending_save_at).flatten()
     }
 
     /// Persists `session` immediately on the calling thread (used for clean shutdown and tests).

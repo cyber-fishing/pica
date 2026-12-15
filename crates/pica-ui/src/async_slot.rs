@@ -454,6 +454,11 @@ impl<M> EventChannel<M> {
     pub(crate) fn try_recv(&mut self) -> Option<M> {
         self.rx.try_recv().ok()
     }
+
+    /// Blocks up to `timeout` for the next message (used by shutdown/prompt save barriers).
+    pub(crate) fn recv_timeout(&mut self, timeout: std::time::Duration) -> Option<M> {
+        self.rx.recv_timeout(timeout).ok()
+    }
 }
 
 impl<M: Send + 'static> EventChannel<M> {

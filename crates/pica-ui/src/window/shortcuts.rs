@@ -272,7 +272,11 @@ pub(super) fn overlay_key(
     // 7. Workspace/sync modal dialogs (`publish_wizard`..`site_visibility`, `files_panel`, etc.).
     if sub.publish_wizard.is_open()
         || sub.publish_sidebar.confirming_remove()
-        || state.app.github.has_dialog()
+        || (state.app.github.has_dialog()
+            && state
+                .app
+                .github
+                .owns_window(key, |k| state.windows.contains_key(k)))
         || sub.feishu.modal().is_some()
         || sub.comparison.is_open()
         || sub.site_export.is_active()

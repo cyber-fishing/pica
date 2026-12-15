@@ -75,12 +75,7 @@ pub(crate) fn request_dirty_guarded_action(
                             .tabs()
                             .iter()
                             .copied()
-                            .filter(|&id| {
-                                state
-                                    .workspace
-                                    .document(id)
-                                    .is_none_or(|doc| doc.pane_ids().count() <= 1)
-                            })
+                            .filter(|&id| state.doc_only_in_window(window_key, id))
                             .collect()
                     })
                     .unwrap_or_default()
@@ -96,6 +91,24 @@ pub(crate) fn request_dirty_guarded_action(
         }
     };
 
+    let finished = state
+        .app
+        .save_flow
+        .wait_for_documents(&mut state.workspace, &candidates);
+    for done in finished {
+        if matches!(done.outcome, Ok(pica_workspace::SaveOutcome::Saved)) {
+            let rel = state.workspace.document_path(done.document).cloned();
+            for w in state.windows.values_mut() {
+                w.sub.autosave.clear_conflict(done.document);
+                w.sub.autosave.clear_failure(done.document);
+                w.sub.save_errors.remove(&done.document);
+                w.sub.hidden_conflict_docs.remove(&done.document);
+                if let Some(ref rel) = rel {
+                    w.sub.recovery.discard(state.workspace.root(), rel);
+                }
+            }
+        }
+    }
     let remaining = state
         .with_window_ctx(window_key, |ctx| {
             let files = &ctx.applied_settings().files;
@@ -151,7 +164,18 @@ pub(crate) fn resolve_unsaved_prompt(
     match choice {
         UnsavedPromptChoice::Cancel => {}
         UnsavedPromptChoice::Save => {
+            let _ = state
+                .app
+                .save_flow
+                .wait_for_documents(&mut state.workspace, &prompt.documents);
             for doc_id in &prompt.documents {
+                if !state
+                    .workspace
+                    .document(*doc_id)
+                    .is_some_and(pica_editor::DocumentSession::is_dirty)
+                {
+                    continue;
+                }
                 match state.workspace.save_document(*doc_id) {
                     Ok(_) => {
                         let rel = state.workspace.document_path(*doc_id).cloned();
@@ -182,7 +206,12 @@ pub(crate) fn resolve_unsaved_prompt(
         }
         UnsavedPromptChoice::DontSave => {
             let root = state.workspace.root().to_path_buf();
+            let aux_window_close = matches!(prompt.action, PendingDirtyAction::CloseWindow)
+                && window_key != crate::state::MAIN_WINDOW_KEY;
             for doc_id in &prompt.documents {
+                if aux_window_close && !state.doc_only_in_window(window_key, *doc_id) {
+                    continue;
+                }
                 if let Some(rel) = state.workspace.document_path(*doc_id).cloned() {
                     for w in state.windows.values_mut() {
                         w.sub.recovery.discard(&root, &rel);
@@ -347,8 +376,8 @@ pub(in crate::workbench_host) fn execute_pending_dirty_action(
                 for old_id in open_ids {
                     close_document_cleanly(state, window_key, old_id, force);
                 }
+                state.app.save_flow.sync_creation(pending);
                 state.with_window_mut(window_key, |w| {
-                    w.sub.save_flow.sync_creation(pending);
                     if let WindowSessionMode::QuickNote {
                         session_placeholders,
                     } = &mut w.sub.session_mode
@@ -383,8 +412,8 @@ pub(in crate::workbench_host) fn execute_pending_dirty_action(
                 };
                 match state.force_switch_workspace_with_mode(&inbox_dir, mode, false, None) {
                     Ok(()) => {
+                        state.app.save_flow.sync_creation(pending);
                         state.with_window_mut(window_key, |w| {
-                            w.sub.save_flow.sync_creation(pending);
                             w.sub.inbox_panel.set_active_rel(Some(note_rel.clone()));
                         });
                         let _ = open_document_then(
@@ -406,9 +435,7 @@ pub(in crate::workbench_host) fn execute_pending_dirty_action(
                     }
                     Err(err) => {
                         // The new path may have been replaced or edited since reservation.
-                        state.with_window_mut(window_key, |w| {
-                            w.sub.save_flow.sync_creation(pending)
-                        });
+                        state.app.save_flow.sync_creation(pending);
                         state.toast_error(window_key, err.to_string(), tx);
                     }
                 }

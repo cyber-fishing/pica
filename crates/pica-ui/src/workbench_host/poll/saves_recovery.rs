@@ -196,7 +196,7 @@ pub(super) fn poll_saves_recovery_and_media_import(
     deferred: &mut PollDeferred,
 ) -> bool {
     let mut changed = false;
-    while let Some(error) = ctx.window.sub.save_flow.take_creation_error() {
+    while let Some(error) = ctx.app.save_flow.take_creation_error() {
         push_simple_toast(
             &mut deferred.toasts,
             ToastSeverity::Warning,
@@ -204,8 +204,16 @@ pub(super) fn poll_saves_recovery_and_media_import(
         );
         changed = true;
     }
-    for completed in ctx.window.sub.save_flow.drain(ctx.workspace) {
+    for completed in ctx.app.save_flow.drain(ctx.workspace) {
         let doc_id = completed.document;
+        match &completed.outcome {
+            Ok(pica_workspace::SaveOutcome::Saved) => deferred.saved_docs.push(doc_id),
+            Ok(pica_workspace::SaveOutcome::Superseded)
+            | Err(pica_workspace::WorkspaceError::DiskChanged { .. }) => {
+                deferred.conflicted_docs.push(doc_id);
+            }
+            Err(_) => {}
+        }
         if completed.reviewed
             && matches!(
                 completed.outcome,
@@ -227,11 +235,15 @@ pub(super) fn poll_saves_recovery_and_media_import(
         .autosave
         .take_due(&applied.files, now_inst, composing_doc);
     for doc_id in due_autosave {
-        let _ = ctx
-            .window
-            .sub
-            .save_flow
-            .start_autosave(ctx.workspace, doc_id);
+        let _ = ctx.app.save_flow.start_autosave(ctx.workspace, doc_id);
+    }
+    if let Some(deadline) = ctx
+        .window
+        .sub
+        .autosave
+        .next_deadline(&applied.files, composing_doc)
+    {
+        schedule_instant_wake(tx, now, now_inst, deadline);
     }
     changed |= ctx.window.sub.recovery.poll_scan();
     if let Some(issue) = ctx.window.sub.recovery.take_startup_issue() {
@@ -285,6 +297,9 @@ pub(super) fn poll_saves_recovery_and_media_import(
     }
     if ctx.window.sub.recovery.flush_due(ctx.workspace, now_inst) > 0 {
         changed = true;
+    }
+    if let Some(deadline) = ctx.window.sub.recovery.next_deadline() {
+        schedule_instant_wake(tx, now, now_inst, deadline);
     }
 
     let mut ready_batches = Vec::new();
@@ -572,25 +587,36 @@ pub(super) fn poll_session_restore_and_flush(
     state: &mut WorkbenchState,
     window_key: &str,
     now: f64,
+    now_flush: Instant,
     tx: &mut Tx,
 ) -> bool {
     let mut changed = false;
     let prepared_restore = state
         .with_window_mut(window_key, |w| {
-            w.sub
+            let outcome = w
+                .sub
                 .pending_session_restore_rx
                 .as_ref()
-                .and_then(|rx| rx.try_recv().ok())
-                .inspect(|_| {
+                .map(std::sync::mpsc::Receiver::try_recv);
+            match outcome {
+                Some(Ok(prepared)) => {
                     w.sub.pending_session_restore_rx = None;
-                })
+                    Some(prepared)
+                }
+                Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
+                    w.sub.pending_session_restore_rx = None;
+                    None
+                }
+                Some(Err(std::sync::mpsc::TryRecvError::Empty)) | None => None,
+            }
         })
         .flatten();
     if let Some(prepared) = prepared_restore {
         changed = true;
         let has_open_tab = state
             .with_window(window_key, |w| {
-                w.pane.tabs().active().is_some()
+                w.sub.pending_open.is_some()
+                    || w.pane.tabs().active().is_some()
                     || !w.sub.pdf_tabs.is_empty()
                     || !w.sub.resource_tabs.is_empty()
             })
@@ -610,32 +636,41 @@ pub(super) fn poll_session_restore_and_flush(
         }
     }
 
-    let now_flush = Instant::now();
-    if state.has_workspace
-        && state
+    if state.has_workspace {
+        if state
             .with_window(window_key, |w| w.sub.session_persistence.is_due(now_flush))
             .unwrap_or(false)
-    {
-        flush_session_async(state, window_key);
-    }
-    if state.has_workspace {
+        {
+            flush_session_async(state, window_key);
+        }
         state.with_window_mut(window_key, |window| {
-            if window.sub.session_mode.is_workspace()
-                && let Some((due, frame)) = window.sub.pending_frame_save
-                && due <= now_flush
-            {
+            if let Some(deadline) = window.sub.session_persistence.next_deadline() {
+                schedule_instant_wake(tx, now, now_flush, deadline);
+            }
+            if tx.window_maximized() {
                 window.sub.pending_frame_save = None;
-                window.sub.session_persistence.set_window_frame(frame);
+            } else if window.sub.session_mode.is_workspace()
+                && let Some((due, frame)) = window.sub.pending_frame_save
+            {
+                if due <= now_flush {
+                    window.sub.pending_frame_save = None;
+                    window.sub.session_persistence.set_window_frame(frame);
+                } else {
+                    schedule_instant_wake(tx, now, now_flush, due);
+                }
             }
             if !window.sub.session_mode.is_workspace()
                 && let Some((due, size)) = window.sub.pending_notebook_size_save
-                && due <= now_flush
             {
-                window.sub.pending_notebook_size_save = None;
-                window
-                    .sub
-                    .session_persistence
-                    .set_notebook_window_size(size);
+                if due <= now_flush {
+                    window.sub.pending_notebook_size_save = None;
+                    window
+                        .sub
+                        .session_persistence
+                        .set_notebook_window_size(size);
+                } else {
+                    schedule_instant_wake(tx, now, now_flush, due);
+                }
             }
         });
     }
@@ -643,45 +678,4 @@ pub(super) fn poll_session_restore_and_flush(
     sync_window_title(state, window_key, tx);
     crate::window::sync_launcher_window_size(state, window_key, tx);
     changed
-}
-
-pub(super) fn apply_deferred_transitions_and_actions(
-    state: &mut WorkbenchState,
-    window_key: &str,
-    deferred: PollDeferred,
-    gh_actions: Vec<GitHubHostAction>,
-    tx: &mut Tx,
-) {
-    if let Some(transition) = deferred.plugin_transition {
-        let applied = state.applied_settings(window_key);
-        state.app.islands.apply_plugin_transition(&transition);
-        state
-            .app
-            .github
-            .set_site_publishing_enabled(applied.plugins.enabled(plugin_ids::SITE_PUBLISHING));
-        if transition.is_disabled(plugin_ids::GITHUB) {
-            state.app.github.teardown();
-        }
-        for window in state.windows.values_mut() {
-            window
-                .sub
-                .apply_plugin_transition(&transition, &applied, &mut state.workspace);
-        }
-    }
-
-    for action in gh_actions {
-        dispatch_github_action(state, window_key, action, tx);
-    }
-    for action in deferred.sync_actions {
-        dispatch_sync_action(state, window_key, action, tx);
-    }
-    for action in deferred.feishu_actions {
-        dispatch_feishu_action(state, window_key, action, tx);
-    }
-    for action in deferred.publish_actions {
-        dispatch_publish_action(state, window_key, action, tx);
-    }
-    for action in deferred.res_actions {
-        dispatch_resource_action(state, window_key, action, tx);
-    }
 }

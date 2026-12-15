@@ -329,19 +329,17 @@ pub(super) fn poll_panels_exports_and_tasks(
         );
     }
 
-    sync_all_tracked_tasks(ctx.window);
-
     changed |= ctx.window.sub.comparison.poll();
     changed |= ctx.window.sub.feishu.poll_links(ctx.workspace);
-    let feishu_actions = ctx
+    let (feishu_changed, feishu_actions) = ctx
         .window
         .sub
         .feishu
         .drain(ctx.workspace, &applied.feishu.cli_path);
-    if !feishu_actions.is_empty() {
-        changed = true;
-        deferred.feishu_actions.extend(feishu_actions);
-    }
+    changed |= feishu_changed;
+    deferred.feishu_actions.extend(feishu_actions);
+
+    sync_all_tracked_tasks(ctx.window);
 
     for pdf in ctx.window.sub.pdf_tabs.values_mut() {
         changed |= pdf.poll_tx(tx);

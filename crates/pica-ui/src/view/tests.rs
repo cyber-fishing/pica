@@ -1236,13 +1236,13 @@ fn issue_540_save_keeps_sidebar_rows_document_viewport_and_autosave_toasts_stabl
         let now = tx.clock();
         if let Some(w) = s.windows.get_mut(crate::state::MAIN_WINDOW_KEY) {
             w.sub.toasts.push_info("Copied".to_owned(), now, Some(tx));
-            let _ = w.sub.save_flow.start_autosave(&mut s.workspace, doc_id);
         }
+        let _ = s.app.save_flow.start_autosave(&mut s.workspace, doc_id);
     });
     for _ in 0..20 {
         rt.frame(0.05);
         std::thread::sleep(std::time::Duration::from_millis(5));
-        if !rt.main_win().sub.save_flow.has_in_flight() {
+        if !rt.state.app.save_flow.has_in_flight() {
             break;
         }
     }

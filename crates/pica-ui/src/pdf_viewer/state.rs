@@ -136,6 +136,7 @@ pub(crate) struct PdfTabState {
     pub(super) scroll_pos: Live<[f32; 4]>,
     pub(super) last_live_scroll: [f32; 2],
     pub(super) pending_scroll: Option<(Option<f32>, f32)>,
+    pub(super) programmatic_scroll_y: Option<f32>,
     pub(super) pending_jump: Option<(usize, Option<f32>)>,
     pub(super) viewport: (f32, f32),
     pub(super) device_scale: f32,
@@ -221,6 +222,7 @@ impl PdfTabState {
             scroll_pos: Live::new([0.0, 0.0, 0.0, 0.0]),
             last_live_scroll: [0.0, 0.0],
             pending_scroll: None,
+            programmatic_scroll_y: None,
             pending_jump: None,
             viewport: (800.0, 600.0),
             device_scale: 1.0,
@@ -586,7 +588,8 @@ impl PdfTabState {
 
     /// Drains background completions and flushes any pending scroll jump into `tx`.
     pub(crate) fn poll_tx(&mut self, tx: &mut Tx) -> bool {
-        let changed = self.poll();
+        let mut changed = self.poll();
+        changed |= self.sync_scroll_from_live();
         self.flush_pending_scroll(tx);
         changed
     }

@@ -8,9 +8,9 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, TrySendError, sync_channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
@@ -33,13 +33,20 @@ pub struct FileWatchUpdate {
     /// Why native watching stopped. Activation-time reconciliation remains the
     /// fallback. A particular failure is reported only once.
     pub degraded: Option<String>,
+    /// Remaining debounce duration before pending events become ready to flush.
+    pub next_poll_in: Option<Duration>,
 }
+
+/// Callback invoked from the background OS file-watcher thread when fresh events arrive.
+pub type WatchWaker = Arc<dyn Fn() + Send + Sync>;
 
 /// The native backend and its bounded foreground-side queue.
 pub(crate) struct FileWatcher {
     watcher: Option<RecommendedWatcher>,
     receiver: Receiver<notify::Result<Event>>,
     overflow: Arc<AtomicBool>,
+    waker: Arc<Mutex<Option<WatchWaker>>>,
+    wake_armed: Arc<AtomicBool>,
     queue: EventQueue,
 }
 
@@ -47,7 +54,11 @@ impl FileWatcher {
     pub(crate) fn start(root: &Path) -> Self {
         let (sender, receiver) = sync_channel(CHANNEL_CAPACITY);
         let overflow = Arc::new(AtomicBool::new(false));
+        let waker: Arc<Mutex<Option<WatchWaker>>> = Arc::new(Mutex::new(None));
+        let wake_armed = Arc::new(AtomicBool::new(false));
         let callback_overflow = Arc::clone(&overflow);
+        let callback_waker = Arc::clone(&waker);
+        let callback_armed = Arc::clone(&wake_armed);
         let watched_root = root.to_owned();
         let callback = move |event: notify::Result<Event>| {
             let mut event = event;
@@ -56,10 +67,22 @@ impl FileWatcher {
             {
                 return;
             }
-            match sender.try_send(event) {
-                Ok(()) => {}
-                Err(TrySendError::Full(_)) => callback_overflow.store(true, Ordering::Release),
-                Err(TrySendError::Disconnected(_)) => {}
+            let queued = match sender.try_send(event) {
+                Ok(()) => true,
+                Err(TrySendError::Full(_)) => {
+                    callback_overflow.store(true, Ordering::Release);
+                    true
+                }
+                Err(TrySendError::Disconnected(_)) => false,
+            };
+            if queued && !callback_armed.swap(true, Ordering::AcqRel) {
+                let wake = callback_waker
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
+                if let Some(wake) = wake {
+                    wake();
+                }
             }
         };
         let mut queue = EventQueue::new(root);
@@ -80,6 +103,8 @@ impl FileWatcher {
             watcher,
             receiver,
             overflow,
+            waker,
+            wake_armed,
             queue,
         }
     }
@@ -90,12 +115,26 @@ impl FileWatcher {
             watcher: None,
             receiver,
             overflow: Arc::new(AtomicBool::new(false)),
+            waker: Arc::new(Mutex::new(None)),
+            wake_armed: Arc::new(AtomicBool::new(false)),
             queue: EventQueue::new(root),
         }
     }
 
+    pub(crate) fn set_waker(&mut self, waker: WatchWaker) {
+        *self
+            .waker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(waker);
+    }
+
+    #[cfg(test)]
     fn poll(&mut self) -> FileWatchUpdate {
-        let now = Instant::now();
+        self.poll_at(Instant::now())
+    }
+
+    fn poll_at(&mut self, now: Instant) -> FileWatchUpdate {
+        self.wake_armed.store(false, Ordering::Release);
         let mut drained = 0;
         while drained < MAX_EVENTS_PER_BATCH {
             match self.receiver.try_recv() {
@@ -152,7 +191,20 @@ impl WorkspaceSession {
     /// explicit or activation-time reconciliation for this session.
     #[must_use]
     pub fn poll_file_events(&mut self) -> FileWatchUpdate {
-        self.watcher.poll()
+        self.poll_file_events_at(Instant::now())
+    }
+
+    /// Drains native workspace notifications using an explicit monotonic timestamp
+    /// (allowing virtual-clock test runtimes to advance debounce cleanly).
+    #[must_use]
+    pub fn poll_file_events_at(&mut self, now: Instant) -> FileWatchUpdate {
+        self.watcher.poll_at(now)
+    }
+
+    /// Installs a coalesced wake callback invoked by the background OS file
+    /// watcher thread whenever workspace filesystem events arrive.
+    pub fn set_watch_waker(&mut self, waker: WatchWaker) {
+        self.watcher.set_waker(waker);
     }
 }
 
@@ -251,16 +303,26 @@ impl EventQueue {
                 Some(reason) => FileWatchUpdate {
                     changes: FileChanges::Rescan,
                     degraded: Some(reason),
+                    next_poll_in: None,
                 },
                 None => FileWatchUpdate::default(),
             };
         }
+        if self.paths.is_empty() && !self.rescan {
+            return FileWatchUpdate::default();
+        }
         let quiet_for = self
             .last_event
             .and_then(|last| now.checked_duration_since(last));
-        if (self.paths.is_empty() && !self.rescan) || quiet_for.is_none_or(|quiet| quiet < DEBOUNCE)
-        {
-            return FileWatchUpdate::default();
+        if quiet_for.is_none_or(|quiet| quiet < DEBOUNCE) {
+            let remaining = DEBOUNCE
+                .saturating_sub(quiet_for.unwrap_or_default())
+                .max(Duration::from_millis(1));
+            return FileWatchUpdate {
+                changes: FileChanges::None,
+                degraded: None,
+                next_poll_in: Some(remaining),
+            };
         }
         self.last_event = None;
         let changes = if std::mem::take(&mut self.rescan) {
@@ -275,6 +337,7 @@ impl EventQueue {
         FileWatchUpdate {
             changes,
             degraded: None,
+            next_poll_in: None,
         }
     }
 
@@ -386,13 +449,18 @@ mod tests {
         assert_eq!(queue.paths.len(), 1);
         assert_eq!(
             queue.poll(start + Duration::from_millis(50)),
-            FileWatchUpdate::default()
+            FileWatchUpdate {
+                changes: FileChanges::None,
+                degraded: None,
+                next_poll_in: Some(Duration::from_millis(40)),
+            }
         );
         assert_eq!(
             queue.poll(start + Duration::from_millis(91)),
             FileWatchUpdate {
                 changes: changed(&["笔记 🙂/新.md"]),
                 degraded: None,
+                next_poll_in: None,
             }
         );
         assert_eq!(
@@ -410,6 +478,7 @@ mod tests {
             FileWatchUpdate {
                 changes: FileChanges::Rescan,
                 degraded: Some("backend unavailable".to_owned()),
+                next_poll_in: None,
             }
         );
         assert_eq!(queue.poll(Instant::now()), FileWatchUpdate::default());

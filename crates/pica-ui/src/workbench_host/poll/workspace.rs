@@ -67,7 +67,9 @@ pub(super) fn poll_spell_checker(
 pub(super) fn poll_backup_and_workspace_stats(
     ctx: &mut WindowCtx<'_>,
     applied: &Settings,
+    now: f64,
     now_inst: Instant,
+    tx: &mut Tx,
     active_id: Option<DocumentId>,
     active_path: Option<&WorkspacePath>,
     deferred: &mut PollDeferred,
@@ -94,6 +96,14 @@ pub(super) fn poll_backup_and_workspace_stats(
             .sub
             .sync_panel
             .tick_auto_backup(now_inst, !ctx.isolated);
+        if let Some(deadline) = ctx
+            .window
+            .sub
+            .sync_panel
+            .next_auto_backup_deadline(!ctx.isolated)
+        {
+            schedule_instant_wake(tx, now, now_inst, deadline);
+        }
     }
 
     let stats_visible = ctx.window.settings_panel.is_open()

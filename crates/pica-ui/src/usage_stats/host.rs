@@ -178,6 +178,12 @@ impl WorkspaceStatsHost {
         );
     }
 
+    /// Cancels any active scattered-media collection or finalization job (#556).
+    pub(crate) fn cancel_media_collect(&mut self) {
+        self.collect.cancel();
+        self.finalize.cancel();
+    }
+
     /// Drains live stage-by-stage progress updates for an active consolidation job,
     /// returning `true` when visible progress changed.
     pub(crate) fn poll_collect_progress(&mut self) -> bool {

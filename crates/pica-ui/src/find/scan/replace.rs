@@ -103,7 +103,17 @@ pub(super) enum Progress {
 
 impl WindowViewMut<'_> {
     /// An outdated click may navigate but must never edit a different hit.
+    #[cfg(test)]
     pub(crate) fn replace_match(&mut self, all: bool) -> bool {
+        self.replace_match_inner(all, None)
+    }
+
+    /// An outdated click may navigate but must never edit a different hit.
+    pub(crate) fn replace_match_tx(&mut self, all: bool, tx: &mut rune::Tx) -> bool {
+        self.replace_match_inner(all, Some(tx))
+    }
+
+    fn replace_match_inner(&mut self, all: bool, tx: Option<&mut rune::Tx>) -> bool {
         if self.is_read_only() || self.window.find.scan.replacing() {
             return false;
         }
@@ -145,7 +155,7 @@ impl WindowViewMut<'_> {
         panel.scan.replace.completed = None;
         if !edit.background() {
             let result = edit.prepare(doc.syntax(), || false);
-            return self.publish_replacement(guard, result);
+            return self.publish_replacement(guard, result, tx);
         }
         let syntax = doc.syntax().clone();
         let stop = guard.cancel.clone();
@@ -160,12 +170,17 @@ impl WindowViewMut<'_> {
         {
             panel.scan.replace.pending = Some(guard);
         } else {
-            self.replacement_error("find.replace_failed");
+            self.replacement_error("find.replace_failed", tx);
         }
         false
     }
 
-    pub(super) fn poll_replacement(&mut self, target: Target, step: Option<FindStep>) -> Progress {
+    pub(super) fn poll_replacement(
+        &mut self,
+        target: Target,
+        step: Option<FindStep>,
+        tx: Option<&mut rune::Tx>,
+    ) -> Progress {
         let panel = &self.window.find;
         let Some(guard) = panel.scan.replace.pending.as_ref() else {
             return Progress::Cancelled;
@@ -193,10 +208,15 @@ impl WindowViewMut<'_> {
         let Some(guard) = task.pending.take() else {
             return Progress::Cancelled;
         };
-        Progress::Done(self.publish_replacement(guard, result))
+        Progress::Done(self.publish_replacement(guard, result, tx))
     }
 
-    fn publish_replacement(&mut self, guard: Guard, result: ResultBatch) -> bool {
+    fn publish_replacement(
+        &mut self,
+        guard: Guard,
+        result: ResultBatch,
+        tx: Option<&mut rune::Tx>,
+    ) -> bool {
         let target = guard.target;
         let batch = match result {
             Ok(Some(edit)) => edit,
@@ -210,9 +230,11 @@ impl WindowViewMut<'_> {
             }
             Err(ReplaceError::Cancelled) => return false,
             Err(ReplaceError::TooLarge) => {
-                return self.replacement_error("find.replacement_too_large");
+                return self.replacement_error("find.replacement_too_large", tx);
             }
-            Err(ReplaceError::Invalid(_)) => return self.replacement_error("find.replace_failed"),
+            Err(ReplaceError::Invalid(_)) => {
+                return self.replacement_error("find.replace_failed", tx);
+            }
         };
         let Some(doc) = self.workspace.document_mut(target.doc) else {
             return false;
@@ -221,7 +243,7 @@ impl WindowViewMut<'_> {
             .commit_bulk(Some(target.pane), batch, target.rev)
             .is_err()
         {
-            return self.replacement_error("find.replace_failed");
+            return self.replacement_error("find.replace_failed", tx);
         }
         self.note_document_mutated(target.doc);
         let reveal = self.find(FindStep::Next);
@@ -229,9 +251,12 @@ impl WindowViewMut<'_> {
         reveal
     }
 
-    fn replacement_error(&mut self, key: &str) -> bool {
+    fn replacement_error(&mut self, key: &str, tx: Option<&mut rune::Tx>) -> bool {
         let toasts = &mut self.window.sub.toasts;
-        toasts.push_error(crate::i18n::tr(key), toasts.last_clock(), None);
+        let now = tx
+            .as_deref()
+            .map_or_else(|| toasts.last_clock(), rune::Tx::clock);
+        toasts.push_error(crate::i18n::tr(key), now, tx);
         false
     }
 }

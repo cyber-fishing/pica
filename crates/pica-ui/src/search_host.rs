@@ -125,7 +125,10 @@ impl SearchHost {
     /// Whether a background workspace search scan is currently running.
     #[must_use]
     pub(crate) fn is_searching(&self) -> bool {
-        self.latest_search.is_some()
+        matches!(
+            self.search.phase(),
+            crate::workspace_search::SearchPhase::Searching
+        )
     }
 
     /// Cancels any in-flight workspace search scan.

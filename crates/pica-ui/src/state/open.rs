@@ -317,7 +317,7 @@ impl WorkbenchState {
             if let Some(pane) = w.window.sub.dock.active_mut() {
                 pane.open_tab(crate::dock::PaneTab::Document(id), false, None);
             }
-            w.window.sub.save_flow.sync_creation(pending);
+            w.save_flow.sync_creation(pending);
             w.window.sub.inbox_panel.set_active_rel(Some(note_rel));
             if isolated || cfg!(test) || rune::is_headless() {
                 w.window.sub.inbox_panel.refresh_sync(&root);
@@ -379,6 +379,8 @@ impl WorkbenchState {
             settings: opts.settings,
             isolated: opts.isolated,
             app,
+            clock_anchor: None,
+            last_poll_clock: 0.0,
         })
     }
 }

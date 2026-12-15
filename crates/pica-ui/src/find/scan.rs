@@ -312,11 +312,15 @@ impl WindowViewMut<'_> {
 
     pub(crate) fn find(&mut self, step: FindStep) -> bool {
         self.ime_cancel();
-        self.update_find(Some(step)).1
+        self.update_find(Some(step), None).1
     }
 
     pub(crate) fn poll_find(&mut self) -> (bool, bool) {
-        self.update_find(None)
+        self.update_find(None, None)
+    }
+
+    pub(crate) fn poll_find_tx(&mut self, tx: &mut rune::Tx) -> (bool, bool) {
+        self.update_find(None, Some(tx))
     }
 
     fn find_target(&self) -> Option<Target> {
@@ -332,7 +336,7 @@ impl WindowViewMut<'_> {
         Some(Target { doc, pane, rev })
     }
 
-    fn update_find(&mut self, step: Option<FindStep>) -> (bool, bool) {
+    fn update_find(&mut self, step: Option<FindStep>, tx: Option<&mut rune::Tx>) -> (bool, bool) {
         if !self.window.find.visible {
             return (false, false);
         }
@@ -353,7 +357,7 @@ impl WindowViewMut<'_> {
         }
         let mut replacement_changed = false;
         if self.window.find.scan.replacing() {
-            match self.poll_replacement(target, step) {
+            match self.poll_replacement(target, step, tx) {
                 replace::Progress::Waiting => return (false, false),
                 replace::Progress::Done(reveal) => return (true, reveal),
                 replace::Progress::Cancelled => replacement_changed = true,

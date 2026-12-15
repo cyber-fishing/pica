@@ -172,10 +172,12 @@ pub(crate) fn dispatch_review_command(
                             if let Some(id) = w.active_document()
                                 && let Some(doc) = w.workspace.document_mut(id)
                             {
-                                w.window
-                                    .sub
-                                    .agent_decorations
-                                    .add_ranges(doc, &client, [range]);
+                                w.window.sub.agent_decorations.add_ranges_for_doc(
+                                    Some(id),
+                                    doc,
+                                    &client,
+                                    [range],
+                                );
                             }
                         });
                         crate::view::scroll_to_caret_smooth(state, window_key, tx);
@@ -311,6 +313,10 @@ pub(crate) fn dispatch_sync_action(
 ) {
     match action {
         SyncHostAction::SaveAllThen(op) => {
+            let _ = state
+                .app
+                .save_flow
+                .wait_for_documents(&mut state.workspace, &[]);
             let saved_ok = SaveFlow::save_all_sync(&mut state.workspace).is_ok();
             state.with_window_mut(window_key, |window| {
                 if saved_ok {
@@ -374,6 +380,7 @@ pub(crate) fn dispatch_github_action(
         GitHubHostAction::OpenCreateRepoRequested => {
             let root = state.workspace.root().to_path_buf();
             let folder = crate::github_panel::folder_name(&root);
+            state.app.github.set_owner_window(window_key);
             state.app.github.open_create_repo(root, folder);
         }
         GitHubHostAction::OpenPublishDocsRequested => start_github_docs_publish(state, window_key),
@@ -808,8 +815,7 @@ pub(crate) fn dispatch_comparison_resolution(
                 return;
             };
             if let Some(Err(err)) = state.with_window_ctx(window_key, |ctx| {
-                ctx.window
-                    .sub
+                ctx.app
                     .save_flow
                     .start_checked(ctx.workspace, document, Some(base))
             }) {
@@ -1056,6 +1062,10 @@ pub(super) fn start_site_export(state: &mut WorkbenchState, window_key: &str, tx
         .with_window_mut(window_key, |w| w.sub.site_export.begin())
         .flatten();
     if let Some(SiteExportCommand::SaveAllFirst) = cmd {
+        let _ = state
+            .app
+            .save_flow
+            .wait_for_documents(&mut state.workspace, &[]);
         let outcome = if SaveFlow::save_all_sync(&mut state.workspace).is_ok() {
             SaveAllOutcome::Saved
         } else {
@@ -1116,6 +1126,7 @@ pub(super) fn start_github_docs_publish(state: &mut WorkbenchState, window_key: 
         Arc::new(pica_export::BundledEnvironment::installed()),
         map_push_command(applied.git.push_command),
     );
+    state.app.github.set_owner_window(window_key);
     state.app.github.start_publish_docs_site(ctx);
 }
 

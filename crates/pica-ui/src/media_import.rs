@@ -209,7 +209,7 @@ impl MediaImportHost {
         self.in_flight_jobs.insert(job_id, document);
         let tx = self.tx.clone();
         let waker = self.waker.clone();
-        let _ = rune::task::spawn("pica-import-png", move || {
+        if let Err(source) = rune::task::spawn("pica-import-png", move || {
             let mut stored = Vec::new();
             let mut errors = Vec::new();
             let meta = AssetImportMeta {
@@ -231,7 +231,13 @@ impl MediaImportHost {
             if let Some(waker) = waker {
                 waker();
             }
-        });
+        }) {
+            self.in_flight_jobs.remove(&job_id);
+            return Err(AssetError::Workspace(pica_workspace::WorkspaceError::Io {
+                path: workspace.root().to_path_buf(),
+                source,
+            }));
+        }
         Ok(job_id)
     }
 
@@ -264,7 +270,7 @@ impl MediaImportHost {
         let tx = self.tx.clone();
         let waker = self.waker.clone();
         let worker_cancel = cancel.clone();
-        let _ = rune::task::spawn("pica-import-files", move || {
+        if let Err(source) = rune::task::spawn("pica-import-files", move || {
             let mut stored = Vec::new();
             let mut errors = Vec::new();
             for file in &files {
@@ -310,7 +316,20 @@ impl MediaImportHost {
             if let Some(waker) = waker {
                 waker();
             }
-        });
+        }) {
+            self.in_flight_jobs.remove(&job_id);
+            if self
+                .active_cancel
+                .as_ref()
+                .is_some_and(|(id, _)| *id == job_id)
+            {
+                self.active_cancel = None;
+            }
+            return Err(AssetError::Workspace(pica_workspace::WorkspaceError::Io {
+                path: workspace.root().to_path_buf(),
+                source,
+            }));
+        }
         Ok((job_id, cancel))
     }
 

@@ -293,7 +293,7 @@ pub(crate) fn mount_overlays(
                 let cli_path = &s.applied_settings(k).feishu.cli_path;
                 let actions = s
                     .with_window_ctx(k, |ctx| {
-                        ctx.window.sub.feishu.drain(ctx.workspace, cli_path)
+                        ctx.window.sub.feishu.drain(ctx.workspace, cli_path).1
                     })
                     .unwrap_or_default();
                 for act in actions {
@@ -304,8 +304,13 @@ pub(crate) fn mount_overlays(
         );
     }
 
-    // 8. GitHub Sign-In / Create Repo / Publish Docs Site Dialogs
-    if plugins.enabled(plugin_ids::GITHUB) {
+    // 8. GitHub Sign-In / Create Repo / Publish Docs Site Dialogs (owner window only, #556)
+    if plugins.enabled(plugin_ids::GITHUB)
+        && state
+            .app
+            .github
+            .owns_window(window_key, |k| state.windows.contains_key(k))
+    {
         state
             .app
             .github
@@ -654,33 +659,27 @@ pub(crate) fn mount_overlays(
         || !state.app.inline_review.is_empty()
         || window.sub.collision_ui.active_doc_has_banner;
     let toast_top_offset = crate::window::titlebar_band_height(cx.chrome_insets()) + 10.0;
-    if let Some(top_pill) = window.sub.toasts.top_center_view::<WorkbenchState>(
-        theme,
-        toast_top_offset,
-        wk.lens(|w| &mut w.sub.toasts),
-        wk.on_action_tx(dispatch_result_action),
-    ) {
-        overlays.push(if has_banner {
-            top_pill.pin(
-                Some(0.),
-                None,
-                Some(0.),
-                Some(crate::status_chrome::STATUS_BAR_HEIGHT + 12.),
-            )
-        } else {
-            top_pill
+    let top_pill = window
+        .sub
+        .toasts
+        .top_center_view::<WorkbenchState>(
+            theme,
+            toast_top_offset,
+            wk.lens(|w| &mut w.sub.toasts),
+            wk.on_action_tx(dispatch_result_action),
+        )
+        .or_else(|| {
+            window
+                .sub
+                .doc_flash
+                .map(|flash| doc_action_toast_view(window_key, flash.kind, toast_top_offset, theme))
         });
-    } else if let Some(flash) = window.sub.doc_flash {
-        let flash_pill = doc_action_toast_view(window_key, flash.kind, toast_top_offset, theme);
+    if let Some(pill) = top_pill {
+        let bottom = crate::status_chrome::STATUS_BAR_HEIGHT + 12.;
         overlays.push(if has_banner {
-            flash_pill.pin(
-                Some(0.),
-                None,
-                Some(0.),
-                Some(crate::status_chrome::STATUS_BAR_HEIGHT + 12.),
-            )
+            pill.pin(Some(0.), None, Some(0.), Some(bottom))
         } else {
-            flash_pill
+            pill
         });
     }
 

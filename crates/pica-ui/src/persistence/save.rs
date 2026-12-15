@@ -211,39 +211,83 @@ impl SaveFlow {
         Ok(())
     }
 
+    fn apply_completion(
+        &mut self,
+        workspace: &mut WorkspaceSession,
+        done: SaveCompletion,
+        results: &mut Vec<FinishedSave>,
+    ) {
+        self.in_flight.remove(&done.document);
+        let (outcome, queued) = match done.result {
+            Ok(receipt) => match workspace.finish_requested_save(receipt) {
+                Ok((outcome, next)) => (Ok(outcome), next),
+                Err(error) => (Err(error), None),
+            },
+            Err(error) => {
+                workspace.cancel_save(done.document);
+                (Err(error), None)
+            }
+        };
+        results.push(FinishedSave {
+            document: done.document,
+            reviewed: done.reviewed,
+            trigger: done.trigger,
+            text: done.text,
+            outcome,
+        });
+        if let Some(plan) = queued {
+            let text = plan.text().clone();
+            if let Err(error) = self.submit(workspace, plan, None, done.trigger) {
+                results.push(FinishedSave {
+                    document: done.document,
+                    reviewed: false,
+                    trigger: done.trigger,
+                    text,
+                    outcome: Err(error),
+                });
+            }
+        }
+    }
+
     /// Drains finished background writes and reconciles them with `workspace`.
     pub(crate) fn drain(&mut self, workspace: &mut WorkspaceSession) -> Vec<FinishedSave> {
         let mut results = Vec::new();
         while let Some(done) = self.events.try_recv() {
-            self.in_flight.remove(&done.document);
-            let (outcome, queued) = match done.result {
-                Ok(receipt) => match workspace.finish_requested_save(receipt) {
-                    Ok((outcome, next)) => (Ok(outcome), next),
-                    Err(error) => (Err(error), None),
-                },
-                Err(error) => {
-                    workspace.cancel_save(done.document);
-                    (Err(error), None)
-                }
+            self.apply_completion(workspace, done, &mut results);
+        }
+        results
+    }
+
+    /// Waits for in-flight async saves targeting `docs` (or all in-flight saves when `docs`
+    /// is empty) to settle so synchronous save/close/quit/switch paths never collide with
+    /// `WorkspaceError::SaveInProgress` (#551).
+    pub(crate) fn wait_for_documents(
+        &mut self,
+        workspace: &mut WorkspaceSession,
+        docs: &[DocumentId],
+    ) -> Vec<FinishedSave> {
+        let mut results = self.drain(workspace);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let waiting = |in_flight: &BTreeSet<DocumentId>| {
+            if docs.is_empty() {
+                !in_flight.is_empty()
+            } else {
+                docs.iter().any(|id| in_flight.contains(id))
+            }
+        };
+        while waiting(&self.in_flight) {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                break;
             };
-            results.push(FinishedSave {
-                document: done.document,
-                reviewed: done.reviewed,
-                trigger: done.trigger,
-                text: done.text,
-                outcome,
-            });
-            if let Some(plan) = queued {
-                let text = plan.text().clone();
-                if let Err(error) = self.submit(workspace, plan, None, done.trigger) {
-                    results.push(FinishedSave {
-                        document: done.document,
-                        reviewed: false,
-                        trigger: done.trigger,
-                        text,
-                        outcome: Err(error),
-                    });
-                }
+            let Some(done) = self
+                .events
+                .recv_timeout(remaining.min(Duration::from_millis(50)))
+            else {
+                continue;
+            };
+            self.apply_completion(workspace, done, &mut results);
+            while let Some(more) = self.events.try_recv() {
+                self.apply_completion(workspace, more, &mut results);
             }
         }
         results

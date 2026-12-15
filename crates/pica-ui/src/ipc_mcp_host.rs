@@ -338,10 +338,8 @@ impl DesktopRpcBridge {
         if let Some(handle) = self.cloned_app_handle() {
             let (reply_tx, reply_rx) = mpsc::sync_channel::<serde_json::Value>(1);
             handle.update_if(move |state, _tx| {
-                let mut snap = crate::workbench_host::read_only_status_snapshot(
-                    state,
-                    crate::state::MAIN_WINDOW_KEY,
-                );
+                let target_key = state.focused_or_main_window_key();
+                let mut snap = crate::workbench_host::read_only_status_snapshot(state, &target_key);
                 if let Some(scope) = scope
                     && let Some(obj) = snap.as_object_mut()
                 {
@@ -415,9 +413,10 @@ impl DesktopRpcBridge {
             let (reply_tx, reply_rx) = mpsc::sync_channel::<Response>(1);
             if crate::workbench_host::is_zero_redraw_probe_command(&command) {
                 handle.update_if(move |state, _tx| {
+                    let target_key = state.focused_or_main_window_key();
                     let result = crate::workbench_host::handle_zero_redraw_probe(
                         state,
-                        crate::state::MAIN_WINDOW_KEY,
+                        &target_key,
                         workspace.as_deref(),
                         &command,
                         &args,
@@ -434,9 +433,10 @@ impl DesktopRpcBridge {
                 });
             } else {
                 handle.update_if(move |state, tx| {
+                    let target_key = state.focused_or_main_window_key();
                     let (result, ui_mutated) = crate::workbench_host::handle_cli_command_tracked(
                         state,
-                        crate::state::MAIN_WINDOW_KEY,
+                        &target_key,
                         workspace.as_deref(),
                         &command,
                         args,
@@ -882,13 +882,9 @@ fn handle_ipc_peer(pending: pica_ipc::PendingConnection, bridge: &DesktopRpcBrid
                 let _ = conn.respond(&Response::Opened);
                 if let Some(handle) = bridge.cloned_app_handle() {
                     handle.update_if(move |state, tx| {
-                        crate::workbench_host::open_recent_path(
-                            state,
-                            crate::state::MAIN_WINDOW_KEY,
-                            &path,
-                            tx,
-                        );
-                        state.ensure_primary_window_visible(tx);
+                        let target_key = state.focused_or_main_window_key();
+                        crate::workbench_host::open_recent_path(state, &target_key, &path, tx);
+                        state.focus_or_show_window(&target_key, tx);
                         true
                     });
                 } else if !notify_ipc_event(

@@ -540,7 +540,7 @@ impl MediaIslandStore {
             }))
             .unwrap_or_else(|_| Err("SVG rasterizer panicked".to_owned()));
             job.store
-                .land_svg(&job.key, job.generation, job.is_upgrade, outcome);
+                .land_svg(&job.key, job.generation, job.is_upgrade, outcome, true);
         };
         if task::spawn("pica-media-svg", work).is_err() {
             on_err.land_svg(
@@ -548,6 +548,7 @@ impl MediaIslandStore {
                 generation,
                 is_upgrade,
                 Err("the background SVG task could not start".to_owned()),
+                false,
             );
         }
     }
@@ -558,6 +559,7 @@ impl MediaIslandStore {
         generation: u64,
         is_upgrade: bool,
         result: Result<RasterizedSvg, String>,
+        wake: bool,
     ) {
         let mut should_wake = false;
         {
@@ -584,7 +586,7 @@ impl MediaIslandStore {
                 should_wake = true;
             }
         }
-        if should_wake {
+        if should_wake && wake {
             (self.shared.proxy_waker)();
         }
     }
@@ -596,7 +598,7 @@ impl MediaIslandStore {
         let generation = job.generation;
         let work = move || {
             let outcome = fetch_and_probe(&job);
-            store.land(&job.key, job.generation, outcome);
+            store.land(&job.key, job.generation, outcome, true);
         };
         if task::spawn("pica-media-island", work).is_err() {
             self.land(
@@ -606,11 +608,18 @@ impl MediaIslandStore {
                     message: "the background media task could not start".to_owned(),
                     kind: None,
                 },
+                false,
             );
         }
     }
 
-    pub(super) fn land(&self, key: &MediaKey, generation: u64, outcome: FetchedOutcome) {
+    pub(super) fn land(
+        &self,
+        key: &MediaKey,
+        generation: u64,
+        outcome: FetchedOutcome,
+        wake: bool,
+    ) {
         let mut next_jobs = Vec::new();
         let mut should_wake = false;
         {
@@ -676,7 +685,7 @@ impl MediaIslandStore {
         for job in next_jobs {
             self.spawn(job);
         }
-        if should_wake {
+        if should_wake && wake {
             (self.shared.proxy_waker)();
         }
     }

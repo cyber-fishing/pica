@@ -308,7 +308,7 @@ pub(super) fn render_surface(
             let save_state =
                 if window.sub.autosave.is_conflicted(doc_id) && !conflict_banner_visible {
                     Some(DocumentSaveState::Conflict)
-                } else if window.sub.save_flow.is_saving(doc_id) {
+                } else if state.app.save_flow.is_saving(doc_id) {
                     Some(DocumentSaveState::Saving)
                 } else if let Some(err) = window.sub.save_errors.get(&doc_id) {
                     Some(DocumentSaveState::Failed(err.clone()))

@@ -67,7 +67,7 @@ fn wait_host(
 ) -> Vec<FeishuHostAction> {
     let mut all = Vec::new();
     for _ in 0..500 {
-        all.extend(host.drain(ws, cli));
+        all.extend(host.drain(ws, cli).1);
         if !host.is_busy() {
             return all;
         }

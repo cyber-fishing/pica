@@ -616,10 +616,14 @@ impl SettingsPanel {
     /// Starts an asynchronous bundled Pandoc/Typst runtime digest check.
     pub(crate) fn start_export_health_check(&mut self) {
         self.export_health = ExportHealthState::Checking;
-        self.export_health_task
+        if !self
+            .export_health_task
             .spawn("pica-settings-export-health", || {
                 ExportRuntime::installed().status()
-            });
+            })
+        {
+            self.export_health = ExportHealthState::Unchecked;
+        }
     }
 
     /// Feishu CLI connection probe state.
@@ -636,7 +640,8 @@ impl SettingsPanel {
         self.feishu_probe_cancel = Some(cancel.clone());
         self.feishu_probe = FeishuProbeState::Checking;
         let cli_path = self.core_form.feishu_cli_path.text.trim().to_owned();
-        self.feishu_probe_task
+        if !self
+            .feishu_probe_task
             .spawn("pica-settings-feishu-probe", move || {
                 let mut cli = if cli_path.is_empty() {
                     FeishuMarkdownCli::system()
@@ -649,7 +654,12 @@ impl SettingsPanel {
                         Ok(format!("{version} · {}", account.as_str()))
                     })
                     .map_err(|err| err.to_string())
-            });
+            })
+        {
+            self.feishu_probe_cancel = None;
+            self.feishu_probe =
+                FeishuProbeState::Done(Err("could not start background Feishu probe".to_owned()));
+        }
     }
 
     /// Cancels an in-flight Feishu CLI connection & account probe.

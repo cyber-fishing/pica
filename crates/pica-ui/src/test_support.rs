@@ -743,14 +743,7 @@ impl TestRuntime {
 
     pub(crate) fn wait_for_saves(&mut self) {
         let deadline = Instant::now() + Duration::from_secs(5);
-        while self
-            .rt
-            .state
-            .windows
-            .values()
-            .any(|w| w.sub.save_flow.has_in_flight())
-            && Instant::now() < deadline
-        {
+        while self.rt.state.app.save_flow.has_in_flight() && Instant::now() < deadline {
             self.rt.update(|s, tx| {
                 crate::workbench_host::poll_all(s, MAIN_WINDOW_KEY, tx.clock(), tx);
             });

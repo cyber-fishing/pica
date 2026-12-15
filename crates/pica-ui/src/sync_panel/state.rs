@@ -278,6 +278,20 @@ impl SyncPanelState {
         });
     }
 
+    /// Next scheduled quiet auto-backup deadline for `tx.wake_at(...)` (#551).
+    #[must_use]
+    pub(crate) fn next_auto_backup_deadline(&self, allow_background: bool) -> Option<Instant> {
+        if !allow_background || self.busy.is_some() || !self.loaded_once {
+            return None;
+        }
+        let cfg = self.config.as_ref()?;
+        if !cfg.auto_backup_on_save {
+            return None;
+        }
+        let interval = Duration::from_secs(u64::from(cfg.auto_backup_interval_mins.max(5)) * 60);
+        Some(self.last_auto_backup_at? + interval)
+    }
+
     /// Cancels tracking of the current operation from the Task Center.
     pub(crate) fn cancel_running(&mut self) {
         self.busy = None;

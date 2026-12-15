@@ -301,12 +301,17 @@ impl PublishWizardState {
             }
         };
         let (cancel, progress) = self.begin_pending("site_publish.reading");
-        self.work_task.spawn("publish-wizard-preview", move || {
+        if !self.work_task.spawn("publish-wizard-preview", move || {
             let result = service
                 .preview(&kind, &values, &cancel, progress.as_ref())
                 .map(Box::new);
             WizardEvent::PreviewFinished { notice, result }
-        });
+        }) {
+            self.pending = None;
+            self.error = Some(PublishError::Temporary(std::io::Error::other(
+                "could not start background preview task",
+            )));
+        }
     }
 
     /// Step 3 (or Step 2 without offline preview) -> Step 4: read-only remote plan.
@@ -325,12 +330,17 @@ impl PublishWizardState {
             },
         };
         let (cancel, progress) = self.begin_pending("site_publish.comparing");
-        self.work_task.spawn("publish-wizard-plan", move || {
+        if !self.work_task.spawn("publish-wizard-plan", move || {
             let result = service
                 .plan(&kind, &values, &cancel, progress.as_ref())
                 .map(Box::new);
             WizardEvent::PlanFinished { result }
-        });
+        }) {
+            self.pending = None;
+            self.error = Some(PublishError::Temporary(std::io::Error::other(
+                "could not start background plan task",
+            )));
+        }
     }
 
     /// Step 4 -> Step 5: confirms replacement if needed, then runs `PublishService::publish`.
@@ -356,12 +366,17 @@ impl PublishWizardState {
         };
         let kind = plan.kind.to_owned();
         let (cancel, progress) = self.begin_pending("site_publish.pushing");
-        self.work_task.spawn("publish-wizard-publish", move || {
+        if !self.work_task.spawn("publish-wizard-publish", move || {
             let result = service
                 .publish(&plan, &cancel, progress.as_ref())
                 .map(Box::new);
             WizardEvent::PublishFinished { kind, result }
-        });
+        }) {
+            self.pending = None;
+            self.error = Some(PublishError::Temporary(std::io::Error::other(
+                "could not start background publish task",
+            )));
+        }
     }
 
     fn prepare_form_submission(&self) -> Result<ConfigValues, PublishError> {

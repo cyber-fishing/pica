@@ -191,6 +191,7 @@ pub(crate) struct GitHubHostState {
     pub(super) service: Arc<dyn GitHubService>,
     pub(super) account: AccountState,
     pub(super) menu_open: bool,
+    pub(super) owner_window: Option<String>,
     pub(super) site_publishing_enabled: bool,
     pub(super) sign_in_attempt: u64,
     pub(super) sign_in_dialog: Option<SignInDialogState>,
@@ -229,6 +230,7 @@ impl GitHubHostState {
             service,
             account: initial,
             menu_open: false,
+            owner_window: None,
             site_publishing_enabled: true,
             sign_in_attempt: 0,
             sign_in_dialog: None,
@@ -258,6 +260,20 @@ impl GitHubHostState {
     /// Registers a Rune window waker so background completions repaint promptly.
     pub(crate) fn set_waker(&mut self, waker: Waker) {
         self.events.install_waker(waker);
+    }
+
+    /// Records the window key that initiated the active GitHub menu or modal dialog (#556).
+    pub(crate) fn set_owner_window(&mut self, window_key: impl Into<String>) {
+        self.owner_window = Some(window_key.into());
+    }
+
+    /// Returns whether `window_key` currently owns GitHub dialogs, menus, and notices (#556).
+    #[must_use]
+    pub(crate) fn owns_window(&self, window_key: &str, exists: impl Fn(&str) -> bool) -> bool {
+        match self.owner_window.as_deref() {
+            Some(owner) if exists(owner) => owner == window_key,
+            _ => window_key == crate::state::MAIN_WINDOW_KEY,
+        }
     }
 
     pub(crate) fn has_dialog(&self) -> bool {

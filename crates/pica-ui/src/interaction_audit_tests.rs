@@ -1122,7 +1122,6 @@ fn sentinel_550_sidebar_resize_double_click_resets_to_default_width() {
 }
 
 #[test]
-#[ignore = "tracked in #551: AfterDelay autosave lacks tx.wake_at when window loses focus"]
 fn sentinel_551_after_delay_autosave_schedules_wake_when_unfocused() {
     let mut rt = TestWorkbench::new()
         .with_file("auto.md", "# Auto\n\nInitial.\n")
@@ -1151,5 +1150,167 @@ fn sentinel_551_after_delay_autosave_schedules_wake_when_unfocused() {
             .is_some_and(|d| d <= Duration::from_millis(1_100)),
         "pending AfterDelay autosave must schedule tx.wake_at within ~1s even when unfocused (got {:?})",
         rt.next_wake()
+    );
+}
+
+#[test]
+fn wave3_551_save_flow_workspace_isolation_and_external_delete() {
+    use crate::state::MAIN_WINDOW_KEY;
+    let mut rt = TestWorkbench::new()
+        .with_files(&[("doc.md", "Initial text\n"), ("solo.md", "Solo\n")])
+        .open_markdown("doc.md")
+        .boot((1100.0, 700.0), true);
+    let doc_id = rt.active_doc();
+
+    // 1. Auxiliary window closing while async save is in flight must NOT deadlock workspace.is_saving.
+    let aux_key = rt.state.allocate_window_key(MAIN_WINDOW_KEY);
+    rt.state.add_window(&aux_key).expect("add aux window");
+    let solo_id = rt.state.route_open(&aux_key, "solo.md").expect("open solo");
+    let shared_id = rt
+        .state
+        .route_open(&aux_key, "doc.md")
+        .expect("open shared doc in aux");
+    assert_eq!(shared_id, doc_id);
+
+    // Split solo.md inside aux window (pane_ids().count() == 2) — still owned ONLY by aux window!
+    assert!(rt.state.doc_only_in_window(&aux_key, solo_id));
+    assert!(!rt.state.doc_only_in_window(&aux_key, doc_id));
+    let aux_split_pane = rt
+        .state
+        .workspace
+        .document_mut(solo_id)
+        .unwrap()
+        .attach_pane();
+    assert_eq!(
+        rt.state
+            .workspace
+            .document(solo_id)
+            .unwrap()
+            .pane_ids()
+            .count(),
+        2
+    );
+    assert!(
+        rt.state.doc_only_in_window(&aux_key, solo_id),
+        "split doc held only in aux window must still be guarded on aux close"
+    );
+    let _ = rt
+        .state
+        .workspace
+        .document_mut(solo_id)
+        .unwrap()
+        .detach_pane(aux_split_pane);
+
+    // Start async save from aux window, close aux window before worker finishes, verify completion.
+    let gate = std::sync::Arc::new(std::sync::Barrier::new(2));
+    rt.state.app.save_flow.set_write_gate(Some(gate.clone()));
+    rt.with_tx(|s, tx| {
+        s.route(&aux_key, |w| {
+            assert!(w.insert_text("from-aux "));
+            assert!(w.start_save_active(tx));
+        });
+    });
+    assert!(rt.state.workspace.is_saving(doc_id));
+    rt.state.remove_window(&aux_key);
+    gate.wait();
+    rt.state.app.save_flow.set_write_gate(None);
+    assert!(
+        rt.settle_until(3000, 3, |r| !r.state.workspace.is_saving(doc_id)
+            && !r.state.app.save_flow.has_in_flight()),
+        "closing aux window mid-save must not leave shared document stuck in saving=true"
+    );
+    assert!(
+        !rt.state.workspace.document(doc_id).unwrap().is_dirty(),
+        "completed save must clear dirty flag after aux window closed"
+    );
+
+    // 2. External deletion of an open file must surface error/conflict instead of silently swallowing Err.
+    let rel_doc = rt
+        .state
+        .workspace
+        .document_path(doc_id)
+        .expect("doc path")
+        .clone();
+    let abs_doc = rt.state.workspace.absolute(&rel_doc);
+    std::fs::remove_file(&abs_doc).expect("delete open doc on disk");
+    rt.with_tx(|s, tx| {
+        crate::workbench_host::reconcile_open_documents(s, MAIN_WINDOW_KEY, tx);
+    });
+    assert!(
+        rt.main_win().sub.save_errors.contains_key(&doc_id)
+            || rt.main_win().sub.autosave.is_conflicted(doc_id),
+        "external file deletion must surface a conflict or error to the user"
+    );
+
+    // 3. Returning to launcher / switching workspace must clear app.inline_review.
+    rt.state
+        .app
+        .inline_review
+        .set_view_mode(crate::agent_inline_review::InlineDiffViewMode::Split);
+    let gen_before = rt.state.app.inline_review.generation();
+    assert!(gen_before > 0);
+    rt.state
+        .return_to_launcher()
+        .expect("return to launcher clears inline_review");
+    assert_eq!(
+        rt.state.app.inline_review.generation(),
+        0,
+        "workspace switch / launcher return must reset app.inline_review"
+    );
+}
+
+#[test]
+fn wave3_556_search_phase_and_multi_window_ownership() {
+    use crate::state::MAIN_WINDOW_KEY;
+    let mut rt = TestWorkbench::new()
+        .with_file("needle.md", "# Title\n\nFind this needle token.\n")
+        .open_markdown("needle.md")
+        .boot((1100.0, 700.0), true);
+
+    // 1. SearchHost::is_searching must settle to false after search finishes, even with query text.
+    rt.with_tx(|s, _| {
+        let w = s.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
+        w.search_host.search_mut().set_query("needle");
+        w.search_host.schedule_search(&s.workspace);
+    });
+    assert!(
+        rt.settle_until(3000, 3, |r| {
+            !r.state.windows[MAIN_WINDOW_KEY].search_host.is_searching()
+        }),
+        "SearchHost::is_searching() must become false once the search worker finishes"
+    );
+    assert_eq!(rt.main_win().search_host.search().query(), "needle");
+
+    // 2. GitHub host ownership and focused_or_main_window_key respect secondary windows.
+    let aux_key = rt.state.allocate_window_key(MAIN_WINDOW_KEY);
+    rt.state.add_window(&aux_key).expect("add aux window");
+    rt.state
+        .windows
+        .get_mut(MAIN_WINDOW_KEY)
+        .unwrap()
+        .window_focused = false;
+    rt.state.windows.get_mut(&aux_key).unwrap().window_focused = true;
+    assert_eq!(rt.state.focused_or_main_window_key(), aux_key);
+
+    rt.state.app.github.set_owner_window(&aux_key);
+    assert!(
+        rt.state
+            .app
+            .github
+            .owns_window(&aux_key, |k| rt.state.windows.contains_key(k))
+    );
+    assert!(
+        !rt.state
+            .app
+            .github
+            .owns_window(MAIN_WINDOW_KEY, |k| rt.state.windows.contains_key(k))
+    );
+    // Closing the owning window falls back cleanly to MAIN_WINDOW_KEY.
+    rt.state.remove_window(&aux_key);
+    assert!(
+        rt.state
+            .app
+            .github
+            .owns_window(MAIN_WINDOW_KEY, |k| rt.state.windows.contains_key(k))
     );
 }

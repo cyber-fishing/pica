@@ -227,6 +227,18 @@ impl RecoveryController {
         !self.pending.is_empty()
     }
 
+    /// Earliest pending debounced recovery snapshot deadline for `tx.wake_at(...)` (#551).
+    #[must_use]
+    pub(crate) fn next_deadline(&self) -> Option<Instant> {
+        if self.store.is_none() || self.startup_report.is_none() {
+            return None;
+        }
+        self.pending
+            .iter()
+            .filter_map(|(&id, &deadline)| (!self.backing_up(id)).then_some(deadline))
+            .min()
+    }
+
     /// Flushes due recovery snapshots onto background workers without blocking the UI thread.
     pub(crate) fn flush_due(&mut self, workspace: &WorkspaceSession, now: Instant) -> usize {
         if self.store.is_none() || self.startup_report.is_none() {

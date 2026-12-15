@@ -51,7 +51,14 @@ impl WorkbenchState {
         record_file_recent: Option<std::path::PathBuf>,
     ) -> Result<(), WorkbenchError> {
         let applied = self.settings.borrow().applied_snapshot();
-        let next_workspace = open_live_workspace(folder, &applied, true)?;
+        let _ = self
+            .app
+            .save_flow
+            .wait_for_documents(&mut self.workspace, &[]);
+        let mut next_workspace = open_live_workspace(folder, &applied, true)?;
+        if let Some(waker) = self.search_waker.as_ref() {
+            next_workspace.set_watch_waker(waker.clone());
+        }
         if let Some(placeholder) = self.welcome_placeholder.take() {
             let _ = std::fs::remove_dir_all(placeholder);
         }
@@ -90,6 +97,10 @@ impl WorkbenchState {
     pub(crate) fn return_to_launcher(&mut self) -> Result<(), WorkbenchError> {
         let placeholder = create_welcome_placeholder_dir();
         let applied = self.settings.borrow().applied_snapshot();
+        let _ = self
+            .app
+            .save_flow
+            .wait_for_documents(&mut self.workspace, &[]);
         let next_workspace = open_live_workspace(&placeholder, &applied, false)?;
         if let Some(old_placeholder) = self.welcome_placeholder.replace(placeholder) {
             let _ = std::fs::remove_dir_all(old_placeholder);
@@ -120,7 +131,14 @@ impl WorkbenchState {
         configure: impl Fn(&mut WindowState, bool),
     ) -> Result<(), WorkbenchError> {
         self.app.islands.clear_all();
-        for w in self.windows.values() {
+        self.app.inline_review = crate::agent_inline_review::InlineReviewStore::default();
+        for w in self.windows.values_mut() {
+            if let Some((_, frame)) = w.sub.pending_frame_save.take() {
+                w.sub.session_persistence.set_window_frame(frame);
+            }
+            if let Some((_, size)) = w.sub.pending_notebook_size_save.take() {
+                w.sub.session_persistence.set_notebook_window_size(size);
+            }
             w.sub.session_persistence.flush_pending();
         }
         let keys: Vec<String> = self.windows.keys().cloned().collect();
@@ -229,6 +247,20 @@ impl WorkbenchState {
         key
     }
 
+    /// Returns `true` when `doc_id` is not held by any other open window besides `window_key` (#551).
+    #[must_use]
+    pub(crate) fn doc_only_in_window(&self, window_key: &str, doc_id: DocumentId) -> bool {
+        !self.windows.iter().any(|(k, w)| {
+            k != window_key
+                && (w.pane.tabs().contains(doc_id)
+                    || w.sub
+                        .dock
+                        .panes
+                        .values()
+                        .any(|p| p.contains(&crate::dock::PaneTab::Document(doc_id))))
+        })
+    }
+
     /// Detaches only the closing window's panes (including split panes) and releases unused documents.
     pub(crate) fn remove_window(&mut self, key: &str) {
         if key != MAIN_WINDOW_KEY
@@ -307,6 +339,8 @@ impl WorkbenchState {
             settings: _,
             isolated: _,
             app,
+            clock_anchor: _,
+            last_poll_clock: _,
         } = self;
         WindowViewMut {
             workspace,
@@ -314,6 +348,7 @@ impl WorkbenchState {
                 .get_mut(MAIN_WINDOW_KEY)
                 .unwrap_or_else(|| unreachable!("main window exists")),
             has_workspace: *has_workspace,
+            save_flow: &mut app.save_flow,
             next_timestamp,
             inline_review: Some(&mut app.inline_review),
             highlight: Some(&app.islands.highlight),

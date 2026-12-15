@@ -220,12 +220,11 @@ fn assert_autosave_and_recovery_flush(
     assert_eq!(due, vec![doc_id]);
     {
         let ws = &mut rt.state.workspace;
-        let w = rt
-            .state
-            .windows
-            .get_mut(crate::state::MAIN_WINDOW_KEY)
-            .expect("win");
-        w.sub.save_flow.start(ws, doc_id).expect("start autosave");
+        rt.state
+            .app
+            .save_flow
+            .start(ws, doc_id)
+            .expect("start autosave");
     }
     let save_deadline = Instant::now() + Duration::from_secs(5);
     while rt
@@ -1008,7 +1007,7 @@ fn keyboard_and_command_palette_save_are_non_blocking_under_slow_disk_and_histor
         .get_mut(crate::state::MAIN_WINDOW_KEY)
         .expect("main window");
     win.sub.local_history = hist;
-    win.sub.save_flow.set_write_delay_ms(150);
+    state.app.save_flow.set_write_delay_ms(150);
 
     // 1. Editor keyboard Cmd/Ctrl+S returns immediately while disk write is in flight.
     assert!(state.insert_text("kbd "));
@@ -1025,10 +1024,7 @@ fn keyboard_and_command_palette_save_are_non_blocking_under_slow_disk_and_histor
         "Cmd/Ctrl+S must return immediately without blocking on slow disk: {kbd_elapsed:?}"
     );
     assert!(
-        state.windows[crate::state::MAIN_WINDOW_KEY]
-            .sub
-            .save_flow
-            .is_saving(doc_id),
+        state.app.save_flow.is_saving(doc_id),
         "Cmd/Ctrl+S must run through non-blocking SaveFlow"
     );
 
@@ -1040,11 +1036,7 @@ fn keyboard_and_command_palette_save_are_non_blocking_under_slow_disk_and_histor
         let t_poll = Instant::now();
         crate::workbench_host::poll_all(&mut state, crate::state::MAIN_WINDOW_KEY, 0.0, &mut tx);
         let dt = t_poll.elapsed();
-        if !state.windows[crate::state::MAIN_WINDOW_KEY]
-            .sub
-            .save_flow
-            .is_saving(doc_id)
-        {
+        if !state.app.save_flow.is_saving(doc_id) {
             completion_dt = Some(dt);
             break;
         }
@@ -1074,20 +1066,12 @@ fn keyboard_and_command_palette_save_are_non_blocking_under_slow_disk_and_histor
         "Command Palette Save must return immediately without blocking on slow disk: {pal_elapsed:?}"
     );
     assert!(
-        state.windows[crate::state::MAIN_WINDOW_KEY]
-            .sub
-            .save_flow
-            .is_saving(doc_id),
+        state.app.save_flow.is_saving(doc_id),
         "Command Palette Save must run through non-blocking SaveFlow"
     );
 
     let deadline2 = Instant::now() + Duration::from_secs(5);
-    while state.windows[crate::state::MAIN_WINDOW_KEY]
-        .sub
-        .save_flow
-        .is_saving(doc_id)
-        && Instant::now() < deadline2
-    {
+    while state.app.save_flow.is_saving(doc_id) && Instant::now() < deadline2 {
         crate::workbench_host::poll_all(&mut state, crate::state::MAIN_WINDOW_KEY, 0.0, &mut tx);
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -1123,27 +1107,15 @@ fn keyboard_and_command_palette_save_are_non_blocking_under_slow_disk_and_histor
         .sub
         .recovery = RecoveryController::open(recovery_dir.clone());
     let gate = Arc::new(std::sync::Barrier::new(2));
-    let win_mut = state
-        .windows
-        .get_mut(crate::state::MAIN_WINDOW_KEY)
-        .expect("main");
-    win_mut.sub.save_flow.set_write_delay_ms(0);
-    win_mut
-        .sub
-        .save_flow
-        .set_write_gate(Some(Arc::clone(&gate)));
+    state.app.save_flow.set_write_delay_ms(0);
+    state.app.save_flow.set_write_gate(Some(Arc::clone(&gate)));
     assert!(state.insert_text("revA "));
     crate::workbench_host::save_active_document_with_feedback(
         &mut state,
         crate::state::MAIN_WINDOW_KEY,
         &mut tx,
     );
-    assert!(
-        state.windows[crate::state::MAIN_WINDOW_KEY]
-            .sub
-            .save_flow
-            .is_saving(doc_id)
-    );
+    assert!(state.app.save_flow.is_saving(doc_id));
     // Mutate document while worker is paused at barrier.
     assert!(state.insert_text("revB "));
     let recovery = &mut state
@@ -1158,20 +1130,9 @@ fn keyboard_and_command_palette_save_are_non_blocking_under_slow_disk_and_histor
         1
     );
     gate.wait();
-    state
-        .windows
-        .get_mut(crate::state::MAIN_WINDOW_KEY)
-        .expect("main")
-        .sub
-        .save_flow
-        .set_write_gate(None);
+    state.app.save_flow.set_write_gate(None);
     let deadline3 = Instant::now() + Duration::from_secs(5);
-    while state.windows[crate::state::MAIN_WINDOW_KEY]
-        .sub
-        .save_flow
-        .is_saving(doc_id)
-        && Instant::now() < deadline3
-    {
+    while state.app.save_flow.is_saving(doc_id) && Instant::now() < deadline3 {
         crate::workbench_host::poll_all(&mut state, crate::state::MAIN_WINDOW_KEY, 0.0, &mut tx);
         std::thread::sleep(Duration::from_millis(2));
     }

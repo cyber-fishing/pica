@@ -116,15 +116,14 @@ impl AgentDecorationStore {
     pub(crate) fn prune_expired_in_workspace(
         &mut self,
         workspace: &mut pica_workspace::WorkspaceSession,
-        active_doc: Option<pica_workspace::DocumentId>,
+        _active_doc: Option<pica_workspace::DocumentId>,
         now: Instant,
     ) -> bool {
         let before = self.entries.len();
         let mut remaining = Vec::with_capacity(self.entries.len());
         for entry in self.entries.drain(..) {
             if entry.expires_at <= now {
-                let target_doc = entry.doc_id.or(active_doc);
-                if let Some(id) = target_doc
+                if let Some(id) = entry.doc_id
                     && let Some(doc) = workspace.document_mut(id)
                 {
                     doc.untrack(entry.track);
@@ -170,9 +169,7 @@ impl AgentDecorationStore {
         let now = Instant::now();
         self.entries
             .iter()
-            .filter(|entry| {
-                entry.expires_at > now && (entry.doc_id.is_none() || entry.doc_id == Some(doc_id))
-            })
+            .filter(|entry| entry.expires_at > now && entry.doc_id == Some(doc_id))
             .filter_map(|entry| {
                 let range = document.tracked(entry.track)?.primary().range();
                 Some(AgentDecorationSnapshot {

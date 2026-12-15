@@ -382,6 +382,7 @@ impl crate::state::WindowState {
     pub(crate) fn focus_dock_slot(
         &mut self,
         workspace: &mut crate::ipc_mcp_host::LiveWorkspace,
+        save_flow: &mut crate::persistence::SaveFlow,
         slot: crate::dock::PaneSlotId,
         tx: &mut Tx,
     ) -> bool {
@@ -389,7 +390,34 @@ impl crate::state::WindowState {
         if old == slot || !self.sub.dock.panes.contains_key(&slot) {
             return false;
         }
+        let outgoing_doc = self.active_document_id();
         self.cancel_composition_in(workspace);
+        if let Some(out_id) = outgoing_doc {
+            let incoming_doc = self
+                .sub
+                .dock
+                .panes
+                .get(&slot)
+                .and_then(|p| match p.active_tab() {
+                    Some(PaneTab::Document(id)) => Some(*id),
+                    _ => None,
+                });
+            if incoming_doc != Some(out_id)
+                && workspace
+                    .document(out_id)
+                    .is_some_and(pica_editor::DocumentSession::is_dirty)
+            {
+                let files = &self.settings_panel.applied_settings().files;
+                let composing = self.composition_doc();
+                for id in self
+                    .sub
+                    .autosave
+                    .eligible_on_focus_change(files, &[out_id], composing)
+                {
+                    let _ = save_flow.start_autosave(workspace, id);
+                }
+            }
+        }
         self.sub.begin_navigation();
         self.sub.dock.active_pane = slot;
         self.visual_goal = None;
@@ -512,6 +540,23 @@ pub(crate) fn activate_pane_tab(
         && incoming_doc != Some(out_id)
     {
         capture_outgoing_doc_scroll(state, window_key, slot, out_id, tx);
+        state.route(window_key, |w| {
+            let files = &w.window.settings_panel.applied_settings().files;
+            if w.workspace
+                .document(out_id)
+                .is_some_and(pica_editor::DocumentSession::is_dirty)
+            {
+                let composing = w.window.composition_doc();
+                for id in
+                    w.window
+                        .sub
+                        .autosave
+                        .eligible_on_focus_change(files, &[out_id], composing)
+                {
+                    let _ = w.save_flow.start_autosave(w.workspace, id);
+                }
+            }
+        });
     }
     state.with_window_ctx(window_key, |ctx| {
         ctx.window.sub.begin_navigation();

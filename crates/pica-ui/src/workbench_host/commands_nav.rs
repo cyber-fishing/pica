@@ -331,7 +331,8 @@ pub(super) fn open_workspace_path_inner(
     let target_slot = state
         .with_window_ctx(window_key, |ctx| {
             if reuse_existing_pane && let Some(slot) = ctx.window.sub.dock.pane_containing(&tab) {
-                ctx.window.focus_dock_slot(ctx.workspace, slot, tx);
+                ctx.window
+                    .focus_dock_slot(ctx.workspace, &mut ctx.app.save_flow, slot, tx);
             }
             ctx.window.sub.dock.active_pane
         })
@@ -715,12 +716,10 @@ pub(crate) fn dispatch_command_effect(
         CommandEffect::FocusNextPane => {
             let focused_doc = state
                 .with_window_ctx(window_key, |ctx| {
-                    ctx.window
-                        .sub
-                        .dock
-                        .next_pane()
-                        .is_some_and(|slot| ctx.window.focus_dock_slot(ctx.workspace, slot, tx))
-                        && matches!(ctx.window.sub.active_surface, ActiveSurface::Document)
+                    ctx.window.sub.dock.next_pane().is_some_and(|slot| {
+                        ctx.window
+                            .focus_dock_slot(ctx.workspace, &mut ctx.app.save_flow, slot, tx)
+                    }) && matches!(ctx.window.sub.active_surface, ActiveSurface::Document)
                 })
                 .unwrap_or(false);
             if focused_doc {
@@ -917,10 +916,14 @@ pub(crate) fn dispatch_command_effect(
         CommandEffect::PublishGitHubDocs if state.is_workspace_session(window_key) => {
             start_github_docs_publish(state, window_key);
         }
-        CommandEffect::GitHubSignIn => state.app.github.start_sign_in(None),
+        CommandEffect::GitHubSignIn => {
+            state.app.github.set_owner_window(window_key);
+            state.app.github.start_sign_in(None);
+        }
         CommandEffect::GitHubCreateRepo if state.is_workspace_session(window_key) => {
             let root = state.workspace.root().to_path_buf();
             let folder = crate::github_panel::folder_name(&root);
+            state.app.github.set_owner_window(window_key);
             state.app.github.open_create_repo(root, folder);
         }
         CommandEffect::Feishu(cmd) => dispatch_feishu_command(state, window_key, cmd, None, tx),

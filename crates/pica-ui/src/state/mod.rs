@@ -63,6 +63,7 @@ use {
 /// instead of waiting for the next input event.
 pub(crate) fn setup(state: &mut WorkbenchState, waker: rune::Waker) {
     state.search_waker = Some(waker.clone());
+    state.workspace.set_watch_waker(waker.clone());
     state.app.install_waker(waker.clone());
     for window in state.windows.values_mut() {
         install_waker_on_window(window, &waker);

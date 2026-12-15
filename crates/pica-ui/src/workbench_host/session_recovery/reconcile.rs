@@ -29,19 +29,46 @@ pub(crate) fn reconcile_open_documents_for_changes(
     let now = tx.clock();
 
     for (doc_id, rel) in docs {
-        if state.workspace.is_saving(doc_id)
-            || state
-                .windows
-                .values()
-                .any(|w| w.sub.save_flow.is_saving(doc_id))
-        {
+        if state.workspace.is_saving(doc_id) || state.app.save_flow.is_saving(doc_id) {
             continue;
         }
         if changes.is_some_and(|c| !state.workspace.document_touched_by(doc_id, c)) {
             continue;
         }
         match state.workspace.reconcile_with_disk(doc_id) {
-            Ok(DiskState::Unchanged) | Err(_) => {}
+            Ok(DiskState::Unchanged) => {}
+            Err(err) => {
+                let err_text = err.to_string();
+                let mut newly_reported = false;
+                for window in state.windows.values_mut() {
+                    if window.sub.save_errors.get(&doc_id).map(String::as_str)
+                        != Some(err_text.as_str())
+                    {
+                        newly_reported = true;
+                        window.sub.save_errors.insert(doc_id, err_text.clone());
+                    }
+                    if matches!(err, pica_workspace::WorkspaceError::NotFound { .. }) {
+                        window.sub.autosave.mark_conflict(doc_id);
+                    }
+                }
+                if newly_reported {
+                    let summary = crate::i18n::tr("save_state.conflict");
+                    state.with_window_mut(window_key, |window| {
+                        window
+                            .sub
+                            .notifications
+                            .show_document(pica_workbench::NoticeDraft {
+                                document: Some(doc_id),
+                                kind: pica_workbench::NoticeKind::Conflict,
+                                severity: pica_workbench::NoticeSeverity::Warning,
+                                path: Some(rel.as_str().to_owned()),
+                                summary: summary.clone(),
+                                detail: err_text.clone(),
+                            });
+                        window.sub.toasts.push_warning(err_text, now, Some(tx));
+                    });
+                }
+            }
             Ok(DiskState::Reloaded(_)) => {
                 notify_windows_doc_reloaded(state, doc_id, false);
                 let msg = crate::i18n::tr_fmt!("disk.reloaded", name => rel.file_name());

@@ -569,6 +569,9 @@ pub(crate) struct AppSubsystems {
     pub(crate) single_instance: Option<SingleInstanceHost>,
     /// Shared rich editor islands (RaTeX math, native Mermaid, Tree-sitter highlight, media).
     pub(crate) islands: RichIslandHub,
+    /// Shared non-blocking 3-step atomic save runner owned workspace-wide so closing an
+    /// auxiliary window never orphans `open.saving == true` (#551).
+    pub(crate) save_flow: SaveFlow,
     /// App-wide GitHub OAuth account, device flow, repo creation, and Docs Site publish.
     pub(crate) github: GitHubHostState,
     /// Process-wide shared user keybindings (`keybindings.toml`) synced across windows.
@@ -657,6 +660,7 @@ impl AppSubsystems {
             locale,
             single_instance,
             islands: RichIslandHub::new(),
+            save_flow: SaveFlow::new(),
             github,
             keybindings,
             app_handle: std::rc::Rc::new(std::cell::RefCell::new(None)),
@@ -738,6 +742,7 @@ impl AppSubsystems {
             ipc.install_waker(waker.clone());
         }
         self.islands.install_waker(waker.clone());
+        self.save_flow.install_waker(waker.clone());
         self.github.set_waker(waker.clone());
         self.tray.install_waker(waker);
     }
@@ -838,8 +843,6 @@ pub(crate) struct WindowSubsystems {
     pub(crate) toasts: ToastHost,
     /// Persistent Notification Center (`Mod+Shift+N`).
     pub(crate) notifications: NotificationCenterHost,
-    /// Non-blocking 3-step atomic save runner.
-    pub(crate) save_flow: SaveFlow,
     /// Idle & focus-change autosave controller.
     pub(crate) autosave: AutosaveController,
     /// Debounced crash-recovery draft writer.
@@ -1182,7 +1185,6 @@ impl WindowSubsystems {
             tasks: TaskCenterHost::new(),
             toasts: ToastHost::new(),
             notifications: NotificationCenterHost::new(),
-            save_flow: SaveFlow::new(),
             autosave: AutosaveController::default(),
             recovery,
             session_persistence,
@@ -1386,7 +1388,6 @@ impl WindowSubsystems {
             self.site_visibility => install_waker,
             self.feishu => install_waker,
             self.comparison => install_waker,
-            self.save_flow => install_waker,
             self.local_history => install_waker,
             self.recovery => start_async_scan,
             self.staged_open => install_waker,

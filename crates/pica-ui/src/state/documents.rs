@@ -300,7 +300,7 @@ impl WindowViewMut<'_> {
             self.refresh_close_notice();
             return true;
         }
-        match self.window.sub.save_flow.start(self.workspace, id) {
+        match self.save_flow.start(self.workspace, id) {
             Ok(_) => true,
             Err(error) => {
                 let err_text = error.to_string();

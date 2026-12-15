@@ -553,12 +553,15 @@ impl ResourceTabState {
                         self.last_poll_tick = now;
                         changed = true;
                     }
-                    tx.wake_after(MEDIA_POLL_INTERVAL);
+                    if tx.window_visible() {
+                        tx.wake_after(MEDIA_POLL_INTERVAL);
+                    }
                 }
                 MediaPlaybackState::Loading
-                    if self.has_active_player()
+                    if (self.has_active_player()
                         || self.pending_seek_secs.is_some()
-                        || self.pending_play =>
+                        || self.pending_play)
+                        && tx.window_visible() =>
                 {
                     tx.wake_after(MEDIA_POLL_INTERVAL);
                 }

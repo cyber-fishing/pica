@@ -290,7 +290,12 @@ pub(crate) fn activity_bar_view(
 
     let mut bottom = col().w_full().items_center().gap(6.0).pb(8.0);
     if plugins.enabled(plugin_ids::GITHUB) {
-        bottom = bottom.child(state.app.github.activity_button_view(
+        let owns_gh = state
+            .app
+            .github
+            .owns_window(window_key, |k| state.windows.contains_key(k));
+        bottom = bottom.child(state.app.github.activity_button_view_for_window(
+            Some(owns_gh),
             theme,
             overlays,
             |s: &mut WorkbenchState| &mut s.app.github,
@@ -816,7 +821,7 @@ pub(crate) fn status_bar_section(
     let save_state = match active {
         Some(id) if window.sub.autosave.is_conflicted(id) => tr("save_state.conflict"),
         Some(id) if window.sub.save_errors.contains_key(&id) => tr("save_state.failed"),
-        Some(id) if window.sub.save_flow.is_saving(id) => tr("save_state.saving"),
+        Some(id) if state.app.save_flow.is_saving(id) => tr("save_state.saving"),
         Some(_) if dirty => tr("shell.unsaved_changes"),
         Some(_) => tr("save_state.saved"),
         None => tr("outline.no_document"),

@@ -23,7 +23,15 @@ pub(super) struct PollDeferred {
     pub(super) res_actions: Vec<ResourceAction>,
     pub(super) toasts: Vec<ToastItem>,
     pub(super) mutated_docs: Vec<DocumentId>,
+    pub(super) saved_docs: Vec<DocumentId>,
+    pub(super) conflicted_docs: Vec<DocumentId>,
     pub(super) plugin_transition: Option<PluginTransition>,
+}
+
+/// Schedules a Rune `tx.wake_at` timer for a monotonic `Instant` deadline (#551).
+pub(super) fn schedule_instant_wake(tx: &mut Tx, now: f64, now_inst: Instant, deadline: Instant) {
+    let wait = deadline.saturating_duration_since(now_inst).as_secs_f64();
+    tx.wake_at(now + wait.max(0.005));
 }
 
 pub(super) fn push_simple_toast(
@@ -80,12 +88,15 @@ pub(crate) fn poll_all(
         changed = true;
     }
 
+    let now_inst = state.poll_instant(now);
+
     // 1. Poll shared app-level hosts (islands, GitHub, filesystem watcher, IPC/MCP, appearance).
     let (islands_changed, scale) = poll_islands_and_scroll(state, window_key, now, tx);
     changed |= islands_changed;
 
     let mut deferred = PollDeferred::default();
-    let (gh_fs_changed, gh_actions) = poll_github_and_fs(state, window_key, now, tx, &mut deferred);
+    let (gh_fs_changed, gh_actions) =
+        poll_github_and_fs(state, window_key, now, now_inst, tx, &mut deferred);
     changed |= gh_fs_changed;
 
     changed |= poll_ipc_and_appearance(state, window_key, tx);
@@ -101,7 +112,6 @@ pub(crate) fn poll_all(
 
     // 2. Poll window-scoped hosts via a single split-borrowed WindowCtx.
     if let Some(mut ctx) = state.window_ctx(window_key) {
-        let now_inst = Instant::now();
         ctx.app.usage_tracker.tick_activity(now_inst, false);
         changed |= ctx.window.search_host.drain(ctx.workspace);
         changed |= ctx.window.settings_panel.poll();
@@ -187,7 +197,9 @@ pub(crate) fn poll_all(
         changed |= poll_backup_and_workspace_stats(
             &mut ctx,
             &applied,
+            now,
             now_inst,
+            tx,
             active_id,
             active_path.as_ref(),
             &mut deferred,
@@ -245,7 +257,7 @@ pub(crate) fn poll_all(
         .windows
         .get(window_key)
         .is_some_and(|w| w.find.is_open())
-        && let Some((updated, reveal)) = state.route(window_key, |view| view.poll_find())
+        && let Some((updated, reveal)) = state.route(window_key, |view| view.poll_find_tx(tx))
     {
         changed |= updated;
         if reveal {
@@ -261,6 +273,53 @@ pub(crate) fn poll_all(
         changed = true;
     }
 
+    for doc_id in &deferred.saved_docs {
+        let rel = state.workspace.document_path(*doc_id).cloned();
+        let root = state.workspace.root().to_path_buf();
+        let newer_edits = state
+            .workspace
+            .document(*doc_id)
+            .is_some_and(pica_editor::DocumentSession::is_dirty);
+        for (k, w) in &mut state.windows {
+            if k == window_key {
+                continue;
+            }
+            w.sub.autosave.clear_conflict(*doc_id);
+            w.sub.autosave.clear_failure(*doc_id);
+            w.sub.save_errors.remove(doc_id);
+            w.sub.hidden_conflict_docs.remove(doc_id);
+            let notice_gen = w
+                .sub
+                .notifications
+                .generation(*doc_id, pica_workbench::NoticeKind::Save);
+            w.sub
+                .notifications
+                .clear_for(*doc_id, pica_workbench::NoticeKind::Save, notice_gen);
+            let conflict_gen = w
+                .sub
+                .notifications
+                .generation(*doc_id, pica_workbench::NoticeKind::Conflict);
+            w.sub.notifications.clear_for(
+                *doc_id,
+                pica_workbench::NoticeKind::Conflict,
+                conflict_gen,
+            );
+            w.sub.files_panel.sync_open_documents(&state.workspace);
+            if !newer_edits && let Some(ref rel) = rel {
+                w.sub.recovery.discard(&root, rel);
+            }
+        }
+    }
+    for doc_id in &deferred.conflicted_docs {
+        for (k, w) in &mut state.windows {
+            if k == window_key {
+                continue;
+            }
+            w.sub.autosave.mark_conflict(*doc_id);
+            w.sub.save_errors.remove(doc_id);
+            w.sub.hidden_conflict_docs.remove(doc_id);
+        }
+    }
     for doc_id in &deferred.mutated_docs {
         state.notify_document_mutated(window_key, *doc_id);
     }
@@ -278,7 +337,7 @@ pub(crate) fn poll_all(
     // 3. Drain tray actions, async staged opens, session restore/flush, plugin transitions & actions.
     changed |= poll_tray_actions(state, window_key, tx);
     changed |= poll_staged_opens(state, window_key, now, tx);
-    changed |= poll_session_restore_and_flush(state, window_key, now, tx);
+    changed |= poll_session_restore_and_flush(state, window_key, now, now_inst, tx);
     let active_collision_ctx = state.windows.get(window_key).and_then(|w| {
         let doc_id = w.active_document_id()?;
         let path = state.workspace.document_path(doc_id)?.as_str().to_owned();
@@ -311,7 +370,13 @@ pub(crate) fn poll_all(
     tx.set_animated_images_paused(!tx.window_visible() || reduced_motion);
 
     apply_deferred_transitions_and_actions(state, window_key, deferred, gh_actions, tx);
-    sync_native_menu(state, window_key);
+    let any_focused = state.windows.values().any(|w| w.window_focused);
+    let owns_menu = state.windows.get(window_key).is_some_and(|w| {
+        w.window_focused || (!any_focused && window_key == crate::state::MAIN_WINDOW_KEY)
+    });
+    if owns_menu {
+        sync_native_menu(state, window_key);
+    }
     changed
 }
 
@@ -371,7 +436,7 @@ pub(super) fn poll_islands_and_scroll(
         };
         tx.wake_at((scroll_settle_deadline + 0.005).min(periodic_due));
     }
-    if state.app.islands.media.has_active_player() {
+    if state.app.islands.media.has_active_player() && tx.window_visible() {
         let any_focused = state.windows.values().any(|w| w.window_focused);
         let cadence = if any_focused { 1.0 / 30.0 } else { 1.0 / 15.0 };
         tx.wake_at(now + cadence);
@@ -383,16 +448,28 @@ pub(super) fn poll_github_and_fs(
     state: &mut WorkbenchState,
     window_key: &str,
     now: f64,
+    now_inst: Instant,
     tx: &mut Tx,
     deferred: &mut PollDeferred,
 ) -> (bool, Vec<GitHubHostAction>) {
     let mut changed = state.app.github.poll(now, Some(tx));
-    for notice in state.app.github.take_notices() {
-        push_simple_toast(&mut deferred.toasts, notice.kind, notice.message);
-    }
-    let gh_actions = state.app.github.take_actions();
+    let owns_gh = state
+        .app
+        .github
+        .owns_window(window_key, |k| state.windows.contains_key(k));
+    let gh_actions = if owns_gh {
+        for notice in state.app.github.take_notices() {
+            push_simple_toast(&mut deferred.toasts, notice.kind, notice.message);
+        }
+        state.app.github.take_actions()
+    } else {
+        Vec::new()
+    };
 
-    let fs_update = state.workspace.poll_file_events();
+    let fs_update = state.workspace.poll_file_events_at(now_inst);
+    if let Some(delay) = fs_update.next_poll_in {
+        tx.wake_after(delay);
+    }
     if let Some(reason) = fs_update.degraded {
         let should_report = state
             .with_window(window_key, |w| {
@@ -505,4 +582,45 @@ pub(super) fn poll_github_and_fs(
         }
     }
     (changed, gh_actions)
+}
+
+pub(super) fn apply_deferred_transitions_and_actions(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    deferred: PollDeferred,
+    gh_actions: Vec<GitHubHostAction>,
+    tx: &mut Tx,
+) {
+    if let Some(transition) = deferred.plugin_transition {
+        let applied = state.applied_settings(window_key);
+        state.app.islands.apply_plugin_transition(&transition);
+        state
+            .app
+            .github
+            .set_site_publishing_enabled(applied.plugins.enabled(plugin_ids::SITE_PUBLISHING));
+        if transition.is_disabled(plugin_ids::GITHUB) {
+            state.app.github.teardown();
+        }
+        for window in state.windows.values_mut() {
+            window
+                .sub
+                .apply_plugin_transition(&transition, &applied, &mut state.workspace);
+        }
+    }
+
+    for action in gh_actions {
+        dispatch_github_action(state, window_key, action, tx);
+    }
+    for action in deferred.sync_actions {
+        dispatch_sync_action(state, window_key, action, tx);
+    }
+    for action in deferred.feishu_actions {
+        dispatch_feishu_action(state, window_key, action, tx);
+    }
+    for action in deferred.publish_actions {
+        dispatch_publish_action(state, window_key, action, tx);
+    }
+    for action in deferred.res_actions {
+        dispatch_resource_action(state, window_key, action, tx);
+    }
 }

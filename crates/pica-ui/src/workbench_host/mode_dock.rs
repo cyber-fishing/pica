@@ -188,7 +188,7 @@ pub(crate) fn create_quick_blank_note_in_workspace(
         Ok(path) => path,
         Err(err) => return state.toast_error(window_key, err.to_string(), tx),
     };
-    w.sub.save_flow.sync_creation(pending);
+    state.app.save_flow.sync_creation(pending);
     let changes = pica_workspace::FileChanges::Paths([path.clone()].into());
     w.sub.files_panel.close_menus();
     w.sub
@@ -417,6 +417,8 @@ pub(crate) fn open_save_as_dialog(
         .document_path(doc_id)
         .and_then(|p| state.workspace.absolute(p).parent().map(Path::to_path_buf))
         .unwrap_or_else(|| state.workspace.root().to_path_buf());
+    let expected_root = state.workspace.root().to_path_buf();
+    let expected_path = state.workspace.document_path(doc_id).cloned();
     let key = window_key.to_owned();
     let options = rune::FileDialogOptions {
         title: crate::i18n::tr("shell.save_as"),
@@ -425,10 +427,16 @@ pub(crate) fn open_save_as_dialog(
         ..rune::FileDialogOptions::default()
     };
     tx.save_file(options, move |host: &mut WorkbenchState, result, tx| {
-        if let Ok(Some(dest)) = result
-            && let Err(err) = save_document_as_path(host, &key, doc_id, &dest, tx)
-        {
-            host.toast_error(&key, err, tx);
+        if let Ok(Some(dest)) = result {
+            let same_doc = host.workspace.root() == expected_root.as_path()
+                && host.workspace.document_path(doc_id) == expected_path.as_ref();
+            if !same_doc {
+                host.toast_error(&key, "document is no longer open".to_owned(), tx);
+                return;
+            }
+            if let Err(err) = save_document_as_path(host, &key, doc_id, &dest, tx) {
+                host.toast_error(&key, err, tx);
+            }
         }
     });
 }

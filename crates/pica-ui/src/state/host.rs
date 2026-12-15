@@ -38,6 +38,10 @@ pub struct WorkbenchState {
     pub(crate) isolated: bool,
     /// Shared application-wide subsystems (islands, GitHub, MCP, IPC, locale, quit).
     pub(crate) app: crate::workbench_host::AppSubsystems,
+    /// Anchors Rune's `tx.clock()` against wall-clock `Instant` so virtual-clock
+    /// test frames advance `Instant`-based debounces without wall-clock sleeps.
+    pub(super) clock_anchor: Option<(f64, std::time::Instant)>,
+    pub(super) last_poll_clock: f64,
 }
 
 impl Drop for WorkbenchState {
@@ -259,6 +263,7 @@ pub(crate) struct WindowViewMut<'a> {
     pub(crate) workspace: &'a mut WorkspaceSession,
     pub(crate) window: &'a mut WindowState,
     pub(crate) has_workspace: bool,
+    pub(crate) save_flow: &'a mut crate::persistence::SaveFlow,
     pub(super) next_timestamp: &'a mut u64,
     pub(super) inline_review: Option<&'a mut crate::agent_inline_review::InlineReviewStore>,
     pub(super) highlight: Option<&'a crate::rich_islands::HighlightStore>,
@@ -367,6 +372,7 @@ impl WindowHost for WorkbenchState {
             workspace: &mut self.workspace,
             window,
             has_workspace: self.has_workspace,
+            save_flow: &mut self.app.save_flow,
             next_timestamp: &mut self.next_timestamp,
             inline_review: Some(&mut self.app.inline_review),
             highlight: Some(&self.app.islands.highlight),
@@ -375,6 +381,40 @@ impl WindowHost for WorkbenchState {
 }
 
 impl WorkbenchState {
+    /// Returns the monotonic `Instant` synchronized with Rune's frame clock `now_clock`.
+    /// Matches wall-clock `Instant::now()` in desktop runs while letting synthetic
+    /// headless frames advance `Instant`-based debounces cleanly (#551).
+    pub(crate) fn poll_instant(&mut self, now_clock: f64) -> std::time::Instant {
+        let wall = std::time::Instant::now();
+        if !now_clock.is_finite() {
+            return wall;
+        }
+        let (base_clock, base_inst) = *self.clock_anchor.get_or_insert((now_clock, wall));
+        if now_clock > self.last_poll_clock {
+            self.last_poll_clock = now_clock;
+        }
+        let elapsed = (self.last_poll_clock - base_clock).max(0.0);
+        wall.max(base_inst + std::time::Duration::from_secs_f64(elapsed))
+    }
+
+    /// Returns the currently focused window key, falling back to `MAIN_WINDOW_KEY`.
+    #[must_use]
+    pub(crate) fn focused_or_main_window_key(&self) -> String {
+        self.windows
+            .iter()
+            .find_map(|(k, w)| w.window_focused.then(|| k.clone()))
+            .unwrap_or_else(|| crate::state::MAIN_WINDOW_KEY.to_owned())
+    }
+
+    /// Shows/focuses the primary window or raises an already-open secondary window.
+    pub(crate) fn focus_or_show_window(&mut self, key: &str, tx: &mut rune::Tx) {
+        if key == crate::state::MAIN_WINDOW_KEY {
+            self.ensure_primary_window_visible(tx);
+        } else {
+            tx.focus_window(key);
+        }
+    }
+
     /// Routes unified post-commit mutation notification (`autosave`, `recovery`,
     /// `problems`, `files_panel`, preview tab promotion, `inline_review`, and
     /// `table_menu`) for `id` in `window_key`, and keeps secondary windows in sync.

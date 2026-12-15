@@ -25,7 +25,7 @@ impl GitHubHostState {
     // Desktop UI rendering
     // -----------------------------------------------------------------------
 
-    /// Renders the Activity Bar account button (avatar initials circle + dropdown menu).
+    #[cfg(test)]
     pub(crate) fn activity_button_view<S: 'static, F>(
         &self,
         theme: WorkbenchTheme,
@@ -35,6 +35,22 @@ impl GitHubHostState {
     where
         F: for<'a> Fn(&'a mut S) -> &'a mut Self + Copy + 'static,
     {
+        self.activity_button_view_for_window(None, theme, overlays, access)
+    }
+
+    /// Renders the Activity Bar account button (avatar initials circle + dropdown menu),
+    /// scoping the dropdown menu to the window that clicked it (#556).
+    pub(crate) fn activity_button_view_for_window<S: 'static, F>(
+        &self,
+        menu_visible_in_window: Option<bool>,
+        theme: WorkbenchTheme,
+        overlays: &mut Vec<El>,
+        access: F,
+    ) -> El
+    where
+        F: for<'a> Fn(&'a mut S) -> &'a mut Self + Copy + 'static,
+    {
+        let menu_open = self.menu_open && menu_visible_in_window.unwrap_or(true);
         let kit = theme.kit();
         match &self.account {
             AccountState::SignedIn(user) | AccountState::MemoryOnlyWarning(user) => {
@@ -53,8 +69,11 @@ impl GitHubHostState {
                         })
                         .center()
                         .child(text(badge).font(theme.caption_strong).color(theme.paper))
-                        .on_press(move |s: &mut S| {
+                        .on_press(move |s: &mut S, tx: &mut Tx| {
                             let gh = access(s);
+                            gh.set_owner_window(
+                                tx.window_key().unwrap_or(crate::state::MAIN_WINDOW_KEY),
+                            );
                             gh.menu_open = !gh.menu_open;
                         });
 
@@ -62,7 +81,7 @@ impl GitHubHostState {
                     .label(i18n::tr("settings.plugin_github"))
                     .trigger(trigger)
                     .placement(Placement::RightEnd)
-                    .open(self.menu_open)
+                    .open(menu_open)
                     .on_close(move |s: &mut S| access(s).menu_open = false)
                     .group_label(menu_header(user));
 
@@ -127,8 +146,9 @@ impl GitHubHostState {
                 .size(34.0, 34.0)
                 .center()
                 .radius(6.0)
-                .on_press(move |s: &mut S| {
+                .on_press(move |s: &mut S, tx: &mut Tx| {
                     let gh = access(s);
+                    gh.set_owner_window(tx.window_key().unwrap_or(crate::state::MAIN_WINDOW_KEY));
                     gh.menu_open = !gh.menu_open;
                 })
                 .child(icon(&ICON_GITHUB, 16.0).color(theme.warning));
@@ -136,7 +156,7 @@ impl GitHubHostState {
                     .label(i18n::tr("github.sign_in"))
                     .trigger(trigger)
                     .placement(Placement::RightEnd)
-                    .open(self.menu_open)
+                    .open(menu_open)
                     .on_close(move |s: &mut S| access(s).menu_open = false)
                     .group_label(i18n::tr("github.unreadable"))
                     .separator()
@@ -161,7 +181,11 @@ impl GitHubHostState {
                 .control_size(ControlSize::Regular)
                 .label(i18n::tr("github.sign_in"))
                 .help(i18n::tr("github.sign_in"))
-                .on_press(move |s: &mut S| access(s).start_sign_in(None))
+                .on_press(move |s: &mut S, tx: &mut Tx| {
+                    let gh = access(s);
+                    gh.set_owner_window(tx.window_key().unwrap_or(crate::state::MAIN_WINDOW_KEY));
+                    gh.start_sign_in(None);
+                })
                 .build(&kit)
                 .key(ACCOUNT_BUTTON_KEY),
         }

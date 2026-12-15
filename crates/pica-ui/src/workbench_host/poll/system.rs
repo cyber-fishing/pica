@@ -36,8 +36,9 @@ pub(super) fn poll_ipc_and_appearance(
                 changed = true;
             }
             IpcEvent::OpenPath(path) => {
-                open_recent_path(state, window_key, &path, tx);
-                state.ensure_primary_window_visible(tx);
+                let target = state.focused_or_main_window_key();
+                open_recent_path(state, &target, &path, tx);
+                state.focus_or_show_window(&target, tx);
                 changed = true;
             }
             IpcEvent::CliCommand {

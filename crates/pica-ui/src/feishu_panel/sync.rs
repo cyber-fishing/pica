@@ -205,23 +205,29 @@ impl FeishuHostState {
     }
 
     /// Polls progress updates and finished background jobs on the UI thread.
+    /// Returns `(changed, actions)` so modal/progress/cancel updates immediately
+    /// trigger UI rebuilds even when no external host action was emitted (#556).
     pub(crate) fn drain(
         &mut self,
         workspace: &mut WorkspaceSession,
         cli_path: &str,
-    ) -> Vec<FeishuHostAction> {
+    ) -> (bool, Vec<FeishuHostAction>) {
+        let had_pending = self.pending_action.is_some();
+        let mut changed = had_pending;
         let mut actions = self.process_pending(workspace, cli_path);
         if let Some(job) = &self.active_job
             && let Some(latest) = job.progress.take()
             && let Some(FeishuModal::Working { progress, .. }) = &mut self.modal
         {
             *progress = Some(latest);
+            changed = true;
         }
         if let Some(result) = self.job_task.poll() {
             self.active_job = None;
             if matches!(self.modal, Some(FeishuModal::Working { .. })) {
                 self.modal = None;
             }
+            changed = true;
             match result {
                 Err(LarkError::Cancelled) => {}
                 Err(error) => {
@@ -231,7 +237,8 @@ impl FeishuHostState {
                 Ok(outcome) => actions.extend(self.handle_outcome(outcome, workspace, cli_path)),
             }
         }
-        actions
+        changed |= !actions.is_empty();
+        (changed, actions)
     }
 
     fn load_diff(&mut self, path: &WorkspacePath, old: &str, new: &str) -> bool {

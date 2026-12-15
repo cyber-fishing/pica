@@ -409,7 +409,7 @@ pub(crate) fn document_view(
                 && let Some(w) = state.windows.get_mut(wk_drop.as_str())
                 && w.sub.dock.active_pane != slot
             {
-                w.focus_dock_slot(&mut state.workspace, slot, tx);
+                w.focus_dock_slot(&mut state.workspace, &mut state.app.save_flow, slot, tx);
             }
             handle_editor_file_drop(state, &wk_drop, paths, tx);
         });
@@ -445,7 +445,7 @@ pub(crate) fn document_view(
                             composing,
                         );
                         for id in eligible {
-                            let _ = w.window.sub.save_flow.start_autosave(w.workspace, id);
+                            let _ = w.save_flow.start_autosave(w.workspace, id);
                         }
                     }
                 });
@@ -538,7 +538,7 @@ pub(crate) fn document_view(
                     && let Some(w) = s.windows.get_mut(wk_press.as_str())
                     && w.sub.dock.active_pane != slot
                 {
-                    w.focus_dock_slot(&mut s.workspace, slot, tx);
+                    w.focus_dock_slot(&mut s.workspace, &mut s.app.save_flow, slot, tx);
                 }
                 crate::pointer::press::<WorkbenchState>(s, btn, ev, tx);
             });

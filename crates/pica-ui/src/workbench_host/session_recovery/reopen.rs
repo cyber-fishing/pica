@@ -53,7 +53,7 @@ impl ReopenText {
             activate_pane_tab(state, key, slot, &tab, tx);
             return Ok(());
         }
-        w.focus_dock_slot(&mut state.workspace, slot, tx);
+        w.focus_dock_slot(&mut state.workspace, &mut state.app.save_flow, slot, tx);
         let in_window = w.pane.tabs().contains(id);
         finish_attaching_markdown_doc(state, key, id, path, false, in_window, false, false, tx)?;
         apply_restored_text_position(state, key, slot, id, self.position);
@@ -120,7 +120,7 @@ fn reopen(
     let Some(w) = state.windows.get_mut(key) else {
         return Ok(());
     };
-    w.focus_dock_slot(&mut state.workspace, slot, tx);
+    w.focus_dock_slot(&mut state.workspace, &mut state.app.save_flow, slot, tx);
     let destination = w.sub.dock.active_pane;
     let tab = match &closed.tab.view {
         ViewPosition::Pdf(_) => PaneTab::Pdf(path.clone()),

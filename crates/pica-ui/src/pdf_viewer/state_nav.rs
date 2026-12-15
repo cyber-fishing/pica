@@ -16,6 +16,7 @@ impl PdfTabState {
     pub(super) fn flush_pending_scroll(&mut self, tx: &mut Tx) {
         if let Some((scroll_x, scroll_y)) = self.pending_scroll.take() {
             let viewport_key = self.viewport_key();
+            self.programmatic_scroll_y = Some(scroll_y);
             tx.scroll_to_y(viewport_key.clone(), scroll_y);
             if let Some(x) = scroll_x {
                 tx.scroll_to_x(viewport_key, x);
@@ -120,6 +121,7 @@ impl PdfTabState {
         if (self.viewport.0 - width).abs() < 0.5 && (self.viewport.1 - height).abs() < 0.5 {
             return;
         }
+        self.sync_scroll_from_live();
         let anchor = (!self.layout.pages.is_empty()).then(|| self.layout.anchor(self.scroll_y));
         self.viewport = (width, height);
         let needs_relayout = matches!(self.zoom, PdfZoomMode::FitWidth | PdfZoomMode::FitPage);
@@ -177,6 +179,7 @@ impl PdfTabState {
         self.scroll_y = self.clamp_scroll_y(top + extra);
         if let Some(tx) = tx {
             self.pending_scroll = None;
+            self.programmatic_scroll_y = Some(self.scroll_y);
             tx.scroll_to_y(self.viewport_key(), self.scroll_y);
         } else {
             self.pending_scroll = Some((None, self.scroll_y));
@@ -204,6 +207,7 @@ impl PdfTabState {
             self.scroll_x = self.clamp_scroll_x(self.scroll_x);
             if let Some(tx) = tx {
                 self.pending_scroll = None;
+                self.programmatic_scroll_y = Some(self.scroll_y);
                 let viewport_key = self.viewport_key();
                 tx.scroll_to_y(viewport_key.clone(), self.scroll_y);
                 tx.scroll_to_x(viewport_key, self.scroll_x);
@@ -263,13 +267,36 @@ impl PdfTabState {
         }
     }
 
-    pub(super) fn sync_scroll_from_live(&mut self) {
+    pub(super) fn sync_scroll_from_live(&mut self) -> bool {
+        if self.pending_scroll.is_some() {
+            return false;
+        }
         let [ox, oy, _vw, vh] = self.scroll_pos.get();
         if vh > 0.0 && [ox, oy] != self.last_live_scroll {
+            let prev_scroll_y = self.scroll_y;
             self.last_live_scroll = [ox, oy];
             self.scroll_x = ox.max(0.0);
             self.scroll_y = oy.max(0.0);
+            let live_vh = self.viewport.1.max(vh);
+            if let Some(target) = self.programmatic_scroll_y.take() {
+                let max_y = (self.layout.content_height - live_vh).max(0.0);
+                let expected = target.clamp(0.0, max_y);
+                if (self.scroll_y - expected).abs() <= 2.0 {
+                    return false;
+                }
+            }
+            if (self.scroll_y - prev_scroll_y).abs() > 1.5
+                && let Some(page) = self
+                    .layout
+                    .page_at_center(self.scroll_y, live_vh)
+                    .map(|p| (p + 1).clamp(1, self.page_count().max(1)))
+                && page != self.current_page
+            {
+                self.current_page = page;
+                return true;
+            }
         }
+        false
     }
 
     /// Called by `El::on_visible_rows` whenever mounted visible pages change.

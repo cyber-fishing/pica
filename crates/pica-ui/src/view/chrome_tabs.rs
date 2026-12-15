@@ -70,8 +70,24 @@ pub(super) fn find_view<S: WindowHost>(state: &WindowView<'_>, cx: &mut Cx<S>) -
                     state.find(crate::find::FindStep::Previous)
                 })
             },
-            |state, tx| action(state, tx, |state| state.replace_match(false)),
-            |state, tx| action(state, tx, |state| state.replace_match(true)),
+            |state, tx| {
+                let window_key = S::event_key(tx).to_owned();
+                if state
+                    .route(&window_key, |s| s.replace_match_tx(false, tx))
+                    .unwrap_or(false)
+                {
+                    scroll_to_caret_smooth(state, &window_key, tx);
+                }
+            },
+            |state, tx| {
+                let window_key = S::event_key(tx).to_owned();
+                if state
+                    .route(&window_key, |s| s.replace_match_tx(true, tx))
+                    .unwrap_or(false)
+                {
+                    scroll_to_caret_smooth(state, &window_key, tx);
+                }
+            },
             |state, tx| action(state, tx, |state| state.find(crate::find::FindStep::Search)),
             close::<S>,
         ),

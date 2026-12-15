@@ -1030,16 +1030,15 @@ fn autosave_window_before_prompt(state: &mut WorkbenchState, key: &str, all_work
                     .tabs()
                     .iter()
                     .copied()
-                    .filter(|&id| {
-                        state
-                            .workspace
-                            .document(id)
-                            .is_none_or(|doc| doc.pane_ids().count() <= 1)
-                    })
+                    .filter(|&id| state.doc_only_in_window(key, id))
                     .collect()
             })
             .unwrap_or_default()
     };
+    let _ = state
+        .app
+        .save_flow
+        .wait_for_documents(&mut state.workspace, &candidates);
     if let Some(window) = state.windows.get_mut(key) {
         let files = &window.settings_panel.applied_settings().files;
         let composing = window.composition_doc();
@@ -1088,10 +1087,11 @@ fn open_unsaved_modal_for_dirty(
                     .iter()
                     .copied()
                     .filter(|&id| {
-                        state
-                            .workspace
-                            .document(id)
-                            .is_some_and(pica_editor::DocumentSession::is_dirty)
+                        state.doc_only_in_window(window_key, id)
+                            && state
+                                .workspace
+                                .document(id)
+                                .is_some_and(pica_editor::DocumentSession::is_dirty)
                     })
                     .collect()
             })
@@ -1208,6 +1208,10 @@ fn quit_request(state: &mut WorkbenchState, reason: QuitReason, tx: &mut Tx) -> 
     }
     autosave_window_before_prompt(state, MAIN_WINDOW_KEY, true);
     let Some(key) = state.refuse_unsaved_workspace_close() else {
+        let _ = state
+            .app
+            .save_flow
+            .wait_for_documents(&mut state.workspace, &[]);
         crate::workbench_host::flush_session_now(state, MAIN_WINDOW_KEY);
         cancel_update_downloads(state);
         return QuitResponse::Quit;

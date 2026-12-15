@@ -457,7 +457,30 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
                 }
             });
             if focused {
+                crate::workbench_host::reconcile_open_documents(s, k, tx);
                 crate::workbench_host::sync_native_menu(s, k);
+            } else {
+                s.route(k, |w| {
+                    let files = &w.window.settings_panel.applied_settings().files;
+                    let dirty_docs: Vec<DocumentId> = w
+                        .workspace
+                        .open_documents()
+                        .filter_map(|(id, _)| {
+                            w.workspace
+                                .document(id)
+                                .is_some_and(pica_editor::DocumentSession::is_dirty)
+                                .then_some(id)
+                        })
+                        .collect();
+                    let composing = w.window.composition_doc();
+                    for id in w.window.sub.autosave.eligible_on_focus_change(
+                        files,
+                        &dirty_docs,
+                        composing,
+                    ) {
+                        let _ = w.save_flow.start_autosave(w.workspace, id);
+                    }
+                });
             }
             tx.live_only();
         }))
