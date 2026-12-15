@@ -75,7 +75,8 @@ pub(super) fn land<S: WindowHost>(
                         prep.fence.document,
                         target_block,
                         block_count,
-                    );
+                    )
+                    .map(|k| format!("{}{k}", prep.key_prefix));
                     if prep.up {
                         BufferOffset::ZERO
                     } else {
@@ -153,7 +154,7 @@ pub(super) fn land<S: WindowHost>(
     });
     if landed {
         if let Some(vrow) = reveal_vrow {
-            tx.scroll_into_view_in("document-scroll", vrow);
+            tx.scroll_into_view_in(prep.scroll_key(), vrow);
         }
         tx.scroll_into_view(crate::view::EDITOR_CARET);
     }
@@ -166,13 +167,14 @@ pub(super) fn land<S: WindowHost>(
 /// reveals the caret (mounting its virtual row first when virtualized).
 pub(super) fn legacy_visual<S: WindowHost>(state: &mut S, up: bool, extend: bool, tx: &mut Tx) {
     let key = S::event_key(tx).to_owned();
-    let mut target_vrow: Option<String> = None;
+    let mut target_vrow: Option<(String, String)> = None;
     state.route(&key, |window| {
         window.apply_key_motion(if up { Motion::Up } else { Motion::Down }, extend);
-        target_vrow = active_caret_vrow_key(window);
+        target_vrow =
+            active_caret_vrow_key(window).map(|vrow| (window.window.active_scroll_key(), vrow));
     });
-    if let Some(vrow) = target_vrow {
-        tx.scroll_into_view_in("document-scroll", vrow);
+    if let Some((scroll_key, vrow)) = target_vrow {
+        tx.scroll_into_view_in(scroll_key, vrow);
     }
     tx.scroll_into_view(crate::view::EDITOR_CARET);
 }
@@ -207,7 +209,7 @@ pub(super) fn fenced_legacy_visual<S: WindowHost>(
     });
     if let Some(vrow_opt) = reveal_vrow {
         if let Some(vrow) = vrow_opt {
-            tx.scroll_into_view_in("document-scroll", vrow);
+            tx.scroll_into_view_in(prep.scroll_key(), vrow);
         }
         tx.scroll_into_view(crate::view::EDITOR_CARET);
     }
@@ -250,14 +252,13 @@ fn caret_vrow_key(window: &WindowViewMut<'_>, offscreen_only: bool) -> Option<St
     if offscreen_only
         && window
             .window
-            .sub
-            .last_visible_row_range
-            .as_ref()
+            .active_visible_row_range()
             .is_some_and(|range| range.contains(&block_idx))
     {
         return None;
     }
-    crate::view::virtual_row_key(id, block_idx, block_count)
+    let prefix = window.window.active_pane_key_prefix();
+    crate::view::virtual_row_key(id, block_idx, block_count).map(|k| format!("{prefix}{k}"))
 }
 
 impl WindowViewMut<'_> {

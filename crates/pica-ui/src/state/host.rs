@@ -380,7 +380,84 @@ impl WindowHost for WorkbenchState {
     }
 }
 
+impl WindowState {
+    /// Permanent split-pane element key prefix (`""` in single-pane mode,
+    /// `"pane-N-"` for EVERY pane in split mode so focus switches never churn keys, #549).
+    #[must_use]
+    pub(crate) fn pane_key_prefix(&self, slot: Option<crate::dock::PaneSlotId>) -> String {
+        if self.sub.dock.pane_count() > 1 {
+            slot.map_or_else(String::new, |s| format!("{}-", s.key()))
+        } else {
+            String::new()
+        }
+    }
+
+    /// Element key prefix for the currently focused split pane (`""` in single-pane mode).
+    #[must_use]
+    pub(crate) fn active_pane_key_prefix(&self) -> String {
+        self.pane_key_prefix(Some(self.sub.dock.active_pane))
+    }
+
+    /// Element key for the currently focused editor surface (`"editor"` or `"pane-N-editor"`).
+    #[must_use]
+    pub(crate) fn active_editor_key(&self) -> String {
+        format!(
+            "{}{}",
+            self.active_pane_key_prefix(),
+            crate::view::EDITOR_KEY
+        )
+    }
+
+    /// Element key for the currently focused document scroll viewport.
+    #[must_use]
+    pub(crate) fn active_scroll_key(&self) -> String {
+        format!("{}document-scroll", self.active_pane_key_prefix())
+    }
+
+    /// Last observed visible virtual row range for the currently active split pane (#549).
+    #[must_use]
+    pub(crate) fn active_visible_row_range(&self) -> Option<std::ops::Range<usize>> {
+        self.sub
+            .dock
+            .active()
+            .and_then(|p| p.last_visible_row_range.clone())
+    }
+
+    /// Last observed visible virtual row range for the split pane matching `pane_prefix` (#549).
+    #[must_use]
+    pub(crate) fn visible_row_range_for_prefix(
+        &self,
+        pane_prefix: &str,
+    ) -> Option<std::ops::Range<usize>> {
+        if let Some(slot_key) = pane_prefix.strip_suffix('-') {
+            for (slot, pane) in &self.sub.dock.panes {
+                if slot.key() == slot_key {
+                    return pane.last_visible_row_range.clone();
+                }
+            }
+        }
+        self.active_visible_row_range()
+    }
+}
+
 impl WorkbenchState {
+    /// Element key prefix for the active split pane in `window_key`.
+    #[must_use]
+    pub(crate) fn active_pane_key_prefix(&self, window_key: &str) -> String {
+        self.windows
+            .get(window_key)
+            .map_or_else(String::new, WindowState::active_pane_key_prefix)
+    }
+
+    /// Element key for the active editor surface in `window_key`.
+    #[must_use]
+    pub(crate) fn active_editor_key(&self, window_key: &str) -> String {
+        self.windows.get(window_key).map_or_else(
+            || crate::view::EDITOR_KEY.to_owned(),
+            WindowState::active_editor_key,
+        )
+    }
+
     /// Returns the monotonic `Instant` synchronized with Rune's frame clock `now_clock`.
     /// Matches wall-clock `Instant::now()` in desktop runs while letting synthetic
     /// headless frames advance `Instant`-based debounces cleanly (#551).

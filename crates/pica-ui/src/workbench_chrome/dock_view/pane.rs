@@ -36,11 +36,7 @@ pub(super) fn render_dock_pane(
             let (label, help, parent) = if let crate::dock::PaneTab::Document(id) = tab {
                 let mut label = crate::view::note_label(window_view, slot, *id, &title);
                 if is_tab_active && crate::view::tab_is_title(window_view, *id) {
-                    label = label.key(if is_focused {
-                        "document-title".to_owned()
-                    } else {
-                        format!("{}-document-title", slot.key())
-                    });
+                    label = label.key(format!("{}-document-title", slot.key()));
                 }
                 let path = window_view
                     .document_path(*id)
@@ -89,10 +85,83 @@ pub(super) fn render_dock_pane(
                     }
                     crate::workbench_host::activate_pane_tab(s, k, slot, &tab_click, tx);
                 }))
-                .on_drag(move |s: &mut WorkbenchState, drag, _tx| {
-                    if drag.dx.abs() > 6.0 || drag.dy.abs() > 6.0 {
-                        s.with_window_mut(&k_drag, |w| {
-                            w.sub.dragging_tab = Some((slot, tab_drag.clone()));
+                .on_drag(move |s: &mut WorkbenchState, drag, tx| match drag.phase {
+                    rune::Phase::Down => {
+                        tx.live_only();
+                    }
+                    rune::Phase::Move => {
+                        if drag.cancelled() {
+                            s.with_window_mut(&k_drag, |w| w.sub.dragging_tab = None);
+                        } else if drag.dx.abs() > 6.0 || drag.dy.abs() > 6.0 {
+                            s.with_window_mut(&k_drag, |w| {
+                                w.sub.dragging_tab = Some((slot, tab_drag.clone()));
+                            });
+                        } else {
+                            tx.live_only();
+                        }
+                    }
+                    rune::Phase::Up => {
+                        let dragged = s
+                            .with_window_mut(&k_drag, |w| w.sub.dragging_tab.take())
+                            .flatten();
+                        if drag.cancelled() {
+                            return;
+                        }
+                        let Some((from_slot, dragged_tab)) = dragged else {
+                            tx.live_only();
+                            return;
+                        };
+                        let [wx, wy] = drag.window_point();
+                        let k_drop_up = k_drag.clone();
+                        tx.elements_at(wx, wy, move |s: &mut WorkbenchState, picks, tx| {
+                            let target = s.with_window(&k_drop_up, |w| {
+                                for pick in &picks {
+                                    let Some(pk) = pick.key() else {
+                                        continue;
+                                    };
+                                    for (&dest_slot, pane) in &w.sub.dock.panes {
+                                        let slot_pfx = format!("{}-tab-", dest_slot.key());
+                                        if let Some(tk) = pk.strip_prefix(&slot_pfx)
+                                            && let Some((_, dest_tab)) = pane
+                                                .ordered_tabs()
+                                                .into_iter()
+                                                .find(|(_, t)| t.tab_key() == tk)
+                                        {
+                                            return Some((dest_slot, Some(dest_tab.clone())));
+                                        }
+                                        if pk == format!("{}-content", dest_slot.key())
+                                            || pk == format!("{}-tabs", dest_slot.key())
+                                        {
+                                            return Some((dest_slot, None));
+                                        }
+                                    }
+                                }
+                                None
+                            });
+                            if let Some(Some((dest_slot, dest_tab))) = target {
+                                if dest_slot == from_slot {
+                                    if let Some(before) = dest_tab
+                                        && before != dragged_tab
+                                    {
+                                        crate::workbench_host::reorder_tab_before(
+                                            s,
+                                            &k_drop_up,
+                                            from_slot,
+                                            &dragged_tab,
+                                            Some(&before),
+                                        );
+                                    }
+                                } else {
+                                    crate::workbench_host::move_tab(
+                                        s,
+                                        &k_drop_up,
+                                        from_slot,
+                                        dragged_tab,
+                                        dest_slot,
+                                        tx,
+                                    );
+                                }
+                            }
                         });
                     }
                 })

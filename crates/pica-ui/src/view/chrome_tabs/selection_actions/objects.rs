@@ -13,7 +13,7 @@ use crate::rich_islands::media::{ExtractedCstEmbed, ImageSizeSpec};
 use crate::rich_islands::table::table_element_key;
 use crate::state::{WinKey, WindowHost, WindowView, WorkbenchRead, WorkbenchState};
 use crate::theme::WorkbenchTheme;
-use crate::view::{EDITOR_KEY, commit_image_width_resize, document::make_table_callbacks};
+use crate::view::{commit_image_width_resize, document::make_table_callbacks};
 
 /// Revision and pane are both significant even when two embeds have the same URL.
 #[derive(Clone, Copy)]
@@ -72,7 +72,7 @@ impl Target {
                 w.select_buffer_range(range.start..end, false);
             });
         }
-        tx.focus(EDITOR_KEY, false);
+        tx.focus(host.active_editor_key(key), false);
     }
 }
 
@@ -135,7 +135,7 @@ pub(super) fn image(
                     s.route(k, |w| {
                         w.select_buffer_range(start..start, false);
                     });
-                    tx.focus(EDITOR_KEY, false);
+                    tx.focus(s.active_editor_key(k), false);
                 }
             })),
         )
@@ -175,7 +175,7 @@ pub(super) fn table(
             chip(key, tr(label), theme).on_press(wk.on_tx(move |s, k, tx| {
                 if target.current(s, k) {
                     apply(s, range.clone(), op.clone(), tx);
-                    tx.focus(EDITOR_KEY, false);
+                    tx.focus(s.active_editor_key(k), false);
                 }
             })),
         );

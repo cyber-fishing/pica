@@ -41,7 +41,7 @@ use crate::rich_islands::math::{
     inline_math_image_sized_mode, inline_math_spans,
 };
 use crate::rich_islands::media::{
-    MediaCallbacks, handle_media_key, leaf_media_embeds, media_island_view_interactive,
+    MediaCallbacks, handle_media_key, leaf_media_embeds, media_island_view_scoped,
     rewrite_image_source_width,
 };
 use crate::rich_islands::mermaid::is_mermaid_language;
@@ -453,6 +453,10 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
                 } else {
                     w.caret_blink_visible = true;
                     w.file_menu_open = false;
+                    w.clear_pointer_gesture();
+                    w.sub.dragging_tab = None;
+                    w.image_resize_preview = None;
+                    w.sub.table_resize_preview = None;
                     w.sub.close_transient_popovers();
                 }
             });
@@ -1011,12 +1015,13 @@ impl<'a> BlockRenderCtx<'a> {
         scale: f32,
         shared: &'a SharedDocMeta,
     ) -> Self {
-        let active_diags = if state
-            .window
-            .settings_panel
-            .applied_settings()
-            .plugins
-            .enabled(plugin_ids::MARKDOWN_CHECKS)
+        let active_diags = if state.window.sub.problems.active_doc_id() == Some(id)
+            && state
+                .window
+                .settings_panel
+                .applied_settings()
+                .plugins
+                .enabled(plugin_ids::MARKDOWN_CHECKS)
         {
             state.window.sub.problems.active_rows()
         } else {
@@ -1119,8 +1124,14 @@ pub(crate) fn virtual_row_key(
     Some(format!("vrow-{}-{block_index}", document_key(id)))
 }
 /// Address a block even when reading mode has no editable caret to scroll to.
-pub(crate) fn scrollable_block_key(id: DocumentId, index: usize, count: usize) -> String {
-    virtual_row_key(id, index, count).unwrap_or_else(|| block_key(id, index))
+pub(crate) fn scrollable_block_key_in(
+    prefix: &str,
+    id: DocumentId,
+    index: usize,
+    count: usize,
+) -> String {
+    let base = virtual_row_key(id, index, count).unwrap_or_else(|| block_key(id, index));
+    format!("{prefix}{base}")
 }
 fn tab_item_key(id: DocumentId) -> String {
     format!("tab-item-{}", document_key(id))

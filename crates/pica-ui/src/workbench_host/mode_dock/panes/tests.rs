@@ -13,7 +13,10 @@ fn notes() -> TestRuntime {
 }
 
 fn scroll(rt: &mut TestRuntime, y: f32) {
-    rt.with_tx(|_, tx| tx.scroll_to_instant("document-scroll", 0., y));
+    rt.with_tx(|s, tx| {
+        let key = s.windows[MAIN_WINDOW_KEY].active_scroll_key();
+        tx.scroll_to_instant(key, 0., y);
+    });
     rt.settle_frames(4);
     assert!((rt.main_win().editor_scroll_y.get() - y).abs() < 2.);
 }

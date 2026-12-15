@@ -21,6 +21,8 @@ pub(crate) struct ResourceTabState {
     pub(crate) path: WorkspacePath,
     /// Canonical or workspace-joined filesystem path of this resource.
     pub(crate) abs_path: PathBuf,
+    /// Optional split-pane prefix (`Some("pane-0")`) when mounted inside a split dock (#549).
+    pub(super) pane_key: Option<String>,
     pub(super) kind: ResourceKind,
     pub(super) probe: Option<MediaProbe>,
     pub(super) media_preview_enabled: bool,
@@ -72,6 +74,11 @@ pub(crate) struct ResourceTabState {
 }
 
 impl ResourceTabState {
+    /// Assigns an optional split-pane key prefix (`"pane-N"`) for unique element keys (#549).
+    pub(crate) fn set_pane_key(&mut self, key: Option<String>) {
+        self.pane_key = key;
+    }
+
     /// Opens a resource tab with an optional [`Waker`] installed before classification starts.
     #[must_use]
     pub(crate) fn open_with_waker(
@@ -156,6 +163,7 @@ impl ResourceTabState {
             config,
             path,
             abs_path,
+            pane_key: None,
             kind,
             probe: None,
             media_preview_enabled,

@@ -24,7 +24,10 @@ fn remember(rt: &mut TestRuntime) {
     rt.set_projection(ProjectionPolicy::Reading);
     rt.select_range(364..371);
     assert_eq!(rt.state.selected_text().as_deref(), Some("Another"));
-    rt.with_tx(|_, tx| tx.scroll_to_instant("document-scroll", 0., 1135.));
+    rt.with_tx(|s, tx| {
+        let key = s.windows[MAIN_WINDOW_KEY].active_scroll_key();
+        tx.scroll_to_instant(key, 0., 1135.);
+    });
     rt.settle_frames(5);
     assert!((rt.main_win().editor_scroll_y.get() - 1135.).abs() < 2.);
 }

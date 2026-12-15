@@ -179,7 +179,7 @@ pub(in crate::view) fn make_table_callbacks(
                     }
                 }
             });
-            tx.focus(EDITOR_KEY, false);
+            tx.focus(s.active_editor_key(&wk_cell), false);
         }),
         on_toggle_menu: Rc::new(move |s, range, cell, _| {
             if !current(s, &wk_t1, true) {

@@ -114,7 +114,7 @@ pub(crate) fn reconcile_open_documents_for_changes(
                 let _ = pdf.reload_if_changed(&abs);
             }
         }
-        for (path, res) in &mut window.sub.resource_tabs {
+        for ((_, path), res) in &mut window.sub.resource_tabs {
             if changes.is_none_or(|c| c.affects(path)) {
                 res.refresh();
             }

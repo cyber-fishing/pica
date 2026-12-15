@@ -122,7 +122,14 @@ pub(super) fn build_cell<S: 'static>(
         .py(cell_py)
         .clip_soft(0.0)
         .hover(theme.hover)
-        .on_press(move |s: &mut S, tx: &mut Tx| {
+        .on_secondary_press(move |s: &mut S, _pos, tx: &mut Tx| {
+            on_ctx(s, range_ctx.clone(), (row_idx, col_idx), tx);
+        });
+    // Only attach cell-entry click when not already editing this cell; otherwise
+    // pointer release after clicking/selecting inside the cell leaf would reset
+    // the caret back to byte 0 (#550).
+    if cell_edit.is_none() {
+        cell = cell.on_press(move |s: &mut S, tx: &mut Tx| {
             let mods = tx.mods();
             let mod_down = if cfg!(any(target_os = "macos", target_os = "ios")) {
                 mods.cmd && !mods.ctrl
@@ -139,10 +146,8 @@ pub(super) fn build_cell<S: 'static>(
                 }
             }
             on_click(s, range_click.clone(), row_idx, col_idx, tx);
-        })
-        .on_secondary_press(move |s: &mut S, _pos, tx: &mut Tx| {
-            on_ctx(s, range_ctx.clone(), (row_idx, col_idx), tx);
         });
+    }
     if inactive_sel.is_some() {
         cell = cell.focus_selected(true).a11y_selected(true);
     }
@@ -470,7 +475,11 @@ pub(super) fn build_cell<S: 'static>(
                     if let Some(part) = selected_bytes(&display_text, cell, sel, &remapped_spans) {
                         highlight = TextHighlight::new(part, theme.selection);
                     }
-                    highlight = highlight.key(crate::view::SELECTION_MARK);
+                    highlight = highlight.key(format!(
+                        "{}{}",
+                        model.pane_prefix(),
+                        crate::view::SELECTION_MARK
+                    ));
                 }
                 t = t.text_highlight(highlight);
             }

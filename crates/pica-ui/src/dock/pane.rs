@@ -21,6 +21,8 @@ pub(crate) struct DockPane {
     pub scroll_y: std::rc::Rc<std::cell::Cell<f32>>,
     /// Per-pane last measured scroll viewport `[x, y, w, h]`.
     pub scroll_rect: std::rc::Rc<std::cell::Cell<Option<[f32; 4]>>>,
+    /// Per-pane last observed mounted visible virtual row range (#549).
+    pub last_visible_row_range: Option<std::ops::Range<usize>>,
 }
 
 impl Default for DockPane {
@@ -43,6 +45,7 @@ impl DockPane {
             projections: BTreeMap::new(),
             scroll_y: std::rc::Rc::new(std::cell::Cell::new(0.0)),
             scroll_rect: std::rc::Rc::new(std::cell::Cell::new(None)),
+            last_visible_row_range: None,
         }
     }
 
@@ -229,37 +232,6 @@ impl DockPane {
         }
         self.strip.close(handle);
         self.entries.remove(&handle).is_some()
-    }
-
-    /// Activates tab by 1-based digit (`1..=8`, or `9` for the last tab).
-    pub(crate) fn activate_digit(&mut self, digit: u8) -> bool {
-        let tabs = self.strip.tabs();
-        if tabs.is_empty() {
-            return false;
-        }
-        let target = if digit == 9 {
-            tabs.last().copied()
-        } else {
-            usize::from(digit)
-                .checked_sub(1)
-                .and_then(|idx| tabs.get(idx).copied())
-        };
-        target.is_some_and(|handle| self.strip.activate(handle))
-    }
-
-    /// Cycles the active tab forward (`+1`) or backward (`-1`) across every tab kind.
-    pub(crate) fn cycle_tab(&mut self, delta: isize) -> Option<PaneTab> {
-        let tabs = self.strip.tabs();
-        if tabs.len() <= 1 {
-            return self.active_tab().cloned();
-        }
-        let active = self.strip.active()?;
-        let pos = tabs.iter().position(|&h| h == active)?;
-        let len = tabs.len() as isize;
-        let next_idx = ((pos as isize + delta).rem_euclid(len)) as usize;
-        let next_handle = tabs[next_idx];
-        self.strip.activate(next_handle);
-        self.entries.get(&next_handle).cloned()
     }
 
     /// Reorders `tab` to sit immediately before `before` (or at the end when `None`).

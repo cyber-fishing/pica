@@ -3,6 +3,7 @@ use super::*;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn frame(
+    key_prefix: &str,
     element: El,
     block_index: usize,
     block_start: BufferOffset,
@@ -21,7 +22,10 @@ pub(super) fn frame(
     let (badge_fill, badge_border, badge_ink) =
         theme.heading_badge_colors(clamped_level, leaf_revealed);
     let mut badge_pill = row()
-        .key(format!("heading-level-{block_index}-{}", leaf.index))
+        .key(format!(
+            "{key_prefix}heading-level-{block_index}-{}",
+            leaf.index
+        ))
         .role("note")
         .label(format!("Heading level {clamped_level}"))
         .w(24.0)
@@ -59,7 +63,7 @@ pub(super) fn frame(
                         w.select_buffer_range(at..at, false);
                     }
                 });
-                tx.focus(EDITOR_KEY, false);
+                tx.focus(s.active_editor_key(&wkey_cb), false);
             });
     }
     let heading_row = row()
@@ -71,7 +75,10 @@ pub(super) fn frame(
         .child(col().grow(1.).min_w(0.).child(element))
         .child(col().pt(top_pad).shrink_by(0.).child(badge_pill));
     let mut box_el = col()
-        .key(format!("heading-frame-{block_index}-{}", leaf.index))
+        .key(format!(
+            "{key_prefix}heading-frame-{block_index}-{}",
+            leaf.index
+        ))
         .w_full()
         .min_w(0.0);
     if hb.padding_x > 0.0 {

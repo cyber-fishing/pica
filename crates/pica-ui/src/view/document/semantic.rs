@@ -94,15 +94,20 @@ pub(super) fn memoized_block_row(
         (shared.highlight_enabled || shared.mermaid_enabled) && (is_code_block || has_nested_fence);
     let is_table = matches!(kind, Some(pica_markdown::SyntaxKind::Table))
         || (is_container_kind && block_bytes.contains(&b'|'));
-    let diag_count = window
-        .sub
-        .problems
-        .active_rows()
-        .iter()
-        .filter(|r| {
-            r.diagnostic.span.start < block_range.end && r.diagnostic.span.end > block_range.start
-        })
-        .count();
+    let diag_count = if window.sub.problems.active_doc_id() == Some(id) {
+        window
+            .sub
+            .problems
+            .active_rows()
+            .iter()
+            .filter(|r| {
+                r.diagnostic.span.start < block_range.end
+                    && r.diagnostic.span.end > block_range.start
+            })
+            .count()
+    } else {
+        0
+    };
     // Only the two affected rows need new highlights when stepping between hits.
     let find_sig = shared
         .find_matches

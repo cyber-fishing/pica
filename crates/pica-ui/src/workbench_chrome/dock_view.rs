@@ -231,11 +231,13 @@ pub(super) fn render_surface(
                 ))
         }
         ActiveSurface::Resource(path) => {
-            let Some(tab) = window.sub.resource_tabs.get(path) else {
+            let slot = pane_slot.unwrap_or(window.sub.dock.active_pane);
+            let Some(tab) = window.sub.resource_tab(slot, path) else {
                 return empty_with_drop();
             };
             let p_mut = path.clone();
             let k_mut = wk.clone();
+            let key_prefix = window.pane_key_prefix(pane_slot);
             let loc = location_bar_for_path(
                 state,
                 wk,
@@ -246,25 +248,18 @@ pub(super) fn render_surface(
                 pane_slot,
                 theme,
             );
-            let viewer = crate::resource_viewer::view::<WorkbenchState>(
+            let viewer = crate::resource_viewer::view_scoped::<WorkbenchState>(
+                &key_prefix,
                 tab,
                 theme,
                 move |s| {
                     s.windows
                         .get_mut(k_mut.as_str())
-                        .and_then(|w| w.sub.resource_tabs.get_mut(&p_mut))
+                        .and_then(|w| w.sub.resource_tab_mut(slot, &p_mut))
                         .unwrap_or_else(|| unreachable!("resource tab exists"))
                 },
                 wk.on_action_tx(dispatch_resource_action),
             );
-            let viewer = match pane_slot {
-                Some(slot) if slot != window.sub.dock.active_pane => viewer.key(format!(
-                    "{}-{}",
-                    slot.key(),
-                    crate::resource_viewer::RESOURCE_VIEWER_KEY
-                )),
-                _ => viewer,
-            };
             col().w_full().grow(1.0).min_h(0.0).child(loc).child(viewer)
         }
         ActiveSurface::Problems => crate::problems::view::<WorkbenchState>(
@@ -381,9 +376,11 @@ pub(super) fn render_surface(
                     theme,
                 )
             });
-            let conflict_banner = disk_conflict_banner_view(state, window_view, wk, doc_id, theme);
+            let surface_prefix = window.pane_key_prefix(pane_slot);
+            let conflict_banner =
+                disk_conflict_banner_view(state, window_view, wk, doc_id, &surface_prefix, theme);
             col()
-                .key("document-surface-col")
+                .key(format!("{surface_prefix}document-surface-col"))
                 .motion(rune::Spring::NONE)
                 .w_full()
                 .grow(1.0)
@@ -511,15 +508,11 @@ pub(super) fn location_bar_for_path(
         .unwrap_or("Workspace")
         .to_owned();
     let pane_width = estimated_pane_width(window, pane_slot);
-    let is_focused = pane_slot.is_none_or(|s| s == window.sub.dock.active_pane);
-    let key_prefix = match pane_slot {
-        Some(slot) if !is_focused => format!("{}-", slot.key()),
-        _ => String::new(),
-    };
-    let is_preview = pane_slot
+    let key_prefix = window.pane_key_prefix(pane_slot);
+    let pane_ref = pane_slot
         .and_then(|s| window.sub.dock.panes.get(&s))
-        .or_else(|| window.sub.dock.active())
-        .is_some_and(|p| p.active_tab().is_some_and(|t| p.is_preview(t)));
+        .or_else(|| window.sub.dock.active());
+    let is_preview = pane_ref.is_some_and(|p| p.active_tab().is_some_and(|t| p.is_preview(t)));
     let mode = match window.sub.session_mode {
         crate::workbench_host::WindowSessionMode::Workspace => LocationBarMode::Workspace,
         crate::workbench_host::WindowSessionMode::SingleFile { .. } => LocationBarMode::SingleFile,
@@ -528,7 +521,9 @@ pub(super) fn location_bar_for_path(
     let props = LocationBarProps {
         workspace_name,
         relative_path: relative_path.to_owned(),
-        return_origin: window.sub.return_origin.clone(),
+        return_origin: pane_ref
+            .and_then(|p| p.return_origin.clone())
+            .or_else(|| window.sub.return_origin.clone()),
         can_go_back: window.sub.dock.history.has_previous(),
         previous_is_folder: matches!(
             window.sub.dock.history.previous(),
@@ -556,13 +551,14 @@ pub(super) fn disk_conflict_banner_view(
     window_view: &WindowView<'_>,
     wk: &WinKey,
     doc_id: DocumentId,
+    key_prefix: &str,
     theme: WorkbenchTheme,
 ) -> El {
     let window = window_view.window;
     if !window.sub.autosave.is_conflicted(doc_id)
         || window.sub.hidden_conflict_docs.contains(&doc_id)
     {
-        return el().key("disk-conflict-banner-empty");
+        return el().key(format!("{key_prefix}disk-conflict-banner-empty"));
     }
     let name = window_view
         .document_path(doc_id)
@@ -572,7 +568,7 @@ pub(super) fn disk_conflict_banner_view(
     let kit = theme.kit();
 
     row()
-        .key("disk-conflict-banner")
+        .key(format!("{key_prefix}disk-conflict-banner"))
         .role("alert")
         .w_full()
         .px(12.0)
@@ -591,7 +587,7 @@ pub(super) fn disk_conflict_banner_view(
                 .child(icon(&glyphs::WARNING, 15.0).color(theme.warning))
                 .child(
                     text(msg)
-                        .key("disk-conflict-message")
+                        .key(format!("{key_prefix}disk-conflict-message"))
                         .font(theme.detail)
                         .color(theme.ink)
                         .truncate(),
@@ -609,7 +605,7 @@ pub(super) fn disk_conflict_banner_view(
                             crate::workbench_host::open_disk_comparison_for(s, k, doc_id);
                         }))
                         .build(&kit)
-                        .key("disk-conflict-compare"),
+                        .key(format!("{key_prefix}disk-conflict-compare")),
                 )
                 .child(
                     Button::new(tr(if saving {
@@ -623,7 +619,7 @@ pub(super) fn disk_conflict_banner_view(
                         crate::workbench_host::load_disk_for_conflict(s, k, doc_id, tx);
                     }))
                     .build(&kit)
-                    .key("disk-conflict-load-disk"),
+                    .key(format!("{key_prefix}disk-conflict-load-disk")),
                 )
                 .child(
                     Button::new(tr("shell.save_as"))
@@ -632,7 +628,7 @@ pub(super) fn disk_conflict_banner_view(
                             crate::workbench_host::open_save_as_dialog(s, k, Some(doc_id), tx);
                         }))
                         .build(&kit)
-                        .key("disk-conflict-save-as"),
+                        .key(format!("{key_prefix}disk-conflict-save-as")),
                 )
                 .child(
                     Button::new(tr("shell.hide_conflict_notice"))
@@ -641,7 +637,7 @@ pub(super) fn disk_conflict_banner_view(
                             crate::workbench_host::hide_conflict_banner(s, k, doc_id);
                         }))
                         .build(&kit)
-                        .key("disk-conflict-hide"),
+                        .key(format!("{key_prefix}disk-conflict-hide")),
                 ),
         )
 }

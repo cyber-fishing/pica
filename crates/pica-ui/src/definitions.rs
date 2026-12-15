@@ -226,6 +226,7 @@ pub(crate) fn glossary_trigger_widget<S: 'static>(
 /// lines in Live Preview and Reading modes.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn glossary_block_card<S: 'static>(
+    key_prefix: &str,
     block: &GlossaryBlock,
     expanded: bool,
     is_read_only: bool,
@@ -248,7 +249,7 @@ pub(crate) fn glossary_block_card<S: 'static>(
         .gap(6.0)
         .shrink_by(0.0)
         .child(action_chip_tx(
-            format!("glossary-open-vault-{idx}"),
+            format!("{key_prefix}glossary-open-vault-{idx}"),
             tr("definitions.open_vault_browser"),
             Tone::Accent,
             false,
@@ -257,7 +258,7 @@ pub(crate) fn glossary_block_card<S: 'static>(
             on_open_vault,
         ))
         .child(action_chip_tx(
-            format!("glossary-toggle-{idx}"),
+            format!("{key_prefix}glossary-toggle-{idx}"),
             toggle_label,
             Tone::Subtle,
             false,
@@ -268,7 +269,7 @@ pub(crate) fn glossary_block_card<S: 'static>(
     if !is_read_only {
         let edit_offset = block.range.start;
         header_actions = header_actions.child(action_chip_tx(
-            format!("glossary-edit-{idx}"),
+            format!("{key_prefix}glossary-edit-{idx}"),
             tr("definitions.edit_source"),
             Tone::Neutral,
             false,
@@ -303,7 +304,7 @@ pub(crate) fn glossary_block_card<S: 'static>(
         .child(header_actions);
 
     let mut card = sunken_card(theme)
-        .key(format!("glossary-card-{idx}"))
+        .key(format!("{key_prefix}glossary-card-{idx}"))
         .role("region")
         .label("Document glossary")
         .px(14.0)
@@ -322,7 +323,7 @@ pub(crate) fn glossary_block_card<S: 'static>(
         for (i, entry) in block.entries.iter().enumerate() {
             list = list.child(
                 row()
-                    .key(format!("glossary-entry-{idx}-{i}"))
+                    .key(format!("{key_prefix}glossary-entry-{idx}-{i}"))
                     .w_full()
                     .min_w(0.0)
                     .items_start()

@@ -115,12 +115,13 @@ pub(super) fn accept_classification(
     let Some(window) = state.windows.get_mut(key) else {
         return Ok(());
     };
-    let Some(loaded) = window
+    let loaded = window
         .sub
         .resource_tabs
-        .get_mut(path)
-        .and_then(ResourceTabState::take_classified_text)
-    else {
+        .iter_mut()
+        .filter(|((_, p), _)| p == path)
+        .find_map(|(_, tab)| tab.take_classified_text());
+    let Some(loaded) = loaded else {
         return Ok(());
     };
     let resource = PaneTab::Resource(path.clone());
@@ -132,7 +133,7 @@ pub(super) fn accept_classification(
         .filter_map(|(&slot, pane)| pane.contains(&resource).then_some(slot))
         .collect();
     if slots.is_empty() {
-        window.sub.resource_tabs.remove(path);
+        window.sub.resource_tabs.retain(|(_, p), _| p != path);
         return Ok(());
     }
     let focused = window.sub.dock.active_tab() == Some(&resource)
@@ -169,7 +170,7 @@ pub(super) fn accept_classification(
     if !focused && let Some(prev) = previous {
         window.pane.activate(prev);
     }
-    window.sub.resource_tabs.remove(path);
+    window.sub.resource_tabs.retain(|(_, p), _| p != path);
     window.sub.dock.history.edit_places(|place| {
         if matches!(place, NavPlace::Resource {path: name} if name == path.as_str()) {
             *place = NavPlace::Document {
@@ -188,7 +189,7 @@ pub(super) fn accept_classification(
         window.sub.sync_visibility(&mut state.workspace);
         state.route(key, |w| w.activate(id));
         restore_incoming_doc_scroll(state, key, slot, id, tx);
-        tx.focus(crate::view::EDITOR_KEY, false);
+        tx.focus(state.active_editor_key(key), false);
     }
     mark_session_dirty(state, key);
     Ok(())

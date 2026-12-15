@@ -13,20 +13,15 @@ use super::host::*;
 use super::types::*;
 
 impl WindowViewMut<'_> {
-    /// Selects the Unicode word surrounding `offset` (double-click).
-    pub fn select_word_at(&mut self, offset: BufferOffset) -> bool {
+    /// Returns the Unicode word byte range surrounding `offset` in the active document (#550).
+    #[must_use]
+    pub(crate) fn word_range_at(&self, offset: BufferOffset) -> Option<Range<BufferOffset>> {
         use unicode_segmentation::UnicodeSegmentation as _;
-        let Some(id) = self.active_document() else {
-            return false;
-        };
-        let Some(document) = self.workspace.document(id) else {
-            return false;
-        };
+        let id = self.active_document()?;
+        let document = self.workspace.document(id)?;
         let text = document.text();
         let row = text.offset_to_point(offset).row;
-        let Some(line_range) = text.line_range(row) else {
-            return false;
-        };
+        let line_range = text.line_range(row)?;
         let line = text.slice(line_range.clone());
         let local = offset
             .get()
@@ -42,24 +37,62 @@ impl WindowViewMut<'_> {
                 }
             }
         }
-        let range = chosen.map_or(offset..offset, |r| {
+        Some(chosen.map_or(offset..offset, |r| {
             BufferOffset::new(line_range.start.get() + r.start)
                 ..BufferOffset::new(line_range.start.get() + r.end)
-        });
+        }))
+    }
+
+    /// Returns the full logical line / paragraph range containing `offset` (#550).
+    #[must_use]
+    pub(crate) fn block_range_at(&self, offset: BufferOffset) -> Option<Range<BufferOffset>> {
+        let id = self.active_document()?;
+        let document = self.workspace.document(id)?;
+        let text = document.text();
+        let row = text.offset_to_point(offset).row;
+        text.line_range(row)
+    }
+
+    /// Sets the primary selection to an explicit oriented `(anchor, head)` pair (#550).
+    pub(crate) fn set_selection_anchor_head(
+        &mut self,
+        anchor: BufferOffset,
+        head: BufferOffset,
+    ) -> bool {
+        let Some(id) = self.active_document() else {
+            return false;
+        };
+        let Some(pane_id) = self.window.active_pane_id(id) else {
+            return false;
+        };
+        let Some(document) = self.workspace.document_mut(id) else {
+            return false;
+        };
+        let Some(pane) = document.pane_mut(pane_id) else {
+            return false;
+        };
+        self.window.vertical_goal = None;
+        self.window.visual_goal = None;
+        self.window.caret_affinity = None;
+        let next = SelectionSet::single(Selection::new(anchor, head));
+        if pane.selections() == &next {
+            return false;
+        }
+        pane.set_selections(next);
+        true
+    }
+
+    /// Selects the Unicode word surrounding `offset` (double-click).
+    pub fn select_word_at(&mut self, offset: BufferOffset) -> bool {
+        let Some(range) = self.word_range_at(offset) else {
+            return false;
+        };
         self.select_buffer_range(range, false)
     }
 
     /// Selects the full logical line / paragraph containing `offset` (triple-click).
     pub fn select_block_at(&mut self, offset: BufferOffset) -> bool {
-        let Some(id) = self.active_document() else {
-            return false;
-        };
-        let Some(document) = self.workspace.document(id) else {
-            return false;
-        };
-        let text = document.text();
-        let row = text.offset_to_point(offset).row;
-        let Some(line_range) = text.line_range(row) else {
+        let Some(line_range) = self.block_range_at(offset) else {
             return false;
         };
         self.select_buffer_range(line_range, false)

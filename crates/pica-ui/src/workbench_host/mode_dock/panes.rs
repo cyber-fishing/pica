@@ -21,6 +21,7 @@ impl WindowSubsystems {
         }
         match tab {
             PaneTab::Pdf(path) => self.move_pdf_tab(from, to, path),
+            PaneTab::Resource(path) => self.move_resource_tab(from, to, path),
             PaneTab::Document(id) => {
                 let stored = self.saved_doc_scroll_anchors.remove(&(from, *id));
                 let shown = visible_y.map(|fallback_y| SavedDocScroll {
@@ -74,6 +75,11 @@ pub(crate) fn move_tab(
     }
     if w.sub.dock.panes[&from].tab_count() == 0 {
         close_split_pane_unchecked(state, key, from, false);
+        if let Some(w) = state.windows.get(key) {
+            for &pane_slot in w.sub.dock.panes.keys() {
+                restore_shown_pane_scroll(w, pane_slot, tx);
+            }
+        }
     } else if leaving && let Some(&PaneTab::Document(id)) = w.sub.dock.panes[&from].active_tab() {
         restore_incoming_doc_scroll(state, key, from, id, tx);
     }
@@ -161,6 +167,17 @@ pub(crate) fn split_tab_right(
                 path.clone(),
                 &state.app.islands.budget,
             );
+        }
+        PaneTab::Resource(path) => {
+            let root = state.workspace.root().to_path_buf();
+            let ws_cfg = *state.workspace.config();
+            let media_enabled = w
+                .settings_panel
+                .applied_settings()
+                .plugins
+                .enabled(plugin_ids::MEDIA_PREVIEW);
+            w.sub
+                .split_resource_to_slot(new_slot, root, ws_cfg, path.clone(), media_enabled);
         }
         _ => {}
     }

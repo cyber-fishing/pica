@@ -349,6 +349,7 @@ pub(in crate::view) fn block_math_body_from_text_runs(runs: &[TextRun]) -> Optio
 /// Footnote definition labels derived strictly from `pica-editor::Container`.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::view) fn wrap_containers(
+    key_prefix: &str,
     block_index: usize,
     block_start: BufferOffset,
     leaf: &LeafSnapshot,
@@ -377,7 +378,9 @@ pub(in crate::view) fn wrap_containers(
                 let rel_off = at.get().saturating_sub(block_start.get());
                 let was_checked = *checked;
                 let checkbox = row()
-                    .key(format!("task-checkbox-b{block_index}-{rel_off}"))
+                    .key(format!(
+                        "{key_prefix}task-checkbox-b{block_index}-{rel_off}"
+                    ))
                     .role("checkbox")
                     .checked(was_checked)
                     .preserve_focus_on_press(true)
@@ -410,7 +413,7 @@ pub(in crate::view) fn wrap_containers(
                                 w.toggle_task_at(box_at);
                             }
                         });
-                        tx.focus(EDITOR_KEY, false);
+                        tx.focus(s.active_editor_key(&k), false);
                     })
                     .child(
                         text(if was_checked { "✓" } else { "" })
@@ -503,7 +506,10 @@ pub(in crate::view) fn wrap_containers(
                         .items_start()
                         .child(
                             row()
-                                .key(format!("footnote-def-badge-b{block_index}-{}", leaf.index))
+                                .key(format!(
+                                    "{key_prefix}footnote-def-badge-b{block_index}-{}",
+                                    leaf.index
+                                ))
                                 .min_w(20.0)
                                 .justify_end()
                                 .shrink_by(0.0)

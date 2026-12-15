@@ -264,7 +264,11 @@ pub(in crate::view) fn virtualized_document(
                 if index >= block_count {
                     return Some(est_sheet.paragraph.font.line_px() + 12.0);
                 }
-                if let Some(measured) = height_table_est.borrow().get(id, height_stamp, index) {
+                if let Some(measured) =
+                    height_table_est
+                        .borrow()
+                        .get(id, pane_id, height_stamp, index)
+                {
                     return Some(measured);
                 }
                 let wv = s.view(Some(&wk_est))?;
@@ -285,9 +289,13 @@ pub(in crate::view) fn virtualized_document(
             {
                 wake();
             }
-            if is_focused_pane && let Some(w) = s.windows.get_mut(wk_vis.as_str()) {
-                w.sub.last_visible_row_range = Some(range.clone());
-                if let Some(cb) = caret_block_idx
+            if let Some(w) = s.windows.get_mut(wk_vis.as_str()) {
+                let target_slot = pane_slot.unwrap_or(w.sub.dock.active_pane);
+                if let Some(dp) = w.sub.dock.panes.get_mut(&target_slot) {
+                    dp.last_visible_row_range = Some(range.clone());
+                }
+                if is_focused_pane
+                    && let Some(cb) = caret_block_idx
                     && !range.contains(&cb)
                 {
                     w.caret_onscreen.set(false);
@@ -461,7 +469,8 @@ pub(in crate::view) fn virtualized_document(
                     if per_row {
                         let tbl = std::rc::Rc::clone(&height_table_row);
                         row_wrapper = row_wrapper.on_layout_any(move |rect, tx| {
-                            tbl.borrow_mut().record(id, height_stamp, index, rect[3]);
+                            tbl.borrow_mut()
+                                .record(id, pid, height_stamp, index, rect[3]);
                             tx.live_only();
                         });
                     }

@@ -104,7 +104,7 @@ pub(super) fn try_probe_live_table_band<S: WindowHost>(
                     next_prep.seek_hops += 1;
                     next_prep.seek_scrolled_vrow = Some(vrow_key.clone());
                     next_prep.goal = Some(goal_x);
-                    tx.scroll_into_view_in("document-scroll", vrow_key.clone());
+                    tx.scroll_into_view_in(prep_cb.scroll_key(), vrow_key.clone());
                     tx.read_layout(vrow_key, move |state: &mut S, _, tx| {
                         if !check_fence_or_abort(state, &next_prep, tx) {
                             return;
@@ -293,7 +293,7 @@ pub(super) fn dispatch_probe<S: WindowHost>(
                     next_prep.seek_hops += 1;
                     next_prep.seek_scrolled_vrow = Some(vrow_key.clone());
                     next_prep.goal = Some(goal_x);
-                    tx.scroll_into_view_in("document-scroll", vrow_key);
+                    tx.scroll_into_view_in(prep.scroll_key(), vrow_key);
                     let leaf_key = neighbour.key.clone();
                     tx.read_layout(leaf_key, move |state: &mut S, rect, tx| {
                         if !check_fence_or_abort(state, &next_prep, tx) {

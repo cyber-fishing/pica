@@ -640,7 +640,8 @@ pub(crate) fn resize_handle<S: 'static>(
             };
             match drag.phase {
                 Phase::Down if drag.clicks >= 2 => {
-                    commit(state, default_w);
+                    drag.data = f32::NAN;
+                    commit(state, default_w.clamp(min_w, max_w));
                     tx.instant();
                 }
                 Phase::Down => {
@@ -648,6 +649,10 @@ pub(crate) fn resize_handle<S: 'static>(
                     tx.live_only();
                 }
                 Phase::Move => {
+                    if drag.clicks >= 2 || !drag.data.is_finite() {
+                        tx.live_only();
+                        return;
+                    }
                     let next = (drag.data + drag.dx * delta_sign)
                         .round()
                         .clamp(min_w, max_w);
@@ -655,8 +660,12 @@ pub(crate) fn resize_handle<S: 'static>(
                     tx.live_only();
                 }
                 Phase::Up => {
+                    if drag.clicks >= 2 || !drag.data.is_finite() {
+                        tx.live_only();
+                        return;
+                    }
                     let final_w = if drag.cancelled() {
-                        drag.data
+                        drag.data.clamp(min_w, max_w)
                     } else {
                         (drag.data + drag.dx * delta_sign)
                             .round()

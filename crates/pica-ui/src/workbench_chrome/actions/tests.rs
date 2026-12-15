@@ -36,7 +36,8 @@ fn writing_defaults_and_keyboard_return_paths() {
     rt.press_key(Key::Text("no_such_action_592".into()));
     assert!(!rt.has_key("desk-comment"));
     rt.press_key(Key::Escape);
-    assert!(rt.element(EDITOR_KEY).focused);
+    let active_editor = rt.main_win().active_editor_key();
+    assert!(rt.element(&active_editor).focused);
     rt.click_settle("desk-focus");
     assert!(!rt.has_key("actions-panel") && !rt.has_key("status-bar"));
     rt.press_key(Key::Escape);
@@ -67,7 +68,8 @@ fn writing_defaults_and_keyboard_return_paths() {
     assert!(rt.element(commands::QUERY_KEY).focused);
     assert!(!rt.has_key("actions-panel"));
     rt.press_key(Key::Escape);
-    assert!(rt.element(EDITOR_KEY).focused);
+    let active_editor = rt.main_win().active_editor_key();
+    assert!(rt.element(&active_editor).focused);
     // Mod+Alt+K / titlebar toggle explicitly opens the persistent Actions sidebar (#542).
     rt.click_settle(INSPECTOR_TOGGLE_KEY);
     assert!(rt.element(QUERY).focused);
@@ -101,9 +103,9 @@ fn split_tools_follow_the_pane_clicked_including_the_inactive_view_menu() {
         "actions-panel",
         "format-doc-btn",
         "history-open-btn",
-        "projection-control",
+        "pane-2-projection-control",
         "pane-1-projection-control",
-        "document-title",
+        "pane-2-document-title",
         "pane-1-document-title",
     ] {
         assert_eq!(
@@ -119,11 +121,11 @@ fn split_tools_follow_the_pane_clicked_including_the_inactive_view_menu() {
         assert!(!rt.has_key(key), "{key}");
     }
     rt.click_settle("pane-1-projection-control");
-    rt.click_settle("projection-reading");
+    rt.click_settle("pane-1-projection-reading");
     assert_eq!(rt.active_doc(), left);
     assert!(!rt.has_key("format-doc-btn"));
     rt.click_settle("pane-2-projection-control");
-    rt.click_settle("projection-live");
+    rt.click_settle("pane-2-projection-live");
     assert_eq!(rt.active_doc(), right);
     rt.select_range(0.."右栏".len());
     rt.click_settle("selection-bold");
@@ -150,7 +152,8 @@ fn split_tools_follow_the_pane_clicked_including_the_inactive_view_menu() {
     assert!(rt.element(commands::QUERY_KEY).focused);
     assert!(!rt.has_key("actions-panel"));
     rt.press_key(Key::Escape);
-    assert!(rt.element(EDITOR_KEY).focused);
+    let active_editor = rt.main_win().active_editor_key();
+    assert!(rt.element(&active_editor).focused);
     assert_eq!(rt.active_doc(), right);
 }
 

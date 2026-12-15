@@ -285,10 +285,15 @@ fn opening_and_reselecting_an_image_accepts_zoom_keys_without_a_first_click() {
     let doc = rt.active_doc();
     let path = rt.state.workspace.resolve("shape.svg").unwrap();
     open(&mut rt, "shape.svg", false);
+    let slot0 = rt.main_win().sub.dock.active_pane;
     assert!(rt.settle_until(3000, 5, |r| {
-        !r.state.windows[MAIN_WINDOW_KEY].sub.resource_tabs[&path].is_loading()
+        !r.state.windows[MAIN_WINDOW_KEY]
+            .sub
+            .resource_tab(slot0, &path)
+            .unwrap()
+            .is_loading()
     }));
-    let tab = &rt.main_win().sub.resource_tabs[&path];
+    let tab = rt.main_win().sub.resource_tab(slot0, &path).unwrap();
     assert!(tab.has_loaded_image(), "{:?}", tab.kind());
     for again in [false, true] {
         if again {
@@ -310,9 +315,21 @@ fn opening_and_reselecting_an_image_accepts_zoom_keys_without_a_first_click() {
                 .focused
         );
         rt.press_key(rune::Key::Text("=".into()));
-        assert!(rt.main_win().sub.resource_tabs[&path].is_image_zoomed());
+        assert!(
+            rt.main_win()
+                .sub
+                .resource_tab(slot0, &path)
+                .unwrap()
+                .is_image_zoomed()
+        );
         rt.press_key(rune::Key::Text("0".into()));
-        assert!(!rt.main_win().sub.resource_tabs[&path].is_image_zoomed());
+        assert!(
+            !rt.main_win()
+                .sub
+                .resource_tab(slot0, &path)
+                .unwrap()
+                .is_image_zoomed()
+        );
         assert_eq!(rt.doc_text(doc), "Keep");
     }
 }

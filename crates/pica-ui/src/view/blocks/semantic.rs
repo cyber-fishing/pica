@@ -69,6 +69,7 @@ pub(super) fn render_semantic_leaf(
 
     let wrap_leaf = |inner: El| {
         wrap_containers(
+            ctx.key_prefix,
             block.index,
             block.range.start,
             leaf,
@@ -229,6 +230,7 @@ pub(super) fn render_semantic_leaf(
     if !leaf_hunks.is_empty() {
         let is_active = active_hunk_id.is_some_and(|aid| leaf_hunks.iter().any(|h| h.id == aid));
         leaf_node = wrap_block_with_inline_review(
+            ctx.key_prefix,
             leaf_node,
             leaf_hunks,
             is_active,

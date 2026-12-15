@@ -300,7 +300,7 @@ pub(crate) fn end(state: &mut WorkbenchState, key: &str, tx: &mut Tx) {
         && matches!(w.sub.dock.active_tab(), Some(PaneTab::Document(_)))
     {
         super::restore_shown_pane_scroll(w, pair.source, tx);
-        tx.focus(crate::view::EDITOR_KEY, false);
+        tx.focus(w.active_editor_key(), false);
     }
 }
 

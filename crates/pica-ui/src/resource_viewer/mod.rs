@@ -110,8 +110,11 @@ pub(crate) use self::types::{
     KeyOutcome, MediaPlaybackState, MediaSnapshot, ResourceAction, ResourceFailure, ResourceKind,
     UnsupportedReason, is_media_class,
 };
+#[cfg(test)]
 #[allow(unused_imports)]
 pub(crate) use self::view::view;
+#[allow(unused_imports)]
+pub(crate) use self::view::view_scoped;
 
 #[cfg(test)]
 #[allow(unused_imports)]

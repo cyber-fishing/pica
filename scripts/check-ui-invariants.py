@@ -8,11 +8,11 @@ Enforces monotonic ratchets so newly introduced anti-patterns fail CI before
 compilation, while existing tracked sites shrink toward zero as issues close:
 
   1. Bare `"document-scroll"` in `scroll_to_*` calls inside production
-     `crates/pica-ui/src/` (tracked in #546 / #549; ratchet: 1).
+     `crates/pica-ui/src/` (fixed in #546 / #549; ratchet: 0).
   2. Inline `.on_drag(...)` closures in production `crates/pica-ui/src/` that
-     omit `Phase::Up` or `.cancelled()` handling (tracked in #550; ratchet: 1).
+     omit `Phase::Up` or `.cancelled()` handling (fixed in #550; ratchet: 0).
   3. Ignored `let _ = ...spawn(` calls in production `crates/pica-ui/src/`
-     (tracked in #551; ratchet: 16).
+     (tightened in #551; ratchet: 14).
 """
 
 from __future__ import annotations
@@ -23,10 +23,10 @@ from pathlib import Path
 import re
 import sys
 
-# Monotonic ratchets: tighten downward as tracked issues (#546, #550, #551) land.
-MAX_BARE_DOCUMENT_SCROLL = 1
-MAX_INCOMPLETE_ON_DRAG = 1
-MAX_IGNORED_SPAWN = 16
+# Monotonic ratchets: tightened as tracked issues (#546, #549, #550, #551) landed.
+MAX_BARE_DOCUMENT_SCROLL = 0
+MAX_INCOMPLETE_ON_DRAG = 0
+MAX_IGNORED_SPAWN = 14
 
 TEST_ONLY_DIRS = frozenset({"tests", "benches", "examples", "layout_audit"})
 TEST_ONLY_FILES = frozenset(

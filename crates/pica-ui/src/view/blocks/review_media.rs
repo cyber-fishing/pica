@@ -80,6 +80,7 @@ pub(super) fn collect_clamped_hunk_ops(
 }
 
 pub(in crate::view) fn build_editorial_unified_diff(
+    key_prefix: &str,
     first_id: u64,
     hunks: &[&crate::agent_inline_review::InlineHunkSnapshot],
     theme: WorkbenchTheme,
@@ -91,7 +92,7 @@ pub(in crate::view) fn build_editorial_unified_diff(
     let style = crate::diff_ui::EditorialDiffStyle::inline_review(theme);
     Some(
         col()
-            .key(format!("agent-hunk-diff-{first_id}"))
+            .key(format!("{key_prefix}agent-hunk-diff-{first_id}"))
             .w_full()
             .min_w(0.0)
             .px(10.0)
@@ -105,6 +106,7 @@ pub(in crate::view) fn build_editorial_unified_diff(
 }
 
 pub(in crate::view) fn build_editorial_split_diff(
+    key_prefix: &str,
     first_id: u64,
     hunks: &[&crate::agent_inline_review::InlineHunkSnapshot],
     theme: WorkbenchTheme,
@@ -116,7 +118,7 @@ pub(in crate::view) fn build_editorial_split_diff(
     let style = crate::diff_ui::EditorialDiffStyle::inline_review(theme);
     Some(
         row()
-            .key(format!("agent-hunk-split-{first_id}"))
+            .key(format!("{key_prefix}agent-hunk-split-{first_id}"))
             .w_full()
             .min_w(0.0)
             .radius(6.0)
@@ -135,6 +137,7 @@ pub(in crate::view) fn build_editorial_split_diff(
 }
 
 pub(in crate::view) fn wrap_block_with_inline_review(
+    key_prefix: &str,
     block_el: El,
     hunks: &[&crate::agent_inline_review::InlineHunkSnapshot],
     is_active: bool,
@@ -177,7 +180,7 @@ pub(in crate::view) fn wrap_block_with_inline_review(
                 .gap(6.0)
                 .child(
                     crate::ui_kit::action_chip_tx(
-                        format!("agent-hunk-revert-{first_id}"),
+                        format!("{key_prefix}agent-hunk-revert-{first_id}"),
                         undo_label,
                         crate::ui_kit::Tone::Danger,
                         false,
@@ -192,7 +195,7 @@ pub(in crate::view) fn wrap_block_with_inline_review(
                 )
                 .child(
                     crate::ui_kit::action_chip_tx(
-                        format!("agent-hunk-keep-{first_id}"),
+                        format!("{key_prefix}agent-hunk-keep-{first_id}"),
                         keep_label,
                         crate::ui_kit::Tone::Subtle,
                         true,
@@ -208,7 +211,7 @@ pub(in crate::view) fn wrap_block_with_inline_review(
 
     if matches!(mode, crate::agent_inline_review::InlineDiffViewMode::Clean) {
         return col()
-            .key(format!("agent-hunk-card-{first_id}"))
+            .key(format!("{key_prefix}agent-hunk-card-{first_id}"))
             .w_full()
             .gap(6.0)
             .py(4.0)
@@ -223,7 +226,7 @@ pub(in crate::view) fn wrap_block_with_inline_review(
     }
 
     let mut card = col()
-        .key(format!("agent-hunk-card-{first_id}"))
+        .key(format!("{key_prefix}agent-hunk-card-{first_id}"))
         .w_full()
         .gap(8.0)
         .px(12.0)
@@ -242,12 +245,13 @@ pub(in crate::view) fn wrap_block_with_inline_review(
 
     match mode {
         crate::agent_inline_review::InlineDiffViewMode::Inline => {
-            if let Some(diff_el) = build_editorial_unified_diff(first_id, hunks, theme) {
+            if let Some(diff_el) = build_editorial_unified_diff(key_prefix, first_id, hunks, theme)
+            {
                 card = card.child(diff_el);
             }
         }
         crate::agent_inline_review::InlineDiffViewMode::Split => {
-            if let Some(split_el) = build_editorial_split_diff(first_id, hunks, theme) {
+            if let Some(split_el) = build_editorial_split_diff(key_prefix, first_id, hunks, theme) {
                 card = card.child(split_el);
             }
         }
@@ -325,7 +329,7 @@ pub(in crate::view) fn make_media_callbacks(
                     if let Some(w) = s.windows.get_mut(&k) {
                         w.media_player_focus_index = None;
                     }
-                    tx.focus(EDITOR_KEY, false);
+                    tx.focus(s.active_editor_key(&k), false);
                     true
                 }
                 crate::rich_islands::media::MediaKeyOutcome::Ignored => false,
@@ -340,7 +344,7 @@ pub(in crate::view) fn make_media_callbacks(
                       _tx: &mut rune::Tx| {
                     if let Some(px) = live_px {
                         s.with_window_mut(&wk_resize, |w| {
-                            w.image_resize_preview = Some((doc_id, node_range, px));
+                            w.image_resize_preview = (px > 0.0).then_some((doc_id, node_range, px));
                         });
                         return;
                     }
@@ -370,7 +374,7 @@ pub(in crate::view) fn make_media_callbacks(
                                 }
                             }
                         });
-                        tx.focus(EDITOR_KEY, false);
+                        tx.focus(s.active_editor_key(k), false);
                     }),
             );
             cb

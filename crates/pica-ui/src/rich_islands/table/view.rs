@@ -272,25 +272,30 @@ pub(crate) fn table_island_view_with_edit<S: 'static>(
         grid = grid.child(insert_row_bar(&table_key, rows, theme));
     }
 
-    // The closest scroll container supplies Rune's virtual viewport. An
-    // x-only wrapper around every grid would mount the entire list. Let
-    // ordinary tables flow with the page and give oversized grids both axes.
+    // Keep `{table_key}-grid-frame` permanently mounted around `grid` so dragging a
+    // column across the viewport width threshold never changes keyed paths and
+    // cancels the active drag (#550). Mount `{table_key}-scroll` as a non-interactive
+    // overlay rect only when `wide` so Find-in-table centering only targets bounded
+    // scroll containers (never unbounded multi-thousand-pixel narrow tables).
+    let scroll_shell = el()
+        .key(format!("{table_key}-grid-frame"))
+        .w_full()
+        .min_w(0.0);
     let grid = if wide {
-        let scroll = el().key(format!("{table_key}-scroll")).w_full().min_w(0.0);
         if rows > super::body::EAGER_ROWS + 1 {
-            scroll
+            scroll_shell
                 .h((viewport[1] * 0.55).clamp(220., 620.))
                 .scroll_xy()
                 .child(grid)
         } else {
-            scroll.scroll_x().child(grid)
+            scroll_shell.scroll_x().child(grid)
         }
     } else {
-        grid
+        scroll_shell.child(grid)
     };
 
-    col()
-        .key(table_key)
+    let mut table_col = col()
+        .key(table_key.clone())
         .role("table")
         .label(format!("Table: {rows} rows, {columns} columns"))
         .row_count(rows)
@@ -300,7 +305,15 @@ pub(crate) fn table_island_view_with_edit<S: 'static>(
         .border(if is_open { 1.0 } else { 0.0 }, outline_color)
         .radius(sheet.table.radius)
         .clip_rounded(sheet.table.radius)
-        .child(grid)
+        .child(grid);
+    if wide {
+        table_col = table_col.child(
+            el().key(format!("{table_key}-scroll"))
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .a11y_hidden(),
+        );
+    }
+    table_col
 }
 
 /// Mounts only the open `rune_kit::Menu` overlay for `model` (used by virtualized

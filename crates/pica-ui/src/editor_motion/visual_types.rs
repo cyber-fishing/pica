@@ -240,6 +240,8 @@ pub(super) struct VisualFence {
 pub(super) struct VisualPrep {
     /// Full context fence verified in every async callback and fallback.
     pub(super) fence: VisualFence,
+    /// Permanent split-pane element key prefix (`""` or `"pane-N-"`, #549).
+    pub(super) key_prefix: String,
     /// `true` for Up, `false` for Down.
     pub(super) up: bool,
     /// Whether the selection anchor stays (Shift).
@@ -268,6 +270,12 @@ pub(super) struct VisualPrep {
     pub(super) seek_scrolled_vrow: Option<String>,
     /// Generation token linking this flight back to [`VisualMotionQueue`].
     pub(super) flight_gen: u64,
+}
+
+impl VisualPrep {
+    pub(super) fn scroll_key(&self) -> String {
+        format!("{}document-scroll", self.key_prefix)
+    }
 }
 
 /// How the synchronous preparation decided to serve the key.
@@ -393,6 +401,7 @@ pub(super) fn visual_layout_fingerprint(state: &impl WorkbenchRead) -> u64 {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_visual_leaf<S: WindowHost>(
     state: &S,
+    key_prefix: &str,
     document: &DocumentSession,
     id: DocumentId,
     block_index: usize,
@@ -515,8 +524,12 @@ pub(super) fn build_visual_leaf<S: WindowHost>(
             ) && leaf.runs.is_empty()));
     VisualLeaf {
         block_index: Some(block_index),
-        key: crate::document::indexed_leaf_key(block_index, leaf.index),
-        vrow_key: crate::view::virtual_row_key(id, block_index, block_count),
+        key: format!(
+            "{key_prefix}{}",
+            crate::document::indexed_leaf_key(block_index, leaf.index)
+        ),
+        vrow_key: crate::view::virtual_row_key(id, block_index, block_count)
+            .map(|k| format!("{key_prefix}{k}")),
         segments,
         rendered_len,
         fallback_buffer: leaf.content_range.start,
@@ -529,6 +542,7 @@ pub(super) fn build_visual_leaf<S: WindowHost>(
 /// Builds the synthetic trailing empty line leaf presented after a final newline
 /// (or in an empty document).
 pub(super) fn build_trailing_visual_leaf(
+    key_prefix: &str,
     id: DocumentId,
     block_count: usize,
     text_end: BufferOffset,
@@ -543,8 +557,9 @@ pub(super) fn build_trailing_visual_leaf(
     };
     VisualLeaf {
         block_index: None,
-        key: crate::view::TRAILING_CARET_KEY.to_owned(),
-        vrow_key: crate::view::virtual_row_key(id, block_count, block_count),
+        key: format!("{key_prefix}{}", crate::view::TRAILING_CARET_KEY),
+        vrow_key: crate::view::virtual_row_key(id, block_count, block_count)
+            .map(|k| format!("{key_prefix}{k}")),
         segments: Vec::new(),
         rendered_len: 0,
         fallback_buffer: text_end,

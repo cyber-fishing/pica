@@ -158,7 +158,7 @@ pub(super) fn restore_viewer(
         }
         ViewPosition::Resource(pos) => {
             if let Some(ms) = pos.position_ms()
-                && let Some(res) = w.sub.resource_tabs.get_mut(path)
+                && let Some(res) = w.sub.resource_tab_mut(slot, path)
             {
                 res.seek_to_secs(ms as f64 / 1000., true);
             }

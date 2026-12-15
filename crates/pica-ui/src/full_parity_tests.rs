@@ -881,8 +881,10 @@ fn m3_split_pane_has_independent_pane_id_caret_projection_and_non_colliding_keys
         2
     );
 
-    rt.click_frame("projection-control");
-    rt.click_frame("projection-live");
+    let k0 = slots[0].key();
+    let k1 = slots[1].key();
+    rt.click_frame(&format!("{k1}-projection-control"));
+    rt.click_frame(&format!("{k1}-projection-live"));
     assert_eq!(rt.main_win().sub.dock.active_pane, slots[1]);
     let doc = rt.state.workspace.document(doc_id).unwrap();
     assert_eq!(
@@ -894,8 +896,8 @@ fn m3_split_pane_has_independent_pane_id_caret_projection_and_non_colliding_keys
         ProjectionPolicy::LiveWysiwyg
     );
 
-    rt.click_frame("projection-control");
-    rt.click_frame("projection-raw");
+    rt.click_frame(&format!("{k1}-projection-control"));
+    rt.click_frame(&format!("{k1}-projection-raw"));
     assert_eq!(rt.main_win().sub.dock.active_pane, slots[1]);
     assert_eq!(
         rt.state
@@ -907,8 +909,8 @@ fn m3_split_pane_has_independent_pane_id_caret_projection_and_non_colliding_keys
             .projection(),
         ProjectionPolicy::RawSource
     );
-    rt.click_frame("projection-control");
-    rt.click_frame("projection-live");
+    rt.click_frame(&format!("{k0}-projection-control"));
+    rt.click_frame(&format!("{k0}-projection-live"));
 
     let mut key_counts = std::collections::BTreeMap::<String, usize>::new();
     for el in rt.elements() {
@@ -917,16 +919,20 @@ fn m3_split_pane_has_independent_pane_id_caret_projection_and_non_colliding_keys
         }
     }
     for critical in [
-        "editor",
-        "document-scroll",
-        "document-title",
-        "projection-control",
-        "pane-1-projection-control",
-        "pane-1-editor",
-        "pane-1-document-scroll",
-        "pane-1-document-title",
+        format!("{k0}-editor"),
+        format!("{k0}-document-scroll"),
+        format!("{k0}-document-title"),
+        format!("{k0}-projection-control"),
+        format!("{k1}-projection-control"),
+        format!("{k1}-editor"),
+        format!("{k1}-document-scroll"),
+        format!("{k1}-document-title"),
     ] {
-        assert_eq!(key_counts.get(critical).copied(), Some(1), "key={critical}");
+        assert_eq!(
+            key_counts.get(critical.as_str()).copied(),
+            Some(1),
+            "key={critical}"
+        );
     }
 
     rt.with_tx(|s, tx| {
@@ -1102,7 +1108,13 @@ fn m3_tab_reorder_split_overflow_forward_and_rename_rebasing() {
     fs::rename(root.join("docs"), root.join("archive")).unwrap();
     crate::workbench_host::rebase_renamed_path(&mut rt.state, "docs", "archive");
     let expected = rt.state.workspace.resolve("archive/clip.bin").unwrap();
-    assert!(rt.main_win().sub.resource_tabs.contains_key(&expected));
+    assert!(
+        rt.main_win()
+            .sub
+            .resource_tabs
+            .keys()
+            .any(|(_, p)| p == &expected)
+    );
     assert_eq!(
         rt.main_win().sub.active_surface,
         ActiveSurface::Resource(expected)

@@ -325,10 +325,7 @@ pub(crate) fn projection_control(
     use rune_kit::{Menu, MenuItem, Placement, glyphs};
     let (doc_id, pane_slot) = target;
     let open = view.window.sub.projection_menu == Some(target);
-    let key_prefix = match pane_slot {
-        Some(slot) if view.window.sub.dock.active_pane != slot => format!("{}-", slot.key()),
-        _ => String::new(),
-    };
+    let key_prefix = view.window.pane_key_prefix(pane_slot);
     let projection = view
         .document_and_pane_in_slot(pane_slot, doc_id)
         .map(|(_, pane, _)| pane.projection())
@@ -450,7 +447,7 @@ pub(crate) fn projection_control(
                             s.set_projection(policy);
                         });
                         crate::workbench_host::mark_session_dirty(state, key);
-                        tx.focus(crate::view::EDITOR_KEY, false);
+                        tx.focus(state.active_editor_key(key), false);
                     }
                 })),
         );
@@ -572,7 +569,7 @@ pub(in crate::view) fn build_frontmatter_card(
             s.route(&k, |w| {
                 if current(w) {
                     w.select_buffer_range(BufferOffset::ZERO..BufferOffset::ZERO, false);
-                    tx.focus(EDITOR_KEY, false);
+                    tx.focus(w.window.active_editor_key(), false);
                     crate::input::reveal_caret(tx);
                 }
             });

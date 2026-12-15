@@ -379,23 +379,26 @@ pub(super) fn open_workspace_path_inner(
     let root = state.workspace.root().to_path_buf();
     let ws_cfg = *state.workspace.config();
     let media_enabled = applied.plugins.enabled(plugin_ids::MEDIA_PREVIEW);
-    state.with_window_ctx(window_key, |ctx| {
+    let res_focus_key = state.with_window_ctx(window_key, |ctx| {
         let waker = ctx.window.sub.waker.clone();
         let tab = ctx
             .window
             .sub
             .resource_tabs
-            .entry(resolved.clone())
+            .entry((target_slot, resolved.clone()))
             .or_insert_with(|| {
-                ResourceTabState::open_with_waker(
+                let mut t = ResourceTabState::open_with_waker(
                     root,
                     ws_cfg,
                     resolved.clone(),
                     media_enabled,
                     true,
                     waker,
-                )
+                );
+                t.set_pane_key(Some(target_slot.key()));
+                t
             });
+        tab.set_pane_key(Some(target_slot.key()));
         tab.set_media_preview_enabled(media_enabled);
         ctx.window.settings_panel.set_open(false);
         ctx.window.sub.active_surface = ActiveSurface::Resource(resolved.clone());
@@ -417,9 +420,14 @@ pub(super) fn open_workspace_path_inner(
             ctx.window.sub.sidebar_collapsed,
         );
         ctx.window.sub.sync_visibility(ctx.workspace);
+        format!(
+            "{}{}",
+            ctx.window.pane_key_prefix(Some(target_slot)),
+            crate::resource_viewer::RESOURCE_VIEWER_KEY
+        )
     });
-    if !preview {
-        tx.focus(crate::resource_viewer::RESOURCE_VIEWER_KEY, false);
+    if !preview && let Some(focus_key) = res_focus_key {
+        tx.focus(focus_key, false);
     }
     mark_session_dirty(state, window_key);
     Ok(())
@@ -713,19 +721,7 @@ pub(crate) fn dispatch_command_effect(
         }
         CommandEffect::NewNote => create_quick_blank_note_in_workspace(state, window_key, tx),
         CommandEffect::SplitRight => dispatch_split_right(state, window_key, tx),
-        CommandEffect::FocusNextPane => {
-            let focused_doc = state
-                .with_window_ctx(window_key, |ctx| {
-                    ctx.window.sub.dock.next_pane().is_some_and(|slot| {
-                        ctx.window
-                            .focus_dock_slot(ctx.workspace, &mut ctx.app.save_flow, slot, tx)
-                    }) && matches!(ctx.window.sub.active_surface, ActiveSurface::Document)
-                })
-                .unwrap_or(false);
-            if focused_doc {
-                tx.focus(crate::view::EDITOR_KEY, false);
-            }
-        }
+        CommandEffect::FocusNextPane => super::pane_tabs::focus_next_pane(state, window_key, tx),
         CommandEffect::ReopenClosedTab => reopen_closed_tab(state, window_key, tx),
         CommandEffect::ToggleActionsPanel => {
             crate::workbench_chrome::actions::toggle_panel(state, window_key, tx);
@@ -1405,10 +1401,14 @@ pub(crate) fn dispatch_files_action(
         FilesAction::OpenSplit(path) => {
             state.with_window_mut(window_key, |window| {
                 let active = window.sub.dock.active_pane;
-                let _ = window
+                if window
                     .sub
                     .dock
-                    .split_pane(active, rune_kit::DockEdge::Right);
+                    .split_pane(active, rune_kit::DockEdge::Right)
+                    .is_some()
+                {
+                    restore_shown_pane_scroll(window, active, tx);
+                }
             });
             let prefer_async = !state.isolated && !rune::is_headless();
             let _ = open_workspace_path_inner(
@@ -1430,7 +1430,8 @@ pub(crate) fn dispatch_files_action(
                 && let Ok(rel) = state.workspace.resolve(&path)
             {
                 state.with_window_mut(window_key, |w| {
-                    if let Some(tab) = w.sub.resource_tabs.get_mut(&rel) {
+                    let active = w.sub.dock.active_pane;
+                    if let Some(tab) = w.sub.resource_tab_mut(active, &rel) {
                         tab.start_playback();
                     }
                 });

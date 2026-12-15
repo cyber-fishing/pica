@@ -809,8 +809,7 @@ pub(crate) fn status_bar_section(
         }
         ActiveSurface::Resource(path) => window
             .sub
-            .resource_tabs
-            .get(path)
+            .resource_tab(window.sub.dock.active_pane, path)
             .and_then(|r| r.media_kind())
             .map(ActiveTargetStatus::Media),
         _ => None,

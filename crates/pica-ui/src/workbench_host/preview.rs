@@ -63,12 +63,7 @@ pub(crate) fn open_tab(
             close_document_in_slot(state, key, slot, id, DocumentClose::ReplacePreview);
         }
         Some(PaneTab::Pdf(path)) => w.sub.remove_pdf_tab(slot, &path),
-        Some(PaneTab::Resource(path)) => {
-            let tab = PaneTab::Resource(path.clone());
-            if !w.sub.dock.panes.values().any(|p| p.contains(&tab)) {
-                w.sub.resource_tabs.remove(&path);
-            }
-        }
+        Some(PaneTab::Resource(path)) => w.sub.remove_resource_tab(slot, &path),
         _ => {}
     }
 }

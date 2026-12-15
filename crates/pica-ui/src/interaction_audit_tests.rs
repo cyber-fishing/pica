@@ -17,7 +17,7 @@ use pica_workspace::DocumentId;
 use rune::{Ime, Key};
 
 use crate::layout_audit::AuditRect;
-use crate::state::WindowHost as _;
+use crate::state::{WindowHost as _, WorkbenchRead as _};
 use crate::test_support::{
     FRAME_DT, RICH_AUDIT_MD, TestRuntime, TestWorkbench, cmd_key, cmd_shift_key,
 };
@@ -118,6 +118,14 @@ const RUNE_KIT_LOCAL_SUBKEYS: &[&str] = &[
     "press-hover",
     "press-strip",
     "scroll-bar",
+    "split-divider",
+    "split-first",
+    "split-handle-anchor",
+    "split-handle-track",
+    "split-panes",
+    "split-second",
+    "split-spacer-first",
+    "split-spacer-second",
     "suffix",
     "text",
     "thumb",
@@ -429,7 +437,12 @@ fn run_fuzz_seed(seed: u64, steps: usize) {
                 if let Some(rect) = rt
                     .elements()
                     .into_iter()
-                    .find(|e| !e.exiting && e.key.as_deref() == Some("document-scroll"))
+                    .find(|e| {
+                        !e.exiting
+                            && e.key.as_deref().is_some_and(|k| {
+                                k == "document-scroll" || k.ends_with("-document-scroll")
+                            })
+                    })
                     .map(|e| e.rect)
                 {
                     let x = rng.f32_range(
@@ -456,7 +469,12 @@ fn run_fuzz_seed(seed: u64, steps: usize) {
                 if let Some(rect) = rt
                     .elements()
                     .into_iter()
-                    .find(|e| !e.exiting && e.key.as_deref() == Some("document-scroll"))
+                    .find(|e| {
+                        !e.exiting
+                            && e.key.as_deref().is_some_and(|k| {
+                                k == "document-scroll" || k.ends_with("-document-scroll")
+                            })
+                    })
                     .map(|e| e.rect)
                 {
                     let x0 = rng.f32_range(
@@ -627,21 +645,9 @@ fn run_fuzz_seed(seed: u64, steps: usize) {
         };
         trace.push(desc);
 
-        // Enforce hard universal invariants after every step.
-        // Multi-pane duplicate global keys (`block-DocumentId-*`, etc.) are tracked in `#549`,
-        // while full `el.path` uniqueness is strictly enforced in every mode.
-        let multi_pane = rt.main_win().sub.dock.panes.len() > 1;
+        // Enforce all hard universal invariants after every step (single and split panes alike).
         let ctx = format_trace(seed, steps, &trace);
-        assert_workbench_invariants(
-            &mut rt,
-            InvariantOptions {
-                unique_paths: true,
-                unique_keys: !multi_pane,
-                allowed_duplicate_keys: &[],
-                clean_gestures_when_not_pressing: false,
-            },
-            &ctx,
-        );
+        assert_workbench_invariants(&mut rt, InvariantOptions::default(), &ctx);
     }
 
     // Close overlays cleanly and verify idle window settles without busy wake loops.
@@ -827,7 +833,6 @@ fn fuzz_repro_from_env() {
 // ---------------------------------------------------------------------------
 
 #[test]
-#[ignore = "tracked in #546: drag selection outside viewport/window does not auto-scroll"]
 fn sentinel_546_drag_outside_window_auto_scrolls_and_extends_selection() {
     let body = (0..80)
         .map(|i| format!("Line {i:02} — dragging beyond the window bottom must auto-scroll.\n\n"))
@@ -1073,7 +1078,6 @@ fn wave2_553_overlay_z_order_escape_and_toggle_symmetry() {
 }
 
 #[test]
-#[ignore = "tracked in #549: split-pane right doc click cancelled & duplicate keys emitted"]
 fn sentinel_549_split_pane_right_doc_accepts_click_and_emits_zero_duplicate_keys() {
     let mut rt = TestWorkbench::new()
         .with_files(&[
@@ -1092,7 +1096,6 @@ fn sentinel_549_split_pane_right_doc_accepts_click_and_emits_zero_duplicate_keys
 }
 
 #[test]
-#[ignore = "tracked in #550: sidebar resize double-click overwrites reset with min_w on Phase::Up"]
 fn sentinel_550_sidebar_resize_double_click_resets_to_default_width() {
     let mut rt = TestWorkbench::new()
         .with_file("a.md", "# A\n")
@@ -1312,5 +1315,336 @@ fn wave3_556_search_phase_and_multi_window_ownership() {
             .app
             .github
             .owns_window(MAIN_WINDOW_KEY, |k| rt.state.windows.contains_key(k))
+    );
+}
+
+#[test]
+fn wave4_546_drag_autoscroll_up_escape_and_split_pane_isolation() {
+    use crate::state::MAIN_WINDOW_KEY;
+    let body = (0..80)
+        .map(|i| format!("Line {i:02} — continuous edge drag auto-scroll target paragraph.\n\n"))
+        .collect::<String>();
+
+    // 1. Upward drag outside top edge auto-scrolls upward, extends selection backward,
+    //    and Escape cleanly stops auto-scroll with zero leaked gestures.
+    let mut rt = TestWorkbench::new()
+        .with_file("long.md", &body)
+        .open_markdown("long.md")
+        .boot((1000.0, 560.0), true);
+    rt.focus_editor();
+    rt.with_tx(|s, tx| {
+        let key = s.windows[MAIN_WINDOW_KEY].active_scroll_key();
+        tx.scroll_to_instant(key, 0.0, 500.0);
+    });
+    rt.settle_frames(5);
+    let start_y = rt.main_win().editor_scroll_y.get();
+    assert!(start_y > 400.0, "precondition scroll_y={start_y}");
+
+    let vp = rt.element_rect(&rt.main_win().active_scroll_key());
+    let x0 = vp[0] + vp[2] * 0.4;
+    let y0 = vp[1] + vp[3] * 0.5;
+    rt.pointer_move(x0, y0);
+    rt.pointer_down(x0, y0);
+    rt.settle_frames(3);
+    rt.pointer_move(x0, -32.0);
+    rt.pointer_leave();
+    for _ in 0..24 {
+        rt.frame(FRAME_DT);
+    }
+    let after_up_y = rt.main_win().editor_scroll_y.get();
+    assert!(
+        after_up_y < start_y - 80.0,
+        "dragging above window top must auto-scroll upward (before={start_y}, after={after_up_y})"
+    );
+    let sel_up = rt.primary_selection(rt.active_doc());
+    assert!(
+        sel_up.head < sel_up.anchor,
+        "upward drag auto-scroll must extend selection backward (got {sel_up:?})"
+    );
+
+    // Pressing Escape mid-drag cancels the active drag cleanly without releasing pointer first.
+    rt.press_key(Key::Escape);
+    rt.settle_frames(3);
+    assert!(
+        !rt.main_win().pointer_pressing && rt.main_win().pointer_drag_scroll.is_none(),
+        "Escape must cancel active drag auto-scroll cleanly"
+    );
+    rt.pointer_up(x0, -32.0);
+    rt.settle_frames(3);
+    assert_workbench_invariants(
+        &mut rt,
+        InvariantOptions::default(),
+        "wave4_546 upward + Esc",
+    );
+
+    // 2. Split pane: dragging past the bottom of the right pane auto-scrolls ONLY the right pane.
+    let mut split = TestWorkbench::new()
+        .with_files(&[("left.md", &body), ("right.md", &body)])
+        .open_markdown("left.md")
+        .boot((1280.0, 620.0), true);
+    split.press(cmd_key('\\'));
+    split.with_tx(|s, tx| {
+        crate::workbench_host::open_workspace_path(s, MAIN_WINDOW_KEY, "right.md", false, tx)
+            .unwrap();
+    });
+    split.settle_frames(5);
+    let slots = split.main_win().sub.dock.pane_order();
+    assert_eq!(slots.len(), 2);
+    let (left_slot, right_slot) = (slots[0], slots[1]);
+    let right_scroll_key = format!("{}-document-scroll", right_slot.key());
+    let rvp = split.element_rect(&right_scroll_key);
+    let rx = rvp[0] + rvp[2] * 0.4;
+    let ry = rvp[1] + 72.0;
+
+    split.pointer_move(rx, ry);
+    split.pointer_down(rx, ry);
+    split.settle_frames(3);
+    split.pointer_move(rx, 700.0);
+    split.pointer_leave();
+    for _ in 0..25 {
+        split.frame(FRAME_DT);
+    }
+    let left_y = split.main_win().sub.dock.panes[&left_slot].scroll_y.get();
+    let right_y = split.main_win().sub.dock.panes[&right_slot].scroll_y.get();
+    split.pointer_up(rx, 700.0);
+    split.settle_frames(3);
+
+    assert!(
+        right_y > 80.0,
+        "right split pane must auto-scroll when dragging past its bottom (got {right_y})"
+    );
+    assert!(
+        left_y.abs() < 1.0,
+        "left split pane must remain unaffected during right-pane drag auto-scroll (got {left_y})"
+    );
+    assert_workbench_invariants(&mut split, InvariantOptions::default(), "wave4_546 split");
+}
+
+#[test]
+fn wave4_549_split_pane_first_click_widgets_and_resource_isolation() {
+    use crate::state::MAIN_WINDOW_KEY;
+    let mut rt = TestWorkbench::new()
+        .with_files(&[
+            (
+                "left.md",
+                "# Left\n\n- [ ] left task item\n\nLeft click paragraph.\n",
+            ),
+            (
+                "right.md",
+                "# Right\n\n- [ ] right task item\n\nRight click paragraph.\n",
+            ),
+        ])
+        .with_binary_files(&[("photo.png", crate::test_support::MINIMAL_PNG_BYTES)])
+        .open_markdown("left.md")
+        .live()
+        .boot((1280.0, 720.0), true);
+
+    let left_doc = rt.active_doc();
+    rt.press(cmd_key('\\'));
+    rt.with_tx(|s, tx| {
+        crate::workbench_host::open_workspace_path(s, MAIN_WINDOW_KEY, "right.md", false, tx)
+            .unwrap();
+    });
+    rt.settle_frames(5);
+    let right_doc = rt.active_doc();
+    assert_ne!(left_doc, right_doc);
+    let slots = rt.main_win().sub.dock.pane_order();
+    assert_eq!(slots.len(), 2);
+    let (left_slot, right_slot) = (slots[0], slots[1]);
+    assert_eq!(rt.main_win().sub.dock.active_pane, right_slot);
+
+    // 1. First click on unfocused LEFT pane's text focuses left pane and places caret immediately.
+    let left_leaf = rt
+        .elements()
+        .into_iter()
+        .find(|e| {
+            !e.exiting
+                && e.text
+                    .as_deref()
+                    .is_some_and(|t| t.contains("Left click paragraph"))
+        })
+        .expect("left paragraph leaf")
+        .rect;
+    let lx = left_leaf[0] + 40.0;
+    let ly = left_leaf[1] + left_leaf[3] * 0.5;
+    rt.pointer_move(lx, ly);
+    rt.pointer_down(lx, ly);
+    rt.settle_frames(3);
+    rt.pointer_up(lx, ly);
+    rt.settle_frames(3);
+    assert_eq!(
+        rt.main_win().sub.dock.active_pane,
+        left_slot,
+        "first click on unfocused left split pane must focus left pane"
+    );
+    assert!(
+        rt.caret_head(left_doc) > 0,
+        "first click on unfocused left split pane must place caret inside paragraph"
+    );
+
+    // 2. First click on unfocused RIGHT pane's task checkbox toggles it without needing two clicks.
+    let right_cb_key = rt
+        .elements()
+        .into_iter()
+        .find(|e| {
+            !e.exiting
+                && e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with(&format!("{}-task-checkbox-", right_slot.key())))
+        })
+        .and_then(|e| e.key)
+        .expect("scoped right-pane task checkbox key");
+    rt.click_settle(&right_cb_key);
+    assert!(
+        rt.doc_text(right_doc).contains("- [x] right task item"),
+        "first click on unfocused right pane checkbox must toggle task (got {:?})",
+        rt.doc_text(right_doc)
+    );
+    assert_workbench_invariants(
+        &mut rt,
+        InvariantOptions::default(),
+        "wave4_549 docs + widgets",
+    );
+
+    // 3. Same resource opened in two split panes gets independent per-pane ResourceTabState
+    //    entries and emits zero duplicate global keys.
+    rt.with_tx(|s, tx| {
+        crate::workbench_host::open_workspace_path(s, MAIN_WINDOW_KEY, "photo.png", false, tx)
+            .unwrap();
+    });
+    rt.settle_frames(4);
+    let res_path = rt.state.workspace.resolve("photo.png").unwrap();
+    let active_slot = rt.main_win().sub.dock.active_pane;
+    rt.with_tx(|s, tx| {
+        crate::workbench_host::split_tab_right(
+            s,
+            MAIN_WINDOW_KEY,
+            active_slot,
+            &crate::dock::PaneTab::Resource(res_path.clone()),
+            tx,
+        );
+    });
+    rt.settle_frames(5);
+    let res_count = rt
+        .main_win()
+        .sub
+        .resource_tabs
+        .keys()
+        .filter(|(_, p)| p == &res_path)
+        .count();
+    assert_eq!(
+        res_count, 2,
+        "splitting a resource tab must create independent per-pane resource_tabs entries"
+    );
+    assert_workbench_invariants(
+        &mut rt,
+        InvariantOptions::default(),
+        "wave4_549 split resource",
+    );
+}
+
+#[test]
+fn wave4_550_double_click_word_drag_and_drag_cancel_cleanup() {
+    // 1. Double-click + drag selects by whole-word granularity.
+    let mut rt = TestWorkbench::new()
+        .with_file("words.md", "Alpha beta gamma delta epsilon.\n")
+        .open_markdown("words.md")
+        .boot((1000.0, 600.0), true);
+    rt.focus_editor();
+    let leaf = rt
+        .elements()
+        .into_iter()
+        .find(|e| {
+            !e.exiting
+                && e.text
+                    .as_deref()
+                    .is_some_and(|t| t.contains("Alpha beta gamma"))
+        })
+        .expect("words leaf")
+        .rect;
+    let y = leaf[1] + leaf[3] * 0.5;
+    let x_start = leaf[0] + 12.0; // inside "Alpha"
+    let x_end = leaf[0] + 85.0; // inside "gamma"
+    rt.pointer_move(x_start, y);
+    rt.pointer_down(x_start, y);
+    rt.frame(FRAME_DT);
+    rt.pointer_up(x_start, y);
+    rt.frame(FRAME_DT);
+    // Second press + drag forward without releasing.
+    rt.pointer_down(x_start, y);
+    rt.settle_frames(2);
+    rt.pointer_move(x_end, y);
+    rt.settle_frames(3);
+    rt.pointer_up(x_end, y);
+    rt.settle_frames(3);
+
+    let selected = rt.state.selected_text().unwrap_or_default();
+    assert!(
+        selected.starts_with("Alpha") && selected.len() >= "Alpha beta".len(),
+        "double-click + drag must extend selection at whole-word granularity (got {selected:?})"
+    );
+    assert!(
+        !selected.ends_with(' ') && selected.chars().all(|c| c.is_alphanumeric() || c == ' '),
+        "word-drag selection should snap to word boundary (got {selected:?})"
+    );
+    assert_workbench_invariants(&mut rt, InvariantOptions::default(), "wave4_550 word drag");
+
+    // 2. Sidebar resize drag cancelled by Escape restores original width cleanly.
+    rt.open_navigation();
+    let before_w = rt.main_win().sub.sidebar_width;
+    let hrect = rt.element_rect("sidebar-resize-handle");
+    let (hx, hy) = (hrect[0] + hrect[2] * 0.5, hrect[1] + hrect[3] * 0.5);
+    rt.pointer_move(hx, hy);
+    rt.pointer_down(hx, hy);
+    rt.frame(FRAME_DT);
+    rt.pointer_move(hx + 70.0, hy);
+    rt.frame(FRAME_DT);
+    rt.press_key(Key::Escape);
+    rt.settle_frames(3);
+    let after_cancel_w = rt.main_win().sub.sidebar_width;
+    assert!(
+        (after_cancel_w - before_w).abs() < 2.0,
+        "Escape during sidebar resize must restore original width (before={before_w}, after={after_cancel_w})"
+    );
+    rt.pointer_up(hx + 70.0, hy);
+    rt.settle_frames(3);
+
+    // 3. Split tab drag cancelled by Escape clears `dragging_tab` cleanly with zero gesture leaks.
+    rt.press(cmd_key('\\'));
+    rt.settle_frames(4);
+    let tab_key = rt
+        .elements()
+        .into_iter()
+        .find(|e| {
+            !e.exiting
+                && e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("pane-") && k.contains("-tab-doc:"))
+        })
+        .and_then(|e| e.key)
+        .expect("split pane tab key");
+    let trect = rt.element_rect(&tab_key);
+    let (tx0, ty0) = (trect[0] + trect[2] * 0.5, trect[1] + trect[3] * 0.5);
+    rt.pointer_move(tx0, ty0);
+    rt.pointer_down(tx0, ty0);
+    rt.frame(FRAME_DT);
+    rt.pointer_move(tx0 + 40.0, ty0);
+    rt.frame(FRAME_DT);
+    assert!(
+        rt.main_win().sub.dragging_tab.is_some(),
+        "dragging a split tab past threshold must enter dragging_tab state"
+    );
+    rt.press_key(Key::Escape);
+    rt.settle_frames(3);
+    assert!(
+        rt.main_win().sub.dragging_tab.is_none(),
+        "cancelling a tab drag via Escape must clear dragging_tab"
+    );
+    rt.pointer_up(tx0 + 40.0, ty0);
+    rt.settle_frames(3);
+    assert_workbench_invariants(
+        &mut rt,
+        InvariantOptions::default(),
+        "wave4_550 tab drag cancel",
     );
 }

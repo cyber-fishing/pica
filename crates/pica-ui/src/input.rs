@@ -528,13 +528,13 @@ fn paste_window(state: &mut WindowViewMut<'_>, text: &str, tx: &mut Tx) {
 
 fn reveal_after_edit(window: &WindowViewMut<'_>, tx: &mut Tx) {
     if let Some(row) = crate::editor_motion::offscreen_caret_vrow_key(window) {
-        tx.scroll_into_view_in("document-scroll", row);
+        tx.scroll_into_view_in(window.window.active_scroll_key(), row);
     }
     reveal_caret(tx);
 }
 
 pub(crate) fn reveal_caret(tx: &mut Tx) {
-    tx.scroll_into_view_in("document-scroll", crate::view::EDITOR_CARET);
+    tx.scroll_into_view(crate::view::EDITOR_CARET);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

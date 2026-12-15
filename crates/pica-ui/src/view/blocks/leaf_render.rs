@@ -279,6 +279,7 @@ pub(super) fn finalize_block_wrapper(
         let is_active =
             active_hunk_id.is_some_and(|aid| block_level_hunks.iter().any(|h| h.id == aid));
         block_element = wrap_block_with_inline_review(
+            ctx.key_prefix,
             block_element,
             block_level_hunks,
             is_active,

@@ -199,23 +199,24 @@ pub(crate) struct HeightEnvStamp {
     pub policy: ProjectionPolicy,
 }
 
-/// Per-document table of actual laid-out virtual block heights fed back from
+/// Per-`(document, pane)` table of actual laid-out virtual block heights fed back from
 /// `El::on_layout_any` with zero `view()` rebuilds, matching OpenCode Rune's
-/// `HeightTable` feedback loop.
+/// `HeightTable` feedback loop while keeping split panes of the same document isolated (#549).
 #[derive(Default)]
 pub(crate) struct VirtualHeightTable {
     pub(super) docs: std::collections::HashMap<
-        DocumentId,
+        (DocumentId, PaneId),
         (HeightEnvStamp, std::collections::HashMap<usize, f32>),
     >,
 }
 
 impl VirtualHeightTable {
-    /// Records the measured logical height `height` for `block_index` of `doc`
-    /// under `stamp`. Resets the document's entries if `stamp` changed.
+    /// Records the measured logical height `height` for `block_index` of `(doc, pane)`
+    /// under `stamp`. Resets the pane's entries if `stamp` changed.
     pub(crate) fn record(
         &mut self,
         doc: DocumentId,
+        pane: PaneId,
         stamp: HeightEnvStamp,
         index: usize,
         height: f32,
@@ -225,7 +226,7 @@ impl VirtualHeightTable {
         }
         let entry = self
             .docs
-            .entry(doc)
+            .entry((doc, pane))
             .or_insert_with(|| (stamp, std::collections::HashMap::new()));
         if entry.0 != stamp {
             entry.0 = stamp;
@@ -234,23 +235,33 @@ impl VirtualHeightTable {
         entry.1.insert(index, height);
     }
 
-    /// Returns the measured height for `(doc, stamp, index)`, if already recorded.
+    /// Returns the measured height for `(doc, pane, stamp, index)`, if already recorded.
     #[must_use]
-    pub(crate) fn get(&self, doc: DocumentId, stamp: HeightEnvStamp, index: usize) -> Option<f32> {
-        let (stored_stamp, heights) = self.docs.get(&doc)?;
+    pub(crate) fn get(
+        &self,
+        doc: DocumentId,
+        pane: PaneId,
+        stamp: HeightEnvStamp,
+        index: usize,
+    ) -> Option<f32> {
+        let (stored_stamp, heights) = self.docs.get(&(doc, pane))?;
         (*stored_stamp == stamp).then(|| heights.get(&index).copied())?
     }
 
-    /// Drops cached heights for `doc` (e.g. when the document closes).
+    /// Drops cached heights for all panes of `doc` (e.g. when the document closes).
     pub(crate) fn remove_doc(&mut self, doc: DocumentId) {
-        self.docs.remove(&doc);
+        self.docs.retain(|&(d, _), _| d != doc);
     }
 
-    /// Number of measured block heights currently stored for `doc`.
+    /// Number of measured block heights currently stored across all panes of `doc`.
     #[cfg(test)]
     #[must_use]
     pub(crate) fn measured_count(&self, doc: DocumentId) -> usize {
-        self.docs.get(&doc).map_or(0, |(_, h)| h.len())
+        self.docs
+            .iter()
+            .filter(|&(&(d, _), _)| d == doc)
+            .map(|(_, (_, h))| h.len())
+            .sum()
     }
 }
 
@@ -321,6 +332,10 @@ pub(crate) struct WindowState {
     /// so starting or extending a drag selection never expands Markdown syntax
     /// or shifts glyphs mid-gesture.
     pub(crate) pointer_reveal_frozen: Option<Vec<Range<BufferOffset>>>,
+    /// Multi-click selection granularity for double/triple-click + drag (#550).
+    pub(crate) pointer_select_mode: crate::pointer_autoscroll::PointerSelectMode,
+    /// Active pointer-captured drag auto-scroll state (#546).
+    pub(crate) pointer_drag_scroll: Option<crate::pointer_autoscroll::PointerDragScroll>,
     /// Tracks recent primary press time, window position, and multi-click count (1..=3).
     pub(crate) last_pointer_press: Option<(std::time::Instant, [f32; 2], u8)>,
     /// Whether the OS window hosting this workbench currently has focus.
@@ -485,6 +500,8 @@ impl WindowState {
             pointer_pressing: false,
             pointer_press_gen: 0,
             pointer_reveal_frozen: None,
+            pointer_select_mode: crate::pointer_autoscroll::PointerSelectMode::Char,
+            pointer_drag_scroll: None,
             last_pointer_press: None,
             window_focused: true,
             system_reduced_motion: std::cell::Cell::new(false),
@@ -553,6 +570,8 @@ impl WindowState {
         self.pointer_pressing = false;
         self.pointer_anchor = None;
         self.pointer_reveal_frozen = None;
+        self.pointer_select_mode = crate::pointer_autoscroll::PointerSelectMode::Char;
+        self.pointer_drag_scroll = None;
     }
 
     /// Cancels any active drag gesture AND invalidates any in-flight async

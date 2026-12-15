@@ -60,7 +60,7 @@ pub(super) fn finalize_attached_markdown_doc(
         mark_session_dirty(state, window_key);
     }
     if focused {
-        tx.focus(crate::view::EDITOR_KEY, false);
+        tx.focus(state.active_editor_key(window_key), false);
     }
 }
 
@@ -332,7 +332,7 @@ pub(super) fn capture_tab(
                 pdf_tab_position(pdf.current_page().max(1) as u32, zoom),
             )
         }),
-        PaneTab::Resource(path) => window.sub.resource_tabs.get(path).map(|res| {
+        PaneTab::Resource(path) => window.sub.resource_tab(*slot, path).map(|res| {
             let pos_ms = res
                 .position()
                 .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));

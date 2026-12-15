@@ -915,6 +915,7 @@ pub(super) fn close_split_pane_unchecked(
                 }
             }
             ctx.window.sub.remove_pdf_slot(slot);
+            ctx.window.sub.remove_resource_slot(slot);
             sync_active_surface_from_dock(ctx.window);
             ctx.window.sub.sync_visibility(ctx.workspace);
         }
@@ -937,50 +938,18 @@ pub(super) fn close_split_pane_unchecked(
 fn switch_active_pane_tab(
     state: &mut WorkbenchState,
     window_key: &str,
-    persist_layout: bool,
+    _persist_layout: bool,
     tx: &mut Tx,
-    switch: impl FnOnce(&mut crate::dock::DockPane) -> bool,
+    pick: impl FnOnce(&crate::dock::DockPane) -> Option<PaneTab>,
 ) {
-    let active_doc_of = |w: &crate::state::WindowState| {
-        w.sub.dock.active_tab().and_then(|t| match t {
-            PaneTab::Document(id) => Some(*id),
-            _ => None,
-        })
-    };
-    let outcome = state.with_window_ctx(window_key, |ctx| {
-        let slot = ctx.window.sub.dock.active_pane;
-        let out_doc = active_doc_of(ctx.window);
-        let switched = ctx.window.sub.dock.active_mut().is_some_and(switch);
-        if !switched {
-            return None;
-        }
-        ctx.window.cancel_composition_in(ctx.workspace);
-        ctx.window.sub.begin_navigation();
-        sync_active_surface_from_dock(ctx.window);
-        if persist_layout {
-            ctx.window.settings_panel.persist_layout(
-                ctx.window.sub.sidebar_width,
-                ctx.window.sub.sidebar_collapsed,
-            );
-        }
-        ctx.window.sub.sync_visibility(ctx.workspace);
-        let is_doc = matches!(ctx.window.sub.active_surface, ActiveSurface::Document);
-        Some((slot, out_doc, active_doc_of(ctx.window), is_doc))
+    let target = state.windows.get(window_key).and_then(|w| {
+        let slot = w.sub.dock.active_pane;
+        let pane = w.sub.dock.panes.get(&slot)?;
+        let next = pick(pane)?;
+        (pane.active_tab() != Some(&next)).then_some((slot, next))
     });
-    if let Some(Some((slot, out_doc, in_doc, is_doc))) = outcome {
-        if let Some(out_id) = out_doc
-            && in_doc != Some(out_id)
-        {
-            capture_outgoing_doc_scroll(state, window_key, slot, out_id, tx);
-        }
-        if let Some(in_id) = in_doc
-            && out_doc != Some(in_id)
-        {
-            restore_incoming_doc_scroll(state, window_key, slot, in_id, tx);
-        }
-        if is_doc {
-            tx.focus(crate::view::EDITOR_KEY, false);
-        }
+    if let Some((slot, tab)) = target {
+        activate_pane_tab(state, window_key, slot, &tab, tx);
     }
 }
 
@@ -992,7 +961,18 @@ pub(crate) fn activate_pane_digit(
     digit: u8,
     tx: &mut Tx,
 ) {
-    switch_active_pane_tab(state, window_key, false, tx, |p| p.activate_digit(digit));
+    switch_active_pane_tab(state, window_key, false, tx, |p| {
+        let tabs = p.ordered_tabs();
+        if tabs.is_empty() || digit == 0 {
+            return None;
+        }
+        let idx = if digit == 9 {
+            tabs.len() - 1
+        } else {
+            usize::from(digit - 1)
+        };
+        tabs.get(idx).map(|(_, tab)| (*tab).clone())
+    });
 }
 
 /// Cycles `PrevTab` (`-1`) or `NextTab` (`+1`) across ALL tab kinds in the focused split pane.
@@ -1003,7 +983,17 @@ pub(crate) fn cycle_active_pane_tab(
     tx: &mut Tx,
 ) {
     switch_active_pane_tab(state, window_key, true, tx, |p| {
-        p.cycle_tab(delta).is_some()
+        let tabs = p.ordered_tabs();
+        if tabs.len() <= 1 {
+            return None;
+        }
+        let cur = p
+            .active_tab()
+            .and_then(|active| tabs.iter().position(|(_, t)| *t == active))
+            .unwrap_or(0);
+        let len = tabs.len() as isize;
+        let next = ((cur as isize + delta).rem_euclid(len)) as usize;
+        tabs.get(next).map(|(_, tab)| (*tab).clone())
     });
 }
 
@@ -1104,10 +1094,9 @@ pub(crate) fn handle_pane_file_drop(
     tx: &mut Tx,
 ) {
     if let Some(slot) = target_slot {
-        state.with_window_mut(window_key, |w| {
-            if w.sub.dock.panes.contains_key(&slot) {
-                w.sub.dock.active_pane = slot;
-            }
+        state.with_window_ctx(window_key, |ctx| {
+            ctx.window
+                .focus_dock_slot(ctx.workspace, &mut ctx.app.save_flow, slot, tx);
         });
     }
     for path in paths {
@@ -1145,12 +1134,12 @@ pub(crate) fn rebase_renamed_path(state: &mut WorkbenchState, from: &str, to: &s
         let res_entries: Vec<_> = std::mem::take(&mut window.sub.resource_tabs)
             .into_iter()
             .collect();
-        for (old_path, mut res) in res_entries {
+        for ((slot, old_path), mut res) in res_entries {
             if let Some(next_path) = rewrite(&old_path) {
                 res.rebase_path(next_path.clone());
-                window.sub.resource_tabs.insert(next_path, res);
+                window.sub.resource_tabs.insert((slot, next_path), res);
             } else {
-                window.sub.resource_tabs.insert(old_path, res);
+                window.sub.resource_tabs.insert((slot, old_path), res);
             }
         }
 

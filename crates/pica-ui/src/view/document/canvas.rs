@@ -136,10 +136,7 @@ pub(crate) fn document_view(
         .document_path(id)
         .is_none_or(pica_workspace::WorkspacePath::is_markdown);
     let is_focused_pane = pane_slot.is_none_or(|slot| slot == state.window.sub.dock.active_pane);
-    let key_prefix = match pane_slot {
-        Some(slot) if !is_focused_pane => format!("{}-", slot.key()),
-        _ => String::new(),
-    };
+    let key_prefix = state.window.pane_key_prefix(pane_slot);
     let doc_pane = state.document_and_pane_in_slot(pane_slot, id);
     let studio_preview = state.window.syntax_studio.is_open();
     let projection = if studio_preview && is_markdown {
@@ -381,11 +378,7 @@ pub(crate) fn document_view(
         Cursor::Text
     };
     let mut editor = col()
-        .key(if is_focused_pane {
-            EDITOR_KEY.to_owned()
-        } else {
-            format!("{key_prefix}{EDITOR_KEY}")
-        })
+        .key(format!("{key_prefix}{EDITOR_KEY}"))
         .role("textbox")
         .label(format!(
             "Edit {path}. Keyboard editing; pointer clicks place the caret, dragging selects."
@@ -412,50 +405,66 @@ pub(crate) fn document_view(
                 w.focus_dock_slot(&mut state.workspace, &mut state.app.save_flow, slot, tx);
             }
             handle_editor_file_drop(state, &wk_drop, paths, tx);
+        })
+        .on_drag(move |s: &mut WorkbenchState, drag, tx| {
+            if drag.cancelled() || matches!(drag.phase, rune::Phase::Up) {
+                let key = WorkbenchState::event_key(tx).to_owned();
+                crate::pointer_autoscroll::finish_drag_gesture(s, &key, tx);
+            } else {
+                crate::pointer_autoscroll::drag_lifecycle_for_pane(s, pane_slot, drag, tx);
+            }
+        })
+        .on_focus_change(move |state: &mut WorkbenchState, focused, tx| {
+            let key = WorkbenchState::event_key(tx).to_owned();
+            let clock = tx.clock();
+            state.route(&key, |w| {
+                let same_pane = pane_slot.is_none_or(|s| w.window.sub.dock.active_pane == s);
+                if !same_pane {
+                    // Ignore stale blurs from an outgoing split pane (which would cancel the
+                    // newly clicked pane's in-flight `Hit::Press`, #549) and passive focus
+                    // gains on non-active panes during background restore.
+                    return;
+                }
+                if focused {
+                    w.window.editor_focused = true;
+                    w.window.media_player_focus_index = None;
+                    w.touch_caret(clock);
+                } else {
+                    // Only clear focus & cancel in-flight pointer hits when blur was NOT caused
+                    // by clicking directly into a sibling split pane (#549).
+                    w.window.editor_focused = false;
+                    w.window.cancel_pending_pointer_hits();
+                    w.ime_cancel();
+                    let files = &w.window.settings_panel.applied_settings().files;
+                    let dirty_docs: Vec<DocumentId> = w
+                        .workspace
+                        .open_documents()
+                        .filter_map(|(id, _)| {
+                            w.workspace
+                                .document(id)
+                                .is_some_and(pica_editor::DocumentSession::is_dirty)
+                                .then_some(id)
+                        })
+                        .collect();
+                    let composing = w.window.composition_doc();
+                    let eligible = w.window.sub.autosave.eligible_on_focus_change(
+                        files,
+                        &dirty_docs,
+                        composing,
+                    );
+                    for id in eligible {
+                        let _ = w.save_flow.start_autosave(w.workspace, id);
+                    }
+                }
+            });
+        })
+        .on_key(|s: &mut WorkbenchState, event, tx| {
+            // IME, popovers and Find take Escape before the comparison.
+            input::key(s, event, tx)
+                || crate::workbench_host::comparison::editor_escape(s, event, tx)
         });
     if is_focused_pane {
-        editor = editor
-            .autofocus()
-            .on_focus_change(|state: &mut WorkbenchState, focused, tx| {
-                let key = WorkbenchState::event_key(tx).to_owned();
-                let clock = tx.clock();
-                state.route(&key, |w| {
-                    w.window.editor_focused = focused;
-                    if focused {
-                        w.window.media_player_focus_index = None;
-                        w.touch_caret(clock);
-                    } else {
-                        w.window.cancel_pending_pointer_hits();
-                        w.ime_cancel();
-                        let files = &w.window.settings_panel.applied_settings().files;
-                        let dirty_docs: Vec<DocumentId> = w
-                            .workspace
-                            .open_documents()
-                            .filter_map(|(id, _)| {
-                                w.workspace
-                                    .document(id)
-                                    .is_some_and(pica_editor::DocumentSession::is_dirty)
-                                    .then_some(id)
-                            })
-                            .collect();
-                        let composing = w.window.composition_doc();
-                        let eligible = w.window.sub.autosave.eligible_on_focus_change(
-                            files,
-                            &dirty_docs,
-                            composing,
-                        );
-                        for id in eligible {
-                            let _ = w.save_flow.start_autosave(w.workspace, id);
-                        }
-                    }
-                });
-            })
-            .on_drag(crate::pointer::drag_lifecycle::<WorkbenchState>)
-            .on_key(|s: &mut WorkbenchState, event, tx| {
-                // IME, popovers and Find take Escape before the comparison.
-                input::key(s, event, tx)
-                    || crate::workbench_host::comparison::editor_escape(s, event, tx)
-            });
+        editor = editor.autofocus();
     }
     // Body reading width and page side margins are controlled exclusively from
     // Settings -> Typography (`typography.page_margin` / `typography.max_line_width`, #538).
@@ -524,24 +533,35 @@ pub(crate) fn document_view(
             // so layout changes during live sidebar dragging need zero `view()` commits.
             tx.live_only();
         }));
-    if is_focused_pane {
-        scroll_viewport = scroll_viewport
-            .on_any_press(crate::pointer::press::<WorkbenchState>)
-            .on_pointer_move_local(crate::pointer::drag::<WorkbenchState>);
-    } else if let Some(slot) = pane_slot {
-        let wk_press = wk.clone();
-        scroll_viewport =
-            scroll_viewport.on_any_press(move |s: &mut WorkbenchState, btn, ev, tx| {
-                let inside = (0.0..=ev.w).contains(&ev.x) && (0.0..=ev.h).contains(&ev.y);
-                if inside
-                    && btn == rune::PointerButton::Primary
-                    && let Some(w) = s.windows.get_mut(wk_press.as_str())
-                    && w.sub.dock.active_pane != slot
-                {
-                    w.focus_dock_slot(&mut s.workspace, &mut s.app.save_flow, slot, tx);
-                }
+    let wk_press = wk.clone();
+    scroll_viewport = scroll_viewport
+        .on_any_press(move |s: &mut WorkbenchState, btn, ev, tx| {
+            let inside = (0.0..=ev.w).contains(&ev.x) && (0.0..=ev.h).contains(&ev.y);
+            if inside
+                && btn == rune::PointerButton::Primary
+                && let Some(slot) = pane_slot
+                && let Some(w) = s.windows.get_mut(wk_press.as_str())
+                && w.sub.dock.active_pane != slot
+            {
+                w.focus_dock_slot(&mut s.workspace, &mut s.app.save_flow, slot, tx);
+            }
+            if inside || is_focused_pane {
                 crate::pointer::press::<WorkbenchState>(s, btn, ev, tx);
-            });
+            } else {
+                tx.live_only();
+            }
+        })
+        .on_drag(move |s: &mut WorkbenchState, drag, tx| {
+            if drag.cancelled() || matches!(drag.phase, rune::Phase::Up) {
+                let key = WorkbenchState::event_key(tx).to_owned();
+                crate::pointer_autoscroll::finish_drag_gesture(s, &key, tx);
+            } else {
+                crate::pointer_autoscroll::drag_lifecycle_for_pane(s, pane_slot, drag, tx);
+            }
+        });
+    if is_focused_pane {
+        scroll_viewport =
+            scroll_viewport.on_pointer_move_local(crate::pointer::drag::<WorkbenchState>);
     }
     let scroll_viewport = scroll_viewport.child(editor);
     let mut doc_col = col()

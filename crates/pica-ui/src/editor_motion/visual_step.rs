@@ -193,9 +193,11 @@ pub(super) fn prepare_visual<S: WindowHost>(
             .enabled(pica_workbench::plugins::ids::MATH_PREVIEW)
     });
     let block_count = document.syntax().top_level_count();
+    let key_prefix = view.window.active_pane_key_prefix();
 
     let env = VisualLeafEnv {
         state,
+        key_prefix: &key_prefix,
         document,
         id,
         vp: &vp,
@@ -286,6 +288,7 @@ pub(super) fn prepare_visual<S: WindowHost>(
 
     VisualOutcome::Prepared(Box::new(VisualPrep {
         fence,
+        key_prefix,
         up,
         extend,
         anchor: primary.anchor,
@@ -474,6 +477,7 @@ pub(super) fn resolve_geometry<S: WindowHost>(
 /// when scanning adjacent top-level blocks for a [`VisualLeaf`].
 pub(super) struct VisualLeafEnv<'a, S: WindowHost> {
     pub(super) state: &'a S,
+    pub(super) key_prefix: &'a str,
     pub(super) document: &'a DocumentSession,
     pub(super) id: DocumentId,
     pub(super) vp: &'a ViewportProjection,
@@ -495,6 +499,7 @@ impl<S: WindowHost> VisualLeafEnv<'_, S> {
     ) -> VisualLeaf {
         build_visual_leaf(
             self.state,
+            self.key_prefix,
             self.document,
             self.id,
             block_index,
@@ -511,6 +516,7 @@ impl<S: WindowHost> VisualLeafEnv<'_, S> {
 
     pub(super) fn trailing_leaf(&self) -> VisualLeaf {
         build_trailing_visual_leaf(
+            self.key_prefix,
             self.id,
             self.block_count,
             self.document.text().end(),
@@ -574,6 +580,7 @@ pub(super) fn next_seek_neighbour<S: WindowHost>(
     let scale = view.window.display_scale.max(1.0);
     let env = VisualLeafEnv {
         state,
+        key_prefix: &prep.key_prefix,
         document,
         id: prep.fence.document,
         vp: &vp,

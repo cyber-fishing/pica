@@ -3,6 +3,7 @@
 use super::*;
 use crate::commands::{self, CommandId as Cmd};
 use crate::state::{RightInspectorTab as Tab, WindowState};
+#[cfg(test)]
 use crate::view::EDITOR_KEY;
 use pica_workbench::actions::TOGGLE_ACTIONS_PANEL_ID;
 use rune::{Key, ScrollSpec};
@@ -263,7 +264,7 @@ pub(crate) fn run(s: &mut WorkbenchState, k: &str, cmd: Cmd, tx: &mut Tx) {
         return;
     }
     s.with_window_mut(k, |w| w.action_filter = commands::Palette::default());
-    tx.focus(EDITOR_KEY, false);
+    tx.focus(s.active_editor_key(k), false);
     if let Some(effect) = commands::execute(s, tx, cmd) {
         crate::workbench_host::dispatch_command_effect(s, k, effect, tx);
     }
@@ -317,7 +318,7 @@ fn search(w: &WindowState, wk: &WinKey, t: WorkbenchTheme) -> El {
             match e.key {
                 Key::Escape => {
                     w.action_filter = commands::Palette::default();
-                    tx.focus(EDITOR_KEY, false);
+                    tx.focus(w.active_editor_key(), false);
                     true
                 }
                 Key::Up | Key::Down if w.action_filter.selected_id().is_some() => {
@@ -444,7 +445,7 @@ pub(super) fn panel(
                 .hover(t.hover)
                 .on_press(wk.on_win_tx(|w, tx| {
                     w.outline_inspector_open = false;
-                    tx.focus(EDITOR_KEY, false);
+                    tx.focus(w.active_editor_key(), false);
                 }))
                 .child(icon(&glyphs::CLOSE, 13.).color(t.muted)),
         );
@@ -555,7 +556,7 @@ pub(super) fn panel(
                     |w, tx| {
                         w.focus_writing = true;
                         w.menu_expanded = false;
-                        tx.focus(EDITOR_KEY, false);
+                        tx.focus(w.active_editor_key(), false);
                     },
                 )),
             )

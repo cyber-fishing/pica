@@ -102,6 +102,8 @@ pub(crate) fn scroll_to_caret_smooth<S: WindowHost>(
     tx: &mut rune::Tx,
 ) {
     state.route(window_key, |w| {
+        let prefix = w.window.active_pane_key_prefix();
+        let scroll_key = w.window.active_scroll_key();
         if let Some(id) = w.active_document()
             && let Some((doc, pane)) = w.document_and_pane(id)
             && (pane.projection().is_read_only() || !pane.selections().primary().is_empty())
@@ -111,8 +113,12 @@ pub(crate) fn scroll_to_caret_smooth<S: WindowHost>(
         {
             // In Reading there is no insertion bar. Resolve the selected text
             // inside its row, including a match deep in one wrapped paragraph.
-            let row = scrollable_block_key(id, index, doc.syntax().top_level_count());
-            tx.scroll_center_highlight_unless_visible_in("document-scroll", row, SELECTION_MARK);
+            let row = scrollable_block_key_in(&prefix, id, index, doc.syntax().top_level_count());
+            tx.scroll_center_highlight_unless_visible_in(
+                scroll_key.clone(),
+                row,
+                format!("{prefix}{SELECTION_MARK}"),
+            );
             // Revealing a match inside a two-axis table scrolls that grid.
             // Its last row can still sit under the document's edge fade.
             if let Some((pica_markdown::SyntaxKind::Table, range)) =
@@ -120,14 +126,14 @@ pub(crate) fn scroll_to_caret_smooth<S: WindowHost>(
             {
                 let table =
                     crate::rich_islands::table::table_element_key(doc.revision(), range.start);
-                tx.scroll_center_unless_visible_in("document-scroll", format!("{table}-scroll"));
+                tx.scroll_center_unless_visible_in(scroll_key, format!("{prefix}{table}-scroll"));
             }
             return;
         }
         if let Some(row) = crate::editor_motion::active_caret_vrow_key(w) {
-            tx.scroll_center_unless_visible_in("document-scroll", row);
+            tx.scroll_center_unless_visible_in(scroll_key.clone(), row);
         }
-        tx.scroll_center_unless_visible_in("document-scroll", EDITOR_CARET);
+        tx.scroll_center_unless_visible_in(scroll_key, EDITOR_CARET);
     });
 }
 
@@ -152,31 +158,33 @@ pub(crate) fn scroll_to_hunk_center<S: WindowHost>(
 ) {
     let target = state
         .route(window_key, |w| {
+            let prefix = w.window.active_pane_key_prefix();
+            let scroll_key = w.window.active_scroll_key();
             let doc_id = w.active_document()?;
             let doc = w.workspace.document(doc_id)?;
             let pane_id = w.window.active_pane_id(doc_id)?;
             let pane = doc.pane(pane_id)?;
             let leaf_key = if pane.projection().is_read_only() {
                 hunk_id
-                    .map(|id| format!("agent-hunk-card-{id}"))
+                    .map(|id| format!("{prefix}agent-hunk-card-{id}"))
                     .unwrap_or_else(|| EDITOR_CARET.to_owned())
             } else {
                 EDITOR_CARET.to_owned()
             };
             let vrow_key = crate::editor_motion::active_caret_vrow_key(w);
-            Some((vrow_key, leaf_key))
+            Some((scroll_key, vrow_key, leaf_key))
         })
         .flatten();
-    if let Some((vrow_key, leaf_key)) = target {
+    if let Some((scroll_key, vrow_key, leaf_key)) = target {
         if let Some(vrow) = vrow_key {
             // Mount the offscreen virtual row instantly first so the second reveal
             // resolves the exact live `EDITOR_CARET` (or hunk card) across nested
             // keyed wrappers and glides it cleanly to vertical viewport center.
-            tx.scroll_center_in_instant("document-scroll", vrow);
+            tx.scroll_center_in_instant(scroll_key.clone(), vrow);
         }
-        tx.scroll_center_in("document-scroll", leaf_key);
+        tx.scroll_center_in(scroll_key, leaf_key);
     } else {
-        tx.scroll_center_in("document-scroll", EDITOR_CARET);
+        tx.scroll_into_view(EDITOR_CARET);
     }
 }
 
@@ -197,7 +205,7 @@ fn open_heading_request(
         if let Some(range) = request.range {
             state.route(&key, |w| w.select_buffer_range(range, false));
         }
-        tx.focus(EDITOR_KEY, false);
+        tx.focus(state.active_editor_key(&key), false);
         scroll_to_caret_smooth(state, &key, tx);
     }
     Ok(())
@@ -228,7 +236,7 @@ pub(crate) fn search_section(state: &WindowView<'_>, cx: &mut Cx<WorkbenchState>
                     w.settings_panel.show_files = false;
                     tx.focus("settings-search", false);
                 } else {
-                    tx.focus(EDITOR_KEY, false);
+                    tx.focus(w.active_editor_key(), false);
                 }
             });
             true

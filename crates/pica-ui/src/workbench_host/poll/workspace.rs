@@ -48,7 +48,7 @@ pub(super) fn poll_spell_checker(
     let is_markdown = active_path.is_none_or(WorkspacePath::is_markdown);
     let md_id = active_id.filter(|_| is_markdown);
     let session = md_id.and_then(|id| ctx.workspace.document(id));
-    let visible = ctx.window.sub.last_visible_row_range.clone();
+    let visible = ctx.window.active_visible_row_range();
     let waker = ctx.window.sub.waker.clone();
     let opts = pica_markdown::SpellRangeOptions::default();
     changed |= ctx.window.sub.spell.poll_document(

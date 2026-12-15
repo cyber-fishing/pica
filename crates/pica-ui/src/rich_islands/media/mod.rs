@@ -112,14 +112,14 @@ pub(crate) use self::size_attr::{
 };
 #[allow(unused_imports)]
 pub(crate) use self::store::MediaIslandStore;
-#[cfg(test)]
-#[allow(unused_imports)]
-pub(crate) use self::view::media_island_view;
 #[allow(unused_imports)]
 pub(crate) use self::view::{
     MediaCallbacks, MediaResizeCb, MediaSelectImageCb, media_element_key,
-    media_instance_element_key, media_island_view_interactive,
+    media_instance_element_key, media_island_view_scoped,
 };
+#[cfg(test)]
+#[allow(unused_imports)]
+pub(crate) use self::view::{media_island_view, media_island_view_interactive};
 
 #[cfg(test)]
 #[allow(unused_imports)]

@@ -31,7 +31,7 @@ pub(super) fn focus_block_offset(
             w.select_buffer_range(at..at, false);
         }
     });
-    tx.focus(EDITOR_KEY, false);
+    tx.focus(state.active_editor_key(&k), false);
 }
 
 pub(super) fn focus_fixed_offset(
@@ -44,7 +44,7 @@ pub(super) fn focus_fixed_offset(
     let _ = state.route(window_key, |w| {
         w.select_buffer_range(offset..offset, false);
     });
-    tx.focus(EDITOR_KEY, false);
+    tx.focus(state.active_editor_key(window_key), false);
 }
 
 pub(super) fn make_follow_link_callback() -> crate::custom_syntax::FollowLinkCallback<WorkbenchState>
@@ -96,7 +96,8 @@ pub(super) fn render_media_embed_card(
         .as_ref()
         .filter(|(did, nr, _)| *did == ctx.id && *nr == embed.node_range)
         .map(|(_, _, w)| *w);
-    let card = media_island_view_interactive(
+    let card = media_island_view_scoped(
+        ctx.key_prefix,
         ctx.doc_rel,
         embed,
         slot.as_ref(),

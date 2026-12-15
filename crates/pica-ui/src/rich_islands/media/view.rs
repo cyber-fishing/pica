@@ -94,7 +94,7 @@ pub(crate) fn media_island_view<S: 'static>(
 }
 
 /// Renders one media embed with optional live drag-resize preview width (`live_drag_width`).
-#[allow(clippy::too_many_lines)]
+#[cfg(test)]
 #[must_use]
 pub(crate) fn media_island_view_interactive<S: 'static>(
     document: &str,
@@ -105,7 +105,35 @@ pub(crate) fn media_island_view_interactive<S: 'static>(
     live_drag_width: Option<f32>,
     callbacks: &MediaCallbacks<S>,
 ) -> El {
-    let key = media_instance_element_key(document, embed);
+    media_island_view_scoped(
+        "",
+        document,
+        embed,
+        slot,
+        theme,
+        available_width,
+        live_drag_width,
+        callbacks,
+    )
+}
+
+/// Renders one media embed scoped to a split pane prefix (`""` or `"pane-N-"`, #549).
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+#[must_use]
+pub(crate) fn media_island_view_scoped<S: 'static>(
+    key_prefix: &str,
+    document: &str,
+    embed: &MediaEmbed,
+    slot: Option<&MediaSlot>,
+    theme: WorkbenchTheme,
+    available_width: f32,
+    live_drag_width: Option<f32>,
+    callbacks: &MediaCallbacks<S>,
+) -> El {
+    let key = format!(
+        "{key_prefix}{}",
+        media_instance_element_key(document, embed)
+    );
     let display_name = if embed.alt.is_empty() {
         embed.destination.clone()
     } else {
@@ -181,6 +209,7 @@ pub(crate) fn media_island_view_interactive<S: 'static>(
                         .hover(theme.accent.alpha(0.20))
                         .on_drag(move |s, drag, tx| match drag.phase {
                             rune::Phase::Down if drag.clicks >= 2 => {
+                                drag.data = f32::NAN;
                                 cb_drag(s, nr_drag.clone(), None, None, tx);
                                 tx.instant();
                             }
@@ -188,13 +217,22 @@ pub(crate) fn media_island_view_interactive<S: 'static>(
                                 drag.data = start_w;
                             }
                             rune::Phase::Move => {
+                                if drag.clicks >= 2 || !drag.data.is_finite() {
+                                    tx.live_only();
+                                    return;
+                                }
                                 let next_w = (drag.data + drag.dx * 2.0).round().clamp(80.0, max_w);
                                 cb_drag(s, nr_drag.clone(), None, Some(next_w), tx);
                                 tx.instant();
                             }
                             rune::Phase::Up => {
+                                if drag.clicks >= 2 || !drag.data.is_finite() {
+                                    tx.live_only();
+                                    return;
+                                }
                                 if drag.cancelled() {
-                                    cb_drag(s, nr_drag.clone(), orig_spec, None, tx);
+                                    let _ = orig_spec;
+                                    cb_drag(s, nr_drag.clone(), None, Some(0.0), tx);
                                 } else {
                                     let final_w =
                                         (drag.data + drag.dx * 2.0).round().clamp(80.0, max_w);

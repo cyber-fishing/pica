@@ -441,8 +441,9 @@ pub(super) fn audit_document_blocks_and_leaves(
                     let mut found = false;
                     while let Some(pp) = cur {
                         if let Some(anc) = by_path.get(pp)
-                            && key_of(anc).starts_with("rich-table-")
-                            && key_of(anc).ends_with("-scroll")
+                            && key_of(anc).contains("rich-table-")
+                            && (key_of(anc).ends_with("-scroll")
+                                || (key_of(anc).ends_with("-grid-frame") && anc.scroll_axes[0]))
                         {
                             found = true;
                             break;

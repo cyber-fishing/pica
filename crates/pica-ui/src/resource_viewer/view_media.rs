@@ -23,6 +23,7 @@ use super::{
 };
 
 pub(super) fn media_body<S: 'static>(
+    kp: &str,
     state: &ResourceTabState,
     theme: WorkbenchTheme,
     kit: &Kit,
@@ -31,7 +32,7 @@ pub(super) fn media_body<S: 'static>(
 ) -> El {
     let snap = state.media_snapshot();
     if let MediaPlaybackState::Failed(failure) = &snap.state {
-        return failure_card(state, failure, theme, kit, lens, on_action);
+        return failure_card(kp, state, failure, theme, kit, lens, on_action);
     }
 
     let is_video = state.kind == ResourceKind::Video;
@@ -39,7 +40,7 @@ pub(super) fn media_body<S: 'static>(
     let surface_section = if is_video {
         let toggle_lens = Rc::clone(lens);
         let mut frame = col()
-            .key("resource-video-stage")
+            .key(format!("{kp}resource-video-stage"))
             .w_full()
             .max_w(max_w)
             .grow(1.0)
@@ -50,7 +51,7 @@ pub(super) fn media_body<S: 'static>(
             .clip_rounded(10.0);
         if let Some(player) = &state.player {
             frame = frame.child(
-                el().key("resource-video-surface")
+                el().key(format!("{kp}resource-video-surface"))
                     .w_full()
                     .h_full()
                     .video(player, SurfaceFit::Fit)
@@ -64,15 +65,15 @@ pub(super) fn media_body<S: 'static>(
                     .on_press(move |s: &mut S, tx: &mut Tx| toggle_lens(s).toggle_play(tx)),
             );
         } else {
-            frame = frame.child(loading_body(theme, kit, tr("media.loading")));
+            frame = frame.child(loading_body(kp, theme, kit, tr("media.loading")));
         }
         frame
     } else {
-        audio_header_card(state, &snap, theme, kit)
+        audio_header_card(kp, state, &snap, theme, kit)
     };
 
     col()
-        .key("resource-media-body")
+        .key(format!("{kp}resource-media-body"))
         .grow(1.0)
         .w_full()
         .min_h(0.0)
@@ -84,6 +85,7 @@ pub(super) fn media_body<S: 'static>(
         .fill(theme.canvas)
         .child(surface_section)
         .child(media_controls_bar(
+            kp,
             &snap,
             &player_a11y_label(state),
             max_w,
@@ -94,6 +96,7 @@ pub(super) fn media_body<S: 'static>(
 }
 
 fn audio_header_card(
+    kp: &str,
     state: &ResourceTabState,
     snap: &MediaSnapshot,
     theme: WorkbenchTheme,
@@ -116,7 +119,7 @@ fn audio_header_card(
         .map_or(0.0, |d| (snap.position_secs / d).clamp(0.0, 1.0) as f32);
 
     let mut waveform = row()
-        .key("resource-audio-waveform")
+        .key(format!("{kp}resource-audio-waveform"))
         .w_full()
         .h(44.0)
         .gap(4.0)
@@ -132,7 +135,7 @@ fn audio_header_card(
             theme.muted.alpha(if theme.dark { 0.30 } else { 0.24 })
         };
         waveform = waveform.child(
-            el().key(format!("wave-bar-{idx}"))
+            el().key(format!("{kp}wave-bar-{idx}"))
                 .w(4.0)
                 .h((amp * 36.0).max(6.0))
                 .radius(2.0)
@@ -141,7 +144,7 @@ fn audio_header_card(
     }
 
     col()
-        .key("resource-audio-card")
+        .key(format!("{kp}resource-audio-card"))
         .w_full()
         .max_w(560.0)
         .px(24.0)
@@ -182,12 +185,17 @@ fn audio_header_card(
                                 .truncate(),
                         ),
                 )
-                .child(status_badge.build(kit).key("resource-audio-status")),
+                .child(
+                    status_badge
+                        .build(kit)
+                        .key(format!("{kp}resource-audio-status")),
+                ),
         )
         .child(waveform)
 }
 
 fn media_controls_bar<S: 'static>(
+    kp: &str,
     snap: &MediaSnapshot,
     player_label: &str,
     max_width: f32,
@@ -213,7 +221,7 @@ fn media_controls_bar<S: 'static>(
     };
 
     let (scrub_lens, cancel_lens) = (Rc::clone(lens), Rc::clone(lens));
-    let progress_slider = Slider::new(MEDIA_PROGRESS_KEY, slider_pos)
+    let progress_slider = Slider::new(format!("{kp}{MEDIA_PROGRESS_KEY}"), slider_pos)
         .range(0.0..=duration_max)
         .knobless()
         .keyboard_step(5.0)
@@ -238,7 +246,7 @@ fn media_controls_bar<S: 'static>(
         .disabled(snap.state == MediaPlaybackState::Loading)
         .on_press(move |s: &mut S, tx: &mut Tx| play_lens(s).toggle_play(tx))
         .build(kit)
-        .key(MEDIA_PLAY_KEY);
+        .key(format!("{kp}{MEDIA_PLAY_KEY}"));
 
     let effective_vol = if snap.muted { 0.0 } else { snap.volume };
     let (mute_lens, vol_lens) = (Rc::clone(lens), Rc::clone(lens));
@@ -257,8 +265,8 @@ fn media_controls_bar<S: 'static>(
     .disabled(!snap.has_sound)
     .on_press(move |s: &mut S, _: &mut Tx| mute_lens(s).toggle_mute())
     .build(kit)
-    .key(MEDIA_MUTE_KEY);
-    let volume_slider = Slider::new(MEDIA_VOLUME_KEY, effective_vol)
+    .key(format!("{kp}{MEDIA_MUTE_KEY}"));
+    let volume_slider = Slider::new(format!("{kp}{MEDIA_VOLUME_KEY}"), effective_vol)
         .range(0.0..=1.0)
         .keyboard_step(0.1)
         .control_size(ControlSize::Small)
@@ -271,7 +279,7 @@ fn media_controls_bar<S: 'static>(
         .build(kit);
 
     col()
-        .key("resource-media-controls")
+        .key(format!("{kp}resource-media-controls"))
         .role("region")
         .label(player_label.to_owned())
         .w_full()
@@ -289,14 +297,14 @@ fn media_controls_bar<S: 'static>(
                 .gap(10.0)
                 .child(
                     text(cur_clock)
-                        .key("resource-media-clock-current")
+                        .key(format!("{kp}resource-media-clock-current"))
                         .font(clock_font)
                         .color(theme.ink),
                 )
                 .child(progress_slider)
                 .child(
                     text(total_clock)
-                        .key("resource-media-clock-total")
+                        .key(format!("{kp}resource-media-clock-total"))
                         .font(clock_font)
                         .color(theme.muted),
                 ),
@@ -314,6 +322,7 @@ fn media_controls_bar<S: 'static>(
 }
 
 pub(super) fn failure_card<S: 'static>(
+    kp: &str,
     state: &ResourceTabState,
     failure: &ResourceFailure,
     theme: WorkbenchTheme,
@@ -333,7 +342,7 @@ pub(super) fn failure_card<S: 'static>(
                     retry_act(s, ResourceAction::Retry, tx);
                 })
                 .build(kit)
-                .key(RETRY_KEY),
+                .key(format!("{kp}{RETRY_KEY}")),
         );
     }
     let (reveal_path, open_path) = (state.abs_path.clone(), state.abs_path.clone());
@@ -351,7 +360,7 @@ pub(super) fn failure_card<S: 'static>(
                     );
                 })
                 .build(kit)
-                .key("resource-card-reveal"),
+                .key(format!("{kp}resource-card-reveal")),
         )
         .child(
             Button::new(tr("files.open_entry"))
@@ -361,11 +370,11 @@ pub(super) fn failure_card<S: 'static>(
                     open_act(s, ResourceAction::OpenExternally(open_path.clone()), tx);
                 })
                 .build(kit)
-                .key("resource-card-open"),
+                .key(format!("{kp}resource-card-open")),
         );
 
     let mut card = col()
-        .key("resource-status-card")
+        .key(format!("{kp}resource-status-card"))
         .w_full()
         .max_w(480.0)
         .px(28.0)
@@ -383,13 +392,13 @@ pub(super) fn failure_card<S: 'static>(
         )
         .child(
             text(state.path.file_name())
-                .key("resource-status-filename")
+                .key(format!("{kp}resource-status-filename"))
                 .font(theme.ui)
                 .color(theme.ink),
         )
         .child(
             text(failure.message(&state.path))
-                .key("resource-status-message")
+                .key(format!("{kp}resource-status-message"))
                 .font(theme.ui)
                 .color(theme.muted)
                 .wrap_anywhere(),
@@ -398,7 +407,7 @@ pub(super) fn failure_card<S: 'static>(
     if let Some(detail) = failure.detail() {
         card = card.child(
             text(detail)
-                .key("resource-status-detail")
+                .key(format!("{kp}resource-status-detail"))
                 .font(theme.detail)
                 .color(theme.muted)
                 .wrap_anywhere(),
@@ -407,7 +416,7 @@ pub(super) fn failure_card<S: 'static>(
     card = card.child(actions);
 
     col()
-        .key("resource-status-body")
+        .key(format!("{kp}resource-status-body"))
         .grow(1.0)
         .w_full()
         .min_h(0.0)

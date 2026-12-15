@@ -44,23 +44,27 @@ pub(crate) fn capture_overlay_origin(w: &mut WindowState, tx: &Tx) {
         Some(crate::comments_panel::COMMENTS_COMPOSER_INPUT_KEY.to_owned())
     } else if w.sub.active_surface == crate::workbench_host::ActiveSurface::FolderBrowser {
         Some(crate::folders::FOLDER_BROWSER_KEY.to_owned())
-    } else if matches!(
-        w.sub.active_surface,
-        crate::workbench_host::ActiveSurface::Pdf(_)
-    ) {
-        Some(crate::pdf_viewer::PDF_ROOT_KEY.to_owned())
+    } else if let crate::workbench_host::ActiveSurface::Pdf(path) = &w.sub.active_surface {
+        Some(w.sub.pdf_tab(w.sub.dock.active_pane, path).map_or_else(
+            || crate::pdf_viewer::PDF_ROOT_KEY.to_owned(),
+            crate::pdf_viewer::PdfTabState::root_key,
+        ))
     } else if matches!(
         w.sub.active_surface,
         crate::workbench_host::ActiveSurface::Resource(_)
     ) {
-        Some(crate::resource_viewer::RESOURCE_VIEWER_KEY.to_owned())
+        Some(format!(
+            "{}{}",
+            w.active_pane_key_prefix(),
+            crate::resource_viewer::RESOURCE_VIEWER_KEY
+        ))
     } else if !w.editor_focused
         && !w.sub.sidebar_collapsed
         && w.sub.sidebar_tab == crate::workbench_host::SidebarTab::Files
     {
         Some(crate::files_panel::FILES_TREE_SCROLL_KEY.to_owned())
     } else {
-        Some(crate::view::EDITOR_KEY.to_owned())
+        Some(w.active_editor_key())
     };
     if let Some(key) = origin {
         push_overlay_origin(w, key);
@@ -91,10 +95,12 @@ pub(crate) fn restore_surface_focus(w: &mut WindowState, tx: &mut Tx) {
             k if k == crate::folders::FOLDER_BROWSER_KEY => {
                 surface == crate::workbench_host::ActiveSurface::FolderBrowser
             }
-            k if k == crate::pdf_viewer::PDF_ROOT_KEY => {
+            k if k == crate::pdf_viewer::PDF_ROOT_KEY || k.ends_with("-pdf-viewer") => {
                 matches!(surface, crate::workbench_host::ActiveSurface::Pdf(_))
             }
-            k if k == crate::resource_viewer::RESOURCE_VIEWER_KEY => {
+            k if k == crate::resource_viewer::RESOURCE_VIEWER_KEY
+                || k.ends_with("-resource-viewer") =>
+            {
                 matches!(surface, crate::workbench_host::ActiveSurface::Resource(_))
             }
             k if k == crate::files_panel::FILES_TREE_SCROLL_KEY => {
@@ -124,14 +130,23 @@ pub(crate) fn restore_surface_focus(w: &mut WindowState, tx: &mut Tx) {
             crate::workbench_host::ActiveSurface::FolderBrowser => {
                 tx.focus_when_shown(crate::folders::FOLDER_BROWSER_KEY, false);
             }
-            crate::workbench_host::ActiveSurface::Pdf(_) => {
-                tx.focus_when_shown(crate::pdf_viewer::PDF_ROOT_KEY, false);
+            crate::workbench_host::ActiveSurface::Pdf(ref path) => {
+                let target = w.sub.pdf_tab(w.sub.dock.active_pane, path).map_or_else(
+                    || crate::pdf_viewer::PDF_ROOT_KEY.to_owned(),
+                    crate::pdf_viewer::PdfTabState::root_key,
+                );
+                tx.focus_when_shown(target, false);
             }
             crate::workbench_host::ActiveSurface::Resource(_) => {
-                tx.focus_when_shown(crate::resource_viewer::RESOURCE_VIEWER_KEY, false);
+                let target = format!(
+                    "{}{}",
+                    w.active_pane_key_prefix(),
+                    crate::resource_viewer::RESOURCE_VIEWER_KEY
+                );
+                tx.focus_when_shown(target, false);
             }
             _ => {
-                tx.focus_when_shown(crate::view::EDITOR_KEY, false);
+                tx.focus_when_shown(w.active_editor_key(), false);
             }
         }
     }

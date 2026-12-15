@@ -87,10 +87,14 @@ pub(crate) fn follow_document_link(
                     && window.sub.dock.panes.len() == 1
                 {
                     let active = window.sub.dock.active_pane;
-                    let _ = window
+                    if window
                         .sub
                         .dock
-                        .split_pane(active, rune_kit::DockEdge::Right);
+                        .split_pane(active, rune_kit::DockEdge::Right)
+                        .is_some()
+                    {
+                        restore_shown_pane_scroll(window, active, tx);
+                    }
                 }
             });
             if open_workspace_path(state, window_key, path.as_str(), false, tx).is_ok()
@@ -143,6 +147,7 @@ pub(in crate::workbench_host) fn jump_active_document_to_heading(
     fragment: &str,
     tx: &mut Tx,
 ) -> bool {
+    let prefix = state.active_pane_key_prefix(window_key);
     let target = state.active_doc_id(window_key).and_then(|id| {
         let doc = state.workspace.document(id)?;
         let outline = pica_markdown::outline(doc.syntax(), doc.text());
@@ -153,14 +158,14 @@ pub(in crate::workbench_host) fn jump_active_document_to_heading(
         let block = doc.syntax().top_level_index_at(offset)?;
         Some((
             offset,
-            crate::view::scrollable_block_key(id, block, block_count),
+            crate::view::scrollable_block_key_in(&prefix, id, block, block_count),
         ))
     });
     if let Some((offset, row_key)) = target {
         state.route(window_key, |w| {
             w.select_buffer_range(offset..offset, false);
         });
-        tx.focus(crate::view::EDITOR_KEY, false);
+        tx.focus(state.active_editor_key(window_key), false);
         // A following link opens a new canvas. Position the destination in
         // the first frame rather than animating from the previous scroll.
         tx.scroll_key_to(row_key, 24.0);
@@ -225,12 +230,15 @@ pub(crate) fn cycle_embedded_media_player(
         (Some(i), true) if i > 0 => Some(i - 1),
         _ => None,
     };
+    let prefix = ctx.window.active_pane_key_prefix();
+    let editor_key = ctx.window.active_editor_key();
     ctx.window.media_player_focus_index = next;
     if let Some(target) = next.and_then(|idx| keys.get(idx)) {
-        tx.focus(target.clone(), false);
-        tx.scroll_into_view(target.clone());
+        let scoped = format!("{prefix}{target}");
+        tx.focus(scoped.clone(), false);
+        tx.scroll_into_view(scoped);
     } else {
-        tx.focus(crate::view::EDITOR_KEY, false);
+        tx.focus(editor_key, false);
         tx.scroll_into_view(crate::view::EDITOR_CARET);
     }
     true
@@ -432,11 +440,7 @@ impl crate::state::WindowState {
 }
 
 fn scroll_prefix(window: &crate::state::WindowState, slot: crate::dock::PaneSlotId) -> String {
-    if window.sub.dock.active_pane == slot {
-        String::new()
-    } else {
-        format!("{}-", slot.key())
-    }
+    window.pane_key_prefix(Some(slot))
 }
 
 /// The focused editor has an unprefixed Rune key. When focus moves, both
@@ -591,9 +595,29 @@ pub(crate) fn activate_pane_tab(
         // Sync document-specific diagnostics, table actions and media focus
         // as well as the active strip and viewport.
         state.route(window_key, |view| view.activate(id));
-        tx.focus(crate::view::EDITOR_KEY, false);
+        tx.focus(state.active_editor_key(window_key), false);
+    } else if let PaneTab::Pdf(path) = tab {
+        if let Some(pdf_key) = state
+            .windows
+            .get(window_key)
+            .and_then(|w| w.sub.pdf_tab(slot, path))
+            .map(crate::pdf_viewer::PdfTabState::root_key)
+        {
+            tx.focus(pdf_key, false);
+        }
     } else if matches!(tab, PaneTab::Resource(_)) {
-        tx.focus(crate::resource_viewer::RESOURCE_VIEWER_KEY, false);
+        let res_key = state
+            .windows
+            .get(window_key)
+            .map(|w| {
+                format!(
+                    "{}{}",
+                    w.pane_key_prefix(Some(slot)),
+                    crate::resource_viewer::RESOURCE_VIEWER_KEY
+                )
+            })
+            .unwrap_or_else(|| crate::resource_viewer::RESOURCE_VIEWER_KEY.to_owned());
+        tx.focus(res_key, false);
     } else if matches!(tab, PaneTab::Folders) {
         tx.focus_when_shown(crate::folders::FOLDER_BROWSER_KEY, false);
         if let Some((scroll_key, y)) = state
@@ -633,8 +657,8 @@ pub(crate) fn close_pane_tab(
                 }
                 if is_pdf {
                     w.sub.remove_pdf_tab(slot, path);
-                } else if !w.sub.dock.panes.values().any(|p| p.contains(tab)) {
-                    w.sub.resource_tabs.remove(path);
+                } else {
+                    w.sub.remove_resource_tab(slot, path);
                 }
                 if let Some(closed) = closed {
                     w.sub.dock.closed.push(closed);

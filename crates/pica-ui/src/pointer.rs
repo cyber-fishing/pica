@@ -42,12 +42,13 @@ use pica_editor::{ProjectionPolicy, ViewportProjection};
 use pica_workbench::plugins::ids as plugin_ids;
 use rune::{Picked, PointerButton, PointerEvent, Tx};
 
+use crate::pointer_autoscroll::{is_opaque_above_leaf, is_overlay_above_drag, split_pane_prefix};
 use crate::rich_islands::math::inline_math_spans;
 use crate::state::{WindowHost, WindowViewMut, WorkbenchRead};
 
 /// Whether a resolved hit starts a caret placement, multi-click, Shift-extend,
-/// Mod+Click link follow, or drag.
-#[derive(Clone, Copy)]
+/// Mod+Click link follow, or fenced drag (#546, #550).
+#[derive(Clone)]
 enum Hit {
     Press {
         press_gen: u64,
@@ -61,7 +62,38 @@ enum Hit {
         shift: bool,
         follow_link: bool,
     },
-    Drag,
+    Drag {
+        press_gen: u64,
+        doc_rev: Option<(pica_workspace::DocumentId, u64)>,
+        pane_prefix: String,
+    },
+}
+
+impl Hit {
+    fn is_drag(&self) -> bool {
+        matches!(self, Self::Drag { .. })
+    }
+}
+
+/// Entry point used by [`crate::pointer_autoscroll`] to dispatch a fenced drag hit.
+pub(crate) fn dispatch_drag_hit<S: WindowHost>(
+    tx: &mut Tx,
+    x: f32,
+    y: f32,
+    press_gen: u64,
+    doc_rev: Option<(pica_workspace::DocumentId, u64)>,
+    pane_prefix: String,
+) {
+    hit::<S>(
+        tx,
+        x,
+        y,
+        Hit::Drag {
+            press_gen,
+            doc_rev,
+            pane_prefix,
+        },
+    );
 }
 
 /// The primary-press observer for the editor column.
@@ -85,7 +117,15 @@ pub(crate) fn press<S: WindowHost>(
     let inside = (0.0..=event.w).contains(&event.x) && (0.0..=event.h).contains(&event.y);
     if !inside {
         state.route(&key, |window| {
-            window.window.cancel_pending_pointer_hits();
+            // In split mode, another mounted document pane owns hits inside its own
+            // viewport; never cancel a sibling pane's pending press (#549).
+            if !crate::pointer_autoscroll::point_in_any_document_pane(
+                window.window,
+                event.window_x,
+                event.window_y,
+            ) {
+                window.window.cancel_pending_pointer_hits();
+            }
         });
         tx.live_only();
         return;
@@ -116,6 +156,7 @@ pub(crate) fn press<S: WindowHost>(
                 })
                 .unwrap_or_default();
             window.window.pointer_anchor = None;
+            window.window.pointer_select_mode = crate::pointer_autoscroll::PointerSelectMode::Char;
             window.window.pointer_pressing = true;
             window.window.visual_motion_queue.cancel();
             window.window.pointer_press_gen = window.window.pointer_press_gen.wrapping_add(1);
@@ -153,79 +194,27 @@ pub(crate) fn press<S: WindowHost>(
     );
 }
 
-/// Tracks the primary button release/cancellation on the editor surface so
-/// syntax reveal stays frozen throughout press/drag and unfreezes cleanly on
-/// release (revealing syntax only if the final selection is a collapsed caret).
-pub(crate) fn drag_lifecycle<S: WindowHost>(state: &mut S, drag: &mut rune::Drag, tx: &mut Tx) {
-    if drag.phase != rune::Phase::Up {
-        tx.live_only();
-        return;
-    }
-    let key = S::event_key(tx).to_owned();
-    let reveal_changed = state
-        .route(&key, |window| {
-            let prev_frozen = window.window.pointer_reveal_frozen.take();
-            window.window.pointer_pressing = false;
-            window.window.pointer_anchor = None;
-            let Some(prev) = prev_frozen else {
-                return false;
-            };
-            let new_reveal = window
-                .active_document()
-                .and_then(|id| window.document_and_pane(id))
-                .map(|(_, pane)| {
-                    let policy = window.projection().unwrap_or(ProjectionPolicy::RawSource);
-                    crate::document::effective_reveal_ranges(pane, policy, None)
-                })
-                .unwrap_or_default();
-            prev != new_reveal
-        })
-        .unwrap_or(false);
-    if reveal_changed {
-        tx.instant();
-    } else {
-        tx.live_only();
-    }
-}
-
-/// The pointer-move handler for the editor column: a held press extends the
-/// selection from its anchor to the hit on every move (with edge autoscroll),
-/// and hovering a link while holding `Mod` (Cmd/Ctrl) switches the cursor to a pointer.
+/// Pointer-move observer on the focused document column: maintains `Mod+Click`
+/// link-hover cursor state and clears any stale frozen reveal when unpressed.
+/// Active drag selection & auto-scroll run via pointer-captured `on_drag` (#546).
 pub(crate) fn drag<S: WindowHost>(state: &mut S, event: PointerEvent, tx: &mut Tx) {
     let key = S::event_key(tx).to_owned();
-    let (dragging, scroll_rect, scroll_y, was_mod_link, had_frozen) = state
-        .view(Some(key.as_str()))
-        .map_or((false, None, 0.0, false, false), |view| {
-            (
-                view.window.pointer_anchor.is_some(),
-                view.window.editor_scroll_rect,
-                view.window.editor_scroll_y.get(),
-                view.window.mod_hovering_link,
-                view.window.pointer_pressing || view.window.pointer_reveal_frozen.is_some(),
-            )
-        });
+    let (dragging, was_mod_link, had_frozen) =
+        state
+            .view(Some(key.as_str()))
+            .map_or((false, false, false), |view| {
+                (
+                    view.window.pointer_anchor.is_some(),
+                    view.window.mod_hovering_link,
+                    view.window.pointer_pressing || view.window.pointer_reveal_frozen.is_some(),
+                )
+            });
     let cleared_frozen = !event.pressing && had_frozen;
     if cleared_frozen {
         state.route(&key, |w| w.window.clear_pointer_gesture());
     }
     if event.pressing && dragging {
-        // Auto-scroll when dragging near or beyond the top/bottom edge of the viewport.
-        if let Some(rect) = scroll_rect {
-            const EDGE_PX: f32 = 36.0;
-            let top_edge = rect[1] + EDGE_PX;
-            let bottom_edge = rect[1] + rect[3] - EDGE_PX;
-            let delta = if event.window_y < top_edge {
-                -((top_edge - event.window_y) * 0.6).clamp(8.0, 48.0)
-            } else if event.window_y > bottom_edge {
-                ((event.window_y - bottom_edge) * 0.6).clamp(8.0, 48.0)
-            } else {
-                0.0
-            };
-            if delta != 0.0 {
-                tx.scroll_to_y("document-scroll", (scroll_y + delta).max(0.0));
-            }
-        }
-        hit::<S>(tx, event.window_x, event.window_y, Hit::Drag);
+        tx.live_only();
         return;
     }
 
@@ -294,17 +283,17 @@ pub(crate) fn drag<S: WindowHost>(state: &mut S, event: PointerEvent, tx: &mut T
 /// through the leaf's exact source runs in O(1).
 fn hit<S: WindowHost>(tx: &mut Tx, x: f32, y: f32, mode: Hit) {
     tx.elements_at(x, y, move |state: &mut S, picks, tx| {
-        match classify_pick(&picks) {
+        match classify_pick(&picks, mode.is_drag()) {
             PickOutcome::Leaf(key, leaf_hit) => {
                 if matches!(leaf_hit, LeafHit::Trailing) {
-                    apply_resolved_hit(state, &leaf_hit, 0, mode, tx);
+                    apply_resolved_hit(state, &leaf_hit, 0, &mode, tx);
                     return;
                 }
                 tx.text_offset_at(key, x, y, move |state: &mut S, at, tx| {
-                    let Some(at) = at else {
-                        return;
-                    };
-                    apply_resolved_hit(state, &leaf_hit, at, mode, tx);
+                    // Non-text `leaf-b*` nodes (thematic breaks, block math, standalone
+                    // images) return `None` from `text_offset_at`; fall back to byte 0
+                    // of the leaf instead of dropping the click/drag (#550).
+                    apply_resolved_hit(state, &leaf_hit, at.unwrap_or(0), &mode, tx);
                 });
             }
             PickOutcome::Gap {
@@ -313,7 +302,21 @@ fn hit<S: WindowHost>(tx: &mut Tx, x: f32, y: f32, mode: Hit) {
             } => {
                 snap_gap_hit(state, x, y, mode, &pane_prefix, hinted_block, tx);
             }
-            PickOutcome::Opaque => {}
+            PickOutcome::Opaque => match &mode {
+                Hit::Press { press_gen, .. } => {
+                    let wkey = S::event_key(tx).to_owned();
+                    let expected = *press_gen;
+                    state.route(&wkey, |w| {
+                        if w.window.pointer_press_gen == expected {
+                            w.window.clear_pointer_gesture();
+                        }
+                    });
+                }
+                Hit::Drag { pane_prefix, .. } => {
+                    let pfx = pane_prefix.clone();
+                    snap_gap_hit(state, x, y, mode, &pfx, None, tx);
+                }
+            },
         }
     });
 }
@@ -327,18 +330,6 @@ enum PickOutcome {
     Opaque,
 }
 
-fn split_pane_prefix(key: &str) -> (&str, &str) {
-    if let Some(rest) = key.strip_prefix("pane-")
-        && let Some((digits, tail)) = rest.split_once('-')
-        && !digits.is_empty()
-        && digits.bytes().all(|b| b.is_ascii_digit())
-    {
-        let prefix_len = key.len() - tail.len();
-        return (&key[..prefix_len], tail);
-    }
-    ("", key)
-}
-
 fn parse_block_hint(base_key: &str) -> Option<usize> {
     if base_key.starts_with("vrow-") || base_key.starts_with("block-") {
         let (_, tail) = base_key.rsplit_once('-')?;
@@ -347,7 +338,7 @@ fn parse_block_hint(base_key: &str) -> Option<usize> {
     None
 }
 
-fn classify_pick(picks: &[Picked]) -> PickOutcome {
+fn classify_pick(picks: &[Picked], is_drag: bool) -> PickOutcome {
     let mut pane_prefix = String::new();
     let mut hinted_block = None;
     for pick in picks {
@@ -370,7 +361,11 @@ fn classify_pick(picks: &[Picked]) -> PickOutcome {
                 hinted_block,
             };
         }
-        if is_opaque_above_leaf(key) {
+        if if is_drag {
+            is_overlay_above_drag(key)
+        } else {
+            is_opaque_above_leaf(key)
+        } {
             return PickOutcome::Opaque;
         }
     }
@@ -416,7 +411,7 @@ fn gap_snap_candidates<S: WindowHost>(
         0..total_blocks
     } else if let Some(b) = hinted_block {
         b.saturating_sub(6)..b.saturating_add(7).min(total_blocks)
-    } else if let Some(ref vis) = view.window.sub.last_visible_row_range {
+    } else if let Some(ref vis) = view.window.visible_row_range_for_prefix(pane_prefix) {
         vis.start.saturating_sub(4)..vis.end.saturating_add(4).min(total_blocks)
     } else {
         let head = pane.selections().primary().head;
@@ -481,6 +476,7 @@ fn snap_gap_hit<S: WindowHost>(
     for (cand_key, leaf_hit) in candidates {
         let batch_ref = Rc::clone(&batch);
         let key_copy = cand_key.clone();
+        let mode_cb = mode.clone();
         tx.read_layout(cand_key, move |state: &mut S, rect, tx| {
             let finished = {
                 let mut b = batch_ref.borrow_mut();
@@ -511,7 +507,7 @@ fn snap_gap_hit<S: WindowHost>(
                 return;
             };
             if matches!(best_hit, LeafHit::Trailing) {
-                apply_resolved_hit(state, &best_hit, 0, mode, tx);
+                apply_resolved_hit(state, &best_hit, 0, &mode_cb, tx);
                 return;
             }
             let probe_x = x.clamp(rect[0], rect[0] + rect[2]);
@@ -523,10 +519,7 @@ fn snap_gap_hit<S: WindowHost>(
                 y.clamp(rect[1] + 0.5, (rect[1] + rect[3] - 0.5).max(rect[1]))
             };
             tx.text_offset_at(best_key, probe_x, probe_y, move |state: &mut S, at, tx| {
-                let Some(at) = at else {
-                    return;
-                };
-                apply_resolved_hit(state, &best_hit, at, mode, tx);
+                apply_resolved_hit(state, &best_hit, at.unwrap_or(0), &mode_cb, tx);
             });
         });
     }
@@ -536,9 +529,10 @@ fn apply_resolved_hit<S: WindowHost>(
     state: &mut S,
     leaf_hit: &LeafHit,
     at: usize,
-    mode: Hit,
+    mode: &Hit,
     tx: &mut Tx,
 ) {
+    use crate::pointer_autoscroll::PointerSelectMode;
     let wkey = S::event_key(tx).to_owned();
     let math_ready = resolve_ready_inline_math(state, &wkey, leaf_hit);
     let mut link_to_follow: Option<String> = None;
@@ -550,7 +544,7 @@ fn apply_resolved_hit<S: WindowHost>(
             shift,
             follow_link,
         } => {
-            if window.window.pointer_press_gen != press_gen {
+            if window.window.pointer_press_gen != *press_gen {
                 return;
             }
             let current_doc_rev = window.active_document().and_then(|id| {
@@ -564,28 +558,38 @@ fn apply_resolved_hit<S: WindowHost>(
                     )
                 })
             });
-            if current_doc_rev != doc_rev {
+            if &current_doc_rev != doc_rev {
                 return;
             }
             let Some(hit) = resolve(window, leaf_hit, at, &math_ready) else {
                 return;
             };
-            if follow_link && let Some(target) = link_target_at(window, hit) {
+            if *follow_link && let Some(target) = link_target_at(window, hit) {
                 link_to_follow = Some(target);
                 return;
             }
-            if window.window.pointer_pressing && window.window.pointer_press_gen == press_gen {
+            let armed =
+                window.window.pointer_pressing && window.window.pointer_press_gen == *press_gen;
+            if armed {
                 window.window.pointer_anchor = Some(hit);
             }
-            if clicks >= 3 {
+            let prefix = window.window.active_pane_key_prefix();
+            if *clicks >= 3 {
                 window.select_block_at(hit);
+                if armed && let Some(range) = window.block_range_at(hit) {
+                    window.window.pointer_select_mode = PointerSelectMode::Block(range);
+                }
                 window.window.sub.spell.close_popover();
-            } else if clicks == 2 {
+            } else if *clicks == 2 {
                 window.select_word_at(hit);
+                if armed && let Some(range) = window.word_range_at(hit) {
+                    window.window.pointer_select_mode = PointerSelectMode::Word(range);
+                }
                 window.window.sub.spell.close_popover();
             } else {
-                window.select_buffer_range(hit..hit, shift);
-                if !shift
+                window.window.pointer_select_mode = PointerSelectMode::Char;
+                window.select_buffer_range(hit..hit, *shift);
+                if !*shift
                     && !window.is_read_only()
                     && window.composition_text().is_none()
                     && let Some(doc_id) = window.active_document()
@@ -595,10 +599,13 @@ fn apply_resolved_hit<S: WindowHost>(
                     let rev = doc.revision();
                     let anchor_key = match leaf_hit {
                         LeafHit::Indexed { block, leaf } => {
-                            crate::document::indexed_leaf_key(*block, *leaf)
+                            format!(
+                                "{prefix}{}",
+                                crate::document::indexed_leaf_key(*block, *leaf)
+                            )
                         }
                         LeafHit::Range { .. } | LeafHit::Trailing => {
-                            crate::view::EDITOR_KEY.to_owned()
+                            window.window.active_editor_key()
                         }
                     };
                     window
@@ -610,19 +617,51 @@ fn apply_resolved_hit<S: WindowHost>(
                     window.window.sub.spell.close_popover();
                 }
             }
-            tx.focus(crate::view::EDITOR_KEY, false);
+            tx.focus(window.window.active_editor_key(), false);
             tx.instant();
         }
-        Hit::Drag => {
-            if window.window.pointer_anchor.is_none() {
+        Hit::Drag {
+            press_gen, doc_rev, ..
+        } => {
+            if window.window.pointer_press_gen != *press_gen
+                || !window.window.pointer_pressing
+                || window.window.pointer_anchor.is_none()
+            {
+                return;
+            }
+            let current_doc_rev = window.active_document().and_then(|id| {
+                window
+                    .workspace
+                    .document(id)
+                    .map(|doc| (id, doc.revision().get()))
+            });
+            if doc_rev.is_some() && &current_doc_rev != doc_rev {
                 return;
             }
             let Some(hit) = resolve(window, leaf_hit, at, &math_ready) else {
                 return;
             };
-            // `extend` keeps the press anchor as the selection's
-            // anchor and moves only the head, backward drags included.
-            window.select_buffer_range(hit..hit, true);
+            match window.window.pointer_select_mode.clone() {
+                PointerSelectMode::Char => {
+                    window.select_buffer_range(hit..hit, true);
+                }
+                PointerSelectMode::Word(orig) => {
+                    let target = window.word_range_at(hit).unwrap_or(hit..hit);
+                    if target.start < orig.start {
+                        window.set_selection_anchor_head(orig.end, target.start);
+                    } else {
+                        window.set_selection_anchor_head(orig.start, target.end.max(orig.end));
+                    }
+                }
+                PointerSelectMode::Block(orig) => {
+                    let target = window.block_range_at(hit).unwrap_or(hit..hit);
+                    if target.start < orig.start {
+                        window.set_selection_anchor_head(orig.end, target.start);
+                    } else {
+                        window.set_selection_anchor_head(orig.start, target.end.max(orig.end));
+                    }
+                }
+            }
             tx.instant();
         }
     });
@@ -646,29 +685,6 @@ enum LeafHit {
     /// Dedicated trailing empty visual line at `document.text().end()` after a
     /// final stripped line ending (or empty document).
     Trailing,
-}
-
-/// Returns `true` when `key` belongs to an interactive widget or floating
-/// overlay sitting above a document leaf that owns its own pointer clicks.
-fn is_opaque_above_leaf(key: &str) -> bool {
-    const PREFIXES: &str = "inline-math- heading-level- source-line-gutter- code-line-gutter- \
-        math-eq-num- footnote-ref- glossary-term- glossary-card- glossary-toggle- glossary-edit- \
-        definition-popover code-copy-btn- code-lang-btn- code-lang-popover html-details- \
-        math-live-preview- agent-hunk- agent-inline- task-checkbox- rich-table- table- \
-        diag-squiggle- spell-quickfix- media- rich-media- frontmatter- find- toast- \
-        image-resize- callout- style-studio- command-palette quick-open";
-    let (_, base) = split_pane_prefix(key);
-    PREFIXES
-        .split_ascii_whitespace()
-        .any(|p| base.starts_with(p))
-        || matches!(
-            base,
-            "scroll-bar" | "thumb-slot" | "thumb" | "press-strip" | "press-hover"
-        )
-        || base.ends_with("document-scrollbar")
-        || "-scrim -popover -menu -dialog -modal"
-            .split_ascii_whitespace()
-            .any(|s| base.contains(s))
 }
 
 /// Walks `picks` topmost-first and returns the first document `leaf-*` unless

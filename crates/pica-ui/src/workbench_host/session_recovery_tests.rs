@@ -764,7 +764,10 @@ fn staged_navigation_feishu_pull_edits_only_the_requested_note() {
 }
 
 fn set_y(rt: &mut TestRuntime, y: f32) {
-    rt.with_tx(|_, tx| tx.scroll_to_instant("document-scroll", 0., y));
+    rt.with_tx(|s, tx| {
+        let key = s.windows[MAIN_WINDOW_KEY].active_scroll_key();
+        tx.scroll_to_instant(key, 0., y);
+    });
     rt.settle_frames(5);
     assert!((rt.main_win().editor_scroll_y.get() - y).abs() < 3.);
 }
@@ -1016,7 +1019,11 @@ fn plain_text_session_restores_distinct_pane_selections_and_viewports() {
         );
         let primary = editor.selections().primary();
         assert_eq!((primary.anchor.get(), primary.head.get()), (a, b));
-        assert!((pane.scroll_y.get() - y).abs() < 3.);
+        assert!(
+            (pane.scroll_y.get() - y).abs() < 3.,
+            "slot={slot:?} got={} want={y} saved={saved:?}",
+            pane.scroll_y.get()
+        );
     }
 }
 

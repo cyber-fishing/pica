@@ -629,11 +629,12 @@ fn closing_document_evicts_only_its_window_caches() {
         };
         let w = state.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
         for id in [first, second] {
+            let pid = w.active_pane_id(id).unwrap();
             w.sub.ephemeral_code_wrap.insert((id, (0, 0)));
             w.sub.ephemeral_folded_code.insert((id, (0, 0)));
             w.virtual_height_table
                 .borrow_mut()
-                .record(id, stamp, 0, 32.0);
+                .record(id, pid, stamp, 0, 32.0);
         }
         if force {
             state.main().force_close(first);

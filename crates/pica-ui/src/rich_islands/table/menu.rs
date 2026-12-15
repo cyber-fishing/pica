@@ -41,6 +41,7 @@ pub(super) fn build_col_resize_grip<S: 'static>(
             let max_w = crate::sidecar_host::TABLE_COL_WIDTH_MAX;
             match drag.phase {
                 Phase::Down if drag.clicks >= 2 => {
+                    drag.data = f32::NAN;
                     if let Some(live) = &live_cb {
                         live(s, None, tx);
                     }
@@ -61,6 +62,10 @@ pub(super) fn build_col_resize_grip<S: 'static>(
                     tx.live_only();
                 }
                 Phase::Move => {
+                    if drag.clicks >= 2 || !drag.data.is_finite() {
+                        tx.live_only();
+                        return;
+                    }
                     let next = (drag.data + drag.dx).round().clamp(min_w, max_w);
                     if let Some(live) = &live_cb {
                         live(s, Some((tk_owned.clone(), col_idx, next)), tx);
@@ -70,7 +75,7 @@ pub(super) fn build_col_resize_grip<S: 'static>(
                     if let Some(live) = &live_cb {
                         live(s, None, tx);
                     }
-                    if !drag.cancelled() {
+                    if !drag.cancelled() && drag.clicks < 2 && drag.data.is_finite() {
                         let final_w = (drag.data + drag.dx).round().clamp(min_w, max_w);
                         pres_cb(
                             s,

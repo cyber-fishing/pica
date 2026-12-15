@@ -280,6 +280,14 @@ impl TableModel {
     pub(crate) fn element_key(&self) -> &str {
         &self.key
     }
+
+    /// Pane key prefix (`""` or `"pane-N-"`) extracted from this table's key (#549).
+    #[must_use]
+    pub(crate) fn pane_prefix(&self) -> &str {
+        self.key
+            .find("rich-table-")
+            .map_or("", |idx| &self.key[..idx])
+    }
 }
 
 pub(crate) fn table_element_key(revision: Revision, start: BufferOffset) -> String {

@@ -553,12 +553,23 @@ pub(crate) fn dispatch_location_action(
                 .get(window_key)
                 .is_some_and(|w| w.sub.dock.history.has_previous());
             if has_history {
-                state.with_window_mut(window_key, |w| w.sub.return_origin = None);
+                state.with_window_mut(window_key, |w| {
+                    w.sub.return_origin = None;
+                    if let Some(pane) = w.sub.dock.active_mut() {
+                        pane.return_origin = None;
+                    }
+                });
                 dispatch_menu_command(state, window_key, MenuCommand::GoBack, tx);
                 return;
             }
             let origin = state
-                .with_window_mut(window_key, |w| w.sub.return_origin.take())
+                .with_window_mut(window_key, |w| {
+                    w.sub
+                        .dock
+                        .active_mut()
+                        .and_then(|p| p.return_origin.take())
+                        .or_else(|| w.sub.return_origin.take())
+                })
                 .flatten();
             if let Some(origin) = origin {
                 match origin {

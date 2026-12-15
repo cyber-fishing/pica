@@ -64,6 +64,7 @@ mod plugin_runtime;
 mod plugin_runtime_tests;
 mod plugins;
 mod pointer;
+mod pointer_autoscroll;
 mod preview_text;
 mod problems;
 mod publish_panel;

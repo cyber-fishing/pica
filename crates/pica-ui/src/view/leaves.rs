@@ -1057,6 +1057,7 @@ pub(super) fn leaf_element(
         }
     } else if is_live && let LeafKind::Heading { level } = leaf.kind {
         heading::frame(
+            key_prefix,
             element,
             block_index,
             block_start,

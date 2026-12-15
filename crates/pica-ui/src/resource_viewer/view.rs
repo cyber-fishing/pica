@@ -17,10 +17,21 @@ use super::{
 pub(super) type StateLens<S> = Rc<dyn for<'a> Fn(&'a mut S) -> &'a mut ResourceTabState>;
 pub(super) type ActionCallback<S> = Rc<dyn Fn(&mut S, ResourceAction, &mut Tx)>;
 
-/// Renders the standalone resource viewer for `state` (image stage, audio/video
-/// player, loading spinner, or localized unsupported/failure card).
+#[cfg(test)]
 #[must_use]
 pub(crate) fn view<S: 'static>(
+    state: &ResourceTabState,
+    theme: WorkbenchTheme,
+    lens: impl for<'a> Fn(&'a mut S) -> &'a mut ResourceTabState + 'static,
+    on_action: impl Fn(&mut S, ResourceAction, &mut Tx) + 'static,
+) -> El {
+    view_scoped("", state, theme, lens, on_action)
+}
+
+/// Renders the standalone resource viewer scoped by split-pane `key_prefix` (#549).
+#[must_use]
+pub(crate) fn view_scoped<S: 'static>(
+    key_prefix: &str,
     state: &ResourceTabState,
     theme: WorkbenchTheme,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut ResourceTabState + 'static,
@@ -31,14 +42,15 @@ pub(crate) fn view<S: 'static>(
     let on_action: ActionCallback<S> = Rc::new(on_action);
     let (key_lens, key_action) = (Rc::clone(&lens), Rc::clone(&on_action));
 
-    let header = header_bar(state, theme, &kit, &on_action);
+    let header = header_bar(key_prefix, state, theme, &kit, &on_action);
     let body = match &state.kind {
-        ResourceKind::Loading => loading_body(theme, &kit, tr("media.loading")),
-        ResourceKind::Image => image_body(state, theme, &kit, &lens, &on_action),
+        ResourceKind::Loading => loading_body(key_prefix, theme, &kit, tr("media.loading")),
+        ResourceKind::Image => image_body(key_prefix, state, theme, &kit, &lens, &on_action),
         ResourceKind::Audio | ResourceKind::Video => {
-            media_body(state, theme, &kit, &lens, &on_action)
+            media_body(key_prefix, state, theme, &kit, &lens, &on_action)
         }
         ResourceKind::Unsupported(reason) => failure_card(
+            key_prefix,
             state,
             &ResourceFailure::Unsupported(reason.clone()),
             theme,
@@ -49,7 +61,7 @@ pub(crate) fn view<S: 'static>(
     };
 
     col()
-        .key(RESOURCE_VIEWER_KEY)
+        .key(format!("{key_prefix}{RESOURCE_VIEWER_KEY}"))
         .role("region")
         .label(viewer_a11y_label(state))
         .w_full()
@@ -72,6 +84,7 @@ pub(crate) fn view<S: 'static>(
 }
 
 pub(super) fn header_bar<S: 'static>(
+    kp: &str,
     state: &ResourceTabState,
     theme: WorkbenchTheme,
     kit: &Kit,
@@ -86,7 +99,7 @@ pub(super) fn header_bar<S: 'static>(
     };
 
     let mut left = row()
-        .key("resource-header-left")
+        .key(format!("{kp}resource-header-left"))
         .items_center()
         .gap(8.0)
         .grow(1.0)
@@ -94,7 +107,7 @@ pub(super) fn header_bar<S: 'static>(
         .child(icon(kind_icon, 16.0).color(theme.muted).a11y_hidden())
         .child(
             text(state.path.file_name())
-                .key("resource-header-title")
+                .key(format!("{kp}resource-header-title"))
                 .font(theme.ui)
                 .color(theme.ink)
                 .truncate(),
@@ -106,7 +119,7 @@ pub(super) fn header_bar<S: 'static>(
                 .variant(BadgeVariant::Neutral)
                 .mono()
                 .build(kit)
-                .key("resource-format-badge"),
+                .key(format!("{kp}resource-format-badge")),
         );
     }
     let dims = match &state.kind {
@@ -129,11 +142,14 @@ pub(super) fn header_bar<S: 'static>(
                 .variant(BadgeVariant::Subtle)
                 .mono()
                 .build(kit)
-                .key("resource-dimensions-badge"),
+                .key(format!("{kp}resource-dimensions-badge")),
         );
     }
 
-    let mut right = row().key("resource-header-actions").items_center().gap(4.0);
+    let mut right = row()
+        .key(format!("{kp}resource-header-actions"))
+        .items_center()
+        .gap(4.0);
     if state.kind == ResourceKind::Image {
         let (prev, next) = (state.previous_image().cloned(), state.next_image().cloned());
         if prev.is_some() || next.is_some() {
@@ -151,7 +167,7 @@ pub(super) fn header_bar<S: 'static>(
                             }
                         })
                         .build(kit)
-                        .key(PREV_IMAGE_KEY),
+                        .key(format!("{kp}{PREV_IMAGE_KEY}")),
                 )
                 .child(
                     IconButton::new(&glyphs::CHEVRON_RIGHT)
@@ -164,7 +180,7 @@ pub(super) fn header_bar<S: 'static>(
                             }
                         })
                         .build(kit)
-                        .key(NEXT_IMAGE_KEY),
+                        .key(format!("{kp}{NEXT_IMAGE_KEY}")),
                 )
                 .child(header_divider(theme));
         }
@@ -172,7 +188,7 @@ pub(super) fn header_bar<S: 'static>(
         if (state.stage_zoom.scale() - 1.0).abs() > 0.01 {
             left = left.child(
                 text(format!("{}%", state.image_zoom_percent()))
-                    .key("resource-zoom-percent")
+                    .key(format!("{kp}resource-zoom-percent"))
                     .font(theme.caption)
                     .color(theme.muted),
             );
@@ -194,7 +210,7 @@ pub(super) fn header_bar<S: 'static>(
                     );
                 })
                 .build(kit)
-                .key(REVEAL_KEY),
+                .key(format!("{kp}{REVEAL_KEY}")),
         )
         .child(
             IconButton::new(&ICON_EXTERNAL)
@@ -204,11 +220,11 @@ pub(super) fn header_bar<S: 'static>(
                     open_act(s, ResourceAction::OpenExternally(open_path.clone()), tx);
                 })
                 .build(kit)
-                .key(OPEN_EXTERNAL_KEY),
+                .key(format!("{kp}{OPEN_EXTERNAL_KEY}")),
         );
 
     row()
-        .key("resource-header")
+        .key(format!("{kp}resource-header"))
         .w_full()
         .h(44.0)
         .px(16.0)
@@ -224,9 +240,9 @@ pub(super) fn header_divider(theme: WorkbenchTheme) -> El {
     el().w(1.0).h(16.0).mx(2.0).fill(theme.rule).a11y_hidden()
 }
 
-pub(super) fn loading_body(theme: WorkbenchTheme, kit: &Kit, label: String) -> El {
+pub(super) fn loading_body(kp: &str, theme: WorkbenchTheme, kit: &Kit, label: String) -> El {
     col()
-        .key("resource-loading")
+        .key(format!("{kp}resource-loading"))
         .grow(1.0)
         .w_full()
         .min_h(0.0)
@@ -238,6 +254,7 @@ pub(super) fn loading_body(theme: WorkbenchTheme, kit: &Kit, label: String) -> E
 }
 
 pub(super) fn image_body<S: 'static>(
+    kp: &str,
     state: &ResourceTabState,
     theme: WorkbenchTheme,
     kit: &Kit,
@@ -249,6 +266,7 @@ pub(super) fn image_body<S: 'static>(
         match &state.svg_image {
             SvgImageState::Failed(error) => {
                 return failure_card(
+                    kp,
                     state,
                     &ResourceFailure::ImageDecode(error.clone()),
                     theme,
@@ -263,15 +281,16 @@ pub(super) fn image_body<S: 'static>(
                 ..
             } => (*intrinsic_size, pixels),
             SvgImageState::Idle | SvgImageState::Loading => {
-                return loading_body(theme, kit, tr("resource.image_loading"));
+                return loading_body(kp, theme, kit, tr("resource.image_loading"));
             }
         }
     } else {
         let Some(img) = &state.decoded_image else {
-            return loading_body(theme, kit, tr("resource.image_loading"));
+            return loading_body(kp, theme, kit, tr("resource.image_loading"));
         };
         if let Some(error) = img.error() {
             return failure_card(
+                kp,
                 state,
                 &ResourceFailure::ImageDecode(error.to_string()),
                 theme,
@@ -281,13 +300,13 @@ pub(super) fn image_body<S: 'static>(
             );
         }
         let Some(natural) = state.raster_natural_size().filter(|_| img.is_ready()) else {
-            return loading_body(theme, kit, tr("resource.image_loading"));
+            return loading_body(kp, theme, kit, tr("resource.image_loading"));
         };
         (natural, img.pixels())
     };
 
     let pixels_el = el()
-        .key("resource-image-pixels")
+        .key(format!("{kp}resource-image-pixels"))
         .role("img")
         .label(state.path.file_name().to_owned())
         .pixels(pixels_ref);
@@ -309,7 +328,7 @@ pub(super) fn image_body<S: 'static>(
     let (layout_lens, wheel_lens, wheel_action) =
         (Rc::clone(lens), Rc::clone(lens), Rc::clone(on_action));
     col()
-        .key(IMAGE_STAGE_KEY)
+        .key(format!("{kp}{IMAGE_STAGE_KEY}"))
         .grow(1.0)
         .w_full()
         .min_h(0.0)

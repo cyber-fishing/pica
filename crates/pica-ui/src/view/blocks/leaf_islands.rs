@@ -19,6 +19,7 @@ pub(super) fn render_glossary_leaf_card(
         .expanded_glossary_blocks
         .contains(&(doc_id, gl_block.block_index));
     crate::definitions::glossary_block_card::<WorkbenchState>(
+        ctx.key_prefix,
         gl_block,
         expanded,
         ctx.policy.is_read_only(),
@@ -406,7 +407,8 @@ pub(super) fn collect_leaf_inline_extras(
                 },
             );
             let math_key = format!(
-                "inline-math-{}-{}",
+                "{}inline-math-{}-{}",
+                ctx.key_prefix,
                 sp.range.start.get(),
                 sp.range.end.get()
             );

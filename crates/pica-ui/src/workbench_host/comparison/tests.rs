@@ -110,8 +110,11 @@ fn ordinary_large_hits_and_comparison_hits_reveal_the_range_on_screen() {
                 rt.main_win().sub.dock.pane_count(),
                 if alongside { 2 } else { 1 }
             );
-            let [_, y, _, h] = rt.element_rect("document-scroll");
-            let (_, hit_y) = rt.find(crate::view::SELECTION_MARK).unwrap_or_else(|| {
+            let scroll_key = rt.main_win().active_scroll_key();
+            let prefix = rt.main_win().active_pane_key_prefix();
+            let [_, y, _, h] = rt.element_rect(&scroll_key);
+            let sel_key = format!("{prefix}{}", crate::view::SELECTION_MARK);
+            let (_, hit_y) = rt.find(&sel_key).unwrap_or_else(|| {
                 panic!("missing hit: alongside={alongside} lead={}", lead.len())
             });
             assert!(
@@ -120,10 +123,11 @@ fn ordinary_large_hits_and_comparison_hits_reveal_the_range_on_screen() {
                 lead.len()
             );
             if lead.starts_with("---") {
-                assert!(!rt.has_key("frontmatter-card"));
+                let fm_key = format!("{prefix}frontmatter-card");
+                assert!(!rt.has_key(&fm_key));
                 rt.place_caret(lead.len() + "目标".len() + tail.len());
                 rt.settle_frames(3);
-                assert!(rt.has_key("frontmatter-card"));
+                assert!(rt.has_key(&fm_key));
             }
         }
     }
@@ -147,8 +151,9 @@ fn ending_comparison_keeps_edited_and_pinned_tabs_without_a_close_prompt() {
         let second = rt.active_doc();
         assert_ne!(second, source);
         if edit {
-            rt.click_frame("projection-control");
-            rt.click_settle("projection-live");
+            let pfx = rt.main_win().active_pane_key_prefix();
+            rt.click_frame(&format!("{pfx}projection-control"));
+            rt.click_settle(&format!("{pfx}projection-live"));
             rt.press_key(rune::Key::Text("Edited ".into()));
             assert_eq!(rt.active_text(), "Edited Other");
         } else {
@@ -253,7 +258,10 @@ fn comparison_and_split_keep_their_viewports_on_focus_changes() {
         }
         let peer = rt.main_win().sub.dock.active_pane;
         assert_ne!(source, peer);
-        rt.with_tx(|_, tx| tx.scroll_to_instant("document-scroll", 0., 3640.));
+        rt.with_tx(|s, tx| {
+            let key = s.windows[MAIN_WINDOW_KEY].active_scroll_key();
+            tx.scroll_to_instant(key, 0., 3640.);
+        });
         rt.settle_frames(4);
         let right = rt.main_win().editor_scroll_y.get();
         let check = |rt: &TestRuntime, active| {
