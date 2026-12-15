@@ -23,6 +23,10 @@ use crate::path::WorkspacePath;
 use crate::session::WorkspaceConfig;
 use crate::{sandbox, tree};
 
+/// Upper bound on Markdown file size parsed during scattered-media planning (16 MiB),
+/// preventing unbounded heap spikes from huge generated `.md` dumps during workspace stats scans (#539).
+const MAX_SCATTERED_SCAN_MD_BYTES: u64 = 16 * 1024 * 1024;
+
 /// Scans every Markdown note in `workspace_root` via the lossless `pica-markdown`
 /// CST and returns a read-only preview of all scattered images, audio, and video
 /// referenced outside `vault_dir` (e.g. `.pica-assets`).
@@ -103,6 +107,13 @@ pub(super) fn analyze_scattered_media(
             let Ok(real) = sandbox::check_real(&root, &note, Path::new(note.as_str())) else {
                 continue;
             };
+            if std::fs::metadata(&real)
+                .map(|m| m.len())
+                .unwrap_or(u64::MAX)
+                > MAX_SCATTERED_SCAN_MD_BYTES
+            {
+                continue;
+            }
             bytes = std::fs::read(real).ok();
             let Some(text) = bytes
                 .as_deref()
@@ -113,9 +124,11 @@ pub(super) fn analyze_scattered_media(
             text
         };
 
-        // Fast skip: if the document contains neither `[` nor `<`, it cannot contain any
-        // Markdown link/image/reference definition or HTML media tag.
-        if !source_text.contains('[') && !source_text.contains('<') {
+        // Fast skip: Markdown inline/reference links and images require `](` or `]:`,
+        // and HTML media tags require `<`. Skip plain prose and task lists (`- [x]`)
+        // without allocating a full SyntaxTree (#539).
+        if !source_text.contains("](") && !source_text.contains("]:") && !source_text.contains('<')
+        {
             continue;
         }
 

@@ -30,6 +30,9 @@ pub(crate) fn collect_workspace_media_references(
     for note in files.into_iter().filter(include_disk) {
         let bytes = sandbox::check_real(root, &note, Path::new(note.as_str()))
             .ok()
+            .filter(|path| {
+                std::fs::metadata(path).is_ok_and(|m| m.len() <= crate::MAX_RESOURCE_TEXT_BYTES)
+            })
             .and_then(|path| std::fs::read(path).ok());
         if let Some(text) = bytes
             .as_deref()
@@ -51,7 +54,7 @@ fn record_destinations(
     text: &str,
     refs: &mut BTreeMap<String, BTreeSet<String>>,
 ) {
-    let markdown = text.contains('[');
+    let markdown = text.contains("](") || text.contains("]:");
     let html = text.contains('<');
     let first = text.trim_start_matches('\u{feff}');
     let frontmatter = first.starts_with("---") || first.starts_with("+++");
