@@ -13,3 +13,65 @@ events = ["document.opened", "document.saved"]
 id = "normalize_headings"
 title = "Normalize Headings"
 description = "Collapse extra spaces after ATX # markers and trim trailing heading whitespace."
+
+[state_graph]
+initial = "dormant"
+
+[[state_graph.nodes]]
+id = "dormant"
+label = "Dormant (0 VM)"
+host_slot = "command.palette"
+allowed_actions = ["invoke_command"]
+stores = []
+on_exit = "boot_vm_with_budget"
+
+[[state_graph.nodes]]
+id = "executing"
+label = "Executing Transaction"
+host_slot = "command.palette"
+allowed_actions = ["commit_edits", "dry_run_preview", "rollback_error"]
+stores = ["read:S1", "write:S1"]
+on_exit = "drop_uncommitted_staging"
+
+[[state_graph.nodes]]
+id = "paused"
+label = "Circuit Breaker Paused"
+host_slot = "command.palette"
+allowed_actions = ["reset_breaker"]
+stores = []
+on_exit = "reset_consecutive_failures"
+
+[[state_graph.edges]]
+from = "dormant"
+action = "invoke_command"
+to = "executing"
+guard = "host_doc_writable"
+effects = []
+
+[[state_graph.edges]]
+from = "executing"
+action = "commit_edits"
+to = "dormant"
+guard = "not_read_only"
+effects = ["read:S1", "write:S1"]
+
+[[state_graph.edges]]
+from = "executing"
+action = "dry_run_preview"
+to = "dormant"
+guard = "dry_run"
+effects = ["read:S1"]
+
+[[state_graph.edges]]
+from = "executing"
+action = "rollback_error"
+to = "paused"
+guard = "failures>=3"
+effects = []
+
+[[state_graph.edges]]
+from = "paused"
+action = "reset_breaker"
+to = "dormant"
+effects = []
+

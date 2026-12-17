@@ -9,3 +9,81 @@ permissions = ["doc.read", "ui.panel", "storage.kv"]
 slots = ["sidebar.panel"]
 events = ["document.opened", "document.changed"]
 panel_title = "Doc Insights"
+
+[state_graph]
+initial = "dormant"
+
+[[state_graph.nodes]]
+id = "dormant"
+label = "Dormant (0 VM)"
+host_slot = "sidebar.panel"
+allowed_actions = ["open_panel", "queue_event"]
+stores = []
+on_exit = "flush_dormant_event_buffer"
+
+[[state_graph.nodes]]
+id = "panel_ready"
+label = "Panel Ready"
+host_slot = "sidebar.panel"
+allowed_actions = ["refresh_snapshot", "update_filter", "hot_reload", "idle_reclaim"]
+stores = ["read:S1", "read:S7", "write:S7"]
+on_exit = "save_hot_state"
+
+[[state_graph.nodes]]
+id = "panel_error"
+label = "Panel Error Card"
+host_slot = "sidebar.panel"
+allowed_actions = ["retry_reload", "disable"]
+stores = []
+on_exit = "clear_last_error"
+
+[[state_graph.edges]]
+from = "dormant"
+action = "queue_event"
+to = "dormant"
+effects = []
+
+[[state_graph.edges]]
+from = "dormant"
+action = "open_panel"
+to = "panel_ready"
+effects = []
+
+[[state_graph.edges]]
+from = "panel_ready"
+action = "refresh_snapshot"
+to = "panel_ready"
+effects = ["read:S1", "read:S7"]
+
+[[state_graph.edges]]
+from = "panel_ready"
+action = "update_filter"
+to = "panel_ready"
+effects = ["write:S7"]
+
+[[state_graph.edges]]
+from = "panel_ready"
+action = "hot_reload"
+to = "panel_error"
+guard = "reload_failed"
+effects = []
+
+[[state_graph.edges]]
+from = "panel_ready"
+action = "idle_reclaim"
+to = "dormant"
+guard = "idle>=300s"
+effects = []
+
+[[state_graph.edges]]
+from = "panel_error"
+action = "retry_reload"
+to = "panel_ready"
+effects = []
+
+[[state_graph.edges]]
+from = "panel_error"
+action = "disable"
+to = "dormant"
+effects = []
+

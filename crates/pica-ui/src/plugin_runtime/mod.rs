@@ -19,6 +19,7 @@
 pub(crate) mod backend;
 pub(crate) mod bridge;
 mod bridge_ops;
+mod graph_guard;
 pub(crate) mod http_proxy;
 mod panel_ops;
 pub(crate) mod ui_bridge;
@@ -45,6 +46,8 @@ use pica_workbench::plugin_host::{
 use pica_workbench::plugin_security::{
     ManifestPermissionRequest, PluginApprovalStore, SecretVault, TrustDecision, hash_plugin_dir,
 };
+use pica_workbench::state_graph::plugin_graph::PluginLifecycleNode;
+use pica_workbench::state_graph::{StoreAccess, StoreId, StoreOp, TransitionTrace};
 use rune::Tx;
 use rune_psychoscript::{Data, Script};
 
@@ -245,6 +248,7 @@ pub(crate) struct ExternalPluginRuntime {
     idle_timeout: Duration,
     active_panel_id: Option<String>,
     panel_snapshot: PanelSnapshotContext,
+    graph_trace: TransitionTrace,
 }
 
 impl Default for ExternalPluginRuntime {
@@ -265,6 +269,7 @@ impl ExternalPluginRuntime {
             idle_timeout: Duration::from_secs(DEFAULT_IDLE_RECLAIM_SECS),
             active_panel_id: None,
             panel_snapshot: PanelSnapshotContext::default(),
+            graph_trace: TransitionTrace::default(),
         }
     }
 
@@ -326,7 +331,7 @@ impl ExternalPluginRuntime {
         self.discovery_issues = res.issues;
         for discovered in res.plugins {
             let enabled = settings.enabled(&discovered.manifest.id);
-            self.register_discovered(discovered, enabled);
+            self.validate_and_register(discovered, enabled);
         }
     }
 
@@ -341,7 +346,7 @@ impl ExternalPluginRuntime {
         let res = discover_external_plugins_in_dir(dir, source);
         self.discovery_issues.extend(res.issues);
         for discovered in res.plugins {
-            self.register_discovered(discovered, auto_enable);
+            self.validate_and_register(discovered, auto_enable);
         }
     }
 
@@ -491,6 +496,14 @@ impl ExternalPluginRuntime {
         let Some(slot) = self.slots.get_mut(plugin_id) else {
             return false;
         };
+        let prev_node = match slot.lifecycle {
+            DormantLifecycleState::Disabled => PluginLifecycleNode::Disabled,
+            DormantLifecycleState::Paused { .. } => PluginLifecycleNode::PausedCircuitBreaker,
+            DormantLifecycleState::Active => PluginLifecycleNode::AwakeIdle,
+            DormantLifecycleState::Dormant | DormantLifecycleState::IdleReclaimed => {
+                PluginLifecycleNode::Dormant
+            }
+        };
         slot.enabled = enabled;
         if enabled {
             slot.lifecycle = DormantLifecycleState::Dormant;
@@ -500,6 +513,22 @@ impl ExternalPluginRuntime {
             if slot.discovered.manifest.has_panel_slot() && self.active_panel_id.is_none() {
                 self.active_panel_id = Some(plugin_id.to_owned());
             }
+            let (action, effects) = if prev_node == PluginLifecycleNode::PausedCircuitBreaker {
+                ("reset_breaker", Vec::new())
+            } else {
+                (
+                    "enable_plugin",
+                    vec![StoreOp::new(StoreAccess::Write, StoreId::S6SettingsSession)],
+                )
+            };
+            self.record_g6(
+                plugin_id,
+                prev_node,
+                action,
+                PluginLifecycleNode::Dormant,
+                effects,
+                None,
+            );
         } else {
             slot.script = None;
             slot.watching = false;
@@ -510,6 +539,14 @@ impl ExternalPluginRuntime {
             if let Some(buf) = self.dormant_events.get(plugin_id) {
                 buf.borrow_mut().clear();
             }
+            self.record_g6(
+                plugin_id,
+                prev_node,
+                "disable_plugin",
+                PluginLifecycleNode::Disabled,
+                Vec::new(),
+                None,
+            );
         }
         true
     }
@@ -594,8 +631,8 @@ impl ExternalPluginRuntime {
     /// Reclaims any awake VM that has been idle longer than `self.idle_timeout`,
     /// releasing 100% of its VM heap memory (`memory_bytes = 0`).
     pub(crate) fn reclaim_idle_vms(&mut self, now: Instant) -> usize {
-        let mut reclaimed = 0usize;
-        for slot in self.slots.values_mut() {
+        let mut reclaimed_ids = Vec::new();
+        for (id, slot) in &mut self.slots {
             if !slot.is_awake() {
                 continue;
             }
@@ -607,10 +644,21 @@ impl ExternalPluginRuntime {
                 slot.watching = false;
                 slot.metrics.memory_bytes = 0;
                 slot.lifecycle = DormantLifecycleState::IdleReclaimed;
-                reclaimed += 1;
+                reclaimed_ids.push(id.clone());
             }
         }
-        reclaimed
+        let count = reclaimed_ids.len();
+        for id in reclaimed_ids {
+            self.record_g6(
+                &id,
+                PluginLifecycleNode::AwakeIdle,
+                "idle_reclaim_300s",
+                PluginLifecycleNode::Dormant,
+                Vec::new(),
+                None,
+            );
+        }
+        count
     }
 
     /// Polls ONLY awake plugin VMs (zero CPU when all plugins are dormant!) and

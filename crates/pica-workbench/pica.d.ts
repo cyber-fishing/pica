@@ -113,6 +113,32 @@ export type PicaUiElement = {
   [K in PicaUiComponentName]: { type: K; props: PicaUiComponentPropsMap[K] };
 }[PicaUiComponentName];
 
+export type PicaStoreId = "S1" | "S2" | "S3" | "S4" | "S5" | "S6" | "S7" | "S8";
+
+export interface PicaStateGraphNode {
+  id: string;
+  label: string;
+  host_slot?: PicaUiSlot | "";
+  allowed_actions: string[];
+  stores?: string[];
+  on_exit?: string;
+}
+
+export interface PicaStateGraphEdge {
+  from: string;
+  action: string;
+  to: string;
+  guard?: string;
+  effects?: string[];
+  requires_approval?: boolean;
+}
+
+export interface PicaPluginStateGraph {
+  initial: string;
+  nodes: PicaStateGraphNode[];
+  edges: PicaStateGraphEdge[];
+}
+
 export interface PicaPluginManifest {
   /** Stable reverse-DNS plugin identifier (lowercase ASCII, digits, '.', '_', '-'). */
   id: string;
@@ -146,6 +172,8 @@ export interface PicaPluginManifest {
   allowed_commands?: string[];
   /** Named secret slots injected solely by the host {{secret:name}} proxy. */
   secrets?: string[];
+  /** Declarative strongly-connected state-node graph verified via Tarjan SCC and store-permission guards before VM boot. */
+  state_graph?: PicaPluginStateGraph;
 }
 
 export interface PicaOpArgsMap {

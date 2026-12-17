@@ -74,7 +74,8 @@ pica-ui + pica-desktop（唯一 Rune GPU 桌面宿主）
     - [UI 设计 · 知识库导航与内容组织](ui-design.zh-CN.md)（提案）— 从选区跨来源查找、回到上下文、并读及组织规则冲突处理。
 15. [全链路内存基线与优化记录](memory-baseline.zh-CN.md) 与[桌面回归](desktop-regression.zh-CN.md) — 无头核心内存实测、CST 按节点分解与 `#419` 优化目标。
 16. [架构治理记录](architecture-governance.zh-CN.md) — 模块状态所有权、改动入口速查表与治理任务池。
-17. [协作与开发指南](../CONTRIBUTING.md) — Workspace 红线、改动检查矩阵与 PR 规范。
+17. [强连通状态节点图设计规范](state-graph-design.zh-CN.md) — G1–G6 强连通子图（Tarjan SCC = 1）、`S1`–`S8` 数据真源权限矩阵、插件图契约与故障轨迹规范（`#563`）。
+18. [协作与开发指南](../CONTRIBUTING.md) — Workspace 红线、改动检查矩阵与 PR 规范。
 
 ## 历史文档说明
 

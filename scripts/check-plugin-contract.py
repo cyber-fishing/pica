@@ -246,12 +246,40 @@ def render_dts(contract: dict[str, Any]) -> str:
     lines.append("}[PicaUiComponentName];")
     lines.append("")
 
+    lines.append('export type PicaStoreId = "S1" | "S2" | "S3" | "S4" | "S5" | "S6" | "S7" | "S8";')
+    lines.append("")
+    lines.append("export interface PicaStateGraphNode {")
+    lines.append("  id: string;")
+    lines.append("  label: string;")
+    lines.append("  host_slot?: PicaUiSlot | \"\";")
+    lines.append("  allowed_actions: string[];")
+    lines.append("  stores?: string[];")
+    lines.append("  on_exit?: string;")
+    lines.append("}")
+    lines.append("")
+    lines.append("export interface PicaStateGraphEdge {")
+    lines.append("  from: string;")
+    lines.append("  action: string;")
+    lines.append("  to: string;")
+    lines.append("  guard?: string;")
+    lines.append("  effects?: string[];")
+    lines.append("  requires_approval?: boolean;")
+    lines.append("}")
+    lines.append("")
+    lines.append("export interface PicaPluginStateGraph {")
+    lines.append("  initial: string;")
+    lines.append("  nodes: PicaStateGraphNode[];")
+    lines.append("  edges: PicaStateGraphEdge[];")
+    lines.append("}")
+    lines.append("")
+
     lines.append("export interface PicaPluginManifest {")
     ts_type_map = {
         "string": "string",
         "u8": "number",
         "string[]": "string[]",
         "PluginBackendKind": "PluginBackendKind",
+        "PicaPluginStateGraph": "PicaPluginStateGraph",
     }
     for field in manifest_fields:
         opt = "" if field["required"] else "?"
