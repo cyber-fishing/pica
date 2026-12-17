@@ -5,6 +5,7 @@ use std::ops::Range;
 use pica_buffer::{BufferOffset, TextSource};
 use pica_editor::{DocumentSession, ProjectionPolicy};
 use pica_markdown::SyntaxKind;
+use rune::TextStyle;
 
 use crate::layout_engine::DocumentStyleSheet;
 
@@ -20,6 +21,7 @@ pub(super) fn sampled_height(
     avail_width: f32,
     policy: ProjectionPolicy,
     sheet: &DocumentStyleSheet,
+    source_font: TextStyle,
 ) -> f32 {
     const WINDOWS: usize = 16;
     const RUN: usize = 8;
@@ -29,7 +31,7 @@ pub(super) fn sampled_height(
     for window in 0..WINDOWS {
         let start = window * n.saturating_sub(RUN) / (WINDOWS - 1);
         for (kind, span) in doc.syntax().top_level_spans_from(start).take(RUN) {
-            total += estimate(doc, kind, span, avail_width, policy, sheet);
+            total += estimate(doc, kind, span, avail_width, policy, sheet, source_font);
             samples += 1;
         }
     }
@@ -45,9 +47,46 @@ pub(super) fn row_height(
     avail_width: f32,
     policy: ProjectionPolicy,
     sheet: &DocumentStyleSheet,
+    source_font: TextStyle,
 ) -> Option<f32> {
     let (kind, span) = doc.syntax().top_level_spans_from(index).next()?;
-    Some(estimate(doc, kind, span, avail_width, policy, sheet))
+    Some(estimate(
+        doc,
+        kind,
+        span,
+        avail_width,
+        policy,
+        sheet,
+        source_font,
+    ))
+}
+
+/// Authoritative exact height for rows whose vertical extent is purely
+/// syntactic and independent of text shaping (specifically read-only
+/// `BlankLines` spacers, which collapse to `0.0` for single blank lines and
+/// would otherwise be rejected by `El::virtual_row_estimates`'s `> 0.0` filter).
+pub(super) fn known_exact_height(
+    doc: &DocumentSession,
+    index: usize,
+    policy: ProjectionPolicy,
+) -> Option<f32> {
+    if !policy.is_read_only() {
+        return None;
+    }
+    let (kind, span) = doc.syntax().top_level_spans_from(index).next()?;
+    if kind != SyntaxKind::BlankLines {
+        return None;
+    }
+    let bytes = span.end.get().saturating_sub(span.start.get());
+    let end = span.start + bytes.min(4096);
+    let newlines = doc
+        .text()
+        .slice(span.start..end)
+        .as_bytes()
+        .iter()
+        .filter(|&&b| b == b'\n')
+        .count();
+    Some((newlines.saturating_sub(1) as f32) * 14.0)
 }
 
 fn estimate(
@@ -57,11 +96,30 @@ fn estimate(
     avail_width: f32,
     policy: ProjectionPolicy,
     sheet: &DocumentStyleSheet,
+    source_font: TextStyle,
 ) -> f32 {
     let bytes = span.end.get().saturating_sub(span.start.get());
+    let measure = (avail_width - 16.0).max(240.0);
+    if !policy.is_rendered() {
+        let source_lh = source_font.line_px();
+        let end = span.start + bytes.min(4096);
+        let newlines = doc
+            .text()
+            .slice(span.start..end)
+            .as_bytes()
+            .iter()
+            .filter(|&&b| b == b'\n')
+            .count();
+        if kind == SyntaxKind::BlankLines {
+            return (newlines.max(1) as f32) * source_lh;
+        }
+        let px_per_byte = (source_font.size * 0.60).max(6.0);
+        let wrapped = ((bytes as f32 * px_per_byte) / measure).ceil();
+        let lines = wrapped.max(newlines.max(1) as f32).clamp(1.0, 44.0);
+        return lines * source_lh;
+    }
     let body_lh = sheet.paragraph.font.line_px();
     let para_gap = sheet.paragraph.margin_bottom;
-    let measure = (avail_width - 16.0).max(240.0);
     // Average logical width per UTF-8 byte across mixed CJK (~font_size/3) and
     // Latin (~0.54*font_size) prose is ~0.46 * font_size.
     let px_per_byte = (sheet.paragraph.font.size * 0.46).max(5.5);

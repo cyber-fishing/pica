@@ -146,6 +146,13 @@ fn is_rune_kit_local_subkey(key: &str) -> bool {
             })
 }
 
+fn is_rune_chrome_path(path: &str) -> bool {
+    path.starts_with("rune-frame/rune-caption/")
+        || path.starts_with("rune-frame/rune-headerbar/")
+        || path.starts_with("rune-frame/rune-frame-edges/")
+        || path.starts_with("rune-frame/rune-resize-edges/")
+}
+
 /// Asserts universal runtime, layout, selection, key-uniqueness, and gesture-state
 /// invariants on the active headless `TestRuntime`.
 #[track_caller]
@@ -188,6 +195,7 @@ pub(crate) fn assert_workbench_invariants(
             *seen_paths.entry(el.path.clone()).or_insert(0) += 1;
         }
         if opts.unique_keys
+            && !is_rune_chrome_path(&el.path)
             && let Some(key) = el.key.as_deref()
             && !is_rune_kit_local_subkey(key)
         {

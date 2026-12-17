@@ -239,10 +239,11 @@ pub(in crate::view) fn virtualized_document(
         policy,
     );
     let per_row = block_count <= super::heights::PER_ROW_LIMIT;
+    let source_font = theme.source;
     let est_h = if per_row {
         est_sheet.virtual_row_height_estimate()
     } else {
-        super::heights::sampled_height(document, est_avail_w, policy, &est_sheet)
+        super::heights::sampled_height(document, est_avail_w, policy, &est_sheet, source_font)
     };
 
     let rows = col()
@@ -253,12 +254,30 @@ pub(in crate::view) fn virtualized_document(
         // Calibrated with measured `VirtualHeightTable` feedback: 0.6-viewport
         // overscan + 0.3-viewport edge threshold keeps continuous wheel scrolling
         // silky while cutting mounted virtual block count roughly in half.
+        // Mount the bounded overscan window in one commit so instant jumps
+        // (session restore, tab reopen) settle immediately with zero post-jump
+        // overscan anchor drift.
         .virtual_overscan(0.6, 0.3)
+        .virtual_fill(rune::VirtualFill::Eager)
         // The key is positional, including the trailing insertion row.
         // Growing the list never changes the keys of existing slots.
         .virtual_rows_version((id, key_prefix))
         .virtual_rows_append_only();
     let rows = if per_row {
+        let rows = if policy.is_read_only() {
+            let wk_known = wk.clone();
+            rows.virtual_row_heights_version(est_version)
+                .virtual_row_heights(move |s: &WorkbenchState, index: usize| {
+                    if index >= block_count {
+                        return None;
+                    }
+                    let wv = s.view(Some(&wk_known))?;
+                    let (doc, _, _) = wv.document_and_pane_in_slot(pane_slot, id)?;
+                    super::heights::known_exact_height(doc, index, policy)
+                })
+        } else {
+            rows
+        };
         rows.virtual_row_estimates_version(est_version)
             .virtual_row_estimates(move |s: &WorkbenchState, index: usize| {
                 if index >= block_count {
@@ -273,7 +292,7 @@ pub(in crate::view) fn virtualized_document(
                 }
                 let wv = s.view(Some(&wk_est))?;
                 let (doc, _, _) = wv.document_and_pane_in_slot(pane_slot, id)?;
-                super::heights::row_height(doc, index, est_avail_w, policy, &est_sheet)
+                super::heights::row_height(doc, index, est_avail_w, policy, &est_sheet, source_font)
             })
     } else {
         rows

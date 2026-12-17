@@ -63,7 +63,8 @@ fn reopen_restores_the_original_split_selection_scroll_and_read_only_mode() {
         assert_eq!(rt.state.projection(), Some(ProjectionPolicy::Reading));
         assert!(
             (rt.main_win().editor_scroll_y.get() - 1135.).abs() < 2.,
-            "{rows}"
+            "rows={rows} got={}",
+            rt.main_win().editor_scroll_y.get()
         );
     }
 }

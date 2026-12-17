@@ -166,9 +166,9 @@ impl<Out> TaskSlot<Out> {
 impl<Out: Send + 'static> TaskSlot<Out> {
     /// Spawns `work` on Rune's worker pool under a fresh generation, superseding
     /// any prior in-flight task on this slot.
-    pub(crate) fn start(
+    pub(crate) fn start<'a>(
         &mut self,
-        name: impl Into<String>,
+        name: impl Into<std::borrow::Cow<'a, str>>,
         work: impl FnOnce() -> Out + Send + 'static,
     ) -> Result<u64, std::io::Error> {
         let gen_id = self.bump_generation();
@@ -190,9 +190,9 @@ impl<Out: Send + 'static> TaskSlot<Out> {
 
     /// Spawns `work` only if the slot is currently idle; returns `Ok(None)` when
     /// a task is already running.
-    pub(crate) fn start_if_idle(
+    pub(crate) fn start_if_idle<'a>(
         &mut self,
-        name: impl Into<String>,
+        name: impl Into<std::borrow::Cow<'a, str>>,
         work: impl FnOnce() -> Out + Send + 'static,
     ) -> Result<Option<u64>, std::io::Error> {
         if self.running {
@@ -202,9 +202,9 @@ impl<Out: Send + 'static> TaskSlot<Out> {
     }
 
     /// Convenience wrapper around [`Self::start`] returning `true` when spawned.
-    pub(crate) fn spawn(
+    pub(crate) fn spawn<'a>(
         &mut self,
-        name: impl Into<String>,
+        name: impl Into<std::borrow::Cow<'a, str>>,
         work: impl FnOnce() -> Out + Send + 'static,
     ) -> bool {
         self.start(name, work).is_ok()
@@ -355,9 +355,9 @@ impl<P, Out> ProgressTaskSlot<P, Out> {
 impl<P: Send + 'static, Out: Send + 'static> ProgressTaskSlot<P, Out> {
     /// Spawns `work` on Rune's worker pool with an optional `initial_progress`
     /// snapshot and a coalesced [`ProgressReporter`].
-    pub(crate) fn start(
+    pub(crate) fn start<'a>(
         &mut self,
-        name: impl Into<String>,
+        name: impl Into<std::borrow::Cow<'a, str>>,
         initial_progress: Option<P>,
         work: impl FnOnce(ProgressReporter<P>) -> Out + Send + 'static,
     ) -> Result<u64, std::io::Error> {
@@ -463,9 +463,9 @@ impl<M> EventChannel<M> {
 
 impl<M: Send + 'static> EventChannel<M> {
     /// Spawns `work` on Rune's worker pool, sending its return value and waking the UI.
-    pub(crate) fn spawn_send(
+    pub(crate) fn spawn_send<'a>(
         &self,
-        name: impl Into<String>,
+        name: impl Into<std::borrow::Cow<'a, str>>,
         work: impl FnOnce() -> M + Send + 'static,
     ) -> Result<(), std::io::Error> {
         let sender = self.sender();
@@ -476,9 +476,9 @@ impl<M: Send + 'static> EventChannel<M> {
     }
 
     /// Spawns `work` with a cloneable [`EventSender`] for multi-event background tasks.
-    pub(crate) fn spawn_with_sender(
+    pub(crate) fn spawn_with_sender<'a>(
         &self,
-        name: impl Into<String>,
+        name: impl Into<std::borrow::Cow<'a, str>>,
         work: impl FnOnce(EventSender<M>) + Send + 'static,
     ) -> Result<(), std::io::Error> {
         let sender = self.sender();

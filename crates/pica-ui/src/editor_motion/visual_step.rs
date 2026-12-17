@@ -455,6 +455,7 @@ pub(super) fn resolve_geometry<S: WindowHost>(
         } else {
             Probe::At {
                 leaf: prep.leaf.clone(),
+                leaf_rect: leaf,
                 x: goal_x,
                 y: (caret_top - line_px * 0.5).clamp(leaf_min_y, leaf_max_y),
                 adaptive,
@@ -465,6 +466,7 @@ pub(super) fn resolve_geometry<S: WindowHost>(
     } else {
         Probe::At {
             leaf: prep.leaf.clone(),
+            leaf_rect: leaf,
             x: goal_x,
             y: (caret_bottom + line_px * 0.5).clamp(leaf_min_y, leaf_max_y),
             adaptive,

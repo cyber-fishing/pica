@@ -45,7 +45,7 @@ pub(super) fn land<S: WindowHost>(
                 .abort_if_matching(prep.flight_gen);
             return;
         }
-        let (head, hit_boundary_dir) = {
+        let (head, hit_boundary_dir, upstream_affinity) = {
             let Some((document, pane)) = window.document_and_pane(prep.fence.document) else {
                 window
                     .window
@@ -55,9 +55,11 @@ pub(super) fn land<S: WindowHost>(
             };
             let text = document.text();
             let text_end = text.end();
+            let mut upstream_hint = None;
             let mut resolved = match &target {
-                VisualTarget::Byte(leaf, byte) => {
+                VisualTarget::Byte(leaf, byte, hint) => {
                     reveal_vrow.clone_from(&leaf.vrow_key);
+                    upstream_hint = *hint;
                     leaf.rendered_to_buffer(text, *byte)
                 }
                 VisualTarget::Buffer(off, vrow) => {
@@ -86,10 +88,11 @@ pub(super) fn land<S: WindowHost>(
             };
             // Monotonicity guard: a probed byte must never stall or move
             // backwards when not already at the document boundary.
-            let stalled = matches!(&target, VisualTarget::Byte(_, _))
+            let stalled = matches!(&target, VisualTarget::Byte(_, _, _))
                 && ((prep.up && resolved >= prep.head && prep.head > BufferOffset::ZERO)
                     || (!prep.up && resolved <= prep.head && prep.head < text_end));
             if stalled {
+                upstream_hint = None;
                 let fallback_goal = VerticalGoal::at(text, prep.head);
                 if let Some(fallback) = vertical_target(text, prep.head, prep.up, fallback_goal) {
                     resolved = snap_to_grapheme(text, fallback);
@@ -99,12 +102,25 @@ pub(super) fn land<S: WindowHost>(
             if let Some((_, marker_end)) = leading_block_marker_bounds(text, &map, resolved)
                 && resolved < marker_end
             {
+                upstream_hint = None;
                 resolved = marker_end;
             }
+            let upstream_affinity = upstream_hint.and_then(|hint| {
+                let row = text.line_range(text.offset_to_point(resolved).row)?;
+                (resolved < row.end).then_some(crate::state::CaretAffinityState {
+                    affinity: crate::state::CaretAffinity::Upstream,
+                    document: prep.fence.document,
+                    pane: prep.fence.pane,
+                    revision: prep.fence.revision,
+                    head: resolved,
+                    upstream_row_y: hint.row_y,
+                    upstream_right_dx: hint.right_dx,
+                })
+            });
             let at_edge = (prep.up && resolved == BufferOffset::ZERO)
                 || (!prep.up && resolved == text_end)
                 || (resolved == prep.head);
-            (resolved, at_edge.then_some(prep.up))
+            (resolved, at_edge.then_some(prep.up), upstream_affinity)
         };
         let Some(selections) = window
             .document_and_pane(prep.fence.document)
@@ -134,6 +150,7 @@ pub(super) fn land<S: WindowHost>(
             SelectionSet::new(primary, others),
         ) {
             landed = true;
+            window.window.caret_affinity = upstream_affinity;
         }
         // The column outlives the move within this exact context so the next
         // step probes the same x.
