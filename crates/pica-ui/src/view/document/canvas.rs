@@ -129,16 +129,54 @@ pub(crate) fn document_view(
     scale: f32,
     overlays: &mut Vec<El>,
 ) -> El {
+    document_view_inner(
+        host, state, window_key, id, pane_slot, theme, scale, overlays, false,
+    )
+}
+
+/// Renders a read-only Syntax Studio active-note preview using an isolated key prefix so it
+/// never shares `EDITOR_CARET` or focus ownership with live split-pane document editors.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn document_view_for_studio_preview(
+    host: &WorkbenchState,
+    state: &WindowView<'_>,
+    window_key: &str,
+    id: DocumentId,
+    theme: WorkbenchTheme,
+    scale: f32,
+    overlays: &mut Vec<El>,
+) -> El {
+    document_view_inner(
+        host, state, window_key, id, None, theme, scale, overlays, true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn document_view_inner(
+    host: &WorkbenchState,
+    state: &WindowView<'_>,
+    window_key: &str,
+    id: DocumentId,
+    pane_slot: Option<crate::dock::PaneSlotId>,
+    theme: WorkbenchTheme,
+    scale: f32,
+    overlays: &mut Vec<El>,
+    studio_preview: bool,
+) -> El {
     let path = state
         .document_path(id)
         .map_or("Unknown document", |path| path.as_str());
     let is_markdown = state
         .document_path(id)
         .is_none_or(pica_workspace::WorkspacePath::is_markdown);
-    let is_focused_pane = pane_slot.is_none_or(|slot| slot == state.window.sub.dock.active_pane);
-    let key_prefix = state.window.pane_key_prefix(pane_slot);
+    let is_focused_pane =
+        !studio_preview && pane_slot.is_none_or(|slot| slot == state.window.sub.dock.active_pane);
+    let key_prefix = if studio_preview {
+        "studio-preview-".to_owned()
+    } else {
+        state.window.pane_key_prefix(pane_slot)
+    };
     let doc_pane = state.document_and_pane_in_slot(pane_slot, id);
-    let studio_preview = state.window.syntax_studio.is_open();
     let projection = if studio_preview && is_markdown {
         ProjectionPolicy::Reading
     } else if is_markdown {

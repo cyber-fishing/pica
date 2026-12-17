@@ -19,6 +19,7 @@ pub(crate) fn open_local_history_dialog(state: &mut WorkbenchState, window_key: 
     };
     state.with_window_ctx(window_key, |ctx| {
         let window = &mut *ctx.window;
+        window.cancel_composition_in(ctx.workspace);
         if !window.sub.history_ui.open {
             crate::window::shortcuts::capture_overlay_origin(window, tx);
         }

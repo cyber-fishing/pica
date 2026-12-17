@@ -179,6 +179,7 @@ pub(crate) fn view_with_width<S: 'static>(
 
     let search_input = text_input(&panel.query, theme.ui)
         .key(QUICK_OPEN_QUERY_KEY)
+        .label(tr("menu.go_to_file"))
         .single_line()
         .input_mode(InputMode::Search)
         .placeholder(tr("quick_open.placeholder_enhanced"), theme.muted)

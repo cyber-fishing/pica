@@ -158,6 +158,7 @@ pub(super) fn output_section<S: 'static>(
         theme,
         move |state: &mut S| &mut edit_lens(state).output_edit,
     )
+    .label(i18n::tr(label_key))
     .grow(1.0)
     .shrink()
     .min_w(0.0)

@@ -27,6 +27,8 @@ pub(crate) fn open_syntax_studio(
     let has_workspace = state.has_workspace && state.is_workspace_session(window_key);
     let committed = state.settings_session().borrow().settings().clone();
     state.with_window_ctx(window_key, |ctx| {
+        ctx.window.cancel_composition_in(ctx.workspace);
+        ctx.window.clear_pointer_gesture();
         ctx.window.settings_panel.set_open(false);
         ctx.window.syntax_studio.open_with(
             &committed,

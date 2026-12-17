@@ -17,6 +17,9 @@ fn push_overlay_origin(w: &mut WindowState, key: String) {
 /// transient overlay (Command Palette, Quick Open, Find, Export, History, etc.)
 /// so canceling the overlay returns focus to the triggering control (#542).
 pub(crate) fn capture_overlay_origin(w: &mut WindowState, tx: &Tx) {
+    if w.pointer_pressing || w.pointer_drag_scroll.is_some() {
+        w.clear_pointer_gesture();
+    }
     if let Some(focused) = tx.focused()
         && !matches!(
             focused,
@@ -154,14 +157,15 @@ pub(crate) fn restore_surface_focus(w: &mut WindowState, tx: &mut Tx) {
 
 pub(crate) fn open_command_palette(state: &mut WorkbenchState, key: &str, tx: &mut Tx) {
     let palette = crate::workbench_chrome::actions::available_commands(state, key);
-    if let Some(w) = state.windows.get_mut(key) {
-        if !w.palette.is_open() && !w.sub.quick_open.is_open() {
-            capture_overlay_origin(w, tx);
+    state.with_window_ctx(key, |ctx| {
+        ctx.window.cancel_composition_in(ctx.workspace);
+        if !ctx.window.palette.is_open() && !ctx.window.sub.quick_open.is_open() {
+            capture_overlay_origin(ctx.window, tx);
         }
-        w.sub.quick_open.close();
-        w.palette = palette;
+        ctx.window.sub.quick_open.close();
+        ctx.window.palette = palette;
         tx.focus_when_shown(crate::commands::QUERY_KEY, false);
-    }
+    });
 }
 
 /// Routes keyboard events to overlays in strict reverse visual z-order via the

@@ -10,7 +10,7 @@ mod virtualized;
 #[allow(unused_imports)]
 pub(super) use self::canvas::can_reuse_doc_meta;
 #[allow(unused_imports)]
-pub(crate) use self::canvas::document_view;
+pub(crate) use self::canvas::{document_view, document_view_for_studio_preview};
 #[allow(unused_imports)]
 pub(crate) use self::chrome::projection_control;
 #[allow(unused_imports)]

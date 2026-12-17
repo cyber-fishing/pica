@@ -92,6 +92,8 @@ mod spell_popover;
 #[cfg(test)]
 mod spell_ui_tests;
 mod state;
+#[cfg(test)]
+mod state_graph_monkey_tests;
 mod status_chrome;
 mod style_customizer;
 mod sync_panel;

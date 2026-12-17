@@ -104,10 +104,25 @@ impl WindowState {
         }
     }
 
+    /// Cancels active IME composition and clears in-flight pointer drag/autoscroll gestures
+    /// before leaving the document editing surface or mounting a blocking overlay (`G3` `OnExit`).
+    pub(crate) fn abort_editor_gestures(
+        &mut self,
+        workspace: &mut pica_workspace::WorkspaceSession,
+    ) {
+        self.cancel_composition_in(workspace);
+        self.clear_pointer_gesture();
+    }
+
     /// Updates `self.sub.active_surface` and traces the canonical `G1` surface transition.
     pub(crate) fn set_active_surface_traced(&mut self, next: ActiveSurface) {
         if self.sub.active_surface == next {
             return;
+        }
+        if next != ActiveSurface::Document
+            && (self.pointer_pressing || self.pointer_drag_scroll.is_some())
+        {
+            self.clear_pointer_gesture();
         }
         let from_node = self.g1_node(true, None);
         self.sub.active_surface = next;

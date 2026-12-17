@@ -135,11 +135,13 @@ pub(crate) fn request_dirty_guarded_action(
         true
     } else {
         let first_path = state.workspace.document_path(remaining[0]).cloned();
-        state.with_window_mut(window_key, |window| {
+        state.with_window_ctx(window_key, |ctx| {
+            ctx.window.cancel_composition_in(ctx.workspace);
+            ctx.window.clear_pointer_gesture();
             if let Some(path) = first_path {
-                window.status = Some(format!("save changes before closing: {}", path.as_str()));
+                ctx.window.status = Some(format!("save changes before closing: {}", path.as_str()));
             }
-            window.sub.unsaved_prompt = Some(UnsavedPrompt {
+            ctx.window.sub.unsaved_prompt = Some(UnsavedPrompt {
                 documents: remaining,
                 action,
             });

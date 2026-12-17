@@ -37,6 +37,7 @@ impl WindowViewMut<'_> {
     /// or cannot be opened as a document.
     pub fn open_markdown(&mut self, relative: &str) -> Result<DocumentId, WorkbenchError> {
         self.ime_cancel();
+        self.window.clear_pointer_gesture();
         self.clear_vertical_goal();
         let id = self
             .window
@@ -89,6 +90,7 @@ impl WindowViewMut<'_> {
     /// open the `PaneTab` with the requested `preview` flag.
     pub fn attach_open_document(&mut self, id: DocumentId) -> Result<DocumentId, WorkbenchError> {
         self.ime_cancel();
+        self.window.clear_pointer_gesture();
         self.clear_vertical_goal();
         let id = self.window.pane.attach_open_document(self.workspace, id)?;
         self.window.status = None;

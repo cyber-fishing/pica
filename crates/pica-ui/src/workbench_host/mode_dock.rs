@@ -1063,12 +1063,9 @@ pub(crate) fn open_export_for_document(
     doc_id: DocumentId,
 ) {
     state.with_window_ctx(window_key, |ctx| {
-        let global_custom_syntax = ctx
-            .window
-            .settings_panel
-            .applied_settings()
-            .custom_syntax
-            .clone();
+        ctx.window.abort_editor_gestures(ctx.workspace);
+        let applied = ctx.window.settings_panel.applied_settings();
+        let global_custom_syntax = applied.custom_syntax.clone();
         let target = ctx
             .workspace
             .document_path(doc_id)

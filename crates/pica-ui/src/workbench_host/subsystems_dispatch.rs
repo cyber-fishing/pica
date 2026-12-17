@@ -1182,22 +1182,21 @@ pub(crate) fn open_disk_comparison_for(
 }
 
 pub(super) fn show_disk_comparison(ctx: &mut WindowCtx<'_>, doc_id: DocumentId) {
-    let Some(rel) = ctx.workspace.document_path(doc_id).cloned() else {
+    ctx.window.abort_editor_gestures(ctx.workspace);
+    let (Some(rel), Some(doc)) = (
+        ctx.workspace.document_path(doc_id).cloned(),
+        ctx.workspace.document(doc_id),
+    ) else {
         return;
     };
-    let Some(doc) = ctx.workspace.document(doc_id) else {
-        return;
+    let kind = ComparisonKind::DiskConflict {
+        document: doc_id,
+        revision: doc.revision(),
+        disk: None,
     };
-    ctx.window.sub.comparison.open(
-        ComparisonKind::DiskConflict {
-            document: doc_id,
-            revision: doc.revision(),
-            disk: None,
-        },
-        rel,
-        ctx.workspace.file_lister(),
-        crate::comparison::Snapshot::Editor(doc.text().clone()),
-    );
+    let snap = crate::comparison::Snapshot::Editor(doc.text().clone());
+    let lister = ctx.workspace.file_lister();
+    ctx.window.sub.comparison.open(kind, rel, lister, snap);
 }
 
 /// Deferred post-first-frame startup (`App::on_ready`): opens any deferred non-Markdown

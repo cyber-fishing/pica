@@ -286,6 +286,8 @@ pub(crate) fn compare_recovery_draft(state: &mut WorkbenchState, window_key: &st
         .filter(|doc| doc.is_dirty())
         .map(|doc| doc.text().clone());
     state.with_window_ctx(window_key, |ctx| {
+        ctx.window.cancel_composition_in(ctx.workspace);
+        ctx.window.clear_pointer_gesture();
         ctx.window.sub.comparison.open(
             ComparisonKind::CrashRecovery {
                 path: rel_path.to_owned(),
