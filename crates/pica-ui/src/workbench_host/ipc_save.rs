@@ -1353,8 +1353,13 @@ fn cli_mcp_command_tracked(
         },
         None => None,
     };
-    let agent_read_only =
-        state.applied_settings(window_key).mcp.write_mode == pica_settings::McpWriteMode::ReadOnly;
+    let write_mode = state.applied_settings(window_key).mcp.write_mode;
+    let has_inline = state.app.inline_review.total_count() > 0;
+    let has_proposals = state.workspace.mcp().proposals().count() > 0;
+    state
+        .app
+        .sync_g5_write_mode(write_mode, has_inline, has_proposals);
+    let agent_read_only = state.app.is_agent_read_only_locked();
     if agent_read_only && is_mutating_mcp_command(command) && !opt_bool(&args, "dry_run") {
         let actor = format!("agent:{}", client.unwrap_or("pica-cli"));
         let _ = state.app.step_g5(

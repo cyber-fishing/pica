@@ -384,3 +384,59 @@ fn fine_grained_g1_surface_g4_retry_and_g5_readonly_denial_are_traced_and_enforc
         "missing G5 ReadOnlyLocked denial trace: {app_traces:?}"
     );
 }
+
+#[test]
+fn single_source_g3_cleanups_g4_prune_and_g5_settings_sync_stay_in_lockstep() {
+    let mut rt = boot_walk_workbench();
+    let doc_id = rt.active_doc();
+
+    // 1. G3: ime_preedit records Idle -> ImeComposing (OK), then cancel executes G3Cleanup.
+    rt.state.route(MAIN_WINDOW_KEY, |w| {
+        w.ime_preedit("拼音".to_owned());
+        assert_eq!(w.window.g3_node().g3_node_id(), "ImeComposing");
+    });
+    rt.state.route(MAIN_WINDOW_KEY, |w| {
+        w.window.cancel_composition_in(w.workspace);
+        assert!(w.composition_text().is_none());
+        assert!(w.window.ime_cancelled_waiting_reset);
+        assert_eq!(w.window.g3_node().g3_node_id(), "ImeCancelledDrain");
+    });
+    let win_traces: Vec<String> =
+        build_state_graph_status_json(&rt.state, MAIN_WINDOW_KEY)["traces"]["window_g1_g2_g3"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect();
+    assert!(
+        win_traces.iter().any(|l| {
+            l.contains("[G3]") && l.contains("Idle --(ime_preedit)--> ImeComposing | OK")
+        }),
+        "ime_preedit must transition Idle -> ImeComposing | OK: {win_traces:?}"
+    );
+
+    // 2. G5: sync_g5_write_mode keeps G5Node::ReadOnlyLocked synchronized with settings changes.
+    rt.state
+        .app
+        .sync_g5_write_mode(pica_settings::McpWriteMode::ReadOnly, false, false);
+    assert!(rt.state.app.is_agent_read_only_locked());
+    assert_eq!(
+        build_state_graph_status_json(&rt.state, MAIN_WINDOW_KEY)["nodes"]["g5"],
+        "ReadOnlyLocked"
+    );
+    rt.state
+        .app
+        .sync_g5_write_mode(pica_settings::McpWriteMode::InlineReview, false, false);
+    assert!(!rt.state.app.is_agent_read_only_locked());
+    assert_eq!(
+        build_state_graph_status_json(&rt.state, MAIN_WINDOW_KEY)["nodes"]["g5"],
+        "IdleWritable"
+    );
+
+    // 3. G4: prune_closed_g4_docs keeps open docs and drops non-open bogus IDs.
+    let _ = rt.state.app.step_g4(doc_id, "walk.md", G4Event::MutateDoc);
+    assert!(rt.state.app.doc_persistence_nodes.contains_key(&doc_id));
+    let s = &mut rt.state;
+    s.app.prune_closed_g4_docs(&s.workspace);
+    assert!(s.app.doc_persistence_nodes.contains_key(&doc_id));
+}

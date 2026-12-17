@@ -24,15 +24,21 @@ pub(super) fn handle_save_outcome(
         .workspace
         .document(doc_id)
         .is_some_and(pica_editor::DocumentSession::is_dirty);
-    let _ = ctx
-        .app
-        .record_g4_save_outcome(doc_id, &path_label, &completed.outcome, newer_edits);
+    let g4_res =
+        ctx.app
+            .record_g4_save_outcome(doc_id, &path_label, &completed.outcome, newer_edits);
+    use pica_workbench::state_graph::g4_runtime::G4Effect;
+    if g4_res.effects.contains(&G4Effect::ClearConflictAndError) {
+        ctx.window.sub.autosave.clear_conflict(doc_id);
+        ctx.window.sub.autosave.clear_failure(doc_id);
+        ctx.window.sub.save_errors.remove(&doc_id);
+        ctx.window.sub.hidden_conflict_docs.remove(&doc_id);
+    }
+    if g4_res.effects.contains(&G4Effect::MarkDiskConflict) {
+        ctx.window.sub.autosave.mark_conflict(doc_id);
+    }
     match completed.outcome {
         Ok(pica_workspace::SaveOutcome::Saved) => {
-            ctx.window.sub.autosave.clear_conflict(doc_id);
-            ctx.window.sub.autosave.clear_failure(doc_id);
-            ctx.window.sub.save_errors.remove(&doc_id);
-            ctx.window.sub.hidden_conflict_docs.remove(&doc_id);
             if completed.trigger == crate::persistence::SaveTrigger::Manual
                 && ctx.window.active_document_id() == Some(doc_id)
             {
@@ -101,11 +107,11 @@ pub(super) fn handle_save_outcome(
                 .files_panel
                 .sync_open_documents(ctx.workspace);
             if let Some(rel) = ctx.workspace.document_path(doc_id).cloned() {
-                if newer_edits {
+                if g4_res.effects.contains(&G4Effect::ImmediateRecoveryRebase) {
                     // A previous recovery flush may already be based on the
                     // disk version we just replaced. Rebase it in this poll.
                     ctx.window.sub.recovery.request_immediate(doc_id, now_inst);
-                } else {
+                } else if g4_res.effects.contains(&G4Effect::DiscardRecoveryDraft) {
                     ctx.window.sub.recovery.discard(ctx.workspace.root(), &rel);
                 }
                 if let WindowSessionMode::QuickNote {
@@ -132,11 +138,8 @@ pub(super) fn handle_save_outcome(
                 );
             }
         }
-        Ok(pica_workspace::SaveOutcome::Superseded) => {
-            ctx.window.sub.autosave.mark_conflict(doc_id);
-        }
+        Ok(pica_workspace::SaveOutcome::Superseded) => {}
         Err(pica_workspace::WorkspaceError::DiskChanged { .. }) => {
-            ctx.window.sub.autosave.mark_conflict(doc_id);
             ctx.window.sub.save_errors.remove(&doc_id);
             let path_str = ctx
                 .workspace

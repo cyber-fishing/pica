@@ -22,6 +22,12 @@ pub(super) fn poll_ipc_and_appearance(
         .workspace
         .mcp_mut()
         .set_agent_review(applied_settings.mcp.allow_agent_review);
+    let has_inline = state.app.inline_review.total_count() > 0;
+    let has_proposals = state.workspace.mcp().proposals().count() > 0;
+    state
+        .app
+        .sync_g5_write_mode(applied_settings.mcp.write_mode, has_inline, has_proposals);
+    state.app.prune_closed_g4_docs(&state.workspace);
 
     let ipc_events = state
         .app
