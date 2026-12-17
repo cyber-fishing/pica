@@ -1,0 +1,159 @@
+//! Production runtime model for `G1` (Window Session Mode & Primary Surface).
+//!
+//! Enforces top-level data-scope invariants (e.g. `SingleFile` never writes
+//! workspace sidecar/session stores; `ReadOnly` and non-document surfaces never
+//! allow `Write(S1)`) and traces surface/projection transitions in [`TransitionTrace`].
+
+use super::catalog::g1_window_surface_spec;
+use super::{StoreOp, SubgraphId, TransitionEntry, TransitionOutcome, TransitionTrace};
+
+/// Canonical `G1` node mirroring [`g1_window_surface_spec`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum G1Node {
+    /// Compact keyboard-first Launcher (`560x500`).
+    Launcher,
+    /// Workspace Markdown Live WYSIWYG editing stage.
+    WorkspaceDocLive,
+    /// Workspace Markdown Raw Source editing stage.
+    WorkspaceDocRaw,
+    /// Workspace Markdown Read-Only viewing stage.
+    WorkspaceDocReadOnly,
+    /// Folder Gallery / List browser.
+    WorkspaceFolderBrowser,
+    /// Per-pane isolated read-only PDF viewer.
+    WorkspacePdf,
+    /// Read-only image / audio / video / binary resource viewer.
+    WorkspaceResource,
+    /// Workbench utility page (Problems / Review / Tasks / Artifacts).
+    WorkspaceUtility,
+    /// Single-section Settings page.
+    WorkspaceSettings,
+    /// Independent Syntax Studio surface.
+    WorkspaceSyntaxStudio,
+    /// Standalone Single-File editor window (no parent folder scan/pollution).
+    SingleFileDoc,
+    /// Standalone Quick Note Inbox notebook window.
+    QuickNoteInbox,
+}
+
+impl G1Node {
+    /// All 12 `G1` node variants.
+    pub const ALL: [Self; 12] = [
+        Self::Launcher,
+        Self::WorkspaceDocLive,
+        Self::WorkspaceDocRaw,
+        Self::WorkspaceDocReadOnly,
+        Self::WorkspaceFolderBrowser,
+        Self::WorkspacePdf,
+        Self::WorkspaceResource,
+        Self::WorkspaceUtility,
+        Self::WorkspaceSettings,
+        Self::WorkspaceSyntaxStudio,
+        Self::SingleFileDoc,
+        Self::QuickNoteInbox,
+    ];
+
+    /// Matching node ID inside [`g1_window_surface_spec`].
+    #[must_use]
+    pub const fn g1_node_id(self) -> &'static str {
+        match self {
+            Self::Launcher => "Launcher",
+            Self::WorkspaceDocLive => "WorkspaceDocLive",
+            Self::WorkspaceDocRaw => "WorkspaceDocRaw",
+            Self::WorkspaceDocReadOnly => "WorkspaceDocReadOnly",
+            Self::WorkspaceFolderBrowser => "WorkspaceFolderBrowser",
+            Self::WorkspacePdf => "WorkspacePdf",
+            Self::WorkspaceResource => "WorkspaceResource",
+            Self::WorkspaceUtility => "WorkspaceUtility",
+            Self::WorkspaceSettings => "WorkspaceSettings",
+            Self::WorkspaceSyntaxStudio => "WorkspaceSyntaxStudio",
+            Self::SingleFileDoc => "SingleFileDoc",
+            Self::QuickNoteInbox => "QuickNoteInbox",
+        }
+    }
+
+    /// Returns `true` when this `G1` node permits mutating `S1` (`Rope`).
+    #[must_use]
+    pub const fn allows_doc_write(self) -> bool {
+        matches!(
+            self,
+            Self::WorkspaceDocLive
+                | Self::WorkspaceDocRaw
+                | Self::SingleFileDoc
+                | Self::QuickNoteInbox
+        )
+    }
+
+    /// Returns `true` when this `G1` node may write workspace-scoped `S6` (`SessionState`).
+    #[must_use]
+    pub const fn allows_workspace_session_write(self) -> bool {
+        matches!(
+            self,
+            Self::WorkspaceDocLive
+                | Self::WorkspaceDocRaw
+                | Self::WorkspaceSettings
+                | Self::WorkspaceSyntaxStudio
+        )
+    }
+
+    /// Returns `true` when this `G1` node may write workspace-scoped `S5` sidecars/assets.
+    #[must_use]
+    pub const fn allows_sidecar_write(self) -> bool {
+        matches!(self, Self::WorkspaceDocLive | Self::WorkspaceSyntaxStudio)
+    }
+}
+
+/// Validates and records a `G1` window/surface/projection transition in `trace`.
+///
+/// Returns `true` when `(from, action, to)` matches a declared edge in
+/// [`g1_window_surface_spec`].
+pub fn record_g1_transition(
+    trace: &mut TransitionTrace,
+    from: G1Node,
+    action: &str,
+    to: G1Node,
+    effects: Vec<StoreOp>,
+) -> bool {
+    let g1 = g1_window_surface_spec();
+    let legal = g1
+        .edges
+        .iter()
+        .any(|e| e.from == from.g1_node_id() && e.action == action && e.to == to.g1_node_id());
+    let outcome = if legal {
+        TransitionOutcome::Allowed
+    } else {
+        TransitionOutcome::Denied(format!(
+            "undeclared G1 edge {} --({})--> {}",
+            from.g1_node_id(),
+            action,
+            to.g1_node_id()
+        ))
+    };
+    trace.record(TransitionEntry {
+        subgraph: SubgraphId::G1WindowSurface,
+        actor: "user".to_owned(),
+        from_node: from.g1_node_id().to_owned(),
+        action: action.to_owned(),
+        to_node: to.g1_node_id().to_owned(),
+        outcome,
+        effects: if legal { effects } else { Vec::new() },
+    });
+    legal
+}
+
+/// Resolves the canonical `G1` action slug when switching between document projections.
+#[must_use]
+pub const fn projection_switch_action(from: G1Node, to: G1Node) -> Option<&'static str> {
+    match (from, to) {
+        (G1Node::WorkspaceDocLive | G1Node::WorkspaceDocReadOnly, G1Node::WorkspaceDocRaw) => {
+            Some("to_raw")
+        }
+        (G1Node::WorkspaceDocRaw | G1Node::WorkspaceDocReadOnly, G1Node::WorkspaceDocLive) => {
+            Some("to_live")
+        }
+        (G1Node::WorkspaceDocLive | G1Node::WorkspaceDocRaw, G1Node::WorkspaceDocReadOnly) => {
+            Some("to_readonly")
+        }
+        _ => None,
+    }
+}

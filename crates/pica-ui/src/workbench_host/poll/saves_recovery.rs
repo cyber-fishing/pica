@@ -16,20 +16,23 @@ pub(super) fn handle_save_outcome(
     toasts: &mut Vec<ToastItem>,
 ) {
     let doc_id = completed.document;
+    let path_label = ctx
+        .workspace
+        .document_path(doc_id)
+        .map_or_else(|| format!("document {doc_id:?}"), |p| p.as_str().to_owned());
+    let newer_edits = ctx
+        .workspace
+        .document(doc_id)
+        .is_some_and(pica_editor::DocumentSession::is_dirty);
+    let _ = ctx
+        .app
+        .record_g4_save_outcome(doc_id, &path_label, &completed.outcome, newer_edits);
     match completed.outcome {
         Ok(pica_workspace::SaveOutcome::Saved) => {
             ctx.window.sub.autosave.clear_conflict(doc_id);
             ctx.window.sub.autosave.clear_failure(doc_id);
             ctx.window.sub.save_errors.remove(&doc_id);
             ctx.window.sub.hidden_conflict_docs.remove(&doc_id);
-            let path_label = ctx
-                .workspace
-                .document_path(doc_id)
-                .map_or_else(|| format!("document {doc_id:?}"), |p| p.as_str().to_owned());
-            let newer_edits = ctx
-                .workspace
-                .document(doc_id)
-                .is_some_and(pica_editor::DocumentSession::is_dirty);
             if completed.trigger == crate::persistence::SaveTrigger::Manual
                 && ctx.window.active_document_id() == Some(doc_id)
             {
@@ -235,7 +238,12 @@ pub(super) fn poll_saves_recovery_and_media_import(
         .autosave
         .take_due(&applied.files, now_inst, composing_doc);
     for doc_id in due_autosave {
-        let _ = ctx.app.save_flow.start_autosave(ctx.workspace, doc_id);
+        if matches!(
+            ctx.app.save_flow.start_autosave(ctx.workspace, doc_id),
+            Ok(true)
+        ) {
+            ctx.app.begin_g4_save(ctx.workspace, doc_id);
+        }
     }
     if let Some(deadline) = ctx
         .window

@@ -245,9 +245,11 @@ impl WindowViewMut<'_> {
         let Some(pane) = self.active_pane_mut(id) else {
             return false;
         };
-        let changed = pane.projection() != policy;
+        let prev_policy = pane.projection();
+        let changed = prev_policy != policy;
         pane.set_projection(policy);
         if changed {
+            self.window.record_g1_projection_change(prev_policy, policy);
             self.clear_vertical_goal();
         }
         if !policy.is_rendered() {
@@ -303,13 +305,24 @@ impl WindowViewMut<'_> {
     /// cancels the composition. Selection changes are also composition boundaries.
     pub fn ime_preedit(&mut self, text: String) {
         if self.is_read_only() {
+            let _ = self.window.step_g3(
+                pica_workbench::state_graph::g3_runtime::G3Event::ImePreedit,
+                true,
+            );
             return;
+        }
+        if self.window.ime_cancelled_waiting_reset {
+            let _ = self.window.step_g3(
+                pica_workbench::state_graph::g3_runtime::G3Event::NextCleanInput,
+                false,
+            );
         }
         self.window.ime_cancelled_waiting_reset = false;
         if text.is_empty() {
             self.clear_composition_state(false);
             return;
         }
+        let was_composing = self.window.composition.is_some();
         let Some(id) = self.active_document() else {
             return;
         };
@@ -339,6 +352,12 @@ impl WindowViewMut<'_> {
             pane: pane_id,
             text,
         });
+        if !was_composing {
+            let _ = self.window.step_g3(
+                pica_workbench::state_graph::g3_runtime::G3Event::ImePreedit,
+                false,
+            );
+        }
     }
 
     /// Cancels ephemeral IME preedit without modifying document text.
@@ -353,7 +372,17 @@ impl WindowViewMut<'_> {
     /// specifies; an empty caret-only commit is a no-op.
     pub fn ime_commit(&mut self, text: String) -> bool {
         if self.is_read_only() {
+            let _ = self.window.step_g3(
+                pica_workbench::state_graph::g3_runtime::G3Event::ImeCommit,
+                true,
+            );
             return false;
+        }
+        if self.window.composition.is_some() {
+            let _ = self.window.step_g3(
+                pica_workbench::state_graph::g3_runtime::G3Event::ImeCommit,
+                false,
+            );
         }
         self.clear_composition_state(false);
         self.insert_text(&text)
@@ -423,6 +452,16 @@ impl WindowViewMut<'_> {
     /// Notifies autosave, crash recovery, inline diagnostics, Files dirty badges,
     /// and table menu tracking after any mutation to `id`.
     pub(crate) fn note_document_mutated(&mut self, id: DocumentId) {
+        let doc_label = self
+            .workspace
+            .document_path(id)
+            .map_or_else(|| format!("{id:?}"), |p| p.as_str().to_owned());
+        let _ = self.g4.step(
+            id,
+            &doc_label,
+            self.save_flow.is_saving(id),
+            pica_workbench::state_graph::g4_runtime::G4Event::MutateDoc,
+        );
         let now = std::time::Instant::now();
         let files = &self.window.settings_panel.applied_settings().files;
         self.window.sub.autosave.note_edit(id, files, now);

@@ -1786,6 +1786,12 @@ pub(crate) fn toggle_agent_read_only(state: &mut WorkbenchState, window_key: &st
     }
     state.workspace.mcp_mut().set_mode(map_write_mode(next));
     let locked = next == pica_settings::McpWriteMode::ReadOnly;
+    let g5_ev = if locked {
+        pica_workbench::state_graph::g5_runtime::G5Event::EngageReadOnlyLock
+    } else {
+        pica_workbench::state_graph::g5_runtime::G5Event::ReleaseReadOnlyLock
+    };
+    let _ = state.app.step_g5(g5_ev, "user");
     let toast = if locked {
         crate::i18n::tr("status.agent_ro_enabled_toast")
     } else {

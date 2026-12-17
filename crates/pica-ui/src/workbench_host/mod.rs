@@ -638,6 +638,13 @@ pub(crate) struct AppSubsystems {
     pub(crate) latest_event_seq: u64,
     /// Bounded recent host event ring buffer for `daemon_events`.
     pub(crate) desktop_events: VecDeque<(u64, serde_json::Value)>,
+    /// Workspace-scoped `G4` persistence state per open document (`#565`).
+    pub(crate) doc_persistence_nodes:
+        BTreeMap<DocumentId, pica_workbench::state_graph::g4_runtime::G4Node>,
+    /// Workspace-scoped `G5` Agent review & collision state (`#565`).
+    pub(crate) agent_review_node: pica_workbench::state_graph::g5_runtime::G5Node,
+    /// Workspace-scoped `G4`/`G5` transition trace ring for bug triage & `pica status` (`#565`).
+    pub(crate) graph_trace: pica_workbench::state_graph::TransitionTrace,
 }
 
 impl AppSubsystems {
@@ -707,6 +714,13 @@ impl AppSubsystems {
             started_at: Instant::now(),
             latest_event_seq: 0,
             desktop_events: VecDeque::new(),
+            doc_persistence_nodes: BTreeMap::new(),
+            agent_review_node: if settings.mcp.write_mode == pica_settings::McpWriteMode::ReadOnly {
+                pica_workbench::state_graph::g5_runtime::G5Node::ReadOnlyLocked
+            } else {
+                pica_workbench::state_graph::g5_runtime::G5Node::IdleWritable
+            },
+            graph_trace: pica_workbench::state_graph::TransitionTrace::default(),
         }
     }
 

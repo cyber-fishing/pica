@@ -352,6 +352,10 @@ impl WorkbenchState {
             next_timestamp,
             inline_review: Some(&mut app.inline_review),
             highlight: Some(&app.islands.highlight),
+            g4: super::graph_bridge::G4TrackerMut {
+                nodes: &mut app.doc_persistence_nodes,
+                trace: &mut app.graph_trace,
+            },
         }
     }
 
