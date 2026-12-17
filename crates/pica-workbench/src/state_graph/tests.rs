@@ -496,8 +496,9 @@ fn g2_runtime_and_spec_share_valid_mermaid_output() {
 fn design_doc_mermaid_diagrams_have_zero_drift() {
     let doc_path =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/state-graph-design.zh-CN.md");
-    let mut doc = std::fs::read_to_string(&doc_path)
+    let raw_doc = std::fs::read_to_string(&doc_path)
         .unwrap_or_else(|e| panic!("failed reading {}: {e}", doc_path.display()));
+    let mut doc = raw_doc.replace("\r\n", "\n");
     let update = std::env::var_os("PICA_UPDATE_STATE_GRAPH_DOC").is_some();
 
     let mut updated = false;

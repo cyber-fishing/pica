@@ -3,6 +3,7 @@
 // Tests assert with unwrap and expect on purpose; a failure is the point.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[cfg(unix)]
 use crate::common;
 
 use crate::common::{path, workspace, write};
