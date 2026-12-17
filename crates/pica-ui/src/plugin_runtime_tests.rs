@@ -689,3 +689,146 @@ fn bilingual_light_dark_layout_audit_for_decision_card_and_external_rune_ui_pane
         );
     }
 }
+
+#[test]
+fn state_graph_rejects_non_scc_plugin_and_enforces_host_write_gate_with_trace() {
+    use pica_workbench::state_graph::g2_runtime::{ActiveOverlaySet, HostWriteContext};
+
+    let tmp = tempfile::tempdir().unwrap();
+    write_plugin_bundle(
+        tmp.path(),
+        "dead-end-plugin",
+        r#"
+id = "test.bad.deadend"
+name = "Dead End Plugin"
+version = "1.0.0"
+layer = 1
+permissions = ["doc.read"]
+slots = ["command.palette"]
+
+[state_graph]
+initial = "dormant"
+
+[[state_graph.nodes]]
+id = "dormant"
+label = "Dormant"
+host_slot = "command.palette"
+allowed_actions = ["go"]
+stores = []
+
+[[state_graph.nodes]]
+id = "stuck"
+label = "Stuck"
+host_slot = "command.palette"
+allowed_actions = []
+stores = ["read:S1"]
+
+[[state_graph.edges]]
+from = "dormant"
+action = "go"
+to = "stuck"
+effects = []
+"#,
+        "export function runCommand() { return {}; }",
+    );
+
+    let mut runtime = ExternalPluginRuntime::new_in_memory();
+    runtime.discover_from_dir(tmp.path(), ExternalPluginSource::Workspace, true);
+    assert_eq!(
+        runtime.plugin_count(),
+        0,
+        "non-SCC dead-end plugin must be rejected before registration"
+    );
+    assert_eq!(runtime.active_vm_count(), 0);
+    assert!(
+        runtime
+            .discovery_issues()
+            .iter()
+            .any(|i| i.reason.contains("not strongly connected")),
+        "expected SCC diagnostic in discovery_issues: {:?}",
+        runtime.discovery_issues()
+    );
+    assert!(
+        runtime
+            .graph_trace()
+            .format_diagnostics(8)
+            .contains("DENIED(")
+    );
+
+    // Now load real example plugins (both pass SCC) and verify ReadOnly host gate blocks S1 writes.
+    let mut rt2 = ExternalPluginRuntime::new_in_memory();
+    rt2.discover_from_dir(
+        &examples_plugins_dir(),
+        ExternalPluginSource::Workspace,
+        true,
+    );
+    assert_eq!(rt2.plugin_count(), 2);
+    assert!(rt2.discovery_issues().is_empty());
+
+    let (_ws_dir, mut workspace, doc_id) =
+        open_temp_workspace("note.md", "#   Messy  Heading   \n");
+    let before = workspace.document(doc_id).unwrap().text().to_string();
+
+    let readonly_ctx = HostWriteContext {
+        surface_is_document: true,
+        projection_read_only: true,
+        overlays: ActiveOverlaySet::empty(),
+    };
+    let err = rt2
+        .invoke_command_checked(
+            "pica.example.heading-normalizer",
+            "normalize_headings",
+            &mut workspace,
+            Some(doc_id),
+            false,
+            Some(readonly_ctx),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            ExternalPluginRuntimeError::ExecutionFailed {
+                rolled_back: true,
+                ..
+            }
+        ),
+        "expected read-only host write gate rollback, got {err:?}"
+    );
+    assert_eq!(
+        workspace.document(doc_id).unwrap().text().to_string(),
+        before,
+        "document must remain untouched after host state-graph write denial"
+    );
+    let diag = rt2.graph_trace().format_diagnostics(16);
+    assert!(
+        diag.contains("DENIED(document is in read-only mode)"),
+        "expected G1 read-only denial in plugin graph trace, got:\n{diag}"
+    );
+
+    // Writable host state allows commit and logs write:S1 in G6 trace.
+    let writable_ctx = HostWriteContext {
+        surface_is_document: true,
+        projection_read_only: false,
+        overlays: ActiveOverlaySet::empty(),
+    };
+    let ok = rt2
+        .invoke_command_checked(
+            "pica.example.heading-normalizer",
+            "normalize_headings",
+            &mut workspace,
+            Some(doc_id),
+            false,
+            Some(writable_ctx),
+        )
+        .unwrap();
+    assert!(ok.committed_edit_count > 0);
+    assert_eq!(
+        workspace.document(doc_id).unwrap().text().to_string(),
+        "# Messy  Heading\n"
+    );
+    let ok_diag = rt2.graph_trace().format_diagnostics(16);
+    assert!(
+        ok_diag.contains("Executing --(commit_tx)--> AwakeIdle | OK | stores: write:S1"),
+        "expected G6 commit_tx write:S1 trace, got:\n{ok_diag}"
+    );
+}

@@ -599,43 +599,7 @@ pub(crate) fn mount_overlays(
         mount_unsaved_prompt_dialog(state, &prompt, &wk, theme, overlays);
     }
     if let Some(modal) = window.sub.plugin_approval_modal.as_ref() {
-        let k_ok = wk.clone();
-        let k_deny = wk.clone();
-        overlays.push(crate::plugin_approval_ui::decision_card_modal::<
-            WorkbenchState,
-        >(
-            modal,
-            theme,
-            move |s, tx| {
-                let outcome = s.with_window_mut(&k_ok, |w| {
-                    let active = w.sub.plugin_approval_modal.as_ref()?;
-                    match active.try_approve(w.sub.external_plugins.approvals_mut()) {
-                        Ok(true) => {
-                            let plugin_id = active.plugin_id.clone();
-                            let pending = active.pending_command.clone();
-                            w.sub.plugin_approval_modal = None;
-                            crate::window::shortcuts::restore_surface_focus(w, tx);
-                            Some(Ok((plugin_id, pending)))
-                        }
-                        Ok(false) => None, // SettleGuard still active
-                        Err(err) => Some(Err(err.to_string())),
-                    }
-                });
-                match outcome.flatten() {
-                    Some(Ok((plugin_id, Some(cmd_id)))) => {
-                        s.invoke_external_plugin_command(&k_ok, &plugin_id, &cmd_id, tx);
-                    }
-                    Some(Ok((_, None))) | None => {}
-                    Some(Err(msg)) => s.toast_error(&k_ok, msg, tx),
-                }
-            },
-            move |s, tx| {
-                s.with_window_mut(&k_deny, |w| {
-                    w.sub.plugin_approval_modal = None;
-                    crate::window::shortcuts::restore_surface_focus(w, tx);
-                });
-            },
-        ));
+        mount_plugin_approval_modal(modal, &wk, theme, overlays);
     }
 
     // 10d. Tab Right-Click Context Menu (`tabs.*`)

@@ -167,13 +167,32 @@ impl WorkbenchState {
         tx: &mut Tx,
     ) {
         let active_doc = self.active_doc_id(window_key);
+        let github_owns = self.app.github.has_dialog()
+            && self
+                .app
+                .github
+                .owns_window(window_key, |k| self.windows.contains_key(k));
         let outcome = self.with_window_ctx(window_key, |ctx| {
-            ctx.window.sub.external_plugins.invoke_command(
+            let surface_is_doc =
+                crate::workbench_chrome::effective_surface(ctx.window) == ActiveSurface::Document;
+            let read_only = active_doc.is_some_and(|id| {
+                ctx.window.active_pane_id(id).is_some_and(|pane_id| {
+                    ctx.workspace
+                        .document(id)
+                        .and_then(|d| d.pane(pane_id))
+                        .is_some_and(|p| p.projection().is_read_only())
+                })
+            });
+            let write_ctx = ctx
+                .window
+                .host_write_context(surface_is_doc, read_only, github_owns);
+            ctx.window.sub.external_plugins.invoke_command_checked(
                 plugin_id,
                 command_id,
                 ctx.workspace,
                 active_doc,
                 false,
+                Some(write_ctx),
             )
         });
         match outcome {

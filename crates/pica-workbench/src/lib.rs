@@ -52,6 +52,9 @@ pub mod spell_dict;
 pub mod spell_grammar;
 /// Debounced off-thread spell & grammar worker with `(doc_id, revision)` fencing.
 pub mod spell_worker;
+/// Strongly-connected state-node graph kernel (`G1`–`G6`), `G2` overlay runtime,
+/// Tarjan SCC verifier, and plugin graph compliance validator.
+pub mod state_graph;
 mod tabs;
 /// Task lifecycle state shared by UI hosts.
 pub mod tasks;

@@ -8,6 +8,7 @@ mod documents;
 mod editing;
 mod host;
 mod open;
+mod overlay_graph;
 mod selection_ime;
 mod types;
 mod workspace;

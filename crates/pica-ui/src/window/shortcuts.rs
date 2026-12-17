@@ -164,235 +164,204 @@ pub(crate) fn open_command_palette(state: &mut WorkbenchState, key: &str, tx: &m
     }
 }
 
-/// Routes keyboard events to overlays in strict reverse visual z-order matching
-/// `mount_overlays` (`#553`). `None` resumes global dispatch; `Some(false)`
-/// lets the mounted dialog handle the event while blocking background shortcuts.
+/// Routes keyboard events to overlays in strict reverse visual z-order via the
+/// single-source `G2` state-graph runtime (`#553`, `#563`).
+///
+/// `None` resumes global dispatch; `Some(false)` lets the mounted dialog handle
+/// the event while blocking background shortcuts.
 pub(super) fn overlay_key(
     state: &mut WorkbenchState,
     key: &str,
     event: &KeyEvent,
     tx: &mut Tx,
 ) -> Option<bool> {
-    let is_plain_esc = event.key == Key::Escape
-        && !event.mods.cmd
-        && !event.mods.ctrl
-        && !event.mods.alt
-        && !event.mods.logo;
+    use pica_workbench::state_graph::g2_runtime::{
+        OverlayKeyInput, OverlayKeyResolution, OverlayKind, OverlayPaletteShortcut,
+        resolve_overlay_key, trace_overlay_resolution,
+    };
+
+    let is_escape = event.key == Key::Escape;
     let has_global_mod = event.mods.cmd || event.mods.ctrl || event.mods.alt || event.mods.logo;
-    let w = state.windows.get(key)?;
-    let sub = &w.sub;
+    let is_plain_escape = is_escape && !has_global_mod;
+    let github_owns = state.app.github.has_dialog()
+        && state
+            .app
+            .github
+            .owns_window(key, |k| state.windows.contains_key(k));
 
-    // 1. Topmost tab menus (`tab_overflow_open` > `tab_context_menu`).
-    if sub.tab_overflow_open.is_some() || sub.tab_context_menu.is_some() {
-        if is_plain_esc {
-            let w = state.windows.get_mut(key)?;
-            if w.sub.tab_overflow_open.take().is_none() {
-                w.sub.tab_context_menu = None;
+    let (overlays, input) = {
+        let w = state.windows.get(key)?;
+        let overlays = w.overlay_set(github_owns);
+        let quick = overlays.is_active(OverlayKind::QuickOpen);
+        let palette_shortcut = if quick || overlays.is_active(OverlayKind::CommandPalette) {
+            classify_palette_shortcut(event, quick)
+        } else {
+            OverlayPaletteShortcut::None
+        };
+        let input = OverlayKeyInput {
+            is_escape,
+            is_plain_escape,
+            has_global_mod,
+            text_focused: tx.text_focused(),
+            key_repeat: tx.key_repeat(),
+            move_ws_choosing_target: w
+                .sub
+                .move_to_workspace_modal
+                .as_ref()
+                .is_some_and(|m| m.choosing_target),
+            export_format_picker_open: w.sub.export_panel.format_picker_is_open(),
+            export_pending_overwrite: w.sub.export_panel.pending_overwrite().is_some(),
+            palette_shortcut,
+        };
+        (overlays, input)
+    };
+
+    let resolution = resolve_overlay_key(overlays, input);
+    if let Some(w) = state.windows.get_mut(key) {
+        trace_overlay_resolution(&mut w.graph_trace, overlays, resolution);
+    }
+
+    match resolution {
+        OverlayKeyResolution::PassThrough => None,
+        OverlayKeyResolution::DelegateToMountedOverlay { .. } => Some(false),
+        OverlayKeyResolution::ConsumeNoop { .. } => Some(true),
+        OverlayKeyResolution::CloseMoveWorkspaceTargetPicker => {
+            if let Some(w) = state.windows.get_mut(key)
+                && let Some(modal) = &mut w.sub.move_to_workspace_modal
+            {
+                modal.choosing_target = false;
+                tx.focus_when_shown("move-ws-current", false);
             }
-            return Some(true);
+            Some(true)
         }
-        if has_global_mod {
-            return Some(false);
-        }
-        return None;
-    }
-
-    // 2. Topmost confirmation dialogs (`plugin_approval_modal` > `unsaved_prompt` > `discard_recovery_confirm`).
-    if sub.plugin_approval_modal.is_some()
-        || sub.unsaved_prompt.is_some()
-        || sub.discard_recovery_confirm.is_some()
-    {
-        return Some(false);
-    }
-
-    // 3. Anchored utility popovers (`code_lang_popover` > `location_siblings`).
-    if sub.code_lang_popover.is_some() {
-        if is_plain_esc {
-            let w = state.windows.get_mut(key)?;
-            w.sub.code_lang_popover = None;
-            restore_surface_focus(w, tx);
-            return Some(true);
-        }
-        if has_global_mod {
-            return Some(false);
-        }
-        return None;
-    }
-    if sub.location_siblings.is_some() {
-        if is_plain_esc {
-            let w = state.windows.get_mut(key)?;
-            w.sub.location_siblings = None;
-            return Some(true);
-        }
-        if has_global_mod {
-            return Some(false);
-        }
-        return None;
-    }
-
-    // 4. Full-window secondary modals in exact reverse z-order:
-    //    `move_to_workspace_modal` > `history_ui` > `glossary_browser`.
-    if sub.move_to_workspace_modal.is_some() || sub.history_ui.open || sub.glossary_browser.open {
-        if event.key == Key::Escape {
-            let w = state.windows.get_mut(key)?;
-            if let Some(modal) = &mut w.sub.move_to_workspace_modal {
-                if std::mem::take(&mut modal.choosing_target) {
-                    tx.focus_when_shown("move-ws-current", false);
-                    return Some(true);
-                }
-                w.sub.move_to_workspace_modal = None;
-            } else if w.sub.history_ui.open {
-                w.sub.history_ui.dismiss();
-            } else {
-                w.sub.glossary_browser.close();
-            }
-            restore_surface_focus(w, tx);
-            return Some(true);
-        }
-        return Some(false);
-    }
-
-    // 5. Document-anchored popovers (`definition_popover` > `spell` > `quickfix_popover`).
-    if sub.definition_popover.is_some()
-        || sub.spell.popover().is_some()
-        || sub.quickfix_popover.is_some()
-    {
-        if is_plain_esc {
-            let w = state.windows.get_mut(key)?;
-            if w.sub.definition_popover.take().is_none() && !w.sub.spell.close_popover() {
-                w.sub.quickfix_popover = None;
-            }
-            return Some(true);
-        }
-        if has_global_mod {
-            return Some(false);
-        }
-        return None;
-    }
-
-    // 6. Notification center popover.
-    if sub.notifications.is_open() {
-        if is_plain_esc {
-            let w = state.windows.get_mut(key)?;
-            w.sub.notifications.set_open(false);
-            restore_surface_focus(w, tx);
-            return Some(true);
-        }
-        if has_global_mod {
-            return Some(false);
-        }
-        return None;
-    }
-
-    // 7. Workspace/sync modal dialogs (`publish_wizard`..`site_visibility`, `files_panel`, etc.).
-    if sub.publish_wizard.is_open()
-        || sub.publish_sidebar.confirming_remove()
-        || (state.app.github.has_dialog()
-            && state
-                .app
-                .github
-                .owns_window(key, |k| state.windows.contains_key(k)))
-        || sub.feishu.modal().is_some()
-        || sub.comparison.is_open()
-        || sub.site_export.is_active()
-        || sub.site_visibility.is_open()
-        || sub.files_panel.has_active_dialog()
-        || w.syntax_studio.pending_guard.is_some() && event.key != Key::Escape
-    {
-        return Some(false);
-    }
-
-    // 8. Export drawer: Esc closes open Format dropdown first, then overwrite banner, then drawer.
-    if sub.export_panel.is_open() {
-        if event.key == Key::Escape {
-            if sub.export_panel.format_picker_is_open() {
-                return Some(false);
-            }
-            let w = state.windows.get_mut(key)?;
-            if w.sub.export_panel.pending_overwrite().is_some() {
+        OverlayKeyResolution::CancelExportOverwrite => {
+            if let Some(w) = state.windows.get_mut(key) {
                 w.sub.export_panel.cancel_overwrite();
+            }
+            Some(true)
+        }
+        OverlayKeyResolution::SwitchQuickOpenToPalette => {
+            open_command_palette(state, key, tx);
+            Some(true)
+        }
+        OverlayKeyResolution::SwitchPaletteToQuickOpen => {
+            dispatch_command_effect(state, key, CommandEffect::QuickOpen, tx);
+            Some(true)
+        }
+        OverlayKeyResolution::CloseOverlay {
+            kind,
+            restore_focus,
+        } => {
+            if kind == OverlayKind::FindBar {
+                state.route(key, |v| {
+                    v.close_find();
+                    if restore_focus {
+                        restore_surface_focus(v.window, tx);
+                    }
+                });
                 return Some(true);
             }
-            w.sub.export_panel.close();
-            restore_surface_focus(w, tx);
-            return Some(true);
-        }
-        return Some(false);
-    }
-
-    // 9. Command Palette & Quick Open (with symmetric Mod+Shift+P / Mod+P toggle & cross-switch).
-    let quick = sub.quick_open.is_open();
-    if quick || w.palette.is_open() {
-        let primary = if cfg!(any(target_os = "macos", target_os = "ios")) {
-            event.mods.cmd
-        } else {
-            event.mods.ctrl
-        };
-        let command = match &event.key {
-            Key::Command(ch) => Some(ch.to_ascii_lowercase()),
-            Key::Text(s) if s.len() == 1 => s.chars().next().map(|c| c.to_ascii_lowercase()),
-            _ => None,
-        };
-        let plain_mod = primary && !event.mods.alt && !event.mods.shift;
-        let shift_mod = primary && !event.mods.alt && event.mods.shift;
-        if event.key == Key::Escape
-            || plain_mod && (command == Some('w') || !quick && command == Some('k'))
-            || cfg!(any(target_os = "macos", target_os = "ios"))
-                && plain_mod
-                && quick
-                && command == Some('p')
-            || shift_mod && !quick && command == Some('p')
-        {
-            if !tx.key_repeat() {
-                let w = state.windows.get_mut(key)?;
-                if quick {
-                    w.sub.quick_open.close();
-                } else {
-                    w.palette.close();
+            if let Some(w) = state.windows.get_mut(key) {
+                dismiss_overlay_kind(w, kind);
+                if restore_focus {
+                    restore_surface_focus(w, tx);
                 }
-                restore_surface_focus(w, tx);
             }
-            return Some(true);
+            Some(true)
         }
-        if (plain_mod && quick && command == Some('k'))
-            || (shift_mod && quick && command == Some('p'))
-        {
-            if !tx.key_repeat() {
-                open_command_palette(state, key, tx);
-            }
-            return Some(true);
-        }
-        if plain_mod && !quick && command == Some('p') {
-            if !tx.key_repeat() {
-                dispatch_command_effect(state, key, CommandEffect::QuickOpen, tx);
-            }
-            return Some(true);
-        }
-        return Some(false);
     }
+}
 
-    // 10. Bottommost single-file badge menu (`overlays/mod.rs:91`).
-    if w.file_menu_open {
-        if is_plain_esc {
-            let w = state.windows.get_mut(key)?;
+fn classify_palette_shortcut(
+    event: &KeyEvent,
+    quick: bool,
+) -> pica_workbench::state_graph::g2_runtime::OverlayPaletteShortcut {
+    use pica_workbench::state_graph::g2_runtime::OverlayPaletteShortcut;
+    let primary = if cfg!(any(target_os = "macos", target_os = "ios")) {
+        event.mods.cmd
+    } else {
+        event.mods.ctrl
+    };
+    let command = match &event.key {
+        Key::Command(ch) => Some(ch.to_ascii_lowercase()),
+        Key::Text(s) if s.len() == 1 => s.chars().next().map(|c| c.to_ascii_lowercase()),
+        _ => None,
+    };
+    let plain_mod = primary && !event.mods.alt && !event.mods.shift;
+    let shift_mod = primary && !event.mods.alt && event.mods.shift;
+    if event.key == Key::Escape
+        || plain_mod && (command == Some('w') || !quick && command == Some('k'))
+        || cfg!(any(target_os = "macos", target_os = "ios"))
+            && plain_mod
+            && quick
+            && command == Some('p')
+        || shift_mod && !quick && command == Some('p')
+    {
+        OverlayPaletteShortcut::Dismiss
+    } else if (plain_mod && quick && command == Some('k'))
+        || (shift_mod && quick && command == Some('p'))
+    {
+        OverlayPaletteShortcut::SwitchToPalette
+    } else if plain_mod && !quick && command == Some('p') {
+        OverlayPaletteShortcut::SwitchToQuickOpen
+    } else {
+        OverlayPaletteShortcut::None
+    }
+}
+
+fn dismiss_overlay_kind(
+    w: &mut WindowState,
+    kind: pica_workbench::state_graph::g2_runtime::OverlayKind,
+) {
+    use pica_workbench::state_graph::g2_runtime::OverlayKind;
+    match kind {
+        OverlayKind::TabOverflow => {
+            w.sub.tab_overflow_open = None;
+        }
+        OverlayKind::TabContextMenu => {
+            w.sub.tab_context_menu = None;
+        }
+        OverlayKind::CodeLangPopover => {
+            w.sub.code_lang_popover = None;
+        }
+        OverlayKind::LocationSiblings => {
+            w.sub.location_siblings = None;
+        }
+        OverlayKind::MoveToWorkspaceModal => {
+            w.sub.move_to_workspace_modal = None;
+        }
+        OverlayKind::HistoryModal => {
+            w.sub.history_ui.dismiss();
+        }
+        OverlayKind::GlossaryBrowser => {
+            w.sub.glossary_browser.close();
+        }
+        OverlayKind::DefinitionPopover => {
+            w.sub.definition_popover = None;
+        }
+        OverlayKind::SpellPopover => {
+            let _ = w.sub.spell.close_popover();
+        }
+        OverlayKind::QuickFixPopover => {
+            w.sub.quickfix_popover = None;
+        }
+        OverlayKind::NotificationCenter => {
+            w.sub.notifications.set_open(false);
+        }
+        OverlayKind::ExportDrawer => {
+            w.sub.export_panel.close();
+        }
+        OverlayKind::QuickOpen => {
+            w.sub.quick_open.close();
+        }
+        OverlayKind::CommandPalette => {
+            w.palette.close();
+        }
+        OverlayKind::FileMenu => {
             w.file_menu_open = false;
-            return Some(true);
         }
-        if has_global_mod {
-            return Some(false);
-        }
-        return None;
+        _ => {}
     }
-
-    // 11. Find bar (closed only after every popover/menu/modal above it is dismissed).
-    if w.find.is_open() && is_plain_esc && !tx.text_focused() {
-        state.route(key, |v| {
-            v.close_find();
-            restore_surface_focus(v.window, tx);
-        });
-        return Some(true);
-    }
-    None
 }
 
 /// Checks whether a rebindable chord action's declared context (such as `"EditorView"`)

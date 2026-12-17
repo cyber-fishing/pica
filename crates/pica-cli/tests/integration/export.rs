@@ -4,6 +4,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // Tests fail loudly.
 
+#[cfg(unix)]
 use crate::common;
 
 use crate::common::{run, s, workspace};

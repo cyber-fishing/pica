@@ -13,6 +13,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::external_plugins_graph::PluginStateGraphDecl;
 use crate::user_config_path;
 
 /// Canonical manifest filename inside an external plugin directory.
@@ -115,6 +116,10 @@ pub struct ExternalPluginManifest {
     /// Optional statically registered command palette entries.
     #[serde(default)]
     pub commands: Vec<ExternalPluginCommand>,
+    /// Optional strongly-connected state-graph contract (`[state_graph]`)
+    /// verified before booting any VM (`docs/state-graph-design.zh-CN.md`).
+    #[serde(default)]
+    pub state_graph: Option<PluginStateGraphDecl>,
 }
 
 fn default_backend() -> String {

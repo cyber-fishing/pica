@@ -211,6 +211,12 @@ pub const CONTRACT_MANIFEST_FIELDS: &[ContractManifestField] = &[
         required: false,
         description: "Named secret slots injected solely by the host {{secret:name}} proxy.",
     },
+    ContractManifestField {
+        name: "state_graph",
+        field_type: "PicaPluginStateGraph",
+        required: false,
+        description: "Declarative strongly-connected state-node graph verified via Tarjan SCC and store-permission guards before VM boot.",
+    },
 ];
 
 /// Canonical plugin permission catalog.

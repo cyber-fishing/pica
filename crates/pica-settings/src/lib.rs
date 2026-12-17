@@ -6,6 +6,8 @@
 mod custom_syntax;
 /// Static discovery and schema validation for external Layer 1/2 plugins (`plugin.toml`).
 pub mod external_plugins;
+/// Declarative `[state_graph]` manifest schema for external plugins.
+pub mod external_plugins_graph;
 mod frame;
 mod geometry;
 mod glossary;
@@ -42,6 +44,7 @@ pub use external_plugins::{
     discover_external_plugins_in_dir, load_external_plugin_dir, user_plugins_dir,
     workspace_plugins_dir,
 };
+pub use external_plugins_graph::{PluginGraphEdgeDecl, PluginGraphNodeDecl, PluginStateGraphDecl};
 pub use frame::{Rect, WindowFrame, WindowMode};
 pub use geometry::GeometryUpdate;
 pub use glossary::{GLOSSARY_GLOBAL_DIR_MAX_BYTES, GlossarySettings};

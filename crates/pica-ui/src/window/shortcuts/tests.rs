@@ -376,3 +376,33 @@ fn switching_notes_never_shares_the_agent_instruction_or_an_old_excerpt() {
         "For first only"
     );
 }
+
+#[test]
+fn g2_state_graph_traces_overlay_transitions_and_cross_switches() {
+    let mut rt = note();
+    rt.press(cmd_key('p'));
+    rt.settle();
+    assert!(rt.main_win().sub.quick_open.is_open());
+    assert!(rt.main_win().has_blocking_overlay());
+
+    // Cross-switch QuickOpen -> CommandPalette -> Esc back to BaseSurface.
+    rt.press(cmd_key('k'));
+    rt.settle();
+    assert!(rt.main_win().palette.is_open());
+    assert!(!rt.main_win().sub.quick_open.is_open());
+
+    rt.press_key(Key::Escape);
+    rt.settle();
+    assert!(!rt.main_win().palette.is_open());
+    assert!(!rt.main_win().has_blocking_overlay());
+
+    let diag = rt.main_win().graph_trace.format_diagnostics(16);
+    assert!(
+        diag.contains("QuickOpen --(switch_palette)--> CommandPalette"),
+        "expected G2 QuickOpen->CommandPalette trace, got:\n{diag}"
+    );
+    assert!(
+        diag.contains("CommandPalette --(dismiss(command_palette))--> BaseSurface"),
+        "expected G2 CommandPalette->BaseSurface trace, got:\n{diag}"
+    );
+}

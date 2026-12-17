@@ -131,6 +131,12 @@
       "field_type": "string[]",
       "required": false,
       "description": "Named secret slots injected solely by the host {{secret:name}} proxy."
+    },
+    {
+      "name": "state_graph",
+      "field_type": "PicaPluginStateGraph",
+      "required": false,
+      "description": "Declarative strongly-connected state-node graph verified via Tarjan SCC and store-permission guards before VM boot."
     }
   ],
   "permissions": [

@@ -472,3 +472,55 @@ pub(super) fn mount_location_siblings_popover(
         overlays,
     );
 }
+
+pub(super) fn mount_plugin_approval_modal(
+    modal: &crate::plugin_approval_ui::PluginApprovalModalState,
+    wk: &WinKey,
+    theme: WorkbenchTheme,
+    overlays: &mut Vec<El>,
+) {
+    let k_ok = wk.clone();
+    let k_deny = wk.clone();
+    overlays.push(crate::plugin_approval_ui::decision_card_modal::<
+        WorkbenchState,
+    >(
+        modal,
+        theme,
+        move |s, tx| {
+            let outcome = s.with_window_mut(&k_ok, |w| {
+                let active = w.sub.plugin_approval_modal.as_ref()?;
+                match active.try_approve(w.sub.external_plugins.approvals_mut()) {
+                    Ok(true) => {
+                        let plugin_id = active.plugin_id.clone();
+                        let pending = active.pending_command.clone();
+                        w.sub.plugin_approval_modal = None;
+                        w.sub
+                            .external_plugins
+                            .record_approval_decision(&plugin_id, true);
+                        crate::window::shortcuts::restore_surface_focus(w, tx);
+                        Some(Ok((plugin_id, pending)))
+                    }
+                    Ok(false) => None, // SettleGuard still active
+                    Err(err) => Some(Err(err.to_string())),
+                }
+            });
+            match outcome.flatten() {
+                Some(Ok((plugin_id, Some(cmd_id)))) => {
+                    s.invoke_external_plugin_command(&k_ok, &plugin_id, &cmd_id, tx);
+                }
+                Some(Ok((_, None))) | None => {}
+                Some(Err(msg)) => s.toast_error(&k_ok, msg, tx),
+            }
+        },
+        move |s, tx| {
+            s.with_window_mut(&k_deny, |w| {
+                if let Some(modal) = w.sub.plugin_approval_modal.take() {
+                    w.sub
+                        .external_plugins
+                        .record_approval_decision(&modal.plugin_id, false);
+                }
+                crate::window::shortcuts::restore_surface_focus(w, tx);
+            });
+        },
+    ));
+}

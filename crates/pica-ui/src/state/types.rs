@@ -419,6 +419,8 @@ pub(crate) struct WindowState {
     /// Full-parity workbench subsystems (Files, Folders, PDF, Resource, Problems,
     /// Review, Git, Publish, Export, Site, Feishu, Tasks, Toasts, Persistence, Dock).
     pub(crate) sub: Box<crate::workbench_host::WindowSubsystems>,
+    /// Bounded state-graph transition trace ring for `G1`/`G2` routing & bug triage (`#563`).
+    pub(crate) graph_trace: pica_workbench::state_graph::TransitionTrace,
 }
 
 impl WindowState {
@@ -561,6 +563,7 @@ impl WindowState {
                 VirtualHeightTable::default(),
             )),
             sub,
+            graph_trace: pica_workbench::state_graph::TransitionTrace::default(),
         })
     }
 
@@ -590,26 +593,11 @@ impl WindowState {
 
     /// Whether a blocking modal, drawer, palette, or settings/studio overlay currently
     /// prevents editor keyboard, paste, or IME input from mutating background documents.
+    ///
+    /// Delegated directly to the single-source `G2` state graph (`#563`).
     #[must_use]
     pub(crate) fn has_blocking_overlay(&self) -> bool {
-        self.palette.is_open()
-            || self.settings_panel.is_open()
-            || self.syntax_studio.is_open()
-            || self.sub.quick_open.is_open()
-            || self.sub.export_panel.is_open()
-            || self.sub.history_ui.open
-            || self.sub.glossary_browser.open
-            || self.sub.move_to_workspace_modal.is_some()
-            || self.sub.unsaved_prompt.is_some()
-            || self.sub.discard_recovery_confirm.is_some()
-            || self.sub.plugin_approval_modal.is_some()
-            || self.sub.comparison.is_open()
-            || self.sub.files_panel.has_active_dialog()
-            || self.sub.site_visibility.is_open()
-            || self.sub.site_export.is_active()
-            || self.sub.publish_wizard.is_open()
-            || self.sub.publish_sidebar.confirming_remove()
-            || self.sub.feishu.modal().is_some()
+        self.overlay_set(false).blocks_editor_input()
     }
 
     /// Cancels any active IME composition on `self`, clearing its `marked_range` in `workspace`
