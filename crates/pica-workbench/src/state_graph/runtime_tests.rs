@@ -4,7 +4,9 @@ use super::catalog::{
     g1_window_surface_spec, g3_editor_interaction_spec, g4_doc_persistence_spec,
     g5_agent_review_spec,
 };
-use super::g1_runtime::{G1Node, projection_switch_action, record_g1_transition};
+use super::g1_runtime::{
+    G1Node, projection_switch_action, record_g1_transition, surface_switch_action,
+};
 use super::g3_runtime::{G3Cleanup, G3Event, G3Node, step_g3};
 use super::g4_runtime::{G4Effect, G4Event, G4Node, step_g4};
 use super::g5_runtime::{G5Effect, G5Event, G5Node, step_g5};
@@ -46,6 +48,24 @@ fn g1_runtime_nodes_and_projection_edges_match_canonical_spec() {
         trace.latest().unwrap().outcome,
         TransitionOutcome::Denied(_)
     ));
+
+    // Every surface/session transition resolved by surface_switch_action must exist in catalog::g1.
+    let mut mapped_count = 0usize;
+    for from in G1Node::ALL {
+        for to in G1Node::ALL {
+            if let Some(action) = surface_switch_action(from, to) {
+                mapped_count += 1;
+                assert!(
+                    record_g1_transition(&mut trace, from, action, to, Vec::new()),
+                    "surface_switch_action({from:?}, {to:?}) -> {action} missing from catalog::g1"
+                );
+            }
+        }
+    }
+    assert!(
+        mapped_count >= 20,
+        "expected >= 20 G1 surface/projection edges"
+    );
 }
 
 #[test]

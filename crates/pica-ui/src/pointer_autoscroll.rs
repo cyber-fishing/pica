@@ -48,6 +48,8 @@ pub(crate) struct PointerDragScroll {
     pub(crate) stalled_ticks: u8,
     /// Active while the pointer drag is held down.
     pub(crate) active: bool,
+    /// `true` while the dragged pointer is currently inside the top/bottom edge autoscroll zone.
+    pub(crate) in_edge_zone: bool,
 }
 
 /// Computes continuous vertical scroll velocity (px/s) for `window_y` against viewport `rect`.
@@ -159,6 +161,7 @@ pub(crate) fn drag_lifecycle_for_pane<S: WindowHost>(
                     last_observed_scroll_y: cur_y,
                     stalled_ticks: 0,
                     active: true,
+                    in_edge_zone: false,
                 });
             });
             tx.live_only();
@@ -182,10 +185,25 @@ pub(crate) fn drag_lifecycle_for_pane<S: WindowHost>(
                         .or(pane_slot);
                     let rect = pane_scroll_rect(w.window, slot);
                     let cur_y = pane_scroll_y(w.window, slot);
+                    let edge_active = rect.is_some_and(|r| drag_edge_velocity(wp[1], r) != 0.0);
+                    let prev_edge = w
+                        .window
+                        .pointer_drag_scroll
+                        .as_ref()
+                        .is_some_and(|ds| ds.in_edge_zone);
+                    if edge_active != prev_edge {
+                        let ev = if edge_active {
+                            pica_workbench::state_graph::g3_runtime::G3Event::EnterViewportEdge
+                        } else {
+                            pica_workbench::state_graph::g3_runtime::G3Event::ReturnInsideViewport
+                        };
+                        let _ = w.window.step_g3(ev, false);
+                    }
                     if let Some(ds) = w.window.pointer_drag_scroll.as_mut() {
                         ds.last_window_point = wp;
                         ds.stalled_ticks = 0;
                         ds.last_observed_scroll_y = cur_y;
+                        ds.in_edge_zone = edge_active;
                     }
                     if w.window.pointer_anchor.is_none() || !w.window.pointer_pressing {
                         return None;

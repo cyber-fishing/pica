@@ -298,3 +298,89 @@ fn live_workbench_randomized_state_graph_walk_preserves_all_invariants() {
         "walk should visit both writable and locked G5 nodes, saw {seen_g5:?}"
     );
 }
+
+#[test]
+fn fine_grained_g1_surface_g4_retry_and_g5_readonly_denial_are_traced_and_enforced() {
+    let mut rt = boot_walk_workbench();
+    let doc_id = rt.active_doc();
+
+    // 1. G1 surface switch: Document -> Tasks (WorkspaceUtility) -> Settings -> Document.
+    rt.click_settle("desk-tasks");
+    let snap_tasks = build_state_graph_status_json(&rt.state, MAIN_WINDOW_KEY);
+    assert_eq!(snap_tasks["nodes"]["g1"], "WorkspaceUtility");
+    assert_eq!(snap_tasks["doc_write_allowed"], false);
+
+    // 2. G1 Reading mode edit attempt logs explicit write-gate denial.
+    rt.state.route(MAIN_WINDOW_KEY, |w| {
+        assert!(w.set_projection(ProjectionPolicy::Reading));
+        assert!(!w.insert_text("blocked"));
+    });
+    rt.settle();
+
+    // 3. G4 SaveFailed -> RetrySave via begin_g4_save.
+    let _ = rt.state.app.step_g4(doc_id, "walk.md", G4Event::MutateDoc);
+    let _ = rt.state.app.step_g4(doc_id, "walk.md", G4Event::BeginSave);
+    let _ = rt.state.app.step_g4(doc_id, "walk.md", G4Event::IoError);
+    let s = &mut rt.state;
+    s.app.begin_g4_save(&s.workspace, doc_id);
+    assert_eq!(
+        build_state_graph_status_json(&rt.state, MAIN_WINDOW_KEY)["nodes"]["g4"],
+        "Saving"
+    );
+
+    // 4. G5 ReadOnlyLocked rejects mutating CLI/MCP command and logs DENIED trace.
+    rt.with_tx(|state, tx| {
+        crate::workbench_host::toggle_agent_read_only(state, MAIN_WINDOW_KEY, tx);
+        let res = crate::workbench_host::handle_cli_command(
+            state,
+            MAIN_WINDOW_KEY,
+            None,
+            "doc_write",
+            serde_json::json!({ "path": "walk.md", "content": "hacked" }),
+            Some("test-agent"),
+            None,
+            tx,
+        );
+        assert!(res.is_err(), "ReadOnlyLocked must block doc_write");
+        assert_eq!(res.unwrap_err().0, "write_forbidden");
+    });
+
+    let snap = build_state_graph_status_json(&rt.state, MAIN_WINDOW_KEY);
+    let win_traces: Vec<&str> = snap["traces"]["window_g1_g2_g3"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(
+        win_traces
+            .iter()
+            .any(|l| l.contains("[G1]") && l.contains("open_utility")),
+        "missing G1 surface open_utility trace: {win_traces:?}"
+    );
+    assert!(
+        win_traces
+            .iter()
+            .any(|l| { l.contains("[G1]") && l.contains("edit_doc") && l.contains("DENIED") }),
+        "missing G1 read-only edit_doc denial trace: {win_traces:?}"
+    );
+
+    let app_traces: Vec<&str> = snap["traces"]["workspace_g4_g5"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(
+        app_traces
+            .iter()
+            .any(|l| l.contains("[G4]") && l.contains("retry_save")),
+        "missing G4 retry_save trace: {app_traces:?}"
+    );
+    assert!(
+        app_traces.iter().any(|l| {
+            l.contains("[G5]") && l.contains("agent_inline_edit") && l.contains("DENIED")
+        }),
+        "missing G5 ReadOnlyLocked denial trace: {app_traces:?}"
+    );
+}

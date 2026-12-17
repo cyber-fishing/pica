@@ -91,9 +91,23 @@ pub(super) fn render_dock_pane(
                     }
                     rune::Phase::Move => {
                         if drag.cancelled() {
-                            s.with_window_mut(&k_drag, |w| w.sub.dragging_tab = None);
+                            s.with_window_mut(&k_drag, |w| {
+                                if w.sub.dragging_tab.is_some() {
+                                    let _ = w.step_g3(
+                                        pica_workbench::state_graph::g3_runtime::G3Event::TabDropOrCancel,
+                                        false,
+                                    );
+                                }
+                                w.sub.dragging_tab = None;
+                            });
                         } else if drag.dx.abs() > 6.0 || drag.dy.abs() > 6.0 {
                             s.with_window_mut(&k_drag, |w| {
+                                if w.sub.dragging_tab.is_none() {
+                                    let _ = w.step_g3(
+                                        pica_workbench::state_graph::g3_runtime::G3Event::TabDragStart,
+                                        false,
+                                    );
+                                }
                                 w.sub.dragging_tab = Some((slot, tab_drag.clone()));
                             });
                         } else {
@@ -102,7 +116,15 @@ pub(super) fn render_dock_pane(
                     }
                     rune::Phase::Up => {
                         let dragged = s
-                            .with_window_mut(&k_drag, |w| w.sub.dragging_tab.take())
+                            .with_window_mut(&k_drag, |w| {
+                                if w.sub.dragging_tab.is_some() {
+                                    let _ = w.step_g3(
+                                        pica_workbench::state_graph::g3_runtime::G3Event::TabDropOrCancel,
+                                        false,
+                                    );
+                                }
+                                w.sub.dragging_tab.take()
+                            })
                             .flatten();
                         if drag.cancelled() {
                             return;

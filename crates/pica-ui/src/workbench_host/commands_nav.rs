@@ -354,7 +354,8 @@ pub(super) fn open_workspace_path_inner(
                 .sub
                 .open_pdf_in_slot(target_slot, root, resolved.clone(), &pdf_budget);
             ctx.window.settings_panel.set_open(false);
-            ctx.window.sub.active_surface = ActiveSurface::Pdf(resolved.clone());
+            ctx.window
+                .set_active_surface_traced(ActiveSurface::Pdf(resolved.clone()));
             if !ctx.window.sub.navigating_history {
                 ctx.window
                     .sub
@@ -401,7 +402,8 @@ pub(super) fn open_workspace_path_inner(
         tab.set_pane_key(Some(target_slot.key()));
         tab.set_media_preview_enabled(media_enabled);
         ctx.window.settings_panel.set_open(false);
-        ctx.window.sub.active_surface = ActiveSurface::Resource(resolved.clone());
+        ctx.window
+            .set_active_surface_traced(ActiveSurface::Resource(resolved.clone()));
         if !ctx.window.sub.navigating_history {
             ctx.window
                 .sub
@@ -443,7 +445,7 @@ pub(super) fn open_singleton_surface(
     state.with_window_ctx(window_key, |ctx| {
         ctx.window.settings_panel.set_open(settings_open);
         ctx.window.syntax_studio.open = matches!(surface, ActiveSurface::SyntaxStudio);
-        ctx.window.sub.active_surface = surface;
+        ctx.window.set_active_surface_traced(surface);
         ctx.window.sub.open_tool(tab);
         ctx.window.sub.sync_visibility(ctx.workspace);
     });
@@ -549,7 +551,8 @@ pub(crate) fn open_folder_browser_mode(
             select_path,
         );
         let normalized = ctx.window.sub.folder_browser.folder.clone();
-        ctx.window.sub.active_surface = ActiveSurface::FolderBrowser;
+        ctx.window
+            .set_active_surface_traced(ActiveSurface::FolderBrowser);
         ctx.window.sub.open_tool(PaneTab::Folders);
         ctx.window.sub.return_origin = None;
         if !ctx.window.sub.navigating_history {

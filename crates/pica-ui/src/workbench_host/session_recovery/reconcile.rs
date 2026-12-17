@@ -231,6 +231,11 @@ fn apply_disk_version(
     };
     match result {
         Ok(_) => {
+            state.app.record_g4_event(
+                &state.workspace,
+                doc_id,
+                pica_workbench::state_graph::g4_runtime::G4Event::ReloadDisk,
+            );
             notify_windows_doc_reloaded(state, doc_id, true);
             let msg = if backed_up {
                 crate::i18n::tr("disk.loaded_disk_preserved")

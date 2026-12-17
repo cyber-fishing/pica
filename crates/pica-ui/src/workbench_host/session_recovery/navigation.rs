@@ -252,14 +252,14 @@ pub(crate) fn sync_active_surface_from_dock(window: &mut crate::state::WindowSta
         // Return to the empty editor and release the old title and actions.
         window.settings_panel.set_open(false);
         window.syntax_studio.open = false;
-        window.sub.active_surface = ActiveSurface::Document;
+        window.set_active_surface_traced(ActiveSurface::Document);
         return;
     };
     window
         .settings_panel
         .set_open(matches!(tab, PaneTab::Settings));
     window.syntax_studio.open = matches!(tab, PaneTab::SyntaxStudio);
-    window.sub.active_surface = match tab {
+    let next_surface = match tab {
         PaneTab::Document(id) => {
             let _ = window.pane.activate(id);
             if let Some(p) = window.sub.dock.active() {
@@ -280,6 +280,7 @@ pub(crate) fn sync_active_surface_from_dock(window: &mut crate::state::WindowSta
         PaneTab::Settings => ActiveSurface::Settings,
         PaneTab::SyntaxStudio => ActiveSurface::SyntaxStudio,
     };
+    window.set_active_surface_traced(next_surface);
 }
 
 impl WindowSubsystems {

@@ -1258,11 +1258,18 @@ fn cli_ui_proposal_accept(
         .accept_proposal(proposal_id, &plan_hash)
         .map_err(|err| cli_err("proposal_error", err.to_string()))?;
     drain_live_workspace_effects(state, window_key, tx);
+    let pending = state.workspace.mcp().proposals().count();
+    if pending == 0 {
+        let _ = state.app.step_g5(
+            pica_workbench::state_graph::g5_runtime::G5Event::ApproveProposal,
+            "user",
+        );
+    }
     state.publish_host_event(
         "proposal_accepted",
         serde_json::json!({
             "proposal_id": id,
-            "pending_proposals": state.workspace.mcp().proposals().count(),
+            "pending_proposals": pending,
         }),
     );
     Ok(serde_json::json!({
@@ -1284,11 +1291,18 @@ fn cli_ui_proposal_reject(
         .reject_proposal(ProposalId::new(id))
         .map_err(|err| cli_err("proposal_error", err.to_string()))?;
     drain_live_workspace_effects(state, window_key, tx);
+    let pending = state.workspace.mcp().proposals().count();
+    if pending == 0 {
+        let _ = state.app.step_g5(
+            pica_workbench::state_graph::g5_runtime::G5Event::RejectProposal,
+            "user",
+        );
+    }
     state.publish_host_event(
         "proposal_rejected",
         serde_json::json!({
             "proposal_id": id,
-            "pending_proposals": state.workspace.mcp().proposals().count(),
+            "pending_proposals": pending,
         }),
     );
     Ok(serde_json::json!({ "rejected": id }))
@@ -1342,6 +1356,11 @@ fn cli_mcp_command_tracked(
     let agent_read_only =
         state.applied_settings(window_key).mcp.write_mode == pica_settings::McpWriteMode::ReadOnly;
     if agent_read_only && is_mutating_mcp_command(command) && !opt_bool(&args, "dry_run") {
+        let actor = format!("agent:{}", client.unwrap_or("pica-cli"));
+        let _ = state.app.step_g5(
+            pica_workbench::state_graph::g5_runtime::G5Event::AgentInlineEdit,
+            &actor,
+        );
         return (
             Err(cli_err(
                 "write_forbidden",
@@ -1367,6 +1386,12 @@ fn cli_mcp_command_tracked(
     let ui_mutated = drain_live_workspace_effects(state, window_key, tx);
     let after_proposals = state.workspace.mcp().proposals().count();
     let proposals_changed = after_proposals != before_proposals;
+    if after_proposals > before_proposals {
+        let _ = state.app.step_g5(
+            pica_workbench::state_graph::g5_runtime::G5Event::AgentQueueProposal,
+            &format!("agent:{caller}"),
+        );
+    }
     if proposals_changed {
         state.publish_host_event(
             "review_updated",

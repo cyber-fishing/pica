@@ -188,7 +188,16 @@ pub(crate) fn dispatch_review_command(
                 let _ = open_workspace_path(state, window_key, &path, false, tx);
             }
             ReviewAction::Notice(msg) => state.toast_info(window_key, msg, tx),
-            ReviewAction::Resolved { .. } => {}
+            ReviewAction::Resolved { outcome, .. } => {
+                if state.workspace.mcp().proposals().count() == 0 {
+                    let ev = if outcome.is_some() {
+                        pica_workbench::state_graph::g5_runtime::G5Event::ApproveProposal
+                    } else {
+                        pica_workbench::state_graph::g5_runtime::G5Event::RejectProposal
+                    };
+                    let _ = state.app.step_g5(ev, "user");
+                }
+            }
         }
     }
 }
@@ -826,9 +835,18 @@ pub(crate) fn dispatch_comparison_resolution(
                 return;
             };
             if let Some(Err(err)) = state.with_window_ctx(window_key, |ctx| {
-                ctx.app
+                let res = ctx
+                    .app
                     .save_flow
-                    .start_checked(ctx.workspace, document, Some(base))
+                    .start_checked(ctx.workspace, document, Some(base));
+                if res.is_ok() {
+                    ctx.app.record_g4_event(
+                        ctx.workspace,
+                        document,
+                        pica_workbench::state_graph::g4_runtime::G4Event::ForceOverwrite,
+                    );
+                }
+                res
             }) {
                 state.toast_error(window_key, err.to_string(), tx);
             }

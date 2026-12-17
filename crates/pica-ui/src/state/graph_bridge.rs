@@ -4,7 +4,7 @@
 use pica_editor::ProjectionPolicy;
 use pica_workbench::state_graph::TransitionTrace;
 use pica_workbench::state_graph::g1_runtime::{
-    G1Node, projection_switch_action, record_g1_transition,
+    G1Node, projection_switch_action, record_g1_transition, surface_switch_action,
 };
 use pica_workbench::state_graph::g3_runtime::{G3Event, G3Node, G3StepResult, step_g3};
 use pica_workbench::state_graph::g4_runtime::{G4Event, G4Node, G4StepResult, step_g4};
@@ -61,10 +61,15 @@ impl WindowState {
         } else if self
             .pointer_drag_scroll
             .as_ref()
-            .is_some_and(|ds| ds.active)
+            .is_some_and(|ds| ds.active && ds.in_edge_zone)
         {
             G3Node::DragAutoscrolling
-        } else if self.pointer_pressing {
+        } else if self.pointer_pressing
+            || self
+                .pointer_drag_scroll
+                .as_ref()
+                .is_some_and(|ds| ds.active)
+        {
             G3Node::PointerSelecting
         } else if self.sub.dragging_tab.is_some() {
             G3Node::TabDragging
@@ -93,6 +98,46 @@ impl WindowState {
                 &mut self.graph_trace,
                 from_node,
                 action,
+                to_node,
+                Vec::new(),
+            );
+        }
+    }
+
+    /// Updates `self.sub.active_surface` and traces the canonical `G1` surface transition.
+    pub(crate) fn set_active_surface_traced(&mut self, next: ActiveSurface) {
+        if self.sub.active_surface == next {
+            return;
+        }
+        let from_node = self.g1_node(true, None);
+        self.sub.active_surface = next;
+        let to_node = self.g1_node(true, None);
+        if from_node == to_node {
+            return;
+        }
+        if let Some(action) = surface_switch_action(from_node, to_node) {
+            let _ = record_g1_transition(
+                &mut self.graph_trace,
+                from_node,
+                action,
+                to_node,
+                Vec::new(),
+            );
+        } else if let Some(to_doc) = surface_switch_action(from_node, G1Node::WorkspaceDocLive)
+            && let Some(from_doc) = surface_switch_action(G1Node::WorkspaceDocLive, to_node)
+        {
+            // Direct surface-to-surface jump routes conceptually through WorkspaceDocLive.
+            let _ = record_g1_transition(
+                &mut self.graph_trace,
+                from_node,
+                to_doc,
+                G1Node::WorkspaceDocLive,
+                Vec::new(),
+            );
+            let _ = record_g1_transition(
+                &mut self.graph_trace,
+                G1Node::WorkspaceDocLive,
+                from_doc,
                 to_node,
                 Vec::new(),
             );
@@ -144,6 +189,17 @@ impl G4TrackerMut<'_> {
         self.nodes.insert(doc_id, res.next);
         res
     }
+
+    /// Picks `RetrySave` (from `SaveFailed`), `ForceOverwrite` (from `DiskConflict`),
+    /// or `BeginSave` (from `Dirty`) when launching a save on `doc_id`.
+    pub(crate) fn start_save(&mut self, doc_id: DocumentId, doc_label: &str) -> G4StepResult {
+        let ev = match self.nodes.get(&doc_id).copied() {
+            Some(G4Node::SaveFailed) => G4Event::RetrySave,
+            Some(G4Node::DiskConflict) => G4Event::ForceOverwrite,
+            _ => G4Event::BeginSave,
+        };
+        self.step(doc_id, doc_label, false, ev)
+    }
 }
 
 impl AppSubsystems {
@@ -177,7 +233,20 @@ impl AppSubsystems {
         .step(doc_id, doc_label, is_saving, event)
     }
 
-    /// Records `G4Event::BeginSave` when a manual or autosave write enters flight.
+    /// Records a canonical `G4` event for `doc_id` using its workspace-relative label.
+    pub(crate) fn record_g4_event(
+        &mut self,
+        workspace: &pica_workspace::WorkspaceSession,
+        doc_id: DocumentId,
+        event: G4Event,
+    ) {
+        let label = workspace
+            .document_path(doc_id)
+            .map_or_else(|| format!("{doc_id:?}"), |p| p.as_str().to_owned());
+        let _ = self.step_g4(doc_id, &label, event);
+    }
+
+    /// Records `G4Event::BeginSave` (or `RetrySave` from `SaveFailed`) when a save enters flight.
     pub(crate) fn begin_g4_save(
         &mut self,
         workspace: &pica_workspace::WorkspaceSession,
@@ -186,7 +255,11 @@ impl AppSubsystems {
         let label = workspace
             .document_path(doc_id)
             .map_or_else(|| format!("{doc_id:?}"), |p| p.as_str().to_owned());
-        let _ = self.step_g4(doc_id, &label, G4Event::BeginSave);
+        let _ = G4TrackerMut {
+            nodes: &mut self.doc_persistence_nodes,
+            trace: &mut self.graph_trace,
+        }
+        .start_save(doc_id, &label);
     }
 
     /// Maps a completed `SaveFlow` outcome to its exact `G4` transition.

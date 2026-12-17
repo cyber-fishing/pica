@@ -303,12 +303,7 @@ impl WindowViewMut<'_> {
         match self.save_flow.start(self.workspace, id) {
             Ok(_) => {
                 let doc_label = self.path_text(id);
-                let _ = self.g4.step(
-                    id,
-                    &doc_label,
-                    false,
-                    pica_workbench::state_graph::g4_runtime::G4Event::BeginSave,
-                );
+                let _ = self.g4.start_save(id, &doc_label);
                 true
             }
             Err(error) => {
