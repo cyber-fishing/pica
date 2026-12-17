@@ -1,0 +1,300 @@
+//! Live headless `pica-ui` model-based randomized walk driving real `WorkbenchState`
+//! across interleaved `G1`–`G5` operations and verifying structural safety invariants
+//! at every step (`#567`).
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::collections::BTreeSet;
+
+use pica_editor::ProjectionPolicy;
+use pica_workbench::state_graph::DEFAULT_TRACE_CAPACITY;
+use pica_workbench::state_graph::catalog::{
+    g1_window_surface_spec, g2_overlay_focus_spec, g3_editor_interaction_spec,
+    g4_doc_persistence_spec, g5_agent_review_spec,
+};
+use pica_workbench::state_graph::g4_runtime::G4Event;
+use rune::Key;
+
+use crate::state::{MAIN_WINDOW_KEY, WindowHost as _, build_state_graph_status_json};
+use crate::test_support::{TestRuntime, TestWorkbench, cmd_key};
+
+struct XorShift64(u64);
+
+impl XorShift64 {
+    const fn new(seed: u64) -> Self {
+        Self(seed)
+    }
+
+    fn next_usize(&mut self, bound: usize) -> usize {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        (x as usize) % bound
+    }
+}
+
+fn boot_walk_workbench() -> TestRuntime {
+    TestWorkbench::new()
+        .enable_all_plugins()
+        .with_files(&[("walk.md", "# Walk\n\nBody text."), ("other.md", "# Other")])
+        .auto_save(pica_settings::AutoSaveMode::Off)
+        .open_markdown("walk.md")
+        .boot_strict((1200., 760.), false)
+}
+
+fn assert_state_graph_invariants(
+    rt: &TestRuntime,
+    valid_g1: &BTreeSet<String>,
+    valid_g2: &BTreeSet<String>,
+    valid_g3: &BTreeSet<String>,
+    valid_g4: &BTreeSet<String>,
+    valid_g5: &BTreeSet<String>,
+    step_label: &str,
+) {
+    let status = build_state_graph_status_json(&rt.state, MAIN_WINDOW_KEY);
+    let g1 = status["nodes"]["g1"].as_str().unwrap();
+    let g2 = status["nodes"]["g2"].as_str().unwrap();
+    let g3 = status["nodes"]["g3"].as_str().unwrap();
+    let g4 = status["nodes"]["g4"].as_str().unwrap();
+    let g5 = status["nodes"]["g5"].as_str().unwrap();
+
+    assert!(
+        valid_g1.contains(g1),
+        "step {step_label}: invalid G1 node {g1}"
+    );
+    assert!(
+        valid_g2.contains(g2),
+        "step {step_label}: invalid G2 node {g2}"
+    );
+    assert!(
+        valid_g3.contains(g3),
+        "step {step_label}: invalid G3 node {g3}"
+    );
+    assert!(
+        valid_g4.contains(g4),
+        "step {step_label}: invalid G4 node {g4}"
+    );
+    assert!(
+        valid_g5.contains(g5),
+        "step {step_label}: invalid G5 node {g5}"
+    );
+
+    let win = rt.main_win();
+    assert!(win.graph_trace.len() <= DEFAULT_TRACE_CAPACITY);
+    assert!(rt.state.app.graph_trace.len() <= DEFAULT_TRACE_CAPACITY);
+
+    // If projection is Reading or a blocking overlay is mounted, `doc_write_allowed` MUST be false.
+    let active_proj = rt
+        .state
+        .active_doc_id(MAIN_WINDOW_KEY)
+        .and_then(|id| {
+            let pid = win.active_pane_id(id)?;
+            rt.state.workspace.document(id)?.pane(pid)
+        })
+        .map(pica_editor::PaneState::projection);
+    let doc_write_allowed = status["doc_write_allowed"].as_bool().unwrap();
+    if active_proj == Some(ProjectionPolicy::Reading) || win.has_blocking_overlay() {
+        assert!(
+            !doc_write_allowed,
+            "step {step_label}: doc_write_allowed must be false when reading/blocking overlay active (g1={g1}, g2={g2})"
+        );
+    }
+}
+
+#[test]
+fn live_workbench_randomized_state_graph_walk_preserves_all_invariants() {
+    let valid_g1: BTreeSet<String> = g1_window_surface_spec()
+        .nodes
+        .into_iter()
+        .map(|n| n.id)
+        .collect();
+    let valid_g2: BTreeSet<String> = g2_overlay_focus_spec()
+        .nodes
+        .into_iter()
+        .map(|n| n.id)
+        .collect();
+    let valid_g3: BTreeSet<String> = g3_editor_interaction_spec()
+        .nodes
+        .into_iter()
+        .map(|n| n.id)
+        .collect();
+    let valid_g4: BTreeSet<String> = g4_doc_persistence_spec()
+        .nodes
+        .into_iter()
+        .map(|n| n.id)
+        .collect();
+    let valid_g5: BTreeSet<String> = g5_agent_review_spec()
+        .nodes
+        .into_iter()
+        .map(|n| n.id)
+        .collect();
+
+    let mut rt = boot_walk_workbench();
+    let doc_id = rt.active_doc();
+    let mut rng = XorShift64::new(0x0567_CAFE_1234_ABCDu64);
+    let mut seen_g1 = BTreeSet::new();
+    let mut seen_g2 = BTreeSet::new();
+    let mut seen_g5 = BTreeSet::new();
+
+    for step in 0..120 {
+        let op = rng.next_usize(13);
+        let label = format!("#{step}:op={op}");
+
+        let status_before = build_state_graph_status_json(&rt.state, MAIN_WINDOW_KEY);
+        let write_allowed_before = status_before["doc_write_allowed"].as_bool().unwrap();
+        let text_before = rt.doc_text(doc_id);
+
+        match op {
+            // G1: Switch between Live / Raw / Reading projections.
+            0 => {
+                let target = match rng.next_usize(3) {
+                    0 => ProjectionPolicy::LiveWysiwyg,
+                    1 => ProjectionPolicy::RawSource,
+                    _ => ProjectionPolicy::Reading,
+                };
+                rt.state.route(MAIN_WINDOW_KEY, |w| {
+                    let _ = w.set_projection(target);
+                });
+            }
+            // G2: Open/toggle Command Palette.
+            1 => {
+                rt.press(cmd_key('k'));
+            }
+            // G2: Open/toggle Quick Open.
+            2 => {
+                rt.press(cmd_key('p'));
+            }
+            // G2: Open/toggle Find bar.
+            3 => {
+                rt.press(cmd_key('f'));
+            }
+            // G2: Press Escape to peel topmost overlay or return to BaseSurface.
+            4 => {
+                rt.press_key(Key::Escape);
+            }
+            // G1: Open/toggle Settings overlay surface.
+            5 => {
+                rt.press(cmd_key(','));
+            }
+            // G3: IME preedit (must never mutate text when read-only/blocked).
+            6 => {
+                rt.state.route(MAIN_WINDOW_KEY, |w| {
+                    w.ime_preedit("测试".to_owned());
+                });
+            }
+            // G3: IME commit (must never mutate text in Reading mode).
+            7 => {
+                let is_reading = rt
+                    .state
+                    .active_doc_id(MAIN_WINDOW_KEY)
+                    .and_then(|id| {
+                        let pid = rt.main_win().active_pane_id(id)?;
+                        rt.state.workspace.document(id)?.pane(pid)
+                    })
+                    .is_some_and(|p| p.projection() == ProjectionPolicy::Reading);
+                rt.state.route(MAIN_WINDOW_KEY, |w| {
+                    w.ime_commit("字".to_owned());
+                });
+                if is_reading {
+                    assert_eq!(
+                        rt.doc_text(doc_id),
+                        text_before,
+                        "step {label}: Reading mode mutated text on ime_commit"
+                    );
+                }
+            }
+            // G3: Cancel IME & pointer gesture.
+            8 => {
+                rt.state.route(MAIN_WINDOW_KEY, |w| {
+                    w.ime_cancel();
+                    w.window.clear_pointer_gesture();
+                });
+            }
+            // G4: Attempt user typing via key event (must not mutate when doc_write_allowed == false).
+            9 => {
+                rt.press_key(Key::Text("a".to_owned()));
+                if !write_allowed_before {
+                    assert_eq!(
+                        rt.doc_text(doc_id),
+                        text_before,
+                        "step {label}: text mutated while doc_write_allowed == false"
+                    );
+                }
+            }
+            // G4: Simulate save begin & clean/conflict outcome transitions on workspace G4 state.
+            10 => {
+                let _ = rt.state.app.step_g4(doc_id, "walk.md", G4Event::BeginSave);
+                let ev = match rng.next_usize(3) {
+                    0 => G4Event::SavedExact,
+                    1 => G4Event::DiskChanged,
+                    _ => G4Event::IoError,
+                };
+                let _ = rt.state.app.step_g4(doc_id, "walk.md", ev);
+                // Resolve conflict/failure cleanly on next beat so walk doesn't stall.
+                if ev == G4Event::DiskChanged {
+                    let _ = rt.state.app.step_g4(doc_id, "walk.md", G4Event::ReloadDisk);
+                } else if ev == G4Event::IoError {
+                    let _ = rt
+                        .state
+                        .app
+                        .step_g4(doc_id, "walk.md", G4Event::DiscardChanges);
+                }
+            }
+            // G5: Toggle Agent Read-Only Safety Lock.
+            11 => {
+                rt.with_tx(|state, tx| {
+                    crate::workbench_host::toggle_agent_read_only(state, MAIN_WINDOW_KEY, tx);
+                });
+            }
+            // Periodic full peel back to BaseSurface + Idle G3.
+            _ => {
+                for _ in 0..4 {
+                    rt.press_key(Key::Escape);
+                    rt.settle();
+                }
+                rt.state.route(MAIN_WINDOW_KEY, |w| {
+                    w.ime_cancel();
+                    w.window.clear_pointer_gesture();
+                });
+                let after = build_state_graph_status_json(&rt.state, MAIN_WINDOW_KEY);
+                assert_eq!(
+                    after["nodes"]["g2"], "BaseSurface",
+                    "step {label}: 4x Escape failed to return G2 to BaseSurface"
+                );
+                assert!(
+                    matches!(
+                        after["nodes"]["g3"].as_str(),
+                        Some("Idle" | "ImeCancelledDrain")
+                    ),
+                    "step {label}: G3 failed to unwind after cancel: {:?}",
+                    after["nodes"]["g3"]
+                );
+            }
+        }
+
+        rt.settle();
+        assert_state_graph_invariants(
+            &rt, &valid_g1, &valid_g2, &valid_g3, &valid_g4, &valid_g5, &label,
+        );
+
+        let snap = build_state_graph_status_json(&rt.state, MAIN_WINDOW_KEY);
+        seen_g1.insert(snap["nodes"]["g1"].as_str().unwrap().to_owned());
+        seen_g2.insert(snap["nodes"]["g2"].as_str().unwrap().to_owned());
+        seen_g5.insert(snap["nodes"]["g5"].as_str().unwrap().to_owned());
+    }
+
+    assert!(
+        seen_g1.len() >= 3,
+        "walk should visit >= 3 G1 nodes, saw {seen_g1:?}"
+    );
+    assert!(
+        seen_g2.len() >= 3,
+        "walk should visit >= 3 G2 nodes, saw {seen_g2:?}"
+    );
+    assert!(
+        seen_g5.contains("IdleWritable") && seen_g5.contains("ReadOnlyLocked"),
+        "walk should visit both writable and locked G5 nodes, saw {seen_g5:?}"
+    );
+}

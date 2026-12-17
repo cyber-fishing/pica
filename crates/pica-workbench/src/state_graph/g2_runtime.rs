@@ -438,7 +438,13 @@ pub fn resolve_overlay_key(
     ) {
         return OverlayKeyResolution::DelegateToMountedOverlay { owner };
     }
-    if overlays.is_active(OverlayKind::SyntaxStudioGuard) && !input.is_escape {
+    if overlays.is_active(OverlayKind::SyntaxStudioGuard) {
+        if input.is_escape {
+            return OverlayKeyResolution::CloseOverlay {
+                kind: OverlayKind::SyntaxStudioGuard,
+                restore_focus: false,
+            };
+        }
         return OverlayKeyResolution::DelegateToMountedOverlay {
             owner: OverlayKind::SyntaxStudioGuard,
         };

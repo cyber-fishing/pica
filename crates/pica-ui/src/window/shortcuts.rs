@@ -348,6 +348,9 @@ fn dismiss_overlay_kind(
         OverlayKind::NotificationCenter => {
             w.sub.notifications.set_open(false);
         }
+        OverlayKind::SyntaxStudioGuard => {
+            w.syntax_studio.pending_guard = None;
+        }
         OverlayKind::ExportDrawer => {
             w.sub.export_panel.close();
         }
@@ -484,5 +487,7 @@ pub(crate) fn action_available(state: &WorkbenchState, key: &str, action: &str) 
         .is_some_and(|view| availability(&view, command).is_ok())
 }
 
+#[cfg(test)]
+mod graph_model_tests;
 #[cfg(test)]
 mod tests;
