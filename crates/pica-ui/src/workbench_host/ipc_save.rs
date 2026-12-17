@@ -186,6 +186,12 @@ pub(crate) fn drain_live_workspace_effects(
                     window.sub.toasts.push_error(msg, now_clock, Some(tx));
                 });
             } else if let pica_buffer::TransactionOrigin::Agent { client } = &change.origin {
+                let g5_ev = if change.in_memory_only {
+                    pica_workbench::state_graph::g5_runtime::G5Event::AgentInlineEdit
+                } else {
+                    pica_workbench::state_graph::g5_runtime::G5Event::AgentAutoApply
+                };
+                let _ = state.app.step_g5(g5_ev, &format!("agent:{client}"));
                 state.with_window_mut(window_key, |window| {
                     let attribution =
                         pica_workbench::review_engine::AgentAttribution::from_client(client);
@@ -699,6 +705,7 @@ fn cli_ui_status_value(state: &WorkbenchState, window_key: &str) -> serde_json::
         "pending_proposals": state.workspace.mcp().proposals().count(),
         "write_mode": write_mode,
         "agent_read_only": write_mode == "read-only",
+        "state_graph": crate::state::build_state_graph_status_json(state, window_key),
         "commands": commands,
     })
 }
@@ -1497,6 +1504,14 @@ fn apply_inline_review(
         }
     };
     if count > 0 {
+        if state.app.inline_review.is_empty() {
+            let g5_ev = if keep {
+                pica_workbench::state_graph::g5_runtime::G5Event::KeepAll
+            } else {
+                pica_workbench::state_graph::g5_runtime::G5Event::RevertAll
+            };
+            let _ = state.app.step_g5(g5_ev, "user");
+        }
         sync_windows_after_inline_review(state, &touched);
     }
     Ok(count)

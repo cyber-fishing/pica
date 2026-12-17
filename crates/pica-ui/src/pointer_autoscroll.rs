@@ -141,6 +141,12 @@ pub(crate) fn drag_lifecycle_for_pane<S: WindowHost>(
                 return;
             }
             state.route(&key, |w| {
+                if !w.window.pointer_pressing {
+                    let _ = w.window.step_g3(
+                        pica_workbench::state_graph::g3_runtime::G3Event::PointerDown,
+                        false,
+                    );
+                }
                 let prefix = w.window.pane_key_prefix(pane_slot);
                 let scroll_key = format!("{prefix}document-scroll");
                 let cur_y = pane_scroll_y(w.window, pane_slot);

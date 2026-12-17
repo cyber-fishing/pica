@@ -1,7 +1,7 @@
 # Pica 强连通状态节点图设计规范（G1–G6 与插件图契约）
 
-> 关联议题：[#563](https://github.com/cyber-fishing/pica/issues/563)  
-> 权威实现：`crates/pica-workbench/src/state_graph/`（零 UI 依赖，Tarjan SCC 验证器 + Mermaid 自动导出 + `TransitionTrace` 轨迹环）
+> 关联议题：[#563](https://github.com/cyber-fishing/pica/issues/563)、[#565](https://github.com/cyber-fishing/pica/issues/565)  
+> 权威实现：`crates/pica-workbench/src/state_graph/`（零 UI 依赖，Tarjan SCC 验证器 + `G1`–`G6` 运行时引擎 + Mermaid 自动导出 + `TransitionTrace` 轨迹环）
 
 本文定义 Pica 桌面工作台与插件生态的**状态节点图架构契约**：把用户可见界面、允许操作、跳转路径与数据真源读写（`S1`–`S8`）收敛为**可编译校验、可自动出图、可在运行时强制放行并留痕**的单一真相，消除历史高频的组合态串扰、异步竞态死锁与插件旁路写风险。
 
@@ -46,9 +46,9 @@
 
 > 下方 `G1`–`G6` 的 Mermaid 图均由 `crates/pica-workbench/src/state_graph/catalog/` 直接渲染并受 `state_graph::tests::design_doc_mermaid_diagrams_have_zero_drift` 逐字门禁保护。改动图谱后执行 `PICA_UPDATE_STATE_GRAPH_DOC=1 cargo test --locked -p pica-workbench design_doc_mermaid_diagrams_have_zero_drift` 同步。
 
-### 2.1 G1：窗口会话模式与主视图状态图
+### 2.1 G1：窗口会话模式与主视图状态图（已落地运行时闭环）
 
-负责顶层数据域边界（`Workspace` vs `SingleFile` vs `QuickNote`）与视图写能力边界（`Live`/`Raw` vs `ReadOnly`/非文档面）。
+负责顶层数据域边界（`Workspace` vs `SingleFile` vs `QuickNote`）与视图写能力边界（`Live`/`Raw` vs `ReadOnly`/非文档面）；运行时引擎位于 `g1_runtime.rs`，接入 `state/graph_bridge.rs` 与 `state/selection_ime.rs`。
 
 <!-- BEGIN GENERATED: G1 -->
 ```mermaid
@@ -159,9 +159,9 @@ flowchart TD
 ```
 <!-- END GENERATED: G2 -->
 
-### 2.3 G3：编辑器微观交互生命周期图
+### 2.3 G3：编辑器微观交互生命周期图（已落地运行时闭环）
 
-覆盖 IME 组合输入（含防僵尸提交的 `ImeCancelledDrain`）、指针拖选、越界自动滚动、标签拖拽与 Live 2D 表格编辑；任何跨界面切换或失焦都必须触发 `on_exit` 归回 `Idle`（对应 `#550`、`#552`、`#455`）。
+覆盖 IME 组合输入（含防僵尸提交的 `ImeCancelledDrain`）、指针拖选、越界自动滚动、标签拖拽与 Live 2D 表格编辑；任何跨界面切换或失焦都必须触发 `on_exit` 归回 `Idle`（对应 `#550`、`#552`、`#455`），运行时引擎位于 `g3_runtime.rs`，接入 `state/selection_ime.rs` 与 `state/types.rs`。
 
 <!-- BEGIN GENERATED: G3 -->
 ```mermaid
@@ -191,9 +191,9 @@ flowchart TD
 ```
 <!-- END GENERATED: G3 -->
 
-### 2.4 G4：文档持久化、恢复、冲突与分阶段打开图
+### 2.4 G4：文档持久化、恢复、冲突与分阶段打开图（已落地运行时闭环）
 
-生命周期归属 **Workspace 级** 而非单个窗口：关闭辅助窗口（`close_aux_window`）不会中断或锁死 `Saving`；所有 `Write(S1)` 边强制派生 `timer:S3`（崩溃草稿）与 `timer:S2`（自动保存唤醒），消灭 `#551`、`#445`、`#472`。
+生命周期归属 **Workspace 级** 而非单个窗口：关闭辅助窗口（`close_aux_window`）不会中断或锁死 `Saving`；所有 `Write(S1)` 边强制派生 `timer:S3`（崩溃草稿）与 `timer:S2`（自动保存唤醒），消灭 `#551`、`#445`、`#472`。运行时引擎位于 `g4_runtime.rs`，接入 `AppSubsystems`、`state/host.rs` 与 `workbench_host/poll/saves_recovery.rs`。
 
 <!-- BEGIN GENERATED: G4 -->
 ```mermaid
@@ -224,9 +224,9 @@ flowchart TD
 ```
 <!-- END GENERATED: G4 -->
 
-### 2.5 G5：Agent 协作、行内审阅与碰撞超时图
+### 2.5 G5：Agent 协作、行内审阅与碰撞超时图（已落地运行时闭环）
 
-明确 `ReadOnlyLocked` 安全锁、`inline-review`、`review-required` 提案队列与多 Agent 碰撞提醒的 5 分钟自动过期边（对应 `#535`、`#505`）。
+明确 `ReadOnlyLocked` 安全锁、`inline-review`、`review-required` 提案队列与多 Agent 碰撞提醒的 5 分钟自动过期边（对应 `#535`、`#505`）；运行时引擎位于 `g5_runtime.rs`，接入 `workbench_host/commands_nav.rs`、`workbench_host/ipc_save.rs` 与 `workbench_host/poll/mod.rs`。
 
 <!-- BEGIN GENERATED: G5 -->
 ```mermaid
@@ -351,4 +351,4 @@ effects = ["read:S1", "write:S1"]
 #14 [G1] plugin:pica.example.heading-normalizer | WorkspaceDocReadOnly --(commit_tx)--> WorkspaceDocReadOnly | DENIED(document is in read-only mode) | stores: -
 ```
 
-排查 Bug 时只需查看 `graph_trace.format_diagnostics(N)`，即可立刻定位是哪个主体（用户 / 宿主 / 哪个插件）、在哪个节点、发出了什么动作、触发了哪条边或被哪个守卫拒绝。
+排查 Bug 时只需运行 `pica status --json` 查看返回的 `state_graph` 字段（包含当前 `G1`–`G6` 活跃节点快照、`doc_write_allowed` 以及 `window_g1_g2_g3` / `workspace_g4_g5` / `plugin_g6` 最近 16 条轨迹），或在单测中调用 `graph_trace.format_diagnostics(N)`，即可立刻定位是哪个主体（用户 / 宿主 / Agent / 哪个插件）、在哪个节点、发出了什么动作、触发了哪条边或被哪个守卫拒绝。

@@ -2,7 +2,6 @@
 //! transition tracing for [`ExternalPluginRuntime`] (`#563`).
 
 use pica_settings::{DiscoveredExternalPlugin, ExternalPluginLoadIssue};
-#[cfg(test)]
 use pica_workbench::state_graph::TransitionTrace;
 use pica_workbench::state_graph::plugin_graph::{
     PluginLifecycleNode, record_plugin_transition, validate_plugin_manifest_graph,
@@ -93,8 +92,7 @@ impl ExternalPluginRuntime {
         }
     }
 
-    /// Read-only access to the bounded plugin `G6` transition trace (bug triage & tests).
-    #[cfg(test)]
+    /// Read-only access to the bounded plugin `G6` transition trace (status JSON, bug triage & tests).
     #[must_use]
     pub(crate) fn graph_trace(&self) -> &TransitionTrace {
         &self.graph_trace

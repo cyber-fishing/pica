@@ -267,6 +267,7 @@ pub(crate) struct WindowViewMut<'a> {
     pub(super) next_timestamp: &'a mut u64,
     pub(super) inline_review: Option<&'a mut crate::agent_inline_review::InlineReviewStore>,
     pub(super) highlight: Option<&'a crate::rich_islands::HighlightStore>,
+    pub(super) g4: super::graph_bridge::G4TrackerMut<'a>,
 }
 
 /// Routes declarative Rune handlers to the window that emitted the event.
@@ -376,6 +377,10 @@ impl WindowHost for WorkbenchState {
             next_timestamp: &mut self.next_timestamp,
             inline_review: Some(&mut self.app.inline_review),
             highlight: Some(&self.app.islands.highlight),
+            g4: super::graph_bridge::G4TrackerMut {
+                nodes: &mut self.app.doc_persistence_nodes,
+                trace: &mut self.app.graph_trace,
+            },
         }))
     }
 }

@@ -1,0 +1,313 @@
+//! Bridges `pica-ui` live window/app state with `pica-workbench`'s `G1`/`G3`/`G4`/`G5`
+//! state-graph runtime engines and builds the `pica status --json` `state_graph` payload (`#565`).
+
+use pica_editor::ProjectionPolicy;
+use pica_workbench::state_graph::TransitionTrace;
+use pica_workbench::state_graph::g1_runtime::{
+    G1Node, projection_switch_action, record_g1_transition,
+};
+use pica_workbench::state_graph::g3_runtime::{G3Event, G3Node, G3StepResult, step_g3};
+use pica_workbench::state_graph::g4_runtime::{G4Event, G4Node, G4StepResult, step_g4};
+use pica_workbench::state_graph::g5_runtime::{G5Event, G5StepResult, step_g5};
+use pica_workspace::{DocumentId, SaveOutcome, WorkspaceError};
+
+use crate::workbench_host::{ActiveSurface, AppSubsystems, WindowSessionMode};
+
+use super::host::WorkbenchState;
+use super::types::WindowState;
+
+impl WindowState {
+    /// Projects this window's current session mode, active surface, and document
+    /// projection into its canonical `G1` node.
+    #[must_use]
+    pub(crate) fn g1_node(
+        &self,
+        has_workspace: bool,
+        projection: Option<ProjectionPolicy>,
+    ) -> G1Node {
+        if !has_workspace {
+            return G1Node::Launcher;
+        }
+        match self.sub.session_mode {
+            WindowSessionMode::SingleFile { .. } => return G1Node::SingleFileDoc,
+            WindowSessionMode::QuickNote { .. } => return G1Node::QuickNoteInbox,
+            WindowSessionMode::Workspace => {}
+        }
+        match crate::workbench_chrome::effective_surface(self) {
+            ActiveSurface::Document => match projection {
+                Some(ProjectionPolicy::Reading) => G1Node::WorkspaceDocReadOnly,
+                Some(ProjectionPolicy::RawSource) => G1Node::WorkspaceDocRaw,
+                _ => G1Node::WorkspaceDocLive,
+            },
+            ActiveSurface::FolderBrowser => G1Node::WorkspaceFolderBrowser,
+            ActiveSurface::Pdf(_) => G1Node::WorkspacePdf,
+            ActiveSurface::Resource(_) => G1Node::WorkspaceResource,
+            ActiveSurface::Problems
+            | ActiveSurface::Review
+            | ActiveSurface::Tasks
+            | ActiveSurface::Artifacts => G1Node::WorkspaceUtility,
+            ActiveSurface::Settings => G1Node::WorkspaceSettings,
+            ActiveSurface::SyntaxStudio => G1Node::WorkspaceSyntaxStudio,
+        }
+    }
+
+    /// Projects this window's live micro-interaction flags into its canonical `G3` node.
+    #[must_use]
+    pub(crate) fn g3_node(&self) -> G3Node {
+        if self.composition.is_some() {
+            G3Node::ImeComposing
+        } else if self.ime_cancelled_waiting_reset {
+            G3Node::ImeCancelledDrain
+        } else if self
+            .pointer_drag_scroll
+            .as_ref()
+            .is_some_and(|ds| ds.active)
+        {
+            G3Node::DragAutoscrolling
+        } else if self.pointer_pressing {
+            G3Node::PointerSelecting
+        } else if self.sub.dragging_tab.is_some() {
+            G3Node::TabDragging
+        } else if self.sub.table_menu.active_cell.is_some() {
+            G3Node::TableCellEditing
+        } else {
+            G3Node::Idle
+        }
+    }
+
+    /// Traces a document projection change (`Live` / `Raw` / `ReadOnly`) in `G1`.
+    pub(crate) fn record_g1_projection_change(
+        &mut self,
+        from: ProjectionPolicy,
+        to: ProjectionPolicy,
+    ) {
+        let map = |p: ProjectionPolicy| match p {
+            ProjectionPolicy::LiveWysiwyg => G1Node::WorkspaceDocLive,
+            ProjectionPolicy::RawSource => G1Node::WorkspaceDocRaw,
+            ProjectionPolicy::Reading => G1Node::WorkspaceDocReadOnly,
+        };
+        let from_node = map(from);
+        let to_node = map(to);
+        if let Some(action) = projection_switch_action(from_node, to_node) {
+            let _ = record_g1_transition(
+                &mut self.graph_trace,
+                from_node,
+                action,
+                to_node,
+                Vec::new(),
+            );
+        }
+    }
+
+    /// Validates and traces a `G3` editor micro-interaction step from live window state.
+    pub(crate) fn step_g3(&mut self, event: G3Event, read_only: bool) -> G3StepResult {
+        let current = self.g3_node();
+        step_g3(current, event, read_only, Some(&mut self.graph_trace))
+    }
+}
+
+/// Borrowed workspace-scoped `G4` persistence tracker threaded through [`super::host::WindowViewMut`].
+pub(crate) struct G4TrackerMut<'a> {
+    pub(crate) nodes: &'a mut std::collections::BTreeMap<DocumentId, G4Node>,
+    pub(crate) trace: &'a mut TransitionTrace,
+}
+
+impl G4TrackerMut<'_> {
+    /// Advances `doc_id`'s workspace-scoped `G4` persistence machine and logs to `trace`.
+    pub(crate) fn step(
+        &mut self,
+        doc_id: DocumentId,
+        doc_label: &str,
+        is_saving: bool,
+        event: G4Event,
+    ) -> G4StepResult {
+        let default_node = if matches!(event, G4Event::BeginSave | G4Event::DiscardChanges) {
+            G4Node::Dirty
+        } else if is_saving {
+            G4Node::Saving
+        } else {
+            G4Node::Clean
+        };
+        let current = self.nodes.get(&doc_id).copied().unwrap_or(default_node);
+        // Edits arriving while an atomic write is already in flight do not abort
+        // `Saving`; `handle_save_outcome` transitions `Saving -> Dirty` via
+        // `SavedWithNewerEdits` once the worker completes.
+        if current == G4Node::Saving && event == G4Event::MutateDoc {
+            return G4StepResult {
+                next: G4Node::Saving,
+                effects: Vec::new(),
+                store_ops: Vec::new(),
+                allowed: true,
+            };
+        }
+        let res = step_g4(current, event, doc_label, Some(self.trace));
+        self.nodes.insert(doc_id, res.next);
+        res
+    }
+}
+
+impl AppSubsystems {
+    /// Returns the workspace-scoped `G4` persistence node for `doc_id`.
+    #[must_use]
+    pub(crate) fn g4_node_for(&self, doc_id: DocumentId, is_dirty: bool) -> G4Node {
+        if let Some(&node) = self.doc_persistence_nodes.get(&doc_id) {
+            return node;
+        }
+        if self.save_flow.is_saving(doc_id) {
+            G4Node::Saving
+        } else if is_dirty {
+            G4Node::Dirty
+        } else {
+            G4Node::Clean
+        }
+    }
+
+    /// Advances `doc_id`'s workspace-scoped `G4` persistence machine and logs to `graph_trace`.
+    pub(crate) fn step_g4(
+        &mut self,
+        doc_id: DocumentId,
+        doc_label: &str,
+        event: G4Event,
+    ) -> G4StepResult {
+        let is_saving = self.save_flow.is_saving(doc_id);
+        G4TrackerMut {
+            nodes: &mut self.doc_persistence_nodes,
+            trace: &mut self.graph_trace,
+        }
+        .step(doc_id, doc_label, is_saving, event)
+    }
+
+    /// Records `G4Event::BeginSave` when a manual or autosave write enters flight.
+    pub(crate) fn begin_g4_save(
+        &mut self,
+        workspace: &pica_workspace::WorkspaceSession,
+        doc_id: DocumentId,
+    ) {
+        let label = workspace
+            .document_path(doc_id)
+            .map_or_else(|| format!("{doc_id:?}"), |p| p.as_str().to_owned());
+        let _ = self.step_g4(doc_id, &label, G4Event::BeginSave);
+    }
+
+    /// Maps a completed `SaveFlow` outcome to its exact `G4` transition.
+    pub(crate) fn record_g4_save_outcome(
+        &mut self,
+        doc_id: DocumentId,
+        doc_label: &str,
+        outcome: &Result<SaveOutcome, WorkspaceError>,
+        newer_edits: bool,
+    ) -> G4StepResult {
+        self.doc_persistence_nodes
+            .entry(doc_id)
+            .or_insert(G4Node::Saving);
+        let event = match outcome {
+            Ok(SaveOutcome::Saved) if newer_edits => G4Event::SavedWithNewerEdits,
+            Ok(SaveOutcome::Saved) => G4Event::SavedExact,
+            Ok(SaveOutcome::Superseded) | Err(WorkspaceError::DiskChanged { .. }) => {
+                G4Event::DiskChanged
+            }
+            Err(_) => G4Event::IoError,
+        };
+        self.step_g4(doc_id, doc_label, event)
+    }
+
+    /// Advances the workspace-scoped `G5` Agent review & collision state machine.
+    pub(crate) fn step_g5(&mut self, event: G5Event, actor: &str) -> G5StepResult {
+        let res = step_g5(
+            self.agent_review_node,
+            event,
+            actor,
+            Some(&mut self.graph_trace),
+        );
+        self.agent_review_node = res.next;
+        res
+    }
+}
+
+fn collect_trace_lines(trace: &TransitionTrace, limit: usize) -> Vec<String> {
+    trace
+        .format_diagnostics(limit)
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Builds the live `state_graph` diagnostic snapshot exposed by `pica status --json` (`#565`).
+#[must_use]
+pub(crate) fn build_state_graph_status_json(
+    state: &WorkbenchState,
+    window_key: &str,
+) -> serde_json::Value {
+    let github_owns = state.app.github.has_dialog()
+        && state
+            .app
+            .github
+            .owns_window(window_key, |k| state.windows.contains_key(k));
+
+    let active_doc = state.active_doc_id(window_key);
+    let active_dirty = active_doc.is_some_and(|id| {
+        state
+            .workspace
+            .document(id)
+            .is_some_and(pica_editor::DocumentSession::is_dirty)
+    });
+    let active_proj = state.windows.get(window_key).and_then(|w| {
+        let id = active_doc?;
+        let pane_id = w.active_pane_id(id)?;
+        state
+            .workspace
+            .document(id)?
+            .pane(pane_id)
+            .map(pica_editor::PaneState::projection)
+    });
+
+    let (g1_id, g2_id, g3_id, doc_write_allowed, g6_awake_vms, win_lines, plugin_lines) =
+        if let Some(w) = state.windows.get(window_key) {
+            let g1 = w.g1_node(state.has_workspace, active_proj);
+            let overlays = w.overlay_set(github_owns);
+            let g3 = w.g3_node();
+            let write_ok = g1.allows_doc_write() && !overlays.blocks_editor_input();
+            (
+                g1.g1_node_id(),
+                overlays.active_g2_node(),
+                g3.g3_node_id(),
+                write_ok,
+                w.sub.external_plugins.active_vm_count(),
+                collect_trace_lines(&w.graph_trace, 16),
+                collect_trace_lines(w.sub.external_plugins.graph_trace(), 16),
+            )
+        } else {
+            (
+                "Launcher",
+                "BaseSurface",
+                "Idle",
+                false,
+                0,
+                Vec::new(),
+                Vec::new(),
+            )
+        };
+
+    let g4_id = active_doc
+        .map(|id| state.app.g4_node_for(id, active_dirty).g4_node_id())
+        .unwrap_or("Clean");
+    let g5_id = state.app.agent_review_node.g5_node_id();
+    let app_lines = collect_trace_lines(&state.app.graph_trace, 16);
+
+    serde_json::json!({
+        "nodes": {
+            "g1": g1_id,
+            "g2": g2_id,
+            "g3": g3_id,
+            "g4": g4_id,
+            "g5": g5_id,
+            "g6_awake_vms": g6_awake_vms,
+        },
+        "doc_write_allowed": doc_write_allowed,
+        "traces": {
+            "window_g1_g2_g3": win_lines,
+            "workspace_g4_g5": app_lines,
+            "plugin_g6": plugin_lines,
+        },
+    })
+}

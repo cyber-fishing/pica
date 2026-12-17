@@ -352,12 +352,13 @@ pub(crate) fn poll_all(
     } else {
         Vec::new()
     };
-    if let Some(w) = state.windows.get_mut(window_key) {
+    let collision_transition = if let Some(w) = state.windows.get_mut(window_key) {
         let (path_ref, clients_slice) = match active_collision_ctx.as_ref() {
             Some((p, c)) => (Some(p.as_str()), c.as_slice()),
             None => (None, &[][..]),
         };
         let sub = &mut *w.sub;
+        let had_banner = sub.collision_ui.active_doc_has_banner;
         changed |= sub.collision_ui.poll_active_doc(
             path_ref,
             &recent_touches,
@@ -366,6 +367,19 @@ pub(crate) fn poll_all(
             now,
             tx,
         );
+        let has_banner = sub.collision_ui.active_doc_has_banner;
+        if !had_banner && has_banner {
+            Some(pica_workbench::state_graph::g5_runtime::G5Event::MultiAgentCollision)
+        } else if had_banner && !has_banner {
+            Some(pica_workbench::state_graph::g5_runtime::G5Event::DismissOrExpire5m)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    if let Some(ev) = collision_transition {
+        let _ = state.app.step_g5(ev, "host");
     }
     let reduced_motion = state
         .with_window(window_key, |w| w.system_reduced_motion.get())

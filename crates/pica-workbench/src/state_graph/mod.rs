@@ -12,7 +12,11 @@
 //! modals are caught structurally at design/CI time rather than in manual QA.
 
 pub mod catalog;
+pub mod g1_runtime;
 pub mod g2_runtime;
+pub mod g3_runtime;
+pub mod g4_runtime;
+pub mod g5_runtime;
 pub mod plugin_graph;
 pub mod trace;
 pub mod verify;
@@ -279,5 +283,7 @@ pub struct GraphSpec {
     pub edges: Vec<EdgeSpec>,
 }
 
+#[cfg(test)]
+mod runtime_tests;
 #[cfg(test)]
 mod tests;
