@@ -869,7 +869,7 @@ impl LiveMonkeyEnv {
         let root_path = self.rt.root().to_path_buf();
 
         // Simulate abrupt process termination: drop active runtime, keep workspace dir + persisted S6 settings.
-        let mut fresh_state = WorkbenchState::open_for_tests(&root_path)
+        let mut fresh_state = WorkbenchState::open_unwatched_for_tests(&root_path)
             .map_err(|e| format!("step #{step_idx} crash cold-boot failed: {e}"))?;
         let fresh_win = fresh_state.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
         fresh_win.sub.recovery = RecoveryController::open(self.recovery_dir.path().to_path_buf());
