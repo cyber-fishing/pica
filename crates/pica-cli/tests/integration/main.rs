@@ -23,3 +23,4 @@ mod issue_420;
 mod issue_506;
 mod plugins;
 mod search;
+mod state_graph;

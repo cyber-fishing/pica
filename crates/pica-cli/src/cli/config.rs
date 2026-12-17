@@ -313,3 +313,78 @@ pub struct GlossaryCheckArgs {
     #[command(flatten)]
     pub common: WorkspaceJsonArgs,
 }
+
+/// Target built-in host subgraph selector for `pica state-graph mermaid`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum StateGraphTarget {
+    /// All six canonical host subgraphs (`G1`–`G6`).
+    #[default]
+    All,
+    /// `G1`: Window session mode & active primary surface.
+    G1,
+    /// `G2`: Overlay stack z-order & focus arbitration.
+    G2,
+    /// `G3`: Editor micro-interactions (IME, pointer selection, drag, table).
+    G3,
+    /// `G4`: Document persistence, crash recovery, conflict & staged open.
+    G4,
+    /// `G5`: Agent collaboration, write modes, inline review & collision expiry.
+    G5,
+    /// `G6`: Plugin dormant/approval/execution/circuit-breaker lifecycle.
+    G6,
+}
+
+/// Arguments of `pica state-graph`.
+#[derive(Debug, Args)]
+pub struct StateGraphArgs {
+    /// State-graph diagnostic action to run.
+    #[command(subcommand)]
+    pub action: StateGraphAction,
+}
+
+/// State-graph verification, Mermaid export, plugin linting, and live trace subcommands.
+#[derive(Debug, Subcommand)]
+pub enum StateGraphAction {
+    /// Verify Tarjan strong connectivity (`SCC == 1`) and `S1`–`S8` store policies on all host subgraphs (`G1`–`G6`).
+    Verify {
+        /// Emit machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Export zero-drift Mermaid `flowchart TD` diagrams from the compiled `G1`–`G6` specs or a plugin manifest.
+    Mermaid {
+        /// Built-in host subgraph to render (`all`, `g1`..`g6`). Ignored when `--plugin` is set.
+        #[arg(long, value_enum, default_value_t = StateGraphTarget::All)]
+        graph: StateGraphTarget,
+        /// Optional path to a third-party plugin directory or `plugin.toml` to render instead of host specs.
+        #[arg(long, value_name = "PATH")]
+        plugin: Option<PathBuf>,
+    },
+    /// Offline-verify a third-party plugin's `plugin.toml` `[state_graph]` (Tarjan `SCC == 1`, permissions, slots, approval gates).
+    VerifyPlugin {
+        /// Path to a plugin directory containing `plugin.toml`, or directly to a `plugin.toml` file.
+        #[arg(value_name = "PATH")]
+        path: PathBuf,
+        /// Emit machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+        /// Also print the validated Mermaid `flowchart TD` diagram (human text mode).
+        #[arg(long)]
+        mermaid: bool,
+    },
+    /// Query the running Pica desktop for live `G1`–`G6` active nodes and recent transition traces.
+    Live {
+        /// Workspace directory hint (default: current directory).
+        #[arg(long, value_name = "DIR", default_value = ".")]
+        workspace: PathBuf,
+        /// Override the Unix IPC socket directory (for tests/isolated profiles).
+        #[arg(long, value_name = "DIR", hide = true)]
+        ipc_dir: Option<PathBuf>,
+        /// Maximum trace lines printed per group (`window_g1_g2_g3`, `workspace_g4_g5`, `plugin_g6`).
+        #[arg(long, default_value_t = 12, value_parser = positive)]
+        tail: usize,
+        /// Emit machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+}

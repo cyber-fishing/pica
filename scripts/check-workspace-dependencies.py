@@ -13,7 +13,8 @@ PRODUCTION = {
     "pica-buffer": set(),
     "pica-cli": {
         "pica-buffer", "pica-editor", "pica-export", "pica-git", "pica-github", "pica-ipc",
-        "pica-markdown", "pica-mcp", "pica-settings", "pica-sync", "pica-workspace",
+        "pica-markdown", "pica-mcp", "pica-settings", "pica-sync", "pica-workbench",
+        "pica-workspace",
     },
     "pica-desktop": {"pica-ui"},
     "pica-editor": {"pica-buffer", "pica-markdown"},

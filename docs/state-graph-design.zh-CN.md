@@ -351,4 +351,15 @@ effects = ["read:S1", "write:S1"]
 #14 [G1] plugin:pica.example.heading-normalizer | WorkspaceDocReadOnly --(commit_tx)--> WorkspaceDocReadOnly | DENIED(document is in read-only mode) | stores: -
 ```
 
-排查 Bug 时只需运行 `pica status --json` 查看返回的 `state_graph` 字段（包含当前 `G1`–`G6` 活跃节点快照、`doc_write_allowed` 以及 `window_g1_g2_g3` / `workspace_g4_g5` / `plugin_g6` 最近 16 条轨迹），或在单测中调用 `graph_trace.format_diagnostics(N)`，即可立刻定位是哪个主体（用户 / 宿主 / Agent / 哪个插件）、在哪个节点、发出了什么动作、触发了哪条边或被哪个守卫拒绝。
+排查 Bug 时只需运行 `pica status --json` 或专用排障子命令 `pica state-graph live` 查看实时 `G1`–`G6` 活跃节点快照、`doc_write_allowed` 以及 `window_g1_g2_g3` / `workspace_g4_g5` / `plugin_g6` 最近轨迹，或在单测中调用 `graph_trace.format_diagnostics(N)`，即可立刻定位是哪个主体（用户 / 宿主 / Agent / 哪个插件）、在哪个节点、发出了什么动作、触发了哪条边或被哪个守卫拒绝。
+
+## 4. 模型驱动测试与 CLI 排障工具链（`#567`）
+
+- **全边覆盖与随机漫步属性测试**：
+  - 纯 Rust 零 UI 模型测试（`crates/pica-workbench/src/state_graph/model_tests.rs`）：对 `G1`–`G6` 全部规范图验证 BFS 有界回源（无死锁陷阱），对 `G3`/`G4`/`G5` 穷举全 `(状态, 事件)` 矩阵实现 100% 目录边覆盖并执行 5,000 步确定性随机漫步，对 `G1 + G2` 30 层浮层栈执行 2,000 步随机 z-order `Escape` 逐层剥离与写门控校验。
+  - 实时无头桌面漫步测试（`crates/pica-ui/src/window/shortcuts/graph_model_tests.rs`）：在真实 `WorkbenchState` + Rune 无头帧循环中交叉驱动投影/表面切换、浮层栈、IME、持久化保存与 Agent 只读锁，逐步校验状态快照一致性与写禁止不变量。
+- **CLI 诊断命令（`pica state-graph`）**：
+  - `pica state-graph verify [--json]`：离线对 `G1`–`G6` 执行 Tarjan `SCC == 1` 与 `S1`–`S8` 权限门禁校验。
+  - `pica state-graph mermaid [--graph all|g1..g6] [--plugin <PATH>]`：直接从编译期真相或插件 manifest 导出零漂移 Mermaid `flowchart TD`。
+  - `pica state-graph verify-plugin <PATH> [--json] [--mermaid]`：开发或安装第三方插件前离线校验 `plugin.toml` 的 `[state_graph]` 强连通性、权限边界、UI 槽位与审批门控（不通过返回退出码 1）。
+  - `pica state-graph live [--tail N] [--json]`：连接运行中的 Pica 桌面端实时输出 `G1`–`G6` 当前节点、`doc_write_allowed` 与最近跃迁轨迹。
