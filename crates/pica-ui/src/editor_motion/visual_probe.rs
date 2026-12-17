@@ -193,91 +193,170 @@ pub(super) fn dispatch_probe<S: WindowHost>(
     match probe {
         Probe::At {
             leaf: target,
+            leaf_rect,
             x,
             y,
             adaptive,
         } => {
             let prep = prep.clone();
-            tx.text_offset_at(target.key.clone(), x, y, move |state: &mut S, byte, tx| {
-                if let Some(byte) = byte {
-                    if let Some(ad) = adaptive {
-                        let stalled_in_leaf =
-                            state.view(Some(&prep.fence.window_key)).is_some_and(|v| {
-                                let Some((doc, _)) = v.document_and_pane(prep.fence.document)
-                                else {
-                                    return false;
+            let target_key = target.key.clone();
+            let at_right_edge = x >= leaf_rect[0] + leaf_rect[2] - 1.0;
+            let probe_line_end = !prep.extend && !at_right_edge && x > leaf_rect[0] + 4.0;
+            let finish = Rc::new(
+                move |state: &mut S,
+                      byte: Option<usize>,
+                      line_end_byte: Option<usize>,
+                      tx: &mut Tx| {
+                    if let Some(byte) = byte {
+                        if let Some(ad) = adaptive {
+                            let stalled_in_leaf =
+                                state.view(Some(&prep.fence.window_key)).is_some_and(|v| {
+                                    let Some((doc, _)) = v.document_and_pane(prep.fence.document)
+                                    else {
+                                        return false;
+                                    };
+                                    let probed = target.rendered_to_buffer(doc.text(), byte);
+                                    (prep.up && probed >= prep.head)
+                                        || (!prep.up && probed <= prep.head)
+                                });
+                            if stalled_in_leaf {
+                                let next_y = if prep.up {
+                                    y - ad.step_px
+                                } else {
+                                    y + ad.step_px
                                 };
-                                let probed = target.rendered_to_buffer(doc.text(), byte);
-                                (prep.up && probed >= prep.head)
-                                    || (!prep.up && probed <= prep.head)
-                            });
-                        if stalled_in_leaf {
-                            let next_y = if prep.up {
-                                y - ad.step_px
-                            } else {
-                                y + ad.step_px
-                            };
-                            let in_leaf = next_y >= ad.leaf_rect[1] + 0.5
-                                && next_y <= ad.leaf_rect[1] + ad.leaf_rect[3] - 0.5;
-                            if in_leaf && ad.attempts < 5 {
-                                dispatch_probe(
-                                    state,
-                                    &prep,
-                                    Probe::At {
-                                        leaf: target,
-                                        x,
-                                        y: next_y,
-                                        adaptive: Some(AdaptiveProbe {
-                                            attempts: ad.attempts + 1,
-                                            ..ad
-                                        }),
-                                    },
-                                    goal_x,
-                                    tx,
-                                );
+                                let in_leaf = next_y >= ad.leaf_rect[1] + 0.5
+                                    && next_y <= ad.leaf_rect[1] + ad.leaf_rect[3] - 0.5;
+                                if in_leaf && ad.attempts < 5 {
+                                    dispatch_probe(
+                                        state,
+                                        &prep,
+                                        Probe::At {
+                                            leaf: target.clone(),
+                                            leaf_rect,
+                                            x,
+                                            y: next_y,
+                                            adaptive: Some(AdaptiveProbe {
+                                                attempts: ad.attempts + 1,
+                                                ..ad
+                                            }),
+                                        },
+                                        goal_x,
+                                        tx,
+                                    );
+                                    return;
+                                }
+                                // Stepped past the leaf's vertical bounds: cross cleanly to neighbour.
+                                let neighbour = if prep.up {
+                                    prep.previous.clone()
+                                } else {
+                                    prep.next.clone()
+                                };
+                                if let Some(nb) = neighbour {
+                                    let prep_nb = prep.clone();
+                                    let nb_key = nb.key.clone();
+                                    tx.read_layout(nb_key, move |state: &mut S, rect, tx| {
+                                        if !check_fence_or_abort(state, &prep_nb, tx) {
+                                            return;
+                                        }
+                                        let next_probe =
+                                            cross_probe(Some(nb), rect, goal_x, prep_nb.up);
+                                        dispatch_probe(state, &prep_nb, next_probe, goal_x, tx);
+                                    });
+                                } else {
+                                    land(state, &prep, VisualTarget::Edge, goal_x, tx);
+                                }
                                 return;
                             }
-                            // Stepped past the leaf's vertical bounds: cross cleanly to neighbour.
-                            let neighbour = if prep.up {
-                                prep.previous.clone()
-                            } else {
-                                prep.next.clone()
-                            };
-                            if let Some(nb) = neighbour {
-                                let prep_nb = prep.clone();
-                                let nb_key = nb.key.clone();
-                                tx.read_layout(nb_key, move |state: &mut S, rect, tx| {
-                                    if !check_fence_or_abort(state, &prep_nb, tx) {
-                                        return;
-                                    }
-                                    let next_probe =
-                                        cross_probe(Some(nb), rect, goal_x, prep_nb.up);
-                                    dispatch_probe(state, &prep_nb, next_probe, goal_x, tx);
-                                });
-                            } else {
-                                land(state, &prep, VisualTarget::Edge, goal_x, tx);
-                            }
-                            return;
                         }
+                        let is_visual_line_end = !prep.extend
+                            && byte > 0
+                            && byte < target.rendered_len
+                            && (at_right_edge || line_end_byte == Some(byte));
+                        let upstream_hint = is_visual_line_end.then_some(UpstreamProbeHint {
+                            row_y: y,
+                            right_dx: (leaf_rect[2] - 2.0).max(0.0),
+                        });
+                        land(
+                            state,
+                            &prep,
+                            VisualTarget::Byte(target.clone(), byte, upstream_hint),
+                            goal_x,
+                            tx,
+                        );
+                        return;
                     }
-                    land(state, &prep, VisualTarget::Byte(target, byte), goal_x, tx);
-                    return;
+                    // `text_offset_at` returns `None` when a mounted leaf key belongs to
+                    // a non-text decorative/rich element (e.g. Live `ThematicBreak` hairline,
+                    // standalone media/diagram/math card): skip past it within `MAX_SEEK_HOPS`.
+                    if !check_fence_or_abort(state, &prep, tx) {
+                        return;
+                    }
+                    if prep.seek_hops < MAX_SEEK_HOPS
+                        && let Some(block_idx) = target.block_index
+                        && target.block_index != prep.leaf.block_index
+                    {
+                        advance_seek_past_block(state, &prep, block_idx, goal_x, tx);
+                        return;
+                    }
+                    fenced_legacy_visual(state, &prep, target.vrow_key.as_deref(), tx);
+                },
+            );
+            if probe_line_end {
+                struct ProbePair {
+                    hit: Option<usize>,
+                    line_end: Option<usize>,
+                    pending: u8,
                 }
-                // `text_offset_at` returns `None` when a mounted leaf key belongs to
-                // a non-text decorative/rich element (e.g. Live `ThematicBreak` hairline,
-                // standalone media/diagram/math card): skip past it within `MAX_SEEK_HOPS`.
-                if !check_fence_or_abort(state, &prep, tx) {
-                    return;
-                }
-                if prep.seek_hops < MAX_SEEK_HOPS
-                    && let Some(block_idx) = target.block_index
-                    && target.block_index != prep.leaf.block_index
-                {
-                    advance_seek_past_block(state, &prep, block_idx, goal_x, tx);
-                    return;
-                }
-                fenced_legacy_visual(state, &prep, target.vrow_key.as_deref(), tx);
-            });
+                let pair = Rc::new(RefCell::new(ProbePair {
+                    hit: None,
+                    line_end: None,
+                    pending: 2,
+                }));
+                let pair_hit = Rc::clone(&pair);
+                let finish_hit = Rc::clone(&finish);
+                tx.text_offset_at(target_key.clone(), x, y, move |state: &mut S, byte, tx| {
+                    let done = {
+                        let mut p = pair_hit.borrow_mut();
+                        p.hit = byte;
+                        p.pending -= 1;
+                        p.pending == 0
+                    };
+                    if done {
+                        let (hit, end) = {
+                            let p = pair_hit.borrow();
+                            (p.hit, p.line_end)
+                        };
+                        finish_hit(state, hit, end, tx);
+                    }
+                });
+                let pair_end = Rc::clone(&pair);
+                let finish_end = Rc::clone(&finish);
+                tx.text_offset_at(
+                    target_key,
+                    leaf_rect[0] + leaf_rect[2] + 4.0,
+                    y,
+                    move |state: &mut S, byte, tx| {
+                        let done = {
+                            let mut p = pair_end.borrow_mut();
+                            p.line_end = byte;
+                            p.pending -= 1;
+                            p.pending == 0
+                        };
+                        if done {
+                            let (hit, end) = {
+                                let p = pair_end.borrow();
+                                (p.hit, p.line_end)
+                            };
+                            finish_end(state, hit, end, tx);
+                        }
+                    },
+                );
+            } else {
+                tx.text_offset_at(target_key, x, y, move |state: &mut S, byte, tx| {
+                    finish(state, byte, None, tx);
+                });
+            }
         }
         Probe::UnmountedNeighbour(neighbour) => {
             if try_probe_live_table_band(state, prep, &neighbour, goal_x, tx) {
@@ -338,10 +417,11 @@ pub(super) fn cross_probe(
         return Probe::UnmountedNeighbour(neighbour);
     };
     if neighbour.rendered_len == 0 {
-        return Probe::Resolved(VisualTarget::Byte(neighbour, 0));
+        return Probe::Resolved(VisualTarget::Byte(neighbour, 0, None));
     }
     Probe::At {
         leaf: neighbour,
+        leaf_rect: rect,
         x: goal_x,
         y: if up {
             rect[1] + rect[3] - 1.0

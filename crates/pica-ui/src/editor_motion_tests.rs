@@ -1907,8 +1907,9 @@ fn issue_499_soft_wrap_affinity_visual_line_edges_and_tall_inline_math_navigatio
             let h = primary(r, id).head.get();
             h >= wrap_end_offset.saturating_sub(1) && h < line1_mid
         }),
-        "visual LineStart on wrapped line 1 must land at line 1 start near {wrap_end_offset} (not 0), got {:?}",
-        primary(&rt, id).head
+        "visual LineStart on wrapped line 1 must land at line 1 start near {wrap_end_offset} (not 0), got {:?} (line0_y={line0_y}, line1_y={line1_y}, line1_mid={line1_mid}, len={})",
+        primary(&rt, id).head,
+        wrapped_en.len()
     );
     assert!(
         rt.state.windows[MAIN_WINDOW_KEY].caret_affinity.is_none(),

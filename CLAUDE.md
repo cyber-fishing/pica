@@ -32,7 +32,7 @@ Design docs live in `docs/` (Chinese-first) and are normative. Read the relevant
 
 | Area | Contract |
 | --- | --- |
-| **Desktop UI (`pica-ui`)** | Rune (`default-features = false`, zero MPL-2.0), `rune-kit-core` (`default-features = false`), `rune-mermaid`, optional `rune-highlights`, and 4 upstream patches pinned to one revision; zero GPUI anywhere; only `{pica-desktop, pica-ui}` link Rune; never use `rune::TextEdit` or external Markdown parsers for document bodies |
+| **Desktop UI (`pica-ui`)** | Rune `02821ed4` (`default-features = false`, first-party `rune-gpu`/`rune-window`/`rune-font`/`rune-audio`/`rune-hunspell`, zero MPL-2.0, zero `[patch.crates-io]`), `rune-kit-core` (`default-features = false`), `rune-mermaid`, optional `rune-highlights`, and `rune-psychoscript` pinned to one revision; zero GPUI anywhere; only `{pica-desktop, pica-ui}` link Rune; never use `rune::TextEdit` or external Markdown parsers for document bodies |
 | **Application core (`pica-workbench`)** | Zero UI framework deps; owns tabs, splits, navigation history, Task Registry + `TaskActor`, 16 official plugins, closed `ActionRegistry`, and single i18n pack `crates/pica-workbench/locales/ui.yml` (checked by `crates/pica-ui/tests/i18n_keys.rs`) |
 | **PDF (`pica-pdf`)** | Read-only workspace resource (pure Rust `hayro`); never enters `Rope` |
 | **Media (`pica-media`)** | Content-sniffed embeds (`![alt](path)`), `VMD203` on mismatch, Rune `ImageCache`/`Player`/`AudioClipPlayer`; workspace enforces `unsafe_code = "forbid"` |

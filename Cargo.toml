@@ -32,25 +32,58 @@ pica-ui = { path = "crates/pica-ui" }
 
 # Third-party crates. Versions are managed here only; crates opt in with `workspace = true`.
 # Rune host. All Rune crates share one exact pin; `rune` uses `default-features = false`
-# so MPL-2.0 crates (`hunspell`/`spellbook`, `ogg-audio`/`audio-decode` `symphonia`/`opuscule`)
-# and unused web/CSD modules stay out of the graph, while `rune-kit` resolves directly to
-# `rune-kit-core` with `default-features = false` (no `studio` bloat, no `markdown`/`pulldown-cmark`).
-# - `accessibility`: OS screen-reader bridges via internalized `rune-accesskit-*` path crates.
-# - `dbus`: Linux tray, Settings portal, Wayland global shortcuts, and XDG FileChooser portal.
-# - `embedded-fonts`: bundled Inter fallback faces (Pica does not pass custom `AppSpec::fonts`).
-# - `macos-media` + `media`: native `Player`, `AudioClip`, `AudioClipPlayer`, and `El::video`
-#   without MPL-2.0 `audio-decode` / `ogg-audio`.
-# - `metal-backend`: Rune's native Apple Metal backend (`WideColorDepth::Compact`).
-# - `native-file-dialog`: native Open/Save/Folder dialogs on macOS, Windows, and Linux.
-# - `segmenter-dictionaries`: bundles ICU4X CJK line-breaking dictionaries on macOS/Windows too.
-# - `svg`: `ImageCache::svg` and scalable Linux app icons via `resvg`.
-# - `x11`: X11 / XWayland windows, clipboard, and global shortcuts on Linux.
-rune = { git = "https://github.com/anomalyco/rune.git", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6", default-features = false, features = ["accessibility", "dbus", "embedded-fonts", "macos-media", "media", "metal-backend", "native-file-dialog", "segmenter-dictionaries", "svg", "x11"] }
-rune-kit = { package = "rune-kit-core", git = "https://github.com/anomalyco/rune.git", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6", default-features = false, features = ["serde", "zoom-pan"] }
-procwatch = { git = "https://github.com/anomalyco/rune.git", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6" }
-rune-mermaid = { git = "https://github.com/anomalyco/rune.git", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6" }
-rune-highlights = { git = "https://github.com/anomalyco/rune.git", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6" }
-rune-psychoscript = { git = "https://github.com/anomalyco/rune.git", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6", features = ["runtime", "compiler", "watch", "serde"] }
+# so unused web/devtools/CSD modules stay out of the graph, while `rune-kit` resolves directly
+# to `rune-kit-core` with `default-features = false` (no `studio` bloat, no `rune-markdown`).
+# Upstream `02821ed4` runs entirely on first-party `rune-gpu`, `rune-wgsl`, `rune-window`,
+# `rune-font`, `rune-text`, `rune-audio` (MIT), and `rune-hunspell` (MIT) — zero MPL-2.0 crates
+# and zero `[patch.crates-io]` overrides required.
+rune = { git = "https://github.com/anomalyco/rune.git", rev = "02821ed47e42df0ea67f8d57a7744171c6d8f528", default-features = false, features = [
+    "accessibility",
+    "animated",
+    "audio-decode",
+    "bmp",
+    "cpu-boot",
+    "dbus",
+    "desktop-shell",
+    "embedded-fonts",
+    "full-runtime",
+    "gif",
+    "headless",
+    "hunspell",
+    "icc",
+    "ico",
+    "icons",
+    "jpeg",
+    "json",
+    "layer-effects",
+    "macos-media",
+    "macos-standard-menus",
+    "media",
+    "metal-backend",
+    "metal-wgsl-compiler",
+    "native-file-dialog",
+    "ogg-audio",
+    "partial-damage",
+    "png",
+    "retained-paint",
+    "spellcheck",
+    "svg",
+    "svg-raster",
+    "text-edit",
+    "text-full",
+    "text-selection",
+    "uber-shaders",
+    "virtual-list",
+    "webp",
+    "wgsl-compiler",
+    "windows-media",
+    "x11",
+] }
+rune-kit = { package = "rune-kit-core", git = "https://github.com/anomalyco/rune.git", rev = "02821ed47e42df0ea67f8d57a7744171c6d8f528", default-features = false, features = ["serde", "zoom-pan"] }
+procwatch = { git = "https://github.com/anomalyco/rune.git", rev = "02821ed47e42df0ea67f8d57a7744171c6d8f528" }
+rune-mermaid = { git = "https://github.com/anomalyco/rune.git", rev = "02821ed47e42df0ea67f8d57a7744171c6d8f528" }
+rune-highlights = { git = "https://github.com/anomalyco/rune.git", rev = "02821ed47e42df0ea67f8d57a7744171c6d8f528" }
+rune-psychoscript = { git = "https://github.com/anomalyco/rune.git", rev = "02821ed47e42df0ea67f8d57a7744171c6d8f528", features = ["runtime", "compiler", "watch", "serde"] }
 aho-corasick = "1.1"
 bitflags = "2"
 clap = { version = "4", features = ["derive"] }
@@ -111,16 +144,6 @@ imagesize = { version = "0.15", default-features = false, features = ["png", "jp
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 resvg = { version = "0.46", default-features = false }
 
-# Rune's backend fixes must be patched by the consuming workspace; patches in
-# Rune's own manifest do not propagate. Keep all entries on the Rune pin.
-# Upstream internalized the four `accesskit_*` crates as path deps, and Pica's
-# custom-chrome `App::titlebar` build omits `wayland-csd-frame` (`sctk-adwaita`).
-[patch.crates-io]
-wgpu-hal = { git = "https://github.com/anomalyco/rune.git", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6" }
-naga = { git = "https://github.com/anomalyco/rune.git", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6" }
-winit = { git = "https://github.com/anomalyco/rune.git", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6" }
-parley_engine = { git = "https://github.com/anomalyco/rune.git", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6" }
-
 # Tiered dev compilation: line tables shrink debug linker RAM while optimised
 # dependencies keep local editing responsive at 120 Hz.
 # NEVER use `opt-level = 1` for dependencies: rustc 1.99 on aarch64 miscompiles
@@ -141,10 +164,19 @@ opt-level = 3
 [profile.dev.package.rune-text]
 opt-level = 3
 
-[profile.dev.package.rune-image]
+[profile.dev.package.rune-font]
 opt-level = 3
 
-[profile.dev.package.parley_engine]
+[profile.dev.package.rune-text-raster]
+opt-level = 3
+
+[profile.dev.package.rune-gpu]
+opt-level = 3
+
+[profile.dev.package.rune-render]
+opt-level = 3
+
+[profile.dev.package.rune-image]
 opt-level = 3
 
 [workspace.lints.rust]

@@ -299,6 +299,15 @@ pub(super) struct AdaptiveProbe {
     pub(super) attempts: u8,
 }
 
+/// Visual row metadata captured when a vertical probe hits the trailing edge
+/// of a soft-wrapped visual line, so [`super::visual_land::land`] can preserve
+/// [`crate::state::CaretAffinity::Upstream`] on soft-wrap boundaries.
+#[derive(Clone, Copy)]
+pub(super) struct UpstreamProbeHint {
+    pub(super) row_y: f32,
+    pub(super) right_dx: f32,
+}
+
 /// One probe step: queue this point, reveal an unmounted virtualized neighbour,
 /// or skip the probe for an already-known target.
 pub(super) enum Probe {
@@ -306,6 +315,8 @@ pub(super) enum Probe {
     At {
         /// The leaf to probe.
         leaf: VisualLeaf,
+        /// Measured window rect `[x, y, w, h]` of `leaf`.
+        leaf_rect: [f32; 4],
         /// Window-x of the goal column.
         x: f32,
         /// Window-y of the target row's middle.
@@ -323,8 +334,9 @@ pub(super) enum Probe {
 
 /// The probe-resolved target of one visual step.
 pub(super) enum VisualTarget {
-    /// Land at this rendered UTF-8 byte inside this leaf.
-    Byte(VisualLeaf, usize),
+    /// Land at this rendered UTF-8 byte inside this leaf, with optional
+    /// soft-wrap upstream affinity metadata when the probe hit a visual line end.
+    Byte(VisualLeaf, usize, Option<UpstreamProbeHint>),
     /// Land directly at a resolved buffer offset (e.g. a 2D table cell matched by `goal_x`),
     /// along with its optional virtual row key for scroll-reveal.
     Buffer(BufferOffset, Option<String>),
