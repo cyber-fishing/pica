@@ -493,7 +493,11 @@ fn ime_window(state: &mut WindowViewMut<'_>, event: &Ime, tx: &mut Tx) -> bool {
         }
         Ime::Commit(text) => {
             if state.window.ime_cancelled_waiting_reset && !composing {
-                state.window.ime_cancelled_waiting_reset = false;
+                let _ = state.window.step_and_apply_g3(
+                    pica_workbench::state_graph::g3_runtime::G3Event::ConsumeStaleCommit,
+                    false,
+                    None,
+                );
                 return true;
             }
             state.window.ime_cancelled_waiting_reset = false;

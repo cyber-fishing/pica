@@ -492,6 +492,10 @@ impl DerefMut for TestRuntime {
 }
 
 impl TestRuntime {
+    pub(crate) fn adopt_temp_from(&mut self, mut other: Self) {
+        self._temp = other._temp.take();
+    }
+
     /// Open the file navigator through the real title bar before exercising
     /// controls that belong to the expanded workspace.
     pub(crate) fn open_navigation(&mut self) {

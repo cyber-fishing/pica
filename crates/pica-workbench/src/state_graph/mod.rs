@@ -17,6 +17,7 @@ pub mod g2_runtime;
 pub mod g3_runtime;
 pub mod g4_runtime;
 pub mod g5_runtime;
+pub mod harness;
 pub mod plugin_graph;
 pub mod trace;
 pub mod verify;
@@ -285,6 +286,8 @@ pub struct GraphSpec {
 
 #[cfg(test)]
 mod model_tests;
+#[cfg(test)]
+mod product_tests;
 #[cfg(test)]
 mod runtime_tests;
 #[cfg(test)]

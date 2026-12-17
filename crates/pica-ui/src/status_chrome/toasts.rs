@@ -425,7 +425,7 @@ impl ToastHost {
             .child(icon(pill_icon, 13.0).color(tone).shrink_by(0.0))
             .child(
                 text(label)
-                    .key("title")
+                    .key("toast-top-center-title")
                     .font(theme.label_sm)
                     .color(theme.ink)
                     .truncate()

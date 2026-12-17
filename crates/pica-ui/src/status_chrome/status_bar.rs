@@ -244,6 +244,7 @@ pub(crate) fn status_bar_view<S: 'static>(
     if let Some(label) = &props.document_status {
         bar = bar.child(
             text(label)
+                .key("status-document-label")
                 .font(theme.caption)
                 .color(theme.muted)
                 .truncate()

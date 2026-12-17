@@ -130,6 +130,7 @@ const RUNE_KIT_LOCAL_SUBKEYS: &[&str] = &[
     "text",
     "thumb",
     "thumb-slot",
+    "title",
     "track",
     "value",
     "viewport",
@@ -151,6 +152,7 @@ fn is_rune_chrome_path(path: &str) -> bool {
         || path.starts_with("rune-frame/rune-headerbar/")
         || path.starts_with("rune-frame/rune-frame-edges/")
         || path.starts_with("rune-frame/rune-resize-edges/")
+        || path.contains("/toast-region/toast-")
 }
 
 /// Asserts universal runtime, layout, selection, key-uniqueness, and gesture-state

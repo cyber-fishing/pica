@@ -842,9 +842,11 @@ pub(super) fn leaf_element(
         element = element.text_highlight(highlight);
     }
 
+    let bk = format!("b{block_index}-{}", leaf.index);
     let mut out = if is_live && let LeafKind::CodeBlock { language } = &leaf.kind {
         let cb = sheet.code_block;
         let mut card = col()
+            .key(format!("{key_prefix}code-card-{bk}"))
             .w_full()
             .radius(cb.radius)
             .clip_rounded(cb.radius)
@@ -870,11 +872,13 @@ pub(super) fn leaf_element(
             )
         } else {
             text(lang_label.to_owned())
+                .key(format!("{key_prefix}code-lang-label-{bk}"))
                 .font(theme.mono_sm)
                 .color(theme.muted)
                 .truncate()
         };
         let mut header = row()
+            .key(format!("{key_prefix}code-header-{bk}"))
             .w_full()
             .min_w(0.0)
             .gap(6.0)
@@ -895,7 +899,11 @@ pub(super) fn leaf_element(
                 inset: false,
             });
         }
-        let mut header_trailing = row().shrink_by(0.0).items_center().gap(4.0);
+        let mut header_trailing = row()
+            .key(format!("{key_prefix}code-header-actions-{bk}"))
+            .shrink_by(0.0)
+            .items_center()
+            .gap(4.0);
         if let Some(ov) = &code_overlay
             && let Some(wkey) = window_key
         {
@@ -908,51 +916,13 @@ pub(super) fn leaf_element(
                     theme,
                 ));
             }
-
-            let fold_label = if ov.folded {
-                crate::i18n::tr("code.unfold")
-            } else {
-                crate::i18n::tr("code.fold")
-            };
-            let wkey_f = wkey.to_owned();
-            let control = ov.control.clone();
-            let next_fold = !ov.folded;
-            let relative = ov.relative;
-            let fold_btn = button_base(
-                ov.key(key_prefix, "code-fold-btn", block_index),
-                fold_label.clone(),
+            header_trailing = header_trailing.child(code_actions::fold_button(
+                key_prefix,
+                wkey,
+                block_index,
+                ov,
                 theme,
-            )
-            .preserve_focus_on_press(true)
-            .h(20.0)
-            .px(6.0)
-            .items_center()
-            .radius(4.0)
-            .fill(if ov.folded {
-                theme.accent.alpha(if theme.dark { 0.22 } else { 0.14 })
-            } else {
-                Color::TRANSPARENT
-            })
-            .on_press(move |s: &mut WorkbenchState, tx: &mut rune::Tx| {
-                control.apply(
-                    s,
-                    &wkey_f,
-                    block_index,
-                    DisplayChange::CodeFold(next_fold, relative),
-                    tx,
-                );
-            })
-            .child(
-                text(fold_label)
-                    .font(if ov.folded {
-                        theme.caption_strong
-                    } else {
-                        theme.micro
-                    })
-                    .color(if ov.folded { theme.accent } else { theme.muted })
-                    .a11y_hidden(),
-            );
-            header_trailing = header_trailing.child(fold_btn);
+            ));
         }
         if inline_tools && let Some(ov) = &code_overlay {
             header_trailing = header_trailing.child(code_actions::copy_button(
@@ -1123,6 +1093,7 @@ pub(super) fn leaf_element(
             col().grow(1.0).min_w(0.0).child(element)
         };
         row()
+            .key(format!("{key_prefix}source-row-{bk}"))
             .w_full()
             .min_w(0.0)
             .gap(12.0)

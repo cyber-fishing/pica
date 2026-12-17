@@ -73,9 +73,14 @@ cargo run --locked -p pica-cli -- state-graph verify-plugin examples/plugins/doc
 cargo run --locked -p pica-cli -- state-graph mermaid --graph g2
 cargo run --locked -p pica-cli -- state-graph live --tail 16
 
-# Model-based All-Edges + randomized property walks (pure Sans-IO + headless desktop)
+# Model-based 5-layer SCC state-graph testing suite (L1-L5, #573):
+#   L2 Sans-IO coupled G1..G6 product model checker + ddmin shrinker
 cargo test --locked -p pica-workbench state_graph
+#   L3+L4+L5 live headless ShadowModel monkey + fault/crash injection + Rune layout audits
 cargo test --locked -p pica-ui --lib graph_model_tests
+cargo test --locked -p pica-ui --lib state_graph_monkey_tests
+#   Long-running multi-seed stress campaign (customizable seed & step budget)
+PICA_MONKEY_SEED=573001 PICA_MONKEY_STEPS=600 cargo test --locked -p pica-ui --lib state_graph_monkey_tests::scc_monkey_stress_from_env -- --ignored --nocapture
 ```
 
 ### Targeted tests, layout audit & GPU visual check

@@ -363,3 +363,22 @@ effects = ["read:S1", "write:S1"]
   - `pica state-graph mermaid [--graph all|g1..g6] [--plugin <PATH>]`：直接从编译期真相或插件 manifest 导出零漂移 Mermaid `flowchart TD`。
   - `pica state-graph verify-plugin <PATH> [--json] [--mermaid]`：开发或安装第三方插件前离线校验 `plugin.toml` 的 `[state_graph]` 强连通性、权限边界、UI 槽位与审批门控（不通过返回退出码 1）。
   - `pica state-graph live [--tail N] [--json]`：连接运行中的 Pica 桌面端实时输出 `G1`–`G6` 当前节点、`doc_write_allowed` 与最近跃迁轨迹。
+
+### 4.1 五层强连通状态图测试体系（`#573`）
+
+在全边模型测试之上，Pica 建立了五层纵深验证体系（均已纳入 `./scripts/check.sh` 自动化门禁）：
+
+| 层级 | 位置 | 验证目标与核心机制 |
+| --- | --- | --- |
+| **L1 静态图代数与契约门禁** | `pica state-graph verify`、`scripts/check-plugin-contract.py` | Tarjan `SCC == 1`、写门控权限边界、插件 `[state_graph]` 静态校验、Mermaid 零漂移 |
+| **L2 纯 Sans-IO 耦合积图模型检验** | `crates/pica-workbench/src/state_graph/harness/`、`product_tests.rs` | 在 `G1 × G2 × G3 × G4 × G5 × G6` 耦合积图上执行 4 种子 × 5,000 步（20,000 步）覆盖率引导漫步 + 5 条跨图律 + 有界全局回源证明 + Delta-Debugging (`ddmin`) 最小复现收缩器 |
+| **L3 锁步精化预言机 (`ShadowModel`)** | `crates/pica-ui/src/state_graph_monkey_tests.rs` | 向无头真实 `TestRuntime` / `WorkbenchState` + 真实磁盘 (`TempDir`) + 真实 PsychoScript 插件沙箱与锁步 `ShadowModel` 同步投喂 40 种封闭操作，逐步校验 `G1`–`G6`、`S1`–`S7` 守恒与 `OnExit` 清理一致性 |
+| **L4 覆盖率引导有状态猴子 + 故障/崩溃注入** | `state_graph_monkey_tests.rs` (`scc_monkey_stress_from_env`) | 主动探索 5–6 维深层复合状态，交叉注入外部磁盘改写冲突、僵尸 IME 提交、边缘拖拽自动滚屏、Agent 只读越权、插件 3-Strike 熔断与全量冷重启 (`SessionState` + `RecoveryController`)；任意失败自动触发 `ddmin` 收缩并输出最小复现序列 |
+| **L5 属性测试与 Rune 渲染/几何健康审计** | `assert_workbench_invariants`、核心 crate `proptest` | 漫步期间周期性校验 Rune 零 panic、retained region 完整、元素路径/Pica key 全局唯一、UTF-8 选区边界与有限滚动范围，配合 `pica-buffer` / `pica-markdown` / `pica-editor` / `pica-lark` 随机属性测试 |
+
+按需执行长程压测（可指定任意种子与步数）：
+
+```bash
+PICA_MONKEY_SEED=573001 PICA_MONKEY_STEPS=600 \
+  cargo test --locked -p pica-ui --lib state_graph_monkey_tests::scc_monkey_stress_from_env -- --ignored --nocapture
+```

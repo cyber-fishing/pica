@@ -443,6 +443,9 @@ pub(super) fn open_singleton_surface(
     settings_open: bool,
 ) {
     state.with_window_ctx(window_key, |ctx| {
+        if surface != ActiveSurface::Document {
+            ctx.window.abort_editor_gestures(ctx.workspace);
+        }
         ctx.window.settings_panel.set_open(settings_open);
         ctx.window.syntax_studio.open = matches!(surface, ActiveSurface::SyntaxStudio);
         ctx.window.set_active_surface_traced(surface);
@@ -669,23 +672,14 @@ pub(crate) fn dispatch_command_effect(
                 return;
             }
             state.with_window_ctx(window_key, |ctx| {
+                ctx.window.cancel_composition_in(ctx.workspace);
                 if !ctx.window.sub.quick_open.is_open() && !ctx.window.palette.is_open() {
                     crate::window::shortcuts::capture_overlay_origin(ctx.window, tx);
                 }
                 ctx.window.palette.close();
-                let recents = ctx
-                    .window
-                    .sub
-                    .session_persistence
-                    .app_state
-                    .recents()
-                    .to_vec();
-                let starred = ctx
-                    .window
-                    .sub
-                    .session_persistence
-                    .pinned_notes(ctx.workspace.root())
-                    .to_vec();
+                let persist = &ctx.window.sub.session_persistence;
+                let recents = persist.app_state.recents().to_vec();
+                let starred = persist.pinned_notes(ctx.workspace.root()).to_vec();
                 ctx.window
                     .sub
                     .quick_open
@@ -902,6 +896,7 @@ pub(crate) fn dispatch_command_effect(
         }
         CommandEffect::ManageSiteVisibility if state.is_workspace_session(window_key) => {
             state.with_window_ctx(window_key, |ctx| {
+                ctx.window.abort_editor_gestures(ctx.workspace);
                 let root = ctx.workspace.root().to_path_buf();
                 let config = *ctx.workspace.config();
                 if let Err(err) = ctx.window.sub.site_visibility.open_async(root, config) {

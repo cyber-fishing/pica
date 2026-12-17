@@ -117,12 +117,11 @@ pub(crate) fn render_syntax_studio_surface(
         == crate::syntax_studio::StudioPreviewSource::ActiveNote
     {
         active_doc.map(|doc_id| {
-            crate::view::document_view(
+            crate::view::document_view_for_studio_preview(
                 state,
                 window_view,
                 wk,
                 doc_id,
-                None,
                 paper_theme,
                 window.display_scale,
                 overlays,

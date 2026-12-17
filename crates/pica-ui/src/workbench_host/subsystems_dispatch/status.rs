@@ -58,9 +58,11 @@ pub(crate) fn dispatch_status_action(
             {
                 state.toast_info(window_key, crate::i18n::tr("status.notice_empty"), tx);
             } else {
-                state.with_window_mut(window_key, |w| {
+                state.with_window_ctx(window_key, |ctx| {
+                    let w = &mut *ctx.window;
                     let was_open = w.sub.notifications.is_open();
                     if !was_open {
+                        w.cancel_composition_in(ctx.workspace);
                         crate::window::shortcuts::capture_overlay_origin(w, tx);
                     }
                     if !w.sub.notifications.toggle() && was_open {

@@ -306,18 +306,31 @@ impl WindowViewMut<'_> {
                 .is_some_and(|(_, pane)| pane.marked_range().is_some())
     }
 
+    fn ime_write_blocked(&self) -> bool {
+        let surface_is_doc = crate::workbench_chrome::effective_surface(self.window)
+            == crate::workbench_host::ActiveSurface::Document;
+        let ctx = self
+            .window
+            .host_write_context(surface_is_doc, self.is_read_only(), false);
+        pica_workbench::state_graph::g2_runtime::check_doc_write_allowed(ctx, "user", "ime", None)
+            .is_err()
+    }
+
     /// Updates ephemeral IME preedit without modifying the document's Rope.
     ///
     /// The marked range is the selection active when composition begins.
     /// While it is active Pica's structural commands are frozen. Empty preedit
     /// cancels the composition. Selection changes are also composition boundaries.
     pub fn ime_preedit(&mut self, text: String) {
-        if self.is_read_only() {
+        if self.ime_write_blocked() {
             let _ = self.window.step_g3(
                 pica_workbench::state_graph::g3_runtime::G3Event::ImePreedit,
                 true,
             );
             return;
+        }
+        if self.window.pointer_pressing || self.window.pointer_drag_scroll.is_some() {
+            self.window.clear_pointer_gesture();
         }
         if self.window.ime_cancelled_waiting_reset {
             let _ = self.window.step_and_apply_g3(
@@ -380,13 +393,24 @@ impl WindowViewMut<'_> {
     /// text deletes the range selected for composition, as the core command
     /// specifies; an empty caret-only commit is a no-op.
     pub fn ime_commit(&mut self, text: String) -> bool {
-        if self.is_read_only() {
+        if self.window.ime_cancelled_waiting_reset && self.window.composition.is_none() {
+            let _ = self.window.step_and_apply_g3(
+                pica_workbench::state_graph::g3_runtime::G3Event::ConsumeStaleCommit,
+                false,
+                None,
+            );
+            return false;
+        }
+        if self.ime_write_blocked() {
             let _ = self.window.step_and_apply_g3(
                 pica_workbench::state_graph::g3_runtime::G3Event::ImeCommit,
                 true,
                 Some(self.workspace),
             );
             return false;
+        }
+        if self.window.pointer_pressing || self.window.pointer_drag_scroll.is_some() {
+            self.window.clear_pointer_gesture();
         }
         if self.window.composition.is_some() {
             let _ = self.window.step_and_apply_g3(
