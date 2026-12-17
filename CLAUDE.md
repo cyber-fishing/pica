@@ -24,6 +24,7 @@ Design docs live in `docs/` (Chinese-first) and are normative. Read the relevant
 - `docs/managed-assets.zh-CN.md` — Shipped `.pica-assets/{images,audio,video}/` media vault, `ledger.json` provenance, parallel CST consolidation (`media.collect`), orphan GC, portable Markdown export, and `pica-sync` backup.
 - `docs/plugin-system.zh-CN.md` — 16 official bundled plugins in `pica-workbench` (`backup_sync` default-on) and third-party sandboxed plugin roadmap (`#422`).
 - `docs/architecture-governance.zh-CN.md` — Per-crate state ownership, "where to change what" entry-point map, and mechanical guards.
+- `docs/state-graph-design.zh-CN.md` — Canonical strongly-connected state-node graphs (`G1`–`G6`, Tarjan `SCC == 1`, `S1`–`S8` store permissions, third-party plugin `[state_graph]` contract, and `pica state-graph` CLI).
 - `docs/feature-status.zh-CN.md` — User-facing capability ledger (linked from Settings → About). Update whenever user-visible capability changes.
 - `CONTRIBUTING.md` — Collaboration workflow, per-crate verification matrix, and PR checklist.
 
@@ -53,6 +54,28 @@ cargo clippy --locked --package pica-ui --no-default-features --all-targets -- -
 cargo test --locked --workspace
 cargo test --locked --package pica-ui --no-default-features
 scripts/check-boundaries.sh
+python3 -I scripts/check-plugin-contract.py --check
+python3 -I scripts/check-file-budget.py
+python3 -I scripts/check-ui-invariants.py
+cargo run --locked --quiet -p pica-cli -- state-graph verify
+```
+
+### State-node graph diagnostics & model-based tests
+
+```bash
+# Verify Tarjan SCC == 1 and S1..S8 store permissions on all host subgraphs (G1-G6)
+cargo run --locked -p pica-cli -- state-graph verify --json
+
+# Offline-verify a third-party plugin's [state_graph] before loading/publishing
+cargo run --locked -p pica-cli -- state-graph verify-plugin examples/plugins/doc-insights-panel --json
+
+# Export zero-drift Mermaid diagrams or inspect live desktop state-graph traces
+cargo run --locked -p pica-cli -- state-graph mermaid --graph g2
+cargo run --locked -p pica-cli -- state-graph live --tail 16
+
+# Model-based All-Edges + randomized property walks (pure Sans-IO + headless desktop)
+cargo test --locked -p pica-workbench state_graph
+cargo test --locked -p pica-ui --lib graph_model_tests
 ```
 
 ### Targeted tests, layout audit & GPU visual check
@@ -112,6 +135,7 @@ Criterion benches exist in `pica-buffer` (`buffer`), `pica-markdown` (`markdown`
 7. **Single Source of Truth & notification granularity**: Instant completions route to the single-slot Top-Center frosted pill; Bottom-Right holds only active long-running task progress cards (hidden while Task Center is open) and Warning/Error alerts; every Task Center entry carries an explicit `TaskActor` and auto-cleans after viewing.
 8. **CLI-First Agent safety**: All CLI/Agent writes require `expected_revision`, canonical workspace path sandboxing, and honor `read-only` / `inline-review` (default) / `review-required` / `auto-apply` with `TransactionOrigin::Agent`.
 9. **Workspace boundaries & zero `unsafe`**: Enforced by `scripts/check-boundaries.sh` (`unsafe_code = "forbid"`, zero GPUI, zero external Markdown parsers, only `{pica-desktop, pica-ui}` link Rune, `rune-kit` keeps `default-features = false`, `pica-ui` compiles and passes tests under `--no-default-features`).
+10. **Strongly-connected state-node graphs (`G1`–`G6` + plugins)**: Any change to window/surface modes (`G1`), overlay z-order or Escape routing (`G2`), IME/pointer/tab/table micro-interactions (`G3`), document persistence/recovery/conflict (`G4`), Agent write modes/review (`G5`), or plugin lifecycle/contracts (`G6`) must stay consistent with `crates/pica-workbench/src/state_graph/` (`SCC == 1`, explicit `S1`–`S8` store permissions, zero-drift Mermaid in `docs/state-graph-design.zh-CN.md`). Run `PICA_UPDATE_STATE_GRAPH_DOC=1 cargo test --locked -p pica-workbench design_doc_mermaid_diagrams_have_zero_drift` after updating canonical graph specs.
 
 ## Architecture (19 workspace crates)
 

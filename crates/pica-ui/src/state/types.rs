@@ -576,9 +576,10 @@ impl WindowState {
                 .as_ref()
                 .is_some_and(|ds| ds.active)
         {
-            let _ = self.step_g3(
+            let _ = self.step_and_apply_g3(
                 pica_workbench::state_graph::g3_runtime::G3Event::PointerUpOrCancel,
                 false,
+                None,
             );
         }
         self.pointer_pressing = false;
@@ -615,20 +616,11 @@ impl WindowState {
     /// and arming zombie-commit suppression.
     pub(crate) fn cancel_composition_in(&mut self, workspace: &mut WorkspaceSession) {
         if self.composition.is_some() {
-            let _ = self.step_g3(
+            let _ = self.step_and_apply_g3(
                 pica_workbench::state_graph::g3_runtime::G3Event::ImeCancelOrBlur,
                 false,
+                Some(workspace),
             );
-        }
-        let Some(composition) = self.composition.take() else {
-            return;
-        };
-        self.ime_cancelled_waiting_reset = true;
-        if let Some(pane) = workspace
-            .document_mut(composition.document)
-            .and_then(|document| document.pane_mut(composition.pane))
-        {
-            pane.set_marked_range(None);
         }
     }
 

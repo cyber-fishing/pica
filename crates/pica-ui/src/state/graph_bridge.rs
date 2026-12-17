@@ -6,9 +6,9 @@ use pica_workbench::state_graph::TransitionTrace;
 use pica_workbench::state_graph::g1_runtime::{
     G1Node, projection_switch_action, record_g1_transition, surface_switch_action,
 };
-use pica_workbench::state_graph::g3_runtime::{G3Event, G3Node, G3StepResult, step_g3};
+use pica_workbench::state_graph::g3_runtime::{G3Cleanup, G3Event, G3Node, G3StepResult, step_g3};
 use pica_workbench::state_graph::g4_runtime::{G4Event, G4Node, G4StepResult, step_g4};
-use pica_workbench::state_graph::g5_runtime::{G5Event, G5StepResult, step_g5};
+use pica_workbench::state_graph::g5_runtime::{G5Event, G5Node, G5StepResult, step_g5};
 use pica_workspace::{DocumentId, SaveOutcome, WorkspaceError};
 
 use crate::workbench_host::{ActiveSurface, AppSubsystems, WindowSessionMode};
@@ -149,6 +149,64 @@ impl WindowState {
         let current = self.g3_node();
         step_g3(current, event, read_only, Some(&mut self.graph_trace))
     }
+
+    /// Executes mandatory [`G3Cleanup`] effects emitted by [`step_g3`] so UI cleanup
+    /// state stays strictly synchronized with the single-source `G3` graph (`#569`).
+    pub(crate) fn apply_g3_cleanups(
+        &mut self,
+        cleanups: &[G3Cleanup],
+        mut workspace: Option<&mut pica_workspace::WorkspaceSession>,
+    ) {
+        for &cleanup in cleanups {
+            match cleanup {
+                G3Cleanup::ClearMarkedRange => {
+                    if let Some(composition) = self.composition.take()
+                        && let Some(ws) = workspace.as_deref_mut()
+                        && let Some(pane) = ws
+                            .document_mut(composition.document)
+                            .and_then(|doc| doc.pane_mut(composition.pane))
+                    {
+                        pane.set_marked_range(None);
+                    }
+                }
+                G3Cleanup::ArmZombieCommitSuppression => {
+                    self.ime_cancelled_waiting_reset = true;
+                }
+                G3Cleanup::ClearZombieSuppression => {
+                    self.ime_cancelled_waiting_reset = false;
+                }
+                G3Cleanup::ClearPointerGestureAndUnfreezeReveal => {
+                    self.pointer_pressing = false;
+                    self.pointer_anchor = None;
+                    self.pointer_reveal_frozen = None;
+                    self.pointer_select_mode = crate::pointer_autoscroll::PointerSelectMode::Char;
+                }
+                G3Cleanup::StopAutoscroll => {
+                    self.pointer_drag_scroll = None;
+                }
+                G3Cleanup::ClearDraggingTab => {
+                    self.sub.dragging_tab = None;
+                }
+                G3Cleanup::CloseTableMenu => {
+                    self.sub.table_menu.close();
+                    self.sub.table_menu.table_range = None;
+                    self.sub.table_menu.active_cell = None;
+                }
+            }
+        }
+    }
+
+    /// Steps `G3` from live state and immediately applies every returned [`G3Cleanup`].
+    pub(crate) fn step_and_apply_g3(
+        &mut self,
+        event: G3Event,
+        read_only: bool,
+        workspace: Option<&mut pica_workspace::WorkspaceSession>,
+    ) -> G3StepResult {
+        let res = self.step_g3(event, read_only);
+        self.apply_g3_cleanups(&res.cleanups, workspace);
+        res
+    }
 }
 
 /// Borrowed workspace-scoped `G4` persistence tracker threaded through [`super::host::WindowViewMut`].
@@ -270,9 +328,10 @@ impl AppSubsystems {
         outcome: &Result<SaveOutcome, WorkspaceError>,
         newer_edits: bool,
     ) -> G4StepResult {
-        self.doc_persistence_nodes
-            .entry(doc_id)
-            .or_insert(G4Node::Saving);
+        // Any `FinishedSave` drained from `SaveFlow` came from an in-flight save;
+        // normalize the node to `Saving` first even if a watcher-triggered conflict
+        // bypassed `BeginSave`.
+        self.doc_persistence_nodes.insert(doc_id, G4Node::Saving);
         let event = match outcome {
             Ok(SaveOutcome::Saved) if newer_edits => G4Event::SavedWithNewerEdits,
             Ok(SaveOutcome::Saved) => G4Event::SavedExact,
@@ -282,6 +341,43 @@ impl AppSubsystems {
             Err(_) => G4Event::IoError,
         };
         self.step_g4(doc_id, doc_label, event)
+    }
+
+    /// Drops stale `G4` persistence tracking entries for documents no longer open in `workspace`.
+    pub(crate) fn prune_closed_g4_docs(&mut self, workspace: &pica_workspace::WorkspaceSession) {
+        self.doc_persistence_nodes
+            .retain(|&id, _| workspace.document(id).is_some() || self.save_flow.is_saving(id));
+    }
+
+    /// Returns `true` when `G5` currently holds the Agent Read-Only Safety Lock.
+    #[must_use]
+    pub(crate) fn is_agent_read_only_locked(&self) -> bool {
+        self.agent_review_node == G5Node::ReadOnlyLocked
+    }
+
+    /// Reconciles `G5` (`agent_review_node`) with the active `settings.mcp.write_mode`
+    /// whenever settings are loaded, previewed, or reloaded from disk (`#569`).
+    pub(crate) fn sync_g5_write_mode(
+        &mut self,
+        write_mode: pica_settings::McpWriteMode,
+        has_inline_hunks: bool,
+        has_proposals: bool,
+    ) {
+        let want_locked = write_mode == pica_settings::McpWriteMode::ReadOnly;
+        if want_locked && self.agent_review_node != G5Node::ReadOnlyLocked {
+            if self.agent_review_node == G5Node::IdleWritable {
+                let _ = self.step_g5(G5Event::EngageReadOnlyLock, "settings");
+            } else {
+                self.agent_review_node = G5Node::ReadOnlyLocked;
+            }
+        } else if !want_locked && self.agent_review_node == G5Node::ReadOnlyLocked {
+            let _ = self.step_g5(G5Event::ReleaseReadOnlyLock, "settings");
+            if has_inline_hunks {
+                self.agent_review_node = G5Node::InlineReviewPending;
+            } else if has_proposals {
+                self.agent_review_node = G5Node::ReviewRequiredQueued;
+            }
+        }
     }
 
     /// Advances the workspace-scoped `G5` Agent review & collision state machine.

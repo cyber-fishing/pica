@@ -93,9 +93,10 @@ pub(super) fn render_dock_pane(
                         if drag.cancelled() {
                             s.with_window_mut(&k_drag, |w| {
                                 if w.sub.dragging_tab.is_some() {
-                                    let _ = w.step_g3(
+                                    let _ = w.step_and_apply_g3(
                                         pica_workbench::state_graph::g3_runtime::G3Event::TabDropOrCancel,
                                         false,
+                                        None,
                                     );
                                 }
                                 w.sub.dragging_tab = None;

@@ -257,14 +257,16 @@ impl WindowViewMut<'_> {
         }
         if policy.is_read_only() || !policy.is_rendered() {
             if self.window.sub.table_menu.active_cell.is_some() {
-                let _ = self.window.step_g3(
+                let _ = self.window.step_and_apply_g3(
                     pica_workbench::state_graph::g3_runtime::G3Event::ExitTableOrToRaw,
                     false,
+                    None,
                 );
+            } else {
+                self.window.sub.table_menu.close();
+                self.window.sub.table_menu.table_range = None;
+                self.window.sub.table_menu.active_cell = None;
             }
-            self.window.sub.table_menu.close();
-            self.window.sub.table_menu.table_range = None;
-            self.window.sub.table_menu.active_cell = None;
         } else {
             self.sync_table_menu(id);
         }
@@ -318,9 +320,10 @@ impl WindowViewMut<'_> {
             return;
         }
         if self.window.ime_cancelled_waiting_reset {
-            let _ = self.window.step_g3(
+            let _ = self.window.step_and_apply_g3(
                 pica_workbench::state_graph::g3_runtime::G3Event::NextCleanInput,
                 false,
+                None,
             );
         }
         self.window.ime_cancelled_waiting_reset = false;
@@ -350,6 +353,12 @@ impl WindowViewMut<'_> {
         let Some(range) = range else {
             return;
         };
+        if !was_composing {
+            let _ = self.window.step_g3(
+                pica_workbench::state_graph::g3_runtime::G3Event::ImePreedit,
+                false,
+            );
+        }
         if let Some(pane) = self.active_pane_mut(id) {
             pane.set_marked_range(Some(range));
         }
@@ -358,12 +367,6 @@ impl WindowViewMut<'_> {
             pane: pane_id,
             text,
         });
-        if !was_composing {
-            let _ = self.window.step_g3(
-                pica_workbench::state_graph::g3_runtime::G3Event::ImePreedit,
-                false,
-            );
-        }
     }
 
     /// Cancels ephemeral IME preedit without modifying document text.
@@ -378,19 +381,22 @@ impl WindowViewMut<'_> {
     /// specifies; an empty caret-only commit is a no-op.
     pub fn ime_commit(&mut self, text: String) -> bool {
         if self.is_read_only() {
-            let _ = self.window.step_g3(
+            let _ = self.window.step_and_apply_g3(
                 pica_workbench::state_graph::g3_runtime::G3Event::ImeCommit,
                 true,
+                Some(self.workspace),
             );
             return false;
         }
         if self.window.composition.is_some() {
-            let _ = self.window.step_g3(
+            let _ = self.window.step_and_apply_g3(
                 pica_workbench::state_graph::g3_runtime::G3Event::ImeCommit,
                 false,
+                Some(self.workspace),
             );
+        } else {
+            self.clear_composition_state(false);
         }
-        self.clear_composition_state(false);
         self.insert_text(&text)
     }
 
