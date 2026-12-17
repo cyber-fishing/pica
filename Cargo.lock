@@ -3965,6 +3965,7 @@ dependencies = [
  "pica-mcp",
  "pica-settings",
  "pica-sync",
+ "pica-workbench",
  "pica-workspace",
  "secrecy",
  "serde",

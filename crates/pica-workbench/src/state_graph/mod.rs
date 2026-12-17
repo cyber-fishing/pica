@@ -284,6 +284,8 @@ pub struct GraphSpec {
 }
 
 #[cfg(test)]
+mod model_tests;
+#[cfg(test)]
 mod runtime_tests;
 #[cfg(test)]
 mod tests;

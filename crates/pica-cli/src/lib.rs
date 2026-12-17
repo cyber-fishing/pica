@@ -19,9 +19,9 @@ pub use cli::{
     GlossaryLookupArgs, GlossaryModeArg, GlossarySearchArgs, IpcOutputArgs, MetadataAction,
     MetadataArgs, ModeArg, OpenArgs, OutputFormat, PluginsAction, PluginsArgs, ProjectionArg,
     PromptAction, PromptArgs, ProposalAction, ProposalArgs, PublishSiteArgs, RangeArgs, SearchArgs,
-    SectionOpArg, SettingsCommandArgs, SiteBuildArgs, SiteTheme, StatusArgs, StyleAction,
-    StyleArgs, TargetFormat, TextPayloadArgs, UiAction, UiArgs, UpdateArgs, WatchArgs,
-    WorkspaceJsonArgs,
+    SectionOpArg, SettingsCommandArgs, SiteBuildArgs, SiteTheme, StateGraphAction, StateGraphArgs,
+    StateGraphTarget, StatusArgs, StyleAction, StyleArgs, TargetFormat, TextPayloadArgs, UiAction,
+    UiArgs, UpdateArgs, WatchArgs, WorkspaceJsonArgs,
 };
 pub use commands::Outcome;
 pub use error::CliError;
@@ -64,6 +64,7 @@ pub fn run(
         Command::Backup(args) => commands::backup::run(args, output),
         Command::Media(args) => commands::media::run(args, output),
         Command::Clean(args) => commands::clean::run(args, output),
+        Command::StateGraph(args) => commands::state_graph::run(args, output),
     }
 }
 
@@ -185,5 +186,23 @@ fn enforce_cli_profile_guard(cli: &Cli) -> Result<(), CliError> {
         Command::Backup(args) => guard_target(&args.workspace),
         Command::Media(args) => guard_target(&args.workspace),
         Command::Clean(args) => guard_target(&args.workspace),
+        Command::StateGraph(args) => match &args.action {
+            StateGraphAction::Verify { .. } => Ok(()),
+            StateGraphAction::Mermaid { plugin, .. } => {
+                if let Some(path) = plugin {
+                    guard_target(path)?;
+                }
+                Ok(())
+            }
+            StateGraphAction::VerifyPlugin { path, .. } => guard_target(path),
+            StateGraphAction::Live {
+                workspace, ipc_dir, ..
+            } => {
+                if let Some(dir) = ipc_dir {
+                    guard_target(dir)?;
+                }
+                guard_target(workspace)
+            }
+        },
     }
 }

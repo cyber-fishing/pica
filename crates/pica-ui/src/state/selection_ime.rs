@@ -256,6 +256,12 @@ impl WindowViewMut<'_> {
             self.window.media_player_focus_index = None;
         }
         if policy.is_read_only() || !policy.is_rendered() {
+            if self.window.sub.table_menu.active_cell.is_some() {
+                let _ = self.window.step_g3(
+                    pica_workbench::state_graph::g3_runtime::G3Event::ExitTableOrToRaw,
+                    false,
+                );
+            }
             self.window.sub.table_menu.close();
             self.window.sub.table_menu.table_range = None;
             self.window.sub.table_menu.active_cell = None;
@@ -410,6 +416,13 @@ impl WindowViewMut<'_> {
         command: impl FnOnce(&DocumentSession, &PaneState) -> Option<Transaction>,
     ) -> bool {
         if self.is_read_only() {
+            let ctx = self.window.host_write_context(true, true, false);
+            let _ = pica_workbench::state_graph::g2_runtime::check_doc_write_allowed(
+                ctx,
+                "user",
+                "edit_doc",
+                Some(&mut self.window.graph_trace),
+            );
             return false;
         }
         self.window.caret_affinity = None;
@@ -515,7 +528,28 @@ impl WindowViewMut<'_> {
             && let Some(doc) = self.workspace.document(id)
             && let Some(pane) = doc.pane(pane_id)
         {
+            let was_in_cell = self.window.sub.table_menu.active_cell.is_some();
+            let read_only = pane.projection().is_read_only();
             self.window.sub.table_menu.sync_from_pane(doc, pane);
+            let now_in_cell = self.window.sub.table_menu.active_cell.is_some();
+            if !was_in_cell && now_in_cell {
+                let res = pica_workbench::state_graph::g3_runtime::step_g3(
+                    pica_workbench::state_graph::g3_runtime::G3Node::Idle,
+                    pica_workbench::state_graph::g3_runtime::G3Event::EnterTableCell,
+                    read_only,
+                    Some(&mut self.window.graph_trace),
+                );
+                if !res.allowed {
+                    self.window.sub.table_menu.active_cell = None;
+                }
+            } else if was_in_cell && !now_in_cell {
+                let _ = pica_workbench::state_graph::g3_runtime::step_g3(
+                    pica_workbench::state_graph::g3_runtime::G3Node::TableCellEditing,
+                    pica_workbench::state_graph::g3_runtime::G3Event::ExitTableOrToRaw,
+                    false,
+                    Some(&mut self.window.graph_trace),
+                );
+            }
         }
     }
 

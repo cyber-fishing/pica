@@ -153,7 +153,7 @@ fn emit_stale_ref(
     Ok(Outcome::Incomplete)
 }
 
-enum LiveDispatchError {
+pub(crate) enum LiveDispatchError {
     Offline(IpcError),
     Remote { code: String, message: String },
 }
@@ -202,7 +202,7 @@ fn is_desktop_genuinely_absent(ipc_dir: Option<&Path>, err: &IpcError) -> bool {
     }
 }
 
-fn send_live_command(
+pub(crate) fn send_live_command(
     ipc_dir: Option<&Path>,
     workspace: Option<PathBuf>,
     command: &str,

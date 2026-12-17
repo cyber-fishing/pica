@@ -18,7 +18,8 @@ pub use comment::{
 pub use config::{
     ArtifactAction, ArtifactArgs, GlossaryAction, GlossaryAddArgs, GlossaryArgs, GlossaryCheckArgs,
     GlossaryListArgs, GlossaryLookupArgs, GlossarySearchArgs, PluginsAction, PluginsArgs,
-    PromptAction, PromptArgs, SettingsCommandArgs, StyleAction, StyleArgs, WorkspaceJsonArgs,
+    PromptAction, PromptArgs, SettingsCommandArgs, StateGraphAction, StateGraphArgs,
+    StateGraphTarget, StyleAction, StyleArgs, WorkspaceJsonArgs,
 };
 pub use control::{
     CallArgs, DaemonAction, DaemonArgs, IpcOutputArgs, OpenArgs, ProjectionArg, ProposalAction,
@@ -100,6 +101,8 @@ pub enum Command {
     Media(MediaArgs),
     /// Remove empty folders and stale orphaned `.pica-meta/` / `.pica-comments/` sidecar records inside a workspace.
     Clean(CleanArgs),
+    /// Verify `G1`–`G6` / plugin strongly-connected state graphs, export Mermaid diagrams, and inspect live traces.
+    StateGraph(StateGraphArgs),
 }
 
 /// Arguments for an explicit GitHub release check.

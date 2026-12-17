@@ -43,6 +43,7 @@ pub mod plugins;
 pub mod prompt;
 pub mod publish_site;
 pub mod search;
+pub mod state_graph;
 pub mod style;
 pub mod update;
 pub mod watch;

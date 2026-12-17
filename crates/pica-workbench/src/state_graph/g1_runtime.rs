@@ -157,3 +157,34 @@ pub const fn projection_switch_action(from: G1Node, to: G1Node) -> Option<&'stat
         _ => None,
     }
 }
+
+/// Resolves the canonical `G1` action slug when switching primary workspace surfaces
+/// or window session modes (matching `catalog::g1_window_surface_spec()`).
+#[must_use]
+pub const fn surface_switch_action(from: G1Node, to: G1Node) -> Option<&'static str> {
+    match (from, to) {
+        (G1Node::Launcher, G1Node::WorkspaceDocLive) => Some("open_workspace"),
+        (G1Node::Launcher, G1Node::SingleFileDoc) => Some("open_single_file"),
+        (G1Node::Launcher, G1Node::QuickNoteInbox) => Some("open_quick_note"),
+        (G1Node::WorkspaceDocLive, G1Node::WorkspaceFolderBrowser) => Some("open_folder_browser"),
+        (G1Node::WorkspaceDocLive, G1Node::WorkspacePdf) => Some("open_pdf"),
+        (G1Node::WorkspaceDocLive, G1Node::WorkspaceResource) => Some("open_resource"),
+        (G1Node::WorkspaceDocLive, G1Node::WorkspaceUtility) => Some("open_utility"),
+        (G1Node::WorkspaceDocLive, G1Node::WorkspaceSettings) => Some("open_settings"),
+        (G1Node::WorkspaceDocLive, G1Node::WorkspaceSyntaxStudio) => Some("open_syntax_studio"),
+        (G1Node::WorkspaceFolderBrowser, G1Node::WorkspaceDocLive) => Some("open_doc"),
+        (
+            G1Node::WorkspacePdf | G1Node::WorkspaceResource | G1Node::WorkspaceUtility,
+            G1Node::WorkspaceDocLive,
+        ) => Some("return_doc"),
+        (G1Node::WorkspaceSettings, G1Node::WorkspaceDocLive) => Some("close_settings"),
+        (G1Node::WorkspaceSyntaxStudio, G1Node::WorkspaceDocLive) => Some("close_studio"),
+        (G1Node::SingleFileDoc, G1Node::WorkspaceDocLive) => Some("promote_workspace"),
+        (G1Node::QuickNoteInbox, G1Node::WorkspaceDocLive) => Some("move_to_workspace"),
+        (
+            G1Node::WorkspaceDocLive | G1Node::SingleFileDoc | G1Node::QuickNoteInbox,
+            G1Node::Launcher,
+        ) => Some("return_launcher"),
+        _ => projection_switch_action(from, to),
+    }
+}

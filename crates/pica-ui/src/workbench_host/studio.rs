@@ -34,7 +34,8 @@ pub(crate) fn open_syntax_studio(
             has_workspace,
             target,
         );
-        ctx.window.sub.active_surface = ActiveSurface::SyntaxStudio;
+        ctx.window
+            .set_active_surface_traced(ActiveSurface::SyntaxStudio);
         ctx.window.sub.open_tool(PaneTab::SyntaxStudio);
         ctx.window.sub.sync_visibility(ctx.workspace);
     });
@@ -244,7 +245,8 @@ fn finish_close_studio(state: &mut WorkbenchState, window_key: &str, tx: Option<
         ctx.window.syntax_studio.pending_guard = None;
         ctx.window.sub.dock.close_singleton(&PaneTab::SyntaxStudio);
         if ctx.window.sub.dock.active_tab().is_none() {
-            ctx.window.sub.active_surface = ActiveSurface::Document;
+            ctx.window
+                .set_active_surface_traced(ActiveSurface::Document);
         } else {
             sync_active_surface_from_dock(ctx.window);
         }
