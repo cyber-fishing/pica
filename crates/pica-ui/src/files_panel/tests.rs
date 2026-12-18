@@ -1,8 +1,9 @@
 //! Unit and headless Rune runtime tests for the Files panel.
 
-#[allow(unused_imports)]
-use super::{panel_ops::*, view::*, *};
+use super::{view::*, *};
 use pica_workspace::{SITE_CONFIG_FILE, WorkspaceConfig};
+#[allow(unused_imports)]
+use rune::Mods;
 use rune::{Cx, Env, PathAction, Runtime};
 
 fn seeded_workspace() -> (tempfile::TempDir, WorkspaceSession) {
