@@ -7,6 +7,9 @@ mod workspace;
 
 #[allow(unused_imports)]
 pub(crate) use self::system::compute_tray_sync_signature;
+use crate::github_panel::GitHubHostAction;
+use crate::plugins::PluginTransition;
+use crate::resource_viewer::ResourceAction;
 
 #[allow(unused_imports)]
 use self::{panels_tasks::*, saves_recovery::*, system::*, workspace::*};

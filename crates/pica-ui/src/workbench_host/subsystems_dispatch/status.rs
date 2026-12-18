@@ -1,5 +1,21 @@
 //! Status and task center actions.
-use super::*;
+
+use pica_workbench::tasks::TaskKind;
+use rune::Tx;
+
+use super::panels::dispatch_feishu_command;
+use crate::commands::CommandEffect;
+use crate::dock::PaneTab;
+use crate::feishu_panel::FeishuCommand;
+use crate::menus::MenuCommand;
+use crate::state::{WindowHost as _, WorkbenchState};
+use crate::status_chrome::{ResultAction, StatusAction};
+use crate::workbench_host::commands_nav::open_singleton_surface;
+use crate::workbench_host::mode_dock::take_tracked_task;
+use crate::workbench_host::{
+    ActiveSurface, close_pane_tab_guarded, dispatch_command_effect, dispatch_menu_command,
+    mark_session_dirty, open_statistics_section, open_workspace_path,
+};
 
 /// Dispatches an action emitted by [`crate::status_chrome::status_bar_view`].
 pub(crate) fn dispatch_status_action(

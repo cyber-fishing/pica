@@ -1,5 +1,48 @@
 //! Shared title bar controls.
-use super::*;
+
+use rune::{El, Tx, icon, text};
+use rune_kit::{ControlSize, IconButton, IconButtonVariant, glyphs};
+
+use super::lifecycle::open_workspace_window;
+use super::shortcuts::open_command_palette;
+use crate::state::{WindowHost as _, WorkbenchState};
+use crate::theme::WorkbenchTheme;
+use crate::ui_kit::button_base;
+
+pub(crate) const NEW_WINDOW_KEY: &str = "new-workspace-window";
+pub(crate) const COMMANDS_KEY: &str = "open-command-palette";
+pub(crate) const TITLEBAR_SIDEBAR_KEY: &str = "titlebar-toggle-sidebar";
+pub(crate) const TITLEBAR_OPEN_LAUNCHER_KEY: &str = "titlebar-open-launcher";
+pub(crate) const INSPECTOR_TOGGLE_KEY: &str = "toggle-outline-inspector";
+pub(crate) const COMMENTS_TOGGLE_KEY: &str = "toggle-comments-inspector";
+
+static ICON_COMMENTS: rune::Icon = rune::Icon {
+    name: "pica-titlebar-comments",
+    view: 16.0,
+    body: r#"<path d="M3 3.5H13C13.6 3.5 14 3.9 14 4.5V10.5C14 11.1 13.6 11.5 13 11.5H7.2L4.2 13.8V11.5H3C2.4 11.5 2 11.1 2 10.5V4.5C2 3.9 2.4 3.5 3 3.5Z" stroke="currentColor" stroke-linejoin="round"/>"#,
+};
+
+fn titlebar_icon_btn(
+    key: &'static str,
+    glyph: &'static rune::Icon,
+    label: String,
+    help: String,
+    pressed: bool,
+    theme: WorkbenchTheme,
+    on_press: impl Fn(&mut WorkbenchState, &mut Tx) + 'static,
+) -> El {
+    let kit = theme.kit();
+    IconButton::new(glyph)
+        .variant(IconButtonVariant::GhostMuted)
+        .control_size(ControlSize::Regular)
+        .pressed(pressed)
+        .label(label)
+        .help(help)
+        .on_press(on_press)
+        .build(&kit)
+        .preserve_focus_on_press(true)
+        .key(key)
+}
 pub(crate) fn sidebar_toggle_button(open: bool, theme: WorkbenchTheme) -> El {
     let label = crate::i18n::tr("status.toggle_sidebar");
     let shortcut = if cfg!(target_os = "macos") {

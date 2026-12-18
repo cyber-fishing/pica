@@ -1,6 +1,9 @@
 //! Comments belong to the active Markdown document, independently of editor focus.
-use super::*;
+
 use pica_buffer::TextSource as _;
+use rune::Tx;
+
+use crate::state::{WindowHost as _, WorkbenchState};
 
 /// Toggles the right-dock W3C Comments sidebar (switching from Outline to Comments if needed).
 pub(crate) fn toggle_comments_inspector(

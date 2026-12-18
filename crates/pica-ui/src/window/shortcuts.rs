@@ -1,7 +1,10 @@
 //! Route input to the foremost surface before resolving workspace shortcuts.
-use super::*;
-use crate::state::WindowState;
-use crate::state::WorkbenchRead as _;
+
+use rune::{Key, KeyEvent, Tx};
+
+use crate::commands::CommandEffect;
+use crate::state::{WindowHost as _, WindowState, WorkbenchRead as _, WorkbenchState};
+use crate::workbench_host::dispatch_command_effect;
 
 fn push_overlay_origin(w: &mut WindowState, key: String) {
     if w.overlay_return_focus.last().map(String::as_str) == Some(key.as_str()) {

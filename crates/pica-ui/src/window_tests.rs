@@ -4,11 +4,13 @@ use std::fs;
 
 use pica_buffer::BufferOffset;
 use pica_editor::ProjectionPolicy;
-use rune::{Env, Ime, Key, QuitReason, Runtime};
+use rune::{CloseResponse, Env, Ime, Key, QuitReason, QuitResponse, Runtime, Tx};
 use tempfile::TempDir;
 
+use super::lifecycle::close_request;
 use super::*;
-use crate::state::WorkbenchRead;
+use crate::input;
+use crate::state::{MAIN_WINDOW_KEY, WindowHost, WorkbenchRead, WorkbenchState};
 use crate::test_support::TestWorkbench;
 
 fn workspace() -> (TempDir, WorkbenchState) {

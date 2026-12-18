@@ -6,6 +6,7 @@ use super::super::{
 };
 #[allow(unused_imports)]
 use super::{saves_recovery::*, system::*, workspace::*, *};
+use crate::review::ReviewAction;
 
 pub(super) fn poll_caret_blink_and_surface_sync(
     ctx: &mut WindowCtx<'_>,

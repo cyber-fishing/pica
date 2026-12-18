@@ -12,6 +12,7 @@ use tempfile::TempDir;
 use super::*;
 use crate::persistence::StagedOpenOutcome;
 use crate::state::MAIN_WINDOW_KEY;
+use crate::status_chrome::StatusAction;
 
 use crate::test_support::TestRuntime;
 
