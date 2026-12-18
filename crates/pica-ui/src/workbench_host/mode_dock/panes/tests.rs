@@ -1,6 +1,8 @@
-use super::*;
+use super::move_tab;
+use crate::dock::PaneTab;
 use crate::state::MAIN_WINDOW_KEY;
 use crate::test_support::{TestRuntime, TestWorkbench};
+use crate::workbench_host::{activate_pane_tab, open_tab_context_menu, open_workspace_path};
 
 fn notes() -> TestRuntime {
     TestWorkbench::new()

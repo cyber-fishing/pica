@@ -1,6 +1,15 @@
 //! Splitting duplicates an independent view. Only dragging moves a tab.
-use super::*;
-use crate::dock::PaneSlotId;
+
+use pica_workbench::plugins::ids as plugin_ids;
+use rune::Tx;
+
+use super::dock_tabs::{attach_document_in_slot, close_split_pane_unchecked};
+use crate::dock::{PaneSlotId, PaneTab};
+use crate::state::WorkbenchState;
+use crate::workbench_host::{
+    SavedDocScroll, WindowSubsystems, activate_pane_tab, capture_outgoing_doc_scroll,
+    mark_session_dirty, restore_incoming_doc_scroll, restore_shown_pane_scroll,
+};
 
 impl WindowSubsystems {
     /// Transfer the tab, its viewer and remembered viewport together.

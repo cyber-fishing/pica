@@ -1,6 +1,18 @@
 //! Move an inbox or standalone note without saving through a failed preflight.
 
-use super::*;
+use std::path::PathBuf;
+
+use pica_workspace::DocumentId;
+use rune::Tx;
+
+use super::session_modes::{
+    refresh_inbox_panel, schedule_empty_stage_recent_notes, sync_window_title,
+};
+use crate::state::WorkbenchState;
+use crate::workbench_host::session_recovery::close_document_cleanly;
+use crate::workbench_host::{
+    WindowSessionMode, open_workspace_path, open_workspace_path_interactive,
+};
 
 /// The selected destination stays visible until a different one is chosen.
 #[derive(Clone, Debug)]
@@ -64,9 +76,7 @@ pub(crate) fn open_move_to_workspace_modal(
             .find(|p| p.is_dir() && **p != current_root)
             .cloned();
 
-        if ctx.window.sub.move_to_workspace_modal.is_none() {
-            crate::window::shortcuts::capture_overlay_origin(ctx.window, tx);
-        }
+        ctx.prepare_overlay_mount(ctx.window.sub.move_to_workspace_modal.is_some(), Some(tx));
         ctx.window.sub.move_to_workspace_modal = Some(MoveToWorkspaceModal {
             document,
             target_workspace: default_target,

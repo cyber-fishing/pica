@@ -6,6 +6,7 @@ use super::super::{
 };
 #[allow(unused_imports)]
 use super::{panels_tasks::*, saves_recovery::*, workspace::*, *};
+use crate::ipc_mcp_host::SingleInstanceHost;
 
 pub(super) fn poll_ipc_and_appearance(
     state: &mut WorkbenchState,
