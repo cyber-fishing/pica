@@ -18,10 +18,10 @@ use pica_workbench::actions;
 use pica_workbench::plugins::ids as plugin_ids;
 use pica_workspace::{
     DocumentId, EntryKind, FileChanges, HiddenBy, SiteVisibility, TreeEntry, WorkspaceError,
-    WorkspacePath, WorkspaceSession, markdown_name_parts, page_hidden_by_front_matter,
+    WorkspacePath, WorkspaceSession, markdown_name_parts,
 };
 use rune::{
-    Color, Cursor, DragPayload, El, GrowthSpec, Icon, InputMode, Key, KeyEvent, Mods, PayloadHover,
+    Color, Cursor, DragPayload, El, GrowthSpec, Icon, InputMode, Key, KeyEvent, PayloadHover,
     PointerPress, ScrollSpec, Spring, TextEdit, Tx, WakeKey, col, el, icon, row, text,
 };
 use rune_kit::ScrollBar as _;

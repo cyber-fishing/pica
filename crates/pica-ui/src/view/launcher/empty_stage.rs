@@ -1,0 +1,175 @@
+//! Empty-document fallback and direct-start Workspace Empty Stage views.
+
+use rune::{El, ScrollSpec, col, el, row, text};
+
+use crate::state::{WinKey, WindowView, WorkbenchState};
+use crate::theme::WorkbenchTheme;
+
+pub(crate) fn empty_state(theme: WorkbenchTheme) -> El {
+    col()
+        .key("empty-state")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .center()
+        .px(32.0)
+        .gap(12.0)
+        .child(
+            text(crate::i18n::tr("welcome.empty_doc_title"))
+                .key("empty-title")
+                .font(theme.title)
+                .color(theme.ink)
+                .wrap_anywhere(),
+        )
+        .child(
+            text(crate::i18n::tr("welcome.empty_doc_subtitle"))
+                .key("empty-message")
+                .font(theme.ui)
+                .color(theme.muted)
+                .wrap_anywhere(),
+        )
+}
+
+/// JetBrains/Craft-style direct-start writing stage displayed inside an open
+/// Workspace when zero tabs are open. Offers one-click blank note creation,
+/// Quick Open (`⌘P`), and up to 5 recently edited Markdown notes.
+pub(crate) fn workspace_empty_stage_view(
+    _state: &WorkbenchState,
+    window_view: &WindowView<'_>,
+    window_key: &str,
+    theme: WorkbenchTheme,
+) -> El {
+    let kit = theme.kit();
+    let wk = WinKey::new(window_key);
+    let recent_notes = &window_view.window.sub.empty_stage_recent_notes;
+
+    let mut stage = col()
+        .w_full()
+        .max_w(520.0)
+        .gap(18.0)
+        .child(
+            col()
+                .w_full()
+                .min_w(0.0)
+                .gap(5.0)
+                .child(
+                    text(crate::i18n::tr("welcome.empty_doc_title"))
+                        .key("empty-title")
+                        .font(theme.title)
+                        .color(theme.ink)
+                        .wrap_anywhere(),
+                )
+                .child(
+                    text(crate::i18n::tr("welcome.empty_doc_subtitle"))
+                        .key("empty-message")
+                        .font(theme.detail)
+                        .color(theme.muted)
+                        .wrap_anywhere(),
+                ),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .child(
+                    rune_kit::Button::new(crate::i18n::tr("welcome.new_blank_note"))
+                        .variant(rune_kit::ButtonVariant::Submit)
+                        .on_press(
+                            wk.on_tx(crate::workbench_host::create_quick_blank_note_in_workspace),
+                        )
+                        .build(&kit)
+                        .key("empty-stage-new-note"),
+                )
+                .child(
+                    rune_kit::Button::new(format!(
+                        "{}  {}",
+                        crate::i18n::tr("welcome.quick_open_hint"),
+                        if cfg!(target_os = "macos") {
+                            "⌘P"
+                        } else {
+                            "Ctrl+P"
+                        }
+                    ))
+                    .variant(rune_kit::ButtonVariant::Outline)
+                    .on_press(wk.on_tx(|s, k, tx| {
+                        crate::workbench_host::dispatch_command_effect(
+                            s,
+                            k,
+                            crate::commands::CommandEffect::QuickOpen,
+                            tx,
+                        );
+                    }))
+                    .build(&kit)
+                    .key("empty-stage-quick-open"),
+                ),
+        );
+
+    if !recent_notes.is_empty() {
+        let mut list = col()
+            .key("empty-stage-recent-list")
+            .w_full()
+            .min_w(0.0)
+            .gap(4.0);
+        list = list.child(
+            text(crate::i18n::tr("welcome.recent_in_workspace"))
+                .font(theme.label_sm)
+                .color(theme.muted),
+        );
+        for (idx, note) in recent_notes.iter().enumerate() {
+            let rel = note.rel_path.clone();
+            list = list.child(
+                crate::ui_kit::button_base(
+                    format!("empty-stage-recent-{idx}"),
+                    note.title.clone(),
+                    theme,
+                )
+                .w_full()
+                .min_w(0.0)
+                .px(10.0)
+                .py(7.0)
+                .gap(8.0)
+                .items_center()
+                .radius(6.0)
+                .fill(theme.raised)
+                .on_press(wk.on_tx(move |s, k, tx| {
+                    let _ = crate::workbench_host::open_workspace_path_interactive(
+                        s, k, &rel, false, tx,
+                    );
+                }))
+                .child(rune::icon(&rune_kit::glyphs::FILE, 13.5).color(theme.muted))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(1.0)
+                        .child(
+                            text(&note.title)
+                                .font(theme.detail)
+                                .color(theme.ink)
+                                .truncate(),
+                        )
+                        .child(
+                            text(&note.rel_path)
+                                .font(theme.caption)
+                                .color(theme.muted)
+                                .truncate(),
+                        ),
+                ),
+            );
+        }
+        stage = stage
+            .child(el().w_full().h(1.0).fill(theme.rule.alpha(0.5)))
+            .child(list);
+    }
+
+    col()
+        .key("empty-state")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .center()
+        .px(32.0)
+        .py(24.0)
+        .scroll(ScrollSpec::default())
+        .child(stage)
+}
