@@ -158,10 +158,8 @@ pub(crate) fn restore_surface_focus(w: &mut WindowState, tx: &mut Tx) {
 pub(crate) fn open_command_palette(state: &mut WorkbenchState, key: &str, tx: &mut Tx) {
     let palette = crate::workbench_chrome::actions::available_commands(state, key);
     state.with_window_ctx(key, |ctx| {
-        ctx.window.cancel_composition_in(ctx.workspace);
-        if !ctx.window.palette.is_open() && !ctx.window.sub.quick_open.is_open() {
-            capture_overlay_origin(ctx.window, tx);
-        }
+        let already_open = ctx.window.palette.is_open() || ctx.window.sub.quick_open.is_open();
+        ctx.prepare_overlay_mount(already_open, Some(tx));
         ctx.window.sub.quick_open.close();
         ctx.window.palette = palette;
         tx.focus_when_shown(crate::commands::QUERY_KEY, false);

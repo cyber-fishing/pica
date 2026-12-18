@@ -1063,7 +1063,7 @@ pub(crate) fn open_export_for_document(
     doc_id: DocumentId,
 ) {
     state.with_window_ctx(window_key, |ctx| {
-        ctx.window.abort_editor_gestures(ctx.workspace);
+        ctx.prepare_overlay_mount(ctx.window.sub.export_panel.is_open(), None);
         let applied = ctx.window.settings_panel.applied_settings();
         let global_custom_syntax = applied.custom_syntax.clone();
         let target = ctx
