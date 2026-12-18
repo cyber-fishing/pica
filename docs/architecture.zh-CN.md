@@ -141,7 +141,7 @@ Pica 明确区分三种会话形态，避免打开单个临时笔记就污染周
 - **PDF 与媒体边界**：PDF（`pica-pdf` + 纯 Rust `hayro`）是只读工作区资源，永不进入 `Rope`，使用标准 Markdown `[说明](file.pdf#page=N)` 链接；音视频嵌入（`![说明](路径)`）经 `pica-media` 魔数探测分类、冲突报 `VMD203`，在 Rune 宿主用跨平台播放器承载，全工作区 `unsafe_code = "forbid"`。
 - **导出运行时安全**：非 Markdown 导出只使用随包固定的 Pandoc / Typst / Noto Sans SC 运行时（`export-runtime/manifest.toml`），子进程以参数数组 + 清空环境 + 死代理运行，绝不联网或扫描用户 `PATH`；便携 Markdown 导出走纯 Rust CST 免 Pandoc 路径。
 - **内部 Git 与 GitHub 发布安全**：面向用户的 Git 面板已移除并由 `pica-sync` 取代；`pica-git` 仅作站点发布内部引擎，固定参数数组、禁用仓库 hook（`core.hooksPath=/dev/null`）、拒绝含执行配置的仓库、强制超时与单写者、绝不落盘凭据。`pica-github` 走 OAuth 设备码登录、令牌仅存系统钥匙串（不可用时仅内存）、严格 HTTPS 域名白名单（`github.com` / `api.github.com`）、禁 Cookie/重定向、仅通过单次子进程 `PICA_GIT_ASKPASS` 桥传递。`pica-publish` 统一 `preview（离线）→ plan（只读）→ publish` 流程并将目标状态保存在 `.pica-publish/state.json`。
-- **Rune 上游固定策略**：`rune`（`default-features = false`，基于纯 Rust MIT 一方栈 `rune-gpu`/`rune-wgsl`/`rune-window`/`rune-font`/`rune-text`/`rune-audio`/`rune-hunspell`，零 MPL-2.0 传递依赖、零 `[patch.crates-io]`）、`rune-kit`（指向 `rune-kit-core`，`default-features = false`，仅启用 `serde` 与 `zoom-pan`，禁用 `markdown` 与 `studio`）、`rune-mermaid`、可选 `rune-highlights`、`rune-psychoscript` 与 `procwatch` 整组固定于单一 revision（`02821ed4`），升级整组同步并由 `scripts/check-boundaries.sh` 守卫。
+- **Rune 上游固定策略**：`rune`（`default-features = false`，基于纯 Rust MIT 一方栈 `rune-gpu`/`rune-wgsl`/`rune-window`/`rune-font`/`rune-text`/`rune-audio`/`rune-hunspell`，零 MPL-2.0 传递依赖、零 `[patch.crates-io]`）、`rune-kit`（指向 `rune-kit-core`，`default-features = false`，仅启用 `serde` 与 `zoom-pan`，禁用 `markdown` 与 `studio`）、`rune-mermaid`、可选 `rune-highlights`、`rune-psychoscript` 与 `procwatch` 整组固定于单一 revision（`6f3199d2`），升级整组同步并由 `scripts/check-boundaries.sh` 守卫。
 
 ---
 

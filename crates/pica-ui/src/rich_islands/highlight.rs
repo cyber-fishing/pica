@@ -743,14 +743,12 @@ mod backend {
             return (lang != Lang::PLAIN).then_some(lang);
         }
         let mapped = match trimmed.to_ascii_lowercase().as_str() {
-            "postgres" | "postgresql" | "psql" | "mysql" | "sqlite" | "plsql" | "tsql" => "sql",
-            "fish" | "ksh" => "bash",
+            "postgres" | "postgresql" | "psql" | "mysql" | "sqlite" | "tsql" => "sql",
+            "ksh" => "shellscript",
             "plist" | "xaml" => "xml",
-            "racket" | "rkt" | "elisp" => "lisp",
             "nasm" => "asm",
             "wast" => "wasm",
             "bazel" | "bzl" | "starlark" | "python3" => "python",
-            "ini" | "dotenv" | "properties" => "toml",
             "node" => "javascript",
             _ => return None,
         };

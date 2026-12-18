@@ -284,8 +284,8 @@ mod enabled_tests {
                 "sql",
                 "CREATE TABLE docs (id INTEGER PRIMARY KEY);",
             ),
-            ("fish", "bash", "set -x PATH $HOME/bin\necho \"hello\""),
-            ("ksh", "bash", "export FOO=\"bar\"\necho $FOO"),
+            ("fish", "fish", "set -x PATH $HOME/bin\necho \"hello\""),
+            ("ksh", "shellscript", "export FOO=\"bar\"\necho $FOO"),
             (
                 "plist",
                 "xml",
@@ -296,8 +296,12 @@ mod enabled_tests {
                 "xml",
                 "<Grid xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml\"><TextBlock Text=\"Hi\"/></Grid>",
             ),
-            ("racket", "lisp", "; sum\n(define (add a b) (+ a b))"),
-            ("elisp", "lisp", "; greet\n(defun pica-hi () \"hello\")"),
+            ("racket", "common-lisp", "; sum\n(define (add a b) (+ a b))"),
+            (
+                "elisp",
+                "common-lisp",
+                "; greet\n(defun pica-hi () \"hello\")",
+            ),
             ("nasm", "asm", "; entry\nmov eax, 1\nret"),
             (
                 "wast",
@@ -314,9 +318,9 @@ mod enabled_tests {
                 "python",
                 "load(\"@rules//defs.bzl\", \"pkg\")\nx = 1",
             ),
-            ("ini", "toml", "[core]\neditor = \"pica\"\ntabs = 4"),
-            ("dotenv", "toml", "PICA_THEME = \"dark\"\nPORT = 8080"),
-            ("properties", "toml", "app.name = \"pica\"\napp.port = 8080"),
+            ("ini", "ini", "[core]\neditor = \"pica\"\ntabs = 4"),
+            ("dotenv", "dotenv", "PICA_THEME = \"dark\"\nPORT = 8080"),
+            ("properties", "ini", "app.name = \"pica\"\napp.port = 8080"),
         ];
         for (alias, expected_canonical, code) in alias_samples {
             assert_eq!(
