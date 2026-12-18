@@ -1,7 +1,17 @@
 //! Shared code controls. The document header hosts them only without an editing inspector.
-use super::*;
-use crate::state::WindowState;
+
+use std::ops::Range;
+
+use pica_buffer::BufferOffset;
 use pica_markdown::{RedNode, SyntaxKind, cst};
+use pica_workspace::DocumentId;
+use rune::{Color, El, row, text};
+
+use super::element::CodeBlockOverlayCtx;
+use crate::state::{WindowHost as _, WindowState, WorkbenchState};
+use crate::theme::WorkbenchTheme;
+use crate::ui_kit::button_base;
+use crate::view::blocks::{BlockControl, DisplayChange};
 
 pub(in crate::view) fn inspector(
     window: &WindowState,

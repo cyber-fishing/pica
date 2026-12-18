@@ -15,21 +15,17 @@ use std::rc::Rc;
 use pica_buffer::{BufferOffset, TextSource as _};
 use pica_editor::{
     Container, FindHighlights, LeafKind, ListMarker, ProjectionPolicy, RunStyle, TableView,
-    TokenClass, ViewportProjection,
+    ViewportProjection,
 };
 use pica_workbench::plugins::ids as plugin_ids;
 use pica_workspace::DocumentId;
-use rune::{
-    Color, Cursor, Cx, El, InlineAlign, InlineBox, ScrollSpec, Shadow, Span, TextHighlight,
-    TextStyle, col, el, memo, row, text,
-};
+use rune::{Color, Cursor, Cx, El, ScrollSpec, Shadow, Span, TextStyle, col, el, memo, row, text};
 use rune_kit::ScrollBar as _;
 
 use crate::document::{
     BlockSnapshot, DocumentSnapshot, LeafSnapshot, TextRun, block_snapshot_projected,
     block_snapshot_projected_for_caret,
 };
-use crate::editor_decorations::{QuickFixPopover, diagnostic_squiggle, severity_color};
 use crate::input;
 use crate::layout_engine::DocumentStyleSheet;
 use crate::rich_islands::frontmatter::{
