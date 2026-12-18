@@ -1,8 +1,10 @@
 //! Headless runtime and projection tests for `crate::view`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use super::{blocks::*, document::*, leaves::*, *};
+use crate::editor_decorations::severity_color;
 #[allow(unused_imports)]
-use super::{blocks::*, chrome_tabs::*, document::*, launcher::*, leaves::*, *};
+use pica_editor::TokenClass;
 
 use std::fs;
 use std::ops::Range;

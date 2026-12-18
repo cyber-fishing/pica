@@ -1,12 +1,16 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::ops::Range;
+
+use pica_buffer::BufferOffset;
+use pica_editor::{ProjectionPolicy, ViewportProjection};
+use pica_workspace::DocumentId;
 use rune::{ElementInfo, Env, Runtime};
 use tempfile::TempDir;
 
-use super::*;
-use crate::state::{MAIN_WINDOW_KEY, WorkbenchState};
+use super::resolve::{LeafHit, link_target_at, parse_leaf_key, resolve};
+use crate::state::{MAIN_WINDOW_KEY, WindowHost as _, WorkbenchRead as _, WorkbenchState};
 use crate::test_support::{TestWorkbench, write_workspace_file};
-use pica_workspace::DocumentId;
 
 fn workspace() -> (TempDir, WorkbenchState) {
     TestWorkbench::new().into_state()

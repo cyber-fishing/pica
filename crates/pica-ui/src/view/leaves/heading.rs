@@ -1,5 +1,13 @@
 //! Keep the heading aligned to the text column. Reveal the level on hover.
-use super::*;
+
+use pica_buffer::BufferOffset;
+use rune::{Cursor, El, col, row, text};
+
+use crate::document::LeafSnapshot;
+use crate::layout_engine::DocumentStyleSheet;
+use crate::state::WorkbenchState;
+use crate::theme::WorkbenchTheme;
+use crate::view::blocks::resolve_block_offset;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn frame(
