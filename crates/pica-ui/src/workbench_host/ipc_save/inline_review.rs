@@ -1,0 +1,251 @@
+//! Inline Agent review keep/revert actions, hunk navigation, and cross-window state sync.
+
+use pica_workbench::notices::{NoticeDraft, NoticeKind, NoticeSeverity};
+use pica_workbench::state_graph::g5_runtime::G5Event;
+use pica_workspace::{DocumentId, WorkspaceError};
+use rune::Tx;
+
+use crate::agent_inline_review::InlineDiffViewMode;
+use crate::state::{WindowHost as _, WorkbenchState};
+use crate::workbench_host::open_workspace_path_for_reveal;
+
+pub(in crate::workbench_host) fn sync_windows_after_inline_review(
+    state: &mut WorkbenchState,
+    touched: &[DocumentId],
+) {
+    let save_errors = state.app.inline_review.take_save_errors();
+    for window in state.windows.values_mut() {
+        window.snapshot_cache.borrow_mut().clear();
+        window.sub.files_panel.sync_open_documents(&state.workspace);
+        window.sub.problems.recompute_active_rows(&state.workspace);
+        for &doc_id in touched {
+            window
+                .sub
+                .problems
+                .notify_document_changed(Some(doc_id), &state.workspace);
+        }
+        for (doc_id, err) in &save_errors {
+            let path_str = state
+                .workspace
+                .document_path(*doc_id)
+                .map(|p| p.as_str().to_owned());
+            if matches!(err, WorkspaceError::DiskChanged { .. }) {
+                window.sub.autosave.mark_conflict(*doc_id);
+            }
+            window.sub.notifications.show_document(NoticeDraft {
+                document: Some(*doc_id),
+                kind: NoticeKind::Save,
+                severity: NoticeSeverity::Error,
+                path: path_str,
+                summary: crate::i18n::tr("save_state.failed"),
+                detail: err.to_string(),
+            });
+        }
+    }
+}
+
+enum InlineReviewScope<'a> {
+    Hunks(&'a [u64]),
+    File(DocumentId),
+    All,
+}
+
+fn apply_inline_review(
+    state: &mut WorkbenchState,
+    scope: InlineReviewScope<'_>,
+    keep: bool,
+) -> Result<usize, String> {
+    if !keep
+        && state.windows.values().any(|w| {
+            w.window_focused
+                && w.active_document_id().is_some_and(|id| {
+                    w.active_pane_id(id)
+                        .and_then(|pid| state.workspace.document(id)?.pane(pid))
+                        .is_some_and(|p| p.projection().is_read_only())
+                })
+        })
+    {
+        return Ok(0);
+    }
+    let (count, touched) = match scope {
+        InlineReviewScope::Hunks(ids) => {
+            let mut order = ids.to_vec();
+            if !keep {
+                order.sort_unstable_by(|a, b| b.cmp(a));
+            }
+            let mut count = 0_usize;
+            let mut touched = Vec::new();
+            for id in order {
+                let doc = if keep {
+                    state.app.inline_review.keep_hunk(&mut state.workspace, id)
+                } else {
+                    let ts = state.next_timestamp();
+                    state
+                        .app
+                        .inline_review
+                        .revert_hunk(&mut state.workspace, id, ts)?
+                };
+                if let Some(doc_id) = doc {
+                    count += 1;
+                    if !touched.contains(&doc_id) {
+                        touched.push(doc_id);
+                    }
+                }
+            }
+            (count, touched)
+        }
+        InlineReviewScope::File(doc_id) => {
+            let count = if keep {
+                state
+                    .app
+                    .inline_review
+                    .keep_file(&mut state.workspace, doc_id)
+            } else {
+                let ts = state.next_timestamp();
+                state
+                    .app
+                    .inline_review
+                    .revert_file(&mut state.workspace, doc_id, ts)?
+            };
+            (count, vec![doc_id])
+        }
+        InlineReviewScope::All => {
+            let docs: Vec<DocumentId> = state
+                .app
+                .inline_review
+                .summary(&state.workspace, None)
+                .files
+                .into_iter()
+                .map(|(id, _, _)| id)
+                .collect();
+            let count = if keep {
+                state.app.inline_review.keep_all(&mut state.workspace)
+            } else {
+                let ts = state.next_timestamp();
+                state
+                    .app
+                    .inline_review
+                    .revert_all(&mut state.workspace, ts)?
+            };
+            (count, docs)
+        }
+    };
+    if count > 0 {
+        if state.app.inline_review.is_empty() {
+            let g5_ev = if keep {
+                G5Event::KeepAll
+            } else {
+                G5Event::RevertAll
+            };
+            let _ = state.app.step_g5(g5_ev, "user");
+        }
+        sync_windows_after_inline_review(state, &touched);
+    }
+    Ok(count)
+}
+
+/// Keeps one or more inline Agent hunks by ID, persisting approved edits when a
+/// document has no remaining unconfirmed hunks.
+pub(crate) fn inline_review_keep_hunks(state: &mut WorkbenchState, ids: &[u64]) -> usize {
+    apply_inline_review(state, InlineReviewScope::Hunks(ids), true).unwrap_or(0)
+}
+
+/// Reverts one or more inline Agent hunks by ID in reverse chronological order.
+pub(crate) fn inline_review_revert_hunks(
+    state: &mut WorkbenchState,
+    ids: &[u64],
+) -> Result<usize, String> {
+    apply_inline_review(state, InlineReviewScope::Hunks(ids), false)
+}
+
+/// Keeps all inline Agent hunks in `doc_id`.
+pub(crate) fn inline_review_keep_file(state: &mut WorkbenchState, doc_id: DocumentId) -> usize {
+    apply_inline_review(state, InlineReviewScope::File(doc_id), true).unwrap_or(0)
+}
+
+/// Reverts all inline Agent hunks in `doc_id`.
+pub(crate) fn inline_review_revert_file(
+    state: &mut WorkbenchState,
+    doc_id: DocumentId,
+) -> Result<usize, String> {
+    apply_inline_review(state, InlineReviewScope::File(doc_id), false)
+}
+
+/// Keeps all pending inline Agent hunks across the entire workspace.
+pub(crate) fn inline_review_keep_all(state: &mut WorkbenchState) -> usize {
+    apply_inline_review(state, InlineReviewScope::All, true).unwrap_or(0)
+}
+
+/// Reverts all pending inline Agent hunks across the entire workspace in one action.
+pub(crate) fn inline_review_revert_all(state: &mut WorkbenchState) -> Result<usize, String> {
+    apply_inline_review(state, InlineReviewScope::All, false)
+}
+
+/// Jumps to the next (`forward = true`) or previous pending inline Agent hunk,
+/// opening its document tab when navigating across multiple edited files.
+pub(crate) fn inline_review_navigate(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    forward: bool,
+    tx: &mut Tx,
+) -> bool {
+    let active_doc = state.active_doc_id(window_key);
+    let Some((hunk_id, _, path, offset)) =
+        state
+            .app
+            .inline_review
+            .navigate(&state.workspace, active_doc, forward)
+    else {
+        return false;
+    };
+    open_workspace_path_for_reveal(
+        state,
+        window_key,
+        path.as_str(),
+        tx,
+        move |state, window_key, tx| {
+            state.route(window_key, |w| {
+                w.select_buffer_range(offset..offset, false);
+            });
+            crate::view::scroll_to_hunk_center(state, window_key, Some(hunk_id), tx);
+        },
+    )
+    .is_ok()
+}
+
+/// Switches the inline diff presentation mode (`Inline` / `Split` / `Clean`) and
+/// centers the active changed hunk in the middle of the viewport.
+pub(crate) fn inline_review_set_mode_and_center(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    mode: InlineDiffViewMode,
+    tx: &mut Tx,
+) {
+    state.app.inline_review.set_view_mode(mode);
+    let Some(doc_id) = state
+        .with_window(window_key, |w| w.active_document_id())
+        .flatten()
+    else {
+        return;
+    };
+    if let Some((hunk_id, range)) = state
+        .app
+        .inline_review
+        .active_hunk_in_doc(&state.workspace, doc_id)
+    {
+        state.route(window_key, |w| {
+            let caret_in_hunk = w
+                .workspace
+                .document(doc_id)
+                .and_then(|d| w.window.active_pane_id(doc_id).and_then(|pid| d.pane(pid)))
+                .is_some_and(|p| {
+                    let head = p.selections().primary().head;
+                    head >= range.start && head <= range.end
+                });
+            if !caret_in_hunk {
+                w.select_buffer_range(range.start..range.start, false);
+            }
+        });
+        crate::view::scroll_to_hunk_center(state, window_key, Some(hunk_id), tx);
+    }
+}

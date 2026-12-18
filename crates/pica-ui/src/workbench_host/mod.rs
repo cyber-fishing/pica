@@ -8,7 +8,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use pica_github::{Client as GitHubClient, Endpoints as GitHubEndpoints};
-use pica_mcp::{PreviewStatus, ProposalId, ProposalManifest, ProposalOutcome};
 use pica_publish::{PublishContext, PublishService, Registry as PublishRegistry};
 use pica_settings::{
     MarkdownViewMode, PaneSession, PdfZoom, RecentKind, SessionState, Settings, ViewPosition,
@@ -31,17 +30,15 @@ use crate::editor_decorations::{AgentDecorationStore, QuickFixPopover};
 use crate::export_panel::{ExportPanel, ExportTarget, ExportTerminalEvent};
 use crate::feishu_panel::{FeishuCommand, FeishuHostAction, FeishuHostState};
 use crate::files_panel::{FilesAction, FilesPanel};
-use crate::folders::{FolderAction, FolderBrowserState};
+use crate::folders::FolderBrowserState;
 use crate::github_panel::{DocsPublishContext, GitHubHostAction, GitHubHostState};
 use crate::i18n::LocaleHost;
-use crate::ipc_mcp_host::{
-    IpcEvent, LiveWorkspace, SingleInstanceHost, map_write_mode, parse_write_mode_override,
-};
+use crate::ipc_mcp_host::{IpcEvent, LiveWorkspace, SingleInstanceHost, map_write_mode};
 use crate::media_import::{
     ImportEvent, MediaImportHost, commit_imported_references, partition_dropped_files,
 };
 use crate::menus::MenuCommand;
-use crate::pdf_viewer::{PdfAction, PdfTabState, PdfZoomMode};
+use crate::pdf_viewer::{PdfTabState, PdfZoomMode};
 use crate::persistence::{
     AutosaveController, RecoveryController, STAGED_OPEN_THRESHOLD_BYTES, SaveFlow,
     SessionPersistence, StagedOpenHost, build_session_state, capped_session_tabs, make_tab_session,
@@ -52,7 +49,7 @@ use crate::problems::{ProblemsAction, ProblemsCommand, ProblemsState};
 use crate::publish_panel::{
     PublishHostAction, PublishSidebarState, PublishWizardState, WizardLaunch,
 };
-use crate::quick_open::{QuickOpen, QuickOpenAction};
+use crate::quick_open::QuickOpen;
 use crate::resource_viewer::{ResourceAction, ResourceTabState};
 use crate::review::{ReviewAction, ReviewCommand, ReviewState};
 use crate::rich_islands::RichIslandHub;
@@ -83,6 +80,7 @@ mod session_recovery;
 mod source_text;
 mod studio;
 mod subsystems_dispatch;
+mod transitions;
 mod workspace_panels;
 
 use pending_open::{open_document_then, open_workspace_path_for_reveal};
@@ -104,22 +102,6 @@ pub(crate) struct WindowCtx<'a> {
     pub(crate) app: &'a mut AppSubsystems,
     pub(crate) has_workspace: bool,
     pub(crate) isolated: bool,
-}
-
-impl WindowCtx<'_> {
-    #[must_use]
-    pub(crate) fn applied_settings(&self) -> Arc<Settings> {
-        self.window.settings_panel.applied_settings()
-    }
-
-    #[must_use]
-    pub(crate) fn active_doc_id(&self) -> Option<DocumentId> {
-        self.window.pane.tabs().active()
-    }
-
-    pub(crate) fn toast_error(&mut self, msg: String, now: f64, tx: Option<&mut Tx>) {
-        self.window.sub.toasts.push_error(msg, now, tx);
-    }
 }
 
 impl WorkbenchState {

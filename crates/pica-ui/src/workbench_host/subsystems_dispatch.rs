@@ -1182,7 +1182,7 @@ pub(crate) fn open_disk_comparison_for(
 }
 
 pub(super) fn show_disk_comparison(ctx: &mut WindowCtx<'_>, doc_id: DocumentId) {
-    ctx.window.abort_editor_gestures(ctx.workspace);
+    ctx.prepare_overlay_mount(false, None);
     let (Some(rel), Some(doc)) = (
         ctx.workspace.document_path(doc_id).cloned(),
         ctx.workspace.document(doc_id),

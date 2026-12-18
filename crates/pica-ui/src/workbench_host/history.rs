@@ -18,11 +18,8 @@ pub(crate) fn open_local_history_dialog(state: &mut WorkbenchState, window_key: 
         return;
     };
     state.with_window_ctx(window_key, |ctx| {
+        ctx.prepare_overlay_mount(ctx.window.sub.history_ui.open, Some(tx));
         let window = &mut *ctx.window;
-        window.cancel_composition_in(ctx.workspace);
-        if !window.sub.history_ui.open {
-            crate::window::shortcuts::capture_overlay_origin(window, tx);
-        }
         let _ = window.sub.local_history.drain_updates();
         if window.sub.local_history.is_disk_backed() {
             window
