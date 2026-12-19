@@ -253,7 +253,7 @@ pub(super) fn finalize_block_wrapper(
             .py(cb.padding_y)
             .radius(cb.radius)
             .fill(fill)
-            .border_sides([0.0, 0.0, 0.0, cb.border_left.max(3.0)], accent.alpha(0.82))
+            .border_sides([0.0, 0.0, 0.0, cb.border_left.max(2.5)], accent.alpha(0.58))
             .child(block_element);
     } else if outer.is_quote {
         let qb = ctx.sheet.quote;
@@ -267,8 +267,6 @@ pub(super) fn finalize_block_wrapper(
             .radius(qb.radius);
         if let Some(bg) = qb.background {
             q = q.fill(bg);
-        } else {
-            q = q.fill(theme.sunken.alpha(if theme.dark { 0.30 } else { 0.38 }));
         }
         if qb.border_left > 0.0 {
             q = q.border_sides([0.0, 0.0, 0.0, qb.border_left], qb.accent_color);

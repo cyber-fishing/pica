@@ -154,18 +154,15 @@ pub(crate) fn footnote_chip_widget<S: 'static>(
         .w(chip_w)
         .h(chip_h)
         .center()
-        .radius(4.0)
-        .fill(theme.accent.alpha(if theme.dark { 0.16 } else { 0.11 }))
-        .hover(theme.accent.alpha(if theme.dark { 0.26 } else { 0.19 }))
-        .border(
-            1.0,
-            theme.accent.alpha(if theme.dark { 0.34 } else { 0.26 }),
-        )
+        .radius(3.5)
+        .fill(theme.ink.alpha(if theme.dark { 0.075 } else { 0.05 }))
+        .hover(theme.ink.alpha(if theme.dark { 0.14 } else { 0.10 }))
+        .border(1.0, theme.rule.alpha(0.75))
         .on_press(move |state: &mut S, tx: &mut Tx| on_open(state, payload.clone(), tx))
         .child(
             text(chip_text)
                 .font(theme.mono_xs)
-                .color(theme.accent)
+                .color(theme.ink.alpha(0.78))
                 .a11y_hidden(),
         );
     (chip_w + 3.0, chip_h, baseline, row().px(1.5).child(pill))
@@ -196,11 +193,7 @@ pub(crate) fn glossary_trigger_widget<S: 'static>(
             vault_path: entry.vault_path.clone(),
         },
     };
-    let tint = if entry.mastered {
-        theme.muted
-    } else {
-        theme.accent
-    };
+    let tint = theme.muted;
     let trigger = button_base(
         anchor_key,
         format!("Term definition: {}", entry.term),
@@ -210,13 +203,13 @@ pub(crate) fn glossary_trigger_widget<S: 'static>(
     .h(size)
     .center()
     .radius(size * 0.5)
-    .fill(tint.alpha(if theme.dark { 0.14 } else { 0.10 }))
-    .hover(tint.alpha(if theme.dark { 0.26 } else { 0.18 }))
+    .fill(tint.alpha(if theme.dark { 0.12 } else { 0.09 }))
+    .hover(tint.alpha(if theme.dark { 0.24 } else { 0.18 }))
     .on_press(move |state: &mut S, tx: &mut Tx| on_open(state, payload.clone(), tx))
     .child(
         text("i")
             .font(theme.mono_xs)
-            .color(tint.alpha(0.90))
+            .color(tint.alpha(if entry.mastered { 0.72 } else { 0.90 }))
             .a11y_hidden(),
     );
     (size + 3.0, size, row().px(1.5).child(trigger))

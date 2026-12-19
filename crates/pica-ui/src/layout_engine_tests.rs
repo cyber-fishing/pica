@@ -199,3 +199,113 @@ fn css_margin_collapsing_eliminates_double_block_gaps() {
         );
     }
 }
+
+#[test]
+fn calm_default_syntax_palette_preserves_contrast_hierarchy_and_neutral_prose() {
+    use crate::theme::CalloutFamily;
+
+    let lum = |c: Color| 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+    let composite = |fg: Color, bg: Color| {
+        let a = fg.a.clamp(0.0, 1.0);
+        Color {
+            r: fg.r * a + bg.r * (1.0 - a),
+            g: fg.g * a + bg.g * (1.0 - a),
+            b: fg.b * a + bg.b * (1.0 - a),
+            a: 1.0,
+        }
+    };
+    let contrast = |fg: Color, bg: Color| {
+        let l1 = lum(fg).max(lum(bg));
+        let l2 = lum(fg).min(lum(bg));
+        (l1 + 0.05) / (l2 + 0.05)
+    };
+    let to_srgb = |x: f32| {
+        let c = x.clamp(0.0, 1.0);
+        if c <= 0.003_130_8 {
+            12.92 * c
+        } else {
+            1.055 * c.powf(1.0 / 2.4) - 0.055
+        }
+    };
+    let srgb_spread = |c: Color| {
+        let (r, g, b) = (to_srgb(c.r), to_srgb(c.g), to_srgb(c.b));
+        r.max(g).max(b) - r.min(g).min(b)
+    };
+
+    for dark in [false, true] {
+        let theme = WorkbenchTheme::new(dark);
+        let sheet = DocumentStyleSheet::default_for_theme(theme);
+
+        // Headings and bold stand out through pure ink depth (never dimmer in dark mode).
+        if dark {
+            assert!(lum(theme.syntax.heading) > lum(theme.ink));
+            assert!(lum(theme.strong) > lum(theme.ink));
+        } else {
+            assert!(lum(theme.syntax.heading) < lum(theme.ink));
+            assert!(lum(theme.strong) < lum(theme.ink));
+        }
+
+        // Bold, headings, inline code, and quote bar remain calm near-neutral tones.
+        assert!(srgb_spread(theme.strong) < 0.04, "strong must stay neutral");
+        assert!(
+            srgb_spread(theme.syntax.heading) < 0.04,
+            "heading must stay neutral"
+        );
+        assert!(
+            srgb_spread(theme.syntax.code) < 0.05,
+            "inline code must stay neutral"
+        );
+        assert!(
+            srgb_spread(sheet.quote.accent_color) < 0.04,
+            "quote rule must stay neutral"
+        );
+        assert!(sheet.quote.background.is_none());
+        assert!(sheet.math_block.background.is_none());
+        assert!(sheet.h1.border_bottom > 0.0);
+        assert!(sheet.h1.font.size > sheet.h2.font.size);
+        assert!(sheet.h2.font.size > sheet.h3.font.size);
+        assert!(sheet.h3.font.size > sheet.h4.font.size);
+
+        // Every syntax token meets WCAG AA (>= 4.5:1) over both paper and sunken code surfaces.
+        let tokens = [
+            ("strong", theme.strong),
+            ("heading", theme.syntax.heading),
+            ("link", theme.syntax.link),
+            ("code", theme.syntax.code),
+            ("comment", theme.syntax.comment),
+            ("keyword", theme.syntax.keyword),
+            ("string", theme.syntax.string),
+            ("number", theme.syntax.number),
+            ("type", theme.syntax.ty),
+            ("function", theme.syntax.function),
+            ("property", theme.syntax.property),
+            ("operator", theme.syntax.operator),
+            ("delimiter", theme.syntax.syntax_delimiter),
+        ];
+        for (name, color) in tokens {
+            for (surf_name, surface) in [("paper", theme.paper), ("sunken", theme.sunken)] {
+                let ratio = contrast(composite(color, surface), surface);
+                assert!(
+                    ratio >= 4.5,
+                    "syntax token {name} over {surf_name} (dark={dark}) contrast {ratio:.2} < 4.5"
+                );
+            }
+        }
+
+        // Every callout title accent stays legible over its own callout surface fill.
+        for family in [
+            CalloutFamily::Info,
+            CalloutFamily::Success,
+            CalloutFamily::Warning,
+            CalloutFamily::Danger,
+        ] {
+            let (accent, fill) = theme.callout_colors(family);
+            let bg = composite(fill, theme.paper);
+            let ratio = contrast(composite(accent, bg), bg);
+            assert!(
+                ratio >= 4.5,
+                "callout {family:?} (dark={dark}) contrast {ratio:.2} < 4.5"
+            );
+        }
+    }
+}

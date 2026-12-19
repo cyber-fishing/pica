@@ -155,13 +155,13 @@ pub(crate) fn styled_run_span(
         let st = sheet.strong;
         if is_live {
             span = st.apply_to_span(
-                span.weight(st.weight.unwrap_or(680.0)),
+                span.weight(st.weight.unwrap_or(700.0)),
                 host_size,
                 Some(theme.ink),
                 st.safe_radius(host_lh),
             );
         } else {
-            span = span.weight(st.weight.unwrap_or(680.0));
+            span = span.weight(st.weight.unwrap_or(700.0));
         }
     } else if is_heading {
         span = span.bold();
@@ -195,11 +195,11 @@ pub(crate) fn styled_run_span(
     }
     if style.contains(RunStyle::FOOTNOTE_REF) && !is_syntax {
         span = span
-            .size((host_size * 0.80).max(10.0))
-            .weight(600.0)
-            .color(theme.accent);
+            .size((host_size * 0.78).max(10.0))
+            .weight(560.0)
+            .color(theme.muted);
         if is_live {
-            span = span.bg(theme.accent.alpha(0.12), 2.0);
+            span = span.bg(theme.ink.alpha(if theme.dark { 0.08 } else { 0.055 }), 2.5);
         }
     } else if (style.contains(RunStyle::SUPERSCRIPT) || style.contains(RunStyle::SUBSCRIPT))
         && !is_syntax
@@ -208,10 +208,10 @@ pub(crate) fn styled_run_span(
     }
     if style.contains(RunStyle::LINK) {
         let lk = sheet.link;
-        let lk_color = lk.color.unwrap_or(theme.accent);
+        let lk_color = lk.color.unwrap_or(theme.syntax.link);
         span = span.color(lk_color);
         if lk.underline {
-            span = span.underline(lk_color);
+            span = span.underline(lk_color.alpha(0.40));
         }
         if let Some(bg) = lk.background {
             span = span.bg(bg, lk.safe_radius(host_lh));
@@ -221,11 +221,13 @@ pub(crate) fn styled_run_span(
     {
         let color = match token_class {
             TokenClass::Text | TokenClass::Heading | TokenClass::Table | TokenClass::Code => None,
-            TokenClass::Marker | TokenClass::Delimiter | TokenClass::LinkTarget => {
-                Some(theme.muted)
-            }
-            TokenClass::Math | TokenClass::Link => Some(theme.accent),
-            TokenClass::Frontmatter | TokenClass::Html => Some(theme.preedit),
+            TokenClass::Marker
+            | TokenClass::Delimiter
+            | TokenClass::LinkTarget
+            | TokenClass::Frontmatter
+            | TokenClass::Html => Some(theme.muted),
+            TokenClass::Math => Some(theme.syntax.ty),
+            TokenClass::Link => Some(theme.syntax.link),
         };
         if let Some(color) = color {
             span = span.color(color);

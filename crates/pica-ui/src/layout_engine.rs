@@ -415,7 +415,7 @@ impl DocumentStyleSheet {
                 color: Some(theme.strong),
                 background: None,
                 font_scale: 1.0,
-                weight: Some(680.0),
+                weight: Some(700.0),
                 italic: false,
                 underline: false,
                 radius: 3.0,
@@ -435,9 +435,9 @@ impl DocumentStyleSheet {
             },
         );
         let default_code_bg = if theme.dark {
-            theme.ink.alpha(0.085)
+            theme.ink.alpha(0.065)
         } else {
-            theme.ink.alpha(0.055)
+            theme.ink.alpha(0.048)
         };
         let inline_code = resolve_inline(
             &styles.inline_code,
@@ -449,14 +449,14 @@ impl DocumentStyleSheet {
                 weight: None,
                 italic: false,
                 underline: false,
-                radius: 4.0,
+                radius: 3.5,
             },
         );
         let link = resolve_inline(
             &styles.link,
             theme,
             InlineDefaults {
-                color: Some(theme.accent),
+                color: Some(theme.syntax.link),
                 background: None,
                 font_scale: 1.0,
                 weight: None,
@@ -479,9 +479,9 @@ impl DocumentStyleSheet {
             },
         );
         let default_highlight_bg = if theme.dark {
-            rune::oklcha(0.78, 0.14, 82.0, 0.24)
+            rune::oklcha(0.76, 0.065, 82.0, 0.19)
         } else {
-            rune::oklcha(0.86, 0.14, 86.0, 0.36)
+            rune::oklcha(0.88, 0.068, 86.0, 0.28)
         };
         let highlight = resolve_inline(
             &styles.highlight,
@@ -569,18 +569,18 @@ impl DocumentStyleSheet {
                 color: theme.syntax.heading,
                 background: None,
                 accent_color: theme.rule.alpha(0.65),
-                font_scale: 1.72,
+                font_scale: 1.80,
                 line_height: 1.30,
                 weight: 700.0,
                 italic: false,
                 mono: false,
                 tracking_scale: 0.5,
-                margin_top: (base_gap * 1.8 + 8.0).clamp(12.0, 30.0),
-                margin_bottom: (base_gap + 4.0).clamp(6.0, 22.0),
+                margin_top: (base_gap * 2.4 + 12.0).clamp(18.0, 36.0),
+                margin_bottom: (base_gap + 6.0).clamp(8.0, 24.0),
                 padding_x: 0.0,
                 padding_y: 0.0,
                 border_left: 0.0,
-                border_bottom: 0.0,
+                border_bottom: 1.0,
                 radius: 0.0,
             },
         );
@@ -595,15 +595,15 @@ impl DocumentStyleSheet {
             BlockDefaults {
                 color: theme.syntax.heading,
                 background: None,
-                accent_color: theme.rule.alpha(0.5),
-                font_scale: 1.38,
+                accent_color: theme.rule.alpha(0.45),
+                font_scale: 1.40,
                 line_height: 1.32,
                 weight: 660.0,
                 italic: false,
                 mono: false,
                 tracking_scale: 0.5,
-                margin_top: (base_gap * 2.0 + 8.0).clamp(12.0, 30.0),
-                margin_bottom: (base_gap + 1.0).clamp(5.0, 20.0),
+                margin_top: (base_gap * 2.0 + 10.0).clamp(16.0, 32.0),
+                margin_bottom: (base_gap + 2.0).clamp(6.0, 20.0),
                 padding_x: 0.0,
                 padding_y: 0.0,
                 border_left: 0.0,
@@ -623,13 +623,13 @@ impl DocumentStyleSheet {
                 color: theme.syntax.heading,
                 background: None,
                 accent_color: theme.rule.alpha(0.45),
-                font_scale: 1.16,
+                font_scale: 1.18,
                 line_height: 1.35,
-                weight: 620.0,
+                weight: 630.0,
                 italic: false,
                 mono: false,
                 tracking_scale: 0.5,
-                margin_top: (base_gap * 1.4 + 5.0).clamp(8.0, 24.0),
+                margin_top: (base_gap * 1.5 + 6.0).clamp(10.0, 26.0),
                 margin_bottom: base_gap.clamp(4.0, 16.0),
                 padding_x: 0.0,
                 padding_y: 0.0,
@@ -656,7 +656,7 @@ impl DocumentStyleSheet {
                 italic: false,
                 mono: false,
                 tracking_scale: 0.5,
-                margin_top: (base_gap + 3.0).clamp(6.0, 18.0),
+                margin_top: (base_gap + 4.0).clamp(8.0, 20.0),
                 margin_bottom: (base_gap * 0.8).clamp(3.0, 14.0),
                 padding_x: 0.0,
                 padding_y: 0.0,
@@ -674,9 +674,9 @@ impl DocumentStyleSheet {
             max_inline_scale,
             has_prose_pill,
             BlockDefaults {
-                color: theme.ink.alpha(0.86),
+                color: theme.ink.alpha(0.76),
                 background: None,
-                accent_color: theme.accent.alpha(0.50),
+                accent_color: rune::oklch(if theme.dark { 0.42 } else { 0.76 }, 0.005, 255.0),
                 font_scale: 0.98,
                 line_height: base_lh,
                 weight: 400.0,
@@ -686,10 +686,10 @@ impl DocumentStyleSheet {
                 margin_top: (base_gap * 0.6).clamp(2.0, 16.0),
                 margin_bottom: (base_gap + 4.0).clamp(6.0, 32.0),
                 padding_x: 16.0,
-                padding_y: 4.0,
-                border_left: 3.0,
+                padding_y: 2.0,
+                border_left: 2.5,
                 border_bottom: 0.0,
-                radius: 4.0,
+                radius: 0.0,
             },
         );
 
@@ -703,7 +703,7 @@ impl DocumentStyleSheet {
             BlockDefaults {
                 color: theme.ink,
                 background: None,
-                accent_color: theme.accent,
+                accent_color: theme.syntax.link,
                 font_scale: 0.98,
                 line_height: base_lh,
                 weight: 400.0,
@@ -714,9 +714,9 @@ impl DocumentStyleSheet {
                 margin_bottom: (base_gap + 6.0).clamp(8.0, 32.0),
                 padding_x: 14.0,
                 padding_y: 10.0,
-                border_left: 3.0,
+                border_left: 2.5,
                 border_bottom: 0.0,
-                radius: 8.0,
+                radius: 6.0,
             },
         );
 
@@ -730,7 +730,7 @@ impl DocumentStyleSheet {
             BlockDefaults {
                 color: theme.ink,
                 background: Some(theme.sunken),
-                accent_color: theme.rule.alpha(0.55),
+                accent_color: theme.rule.alpha(0.45),
                 font_scale: 0.875,
                 line_height: 1.62,
                 weight: 400.0,
@@ -743,7 +743,7 @@ impl DocumentStyleSheet {
                 padding_y: 12.0,
                 border_left: 0.0,
                 border_bottom: 0.0,
-                radius: 8.0,
+                radius: 6.0,
             },
         );
 
@@ -799,8 +799,8 @@ impl DocumentStyleSheet {
             false,
             BlockDefaults {
                 color: theme.ink,
-                background: Some(theme.sunken.alpha(if theme.dark { 0.55 } else { 0.45 })),
-                accent_color: theme.rule.alpha(0.55),
+                background: None,
+                accent_color: Color::TRANSPARENT,
                 font_scale: math_block_scale,
                 line_height: 1.45,
                 weight: 400.0,
@@ -809,11 +809,11 @@ impl DocumentStyleSheet {
                 tracking_scale: 0.0,
                 margin_top: (base_gap * 0.7).clamp(4.0, 18.0),
                 margin_bottom: (base_gap + 6.0).clamp(8.0, 32.0),
-                padding_x: 16.0,
-                padding_y: 14.0,
+                padding_x: 12.0,
+                padding_y: 12.0,
                 border_left: 0.0,
                 border_bottom: 0.0,
-                radius: 8.0,
+                radius: 6.0,
             },
         );
 

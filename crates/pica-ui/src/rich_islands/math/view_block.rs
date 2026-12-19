@@ -461,9 +461,9 @@ pub(super) fn block_math_element_impl(
     let mb = sheet.math_block;
     let font_size = mb.font.size;
     let key = MathKey::new(trimmed, true, font_size, mb.color, scale);
-    let bg = mb
+    let pending_bg = mb
         .background
-        .unwrap_or_else(|| theme.sunken.alpha(if theme.dark { 0.52 } else { 0.38 }));
+        .unwrap_or_else(|| theme.sunken.alpha(if theme.dark { 0.32 } else { 0.26 }));
     let approx_tag_w = eq_label.map_or(0.0, |tag| {
         ((tag.chars().count() as f32) * 7.6 + 8.0).clamp(40.0, 128.0)
     });
@@ -537,7 +537,7 @@ pub(super) fn block_math_element_impl(
             };
             let draw_w = (raster.width * fit_ratio).max(1.0);
             let draw_h = (raster.height * fit_ratio).max(1.0);
-            row()
+            let mut box_el = row()
                 .role("img")
                 .label(match eq_label {
                     Some(tag) => format!("Math formula {tag}: {trimmed}"),
@@ -547,38 +547,46 @@ pub(super) fn block_math_element_impl(
                 .px(mb.padding_x)
                 .py(mb.padding_y)
                 .items_center()
-                .fill(bg)
-                .border(1.0, mb.accent_color)
-                .radius(mb.radius)
-                .child(build_numbered_row(
-                    el().key("math-raster-px")
-                        .w(draw_w)
-                        .h(draw_h)
-                        .shrink_by(0.0)
-                        .pixels(&raster.pixels)
-                        .a11y_hidden(),
-                    Some(draw_w),
-                ))
+                .radius(mb.radius);
+            if let Some(bg) = mb.background {
+                box_el = box_el.fill(bg);
+            }
+            if mb.accent_color.a > 0.0 {
+                box_el = box_el.border(1.0, mb.accent_color);
+            }
+            box_el.child(build_numbered_row(
+                el().key("math-raster-px")
+                    .w(draw_w)
+                    .h(draw_h)
+                    .shrink_by(0.0)
+                    .pixels(&raster.pixels)
+                    .a11y_hidden(),
+                Some(draw_w),
+            ))
         }
-        Slot::Pending => row()
-            .role("img")
-            .label(format!("Typesetting math formula: {trimmed}"))
-            .busy(true)
-            .w_full()
-            .min_h((font_size * 1.8).max(32.0))
-            .px(mb.padding_x)
-            .py(mb.padding_y.min(10.0))
-            .items_center()
-            .fill(bg)
-            .border(1.0, mb.accent_color)
-            .radius(mb.radius)
-            .child(build_numbered_row(
+        Slot::Pending => {
+            let mut box_el = row()
+                .role("img")
+                .label(format!("Typesetting math formula: {trimmed}"))
+                .busy(true)
+                .w_full()
+                .min_h((font_size * 1.8).max(32.0))
+                .px(mb.padding_x)
+                .py(mb.padding_y.min(10.0))
+                .items_center()
+                .fill(pending_bg)
+                .radius(mb.radius);
+            if mb.accent_color.a > 0.0 {
+                box_el = box_el.border(1.0, mb.accent_color);
+            }
+            box_el.child(build_numbered_row(
                 text(trimmed)
                     .font(theme.source)
                     .color(theme.muted)
                     .a11y_hidden(),
                 None,
-            )),
+            ))
+        }
         Slot::Failed(err) => {
             let badge = island_warning_badge("LaTeX", theme);
             island_error_shell(

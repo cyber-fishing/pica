@@ -79,7 +79,7 @@ pub(super) fn build_rich_paragraph_preview(
     let s1 = para.len();
     para.push_str("，实现零重叠排版。");
 
-    let mut bold_sp = Span::new(b0, b1).weight(sheet.strong.weight.unwrap_or(680.0));
+    let mut bold_sp = Span::new(b0, b1).weight(sheet.strong.weight.unwrap_or(700.0));
     if let Some(c) = sheet.strong.color {
         bold_sp = bold_sp.color(c);
     }
@@ -125,10 +125,10 @@ pub(super) fn build_rich_paragraph_preview(
         code_sp = code_sp.bg(bg, sheet.inline_code.safe_radius(p.font.line_px()));
     }
 
-    let lk_col = sheet.link.color.unwrap_or(theme.accent);
+    let lk_col = sheet.link.color.unwrap_or(theme.syntax.link);
     let mut link_sp = Span::new(l0, l1).color(lk_col);
     if sheet.link.underline {
-        link_sp = link_sp.underline(lk_col);
+        link_sp = link_sp.underline(lk_col.alpha(0.40));
     }
 
     let sk_col = sheet.strikethrough.color.unwrap_or(theme.muted);
@@ -160,7 +160,7 @@ pub(super) fn build_callout_preview(sheet: &DocumentStyleSheet, theme: Workbench
         .py(cb.padding_y)
         .radius(cb.radius)
         .fill(cb.background.unwrap_or(default_bg))
-        .border_sides([0.0, 0.0, 0.0, cb.border_left.max(3.0)], accent.alpha(0.85))
+        .border_sides([0.0, 0.0, 0.0, cb.border_left.max(2.5)], accent.alpha(0.58))
         .gap(4.0)
         .child(
             row()
@@ -251,7 +251,7 @@ pub(super) fn build_table_preview(sheet: &DocumentStyleSheet, theme: WorkbenchTh
         )
 }
 
-pub(super) fn build_quote_preview(sheet: &DocumentStyleSheet, theme: WorkbenchTheme) -> El {
+pub(super) fn build_quote_preview(sheet: &DocumentStyleSheet, _theme: WorkbenchTheme) -> El {
     let q = sheet.quote;
     let mut card = col()
         .w_full()
@@ -259,11 +259,10 @@ pub(super) fn build_quote_preview(sheet: &DocumentStyleSheet, theme: WorkbenchTh
         .pl(q.padding_x)
         .pr(q.padding_x.min(16.0))
         .py(q.padding_y)
-        .radius(q.radius)
-        .fill(
-            q.background
-                .unwrap_or_else(|| theme.sunken.alpha(if theme.dark { 0.30 } else { 0.38 })),
-        );
+        .radius(q.radius);
+    if let Some(bg) = q.background {
+        card = card.fill(bg);
+    }
     if q.border_left > 0.0 {
         card = card.border_sides([0.0, 0.0, 0.0, q.border_left], q.accent_color);
     }

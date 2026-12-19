@@ -379,7 +379,7 @@ pub(super) fn render_html_details_card(
         text(chevron)
             .shrink_by(0.0)
             .font(theme.label_sm)
-            .color(theme.accent)
+            .color(theme.muted)
             .a11y_hidden(),
     )
     .child(

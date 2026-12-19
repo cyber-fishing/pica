@@ -367,11 +367,11 @@ pub(in crate::view) fn leaf_display(
                          entry: &pica_markdown::GlossaryEntry,
                          alpha_mastered: f32,
                          alpha_active: f32| {
-                            let underline_color = if entry.mastered {
-                                theme.muted.alpha(alpha_mastered)
+                            let underline_color = theme.muted.alpha(if entry.mastered {
+                                alpha_mastered
                             } else {
-                                theme.accent.alpha(alpha_active)
-                            };
+                                alpha_active
+                            });
                             spans.push(Span::new(s_off, e_off).underline(underline_color));
                             let anchor = format!(
                                 "{key_pfx}glossary-term-b{blk_idx}-l{}-{glossary_hit_counter}",

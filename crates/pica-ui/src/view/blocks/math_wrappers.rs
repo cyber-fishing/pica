@@ -517,7 +517,7 @@ pub(in crate::view) fn wrap_containers(
                                 .child(
                                     text(badge_label)
                                         .font(theme.caption_strong)
-                                        .color(theme.accent)
+                                        .color(theme.muted)
                                         .a11y_hidden(),
                                 ),
                         )
@@ -544,7 +544,7 @@ pub(in crate::view) fn wrap_containers(
                     .w_full()
                     .min_w(0.0)
                     .pl(16.0)
-                    .border_sides([0.0, 0.0, 0.0, 3.0], theme.rule)
+                    .border_sides([0.0, 0.0, 0.0, 2.5], sheet.quote.accent_color)
                     .child(out);
             }
             Container::Callout { kind, .. } => {
@@ -555,9 +555,9 @@ pub(in crate::view) fn wrap_containers(
                     .min_w(0.0)
                     .px(14.0)
                     .py(8.0)
-                    .radius(8.0)
+                    .radius(6.0)
                     .fill(fill)
-                    .border_sides([0.0, 0.0, 0.0, 3.0], accent)
+                    .border_sides([0.0, 0.0, 0.0, 2.5], accent.alpha(0.58))
                     .child(out);
             }
         }

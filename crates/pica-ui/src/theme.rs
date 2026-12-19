@@ -108,39 +108,39 @@ pub struct SyntaxColors {
 }
 
 impl SyntaxColors {
-    /// Builds accessible syntax colors for `dark` or light surfaces (cool slate &
-    /// warm editorial coral/amber accents — no green cast).
+    /// Builds calm, low-chroma editorial syntax colors for `dark` or light
+    /// surfaces (neutral ink & stone hierarchy, quiet accents, no green cast).
     #[must_use]
     pub fn new(dark: bool) -> Self {
         if dark {
             Self {
-                syntax_delimiter: oklch(0.58, 0.014, 255.0),
-                heading: oklch(0.855, 0.007, 252.0),
-                link: oklch(0.73, 0.105, 252.0),
-                code: oklch(0.76, 0.082, 26.0),
-                comment: oklch(0.59, 0.012, 255.0),
-                keyword: oklch(0.74, 0.105, 298.0),
-                string: oklch(0.76, 0.082, 76.0),
-                number: oklch(0.76, 0.095, 48.0),
-                ty: oklch(0.75, 0.088, 212.0),
-                function: oklch(0.75, 0.095, 252.0),
-                property: oklch(0.76, 0.082, 24.0),
-                operator: oklch(0.72, 0.048, 232.0),
+                syntax_delimiter: oklch(0.650, 0.008, 255.0),
+                heading: oklch(0.955, 0.004, 250.0),
+                link: oklch(0.770, 0.058, 252.0),
+                code: oklch(0.865, 0.010, 250.0),
+                comment: oklch(0.660, 0.008, 255.0),
+                keyword: oklch(0.825, 0.040, 268.0),
+                string: oklch(0.820, 0.048, 74.0),
+                number: oklch(0.815, 0.052, 54.0),
+                ty: oklch(0.820, 0.036, 224.0),
+                function: oklch(0.915, 0.016, 252.0),
+                property: oklch(0.855, 0.014, 250.0),
+                operator: oklch(0.750, 0.014, 250.0),
             }
         } else {
             Self {
-                syntax_delimiter: oklch(0.54, 0.015, 255.0),
-                heading: oklch(0.22, 0.016, 255.0),
-                link: oklch(0.47, 0.140, 254.0),
-                code: oklch(0.47, 0.125, 24.0),
-                comment: oklch(0.52, 0.015, 255.0),
-                keyword: oklch(0.45, 0.155, 298.0),
-                string: oklch(0.47, 0.120, 68.0),
-                number: oklch(0.48, 0.135, 44.0),
-                ty: oklch(0.44, 0.115, 212.0),
-                function: oklch(0.45, 0.140, 252.0),
-                property: oklch(0.48, 0.125, 24.0),
-                operator: oklch(0.46, 0.055, 232.0),
+                syntax_delimiter: oklch(0.500, 0.010, 255.0),
+                heading: oklch(0.170, 0.008, 255.0),
+                link: oklch(0.415, 0.072, 254.0),
+                code: oklch(0.295, 0.012, 255.0),
+                comment: oklch(0.495, 0.009, 255.0),
+                keyword: oklch(0.365, 0.056, 268.0),
+                string: oklch(0.405, 0.060, 68.0),
+                number: oklch(0.415, 0.062, 48.0),
+                ty: oklch(0.380, 0.046, 224.0),
+                function: oklch(0.235, 0.022, 255.0),
+                property: oklch(0.325, 0.016, 255.0),
+                operator: oklch(0.455, 0.014, 250.0),
             }
         }
     }
@@ -197,8 +197,8 @@ pub(crate) struct WorkbenchTheme {
     pub sunken: Color,
     /// Strong foreground for the title and document text.
     pub ink: Color,
-    /// Distinct default color for Markdown `**strong**` emphasis so key terms
-    /// scan effortlessly in both CJK and Latin prose (customizable via `[styles.strong]`).
+    /// Pure monochrome higher-contrast ink for Markdown `**strong**` emphasis so
+    /// key terms stand out through luminance + weight without color clutter.
     pub strong: Color,
     /// Readable secondary information.
     pub muted: Color,
@@ -295,7 +295,7 @@ impl WorkbenchTheme {
                 raised: oklch(0.262, 0.007, 255.0),
                 sunken: oklch(0.196, 0.006, 255.0),
                 ink: oklch(0.891, 0.011, 250.0),
-                strong: oklch(0.812, 0.062, 72.0),
+                strong: oklch(0.952, 0.004, 250.0),
                 muted: oklch(0.740, 0.019, 255.0),
                 // Opaque low-contrast hairline: avoids linear-light sRGB alpha blowup on dark GPU surfaces.
                 rule: oklch(0.285, 0.006, 255.0),
@@ -335,7 +335,7 @@ impl WorkbenchTheme {
                 raised: oklch(0.998, 0.001, 255.0),
                 sunken: oklch(0.948, 0.003, 255.0),
                 ink: oklch(0.280, 0.026, 255.0),
-                strong: oklch(0.320, 0.105, 256.0),
+                strong: oklch(0.175, 0.008, 255.0),
                 muted: oklch(0.515, 0.009, 255.0),
                 rule: oklch(0.892, 0.005, 255.0),
                 hover: oklcha(0.25, 0.010, 255.0, 0.042),
@@ -404,16 +404,25 @@ impl WorkbenchTheme {
         TextStyle::new(size, weight).lh(lh).tracking(tracking)
     }
 
-    /// Accent and subtle background tint for a callout family.
+    /// Restrained semantic accent and whisper-quiet fill for a callout family.
     #[must_use]
     pub(crate) fn callout_colors(self, family: CalloutFamily) -> (Color, Color) {
-        let accent = match family {
-            CalloutFamily::Info => self.info,
-            CalloutFamily::Success => self.saved,
-            CalloutFamily::Warning => self.warning,
-            CalloutFamily::Danger => self.error,
+        let accent = if self.dark {
+            match family {
+                CalloutFamily::Info => oklch(0.745, 0.056, 250.0),
+                CalloutFamily::Success => oklch(0.740, 0.050, 224.0),
+                CalloutFamily::Warning => oklch(0.775, 0.066, 76.0),
+                CalloutFamily::Danger => oklch(0.740, 0.076, 24.0),
+            }
+        } else {
+            match family {
+                CalloutFamily::Info => oklch(0.435, 0.070, 250.0),
+                CalloutFamily::Success => oklch(0.435, 0.062, 224.0),
+                CalloutFamily::Warning => oklch(0.485, 0.080, 68.0),
+                CalloutFamily::Danger => oklch(0.460, 0.090, 24.0),
+            }
         };
-        (accent, accent.alpha(if self.dark { 0.13 } else { 0.08 }))
+        (accent, accent.alpha(if self.dark { 0.070 } else { 0.042 }))
     }
 
     /// Recessed tonal tray surface for the window titlebar and split-pane tab strips.
@@ -523,65 +532,30 @@ impl WorkbenchTheme {
         }
     }
 
-    /// High-contrast `(fill, border, ink)` tokens for `H1`–`H6` heading-level
+    /// Calm neutral `(fill, border, ink)` tokens for `H1`–`H6` heading-level
     /// badges across the Outline inspector, Live Preview, and Style Studio.
-    ///
-    /// Never calls `.alpha(...)` on already-translucent tokens like `hover`
-    /// (which would overwrite their low alpha and create a muddy mid-gray fill);
-    /// every level meets WCAG >= 4.5:1 contrast over both `canvas` and `paper`.
+    /// Every level meets WCAG >= 4.5:1 contrast over both `canvas` and `paper`.
     #[must_use]
     pub(crate) fn heading_badge_colors(self, level: u8, revealed: bool) -> (Color, Color, Color) {
-        let mix = |a: Color, b: Color, t: f32| Color {
-            r: a.r * (1.0 - t) + b.r * t,
-            g: a.g * (1.0 - t) + b.g * t,
-            b: a.b * (1.0 - t) + b.b * t,
-            a: 1.0,
-        };
         let clamped = level.clamp(1, 6);
-        let lift_target = if self.dark {
-            oklch(0.905, 0.006, 250.0)
-        } else {
-            self.ink
-        };
-        if revealed {
-            let accent_ink = mix(
-                self.accent,
-                lift_target,
-                if self.dark { 0.56 } else { 0.44 },
-            );
-            (
-                self.accent.alpha(if self.dark { 0.14 } else { 0.11 }),
-                self.accent.alpha(if self.dark { 0.36 } else { 0.30 }),
-                accent_ink,
-            )
+        let (dl, db, di, ll, lb, li) = if revealed {
+            (0.300, 0.420, 0.935, 0.902, 0.780, 0.200)
         } else if clamped <= 2 {
-            let accent_ink = mix(
-                self.accent,
-                lift_target,
-                if self.dark { 0.48 } else { 0.38 },
-            );
+            (0.282, 0.372, 0.895, 0.916, 0.822, 0.255)
+        } else {
+            (0.264, 0.342, 0.815, 0.932, 0.854, 0.350)
+        };
+        if self.dark {
             (
-                self.accent.alpha(if self.dark { 0.12 } else { 0.09 }),
-                self.accent.alpha(if self.dark { 0.30 } else { 0.24 }),
-                accent_ink,
+                oklch(dl, 0.007, 255.0),
+                oklch(db, 0.008, 255.0),
+                oklch(di, 0.005, 250.0),
             )
         } else {
             (
-                if self.dark {
-                    oklch(0.268, 0.006, 255.0)
-                } else {
-                    oklch(0.924, 0.004, 255.0)
-                },
-                if self.dark {
-                    oklch(0.352, 0.007, 255.0)
-                } else {
-                    oklch(0.842, 0.006, 255.0)
-                },
-                if self.dark {
-                    oklch(0.825, 0.006, 255.0)
-                } else {
-                    oklch(0.340, 0.010, 255.0)
-                },
+                oklch(ll, 0.005, 255.0),
+                oklch(lb, 0.007, 255.0),
+                oklch(li, 0.010, 255.0),
             )
         }
     }
