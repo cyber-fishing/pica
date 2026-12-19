@@ -81,4 +81,5 @@ PR 描述应简洁写明：
 3. 对增量同构、坐标映射、无损保存或布局零重叠的影响；
 4. 实际执行的验证命令与完整结果（含 `./scripts/check.sh` 与视觉检查结果）；
 5. 尚未覆盖的边界或待真机验收项；
-6. 若改变了用户可见能力，同步更新 [能力状态清单](docs/feature-status.zh-CN.md) 与 [`skills/pica/SKILL.md`](skills/pica/SKILL.md)。
+6. 若改变了用户可见能力，同步更新 [能力状态清单](docs/feature-status.zh-CN.md) 与 [`skills/pica/SKILL.md`](skills/pica/SKILL.md)；
+7. **防同源共谋人工复核**：如本 PR 修改了状态图拓扑（`state_graph/catalog/`、`pica-sync/src/state_graph.rs`）、`observe()` 投影（`graph_bridge.rs`、`overlay_graph.rs`）、覆盖率/文件/不变量棘轮基线，或放宽/删除了既有不变量，必须在 PR 说明中显式单列原因并经人工确认。

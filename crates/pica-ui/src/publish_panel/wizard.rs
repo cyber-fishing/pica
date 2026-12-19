@@ -5,7 +5,6 @@ use pica_publish::{
     Cancellation, ConfigValues, FailureKind, GITHUB_PAGES_KIND, Outcome, Preview, ProgressSink,
     PublishError, PublishPlan, PublishService, Receipt, Step,
 };
-use rune::task::spawn;
 use rune::{TextEdit, Tx, Waker};
 use rune_kit::CopyButtonState;
 
@@ -402,7 +401,7 @@ impl PublishWizardState {
     pub(super) fn set_step(&mut self, next: WizardStep) {
         let prev = std::mem::replace(&mut self.step, next);
         if matches!(prev, WizardStep::ReviewPlan { .. }) {
-            let _ = spawn("publish-plan-cleanup".to_owned(), move || drop(prev));
+            crate::async_slot::spawn_cleanup_or_run("publish-plan-cleanup", move || drop(prev));
         }
     }
 

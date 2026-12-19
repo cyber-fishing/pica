@@ -692,14 +692,14 @@ fn write_json_ast(
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let dir = match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent,
-        _ => Path::new("."),
-    };
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     let mut temp = tempfile::NamedTempFile::new_in(dir)?;
     temp.write_all(bytes)?;
-    temp.persist(path).map_err(|error| error.error)?;
-    Ok(())
+    temp.as_file().sync_all()?;
+    temp.persist(path).map_err(|error| error.error).map(|_| ())
 }
 
 #[cfg(test)]

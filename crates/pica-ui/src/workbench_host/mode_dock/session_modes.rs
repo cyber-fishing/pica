@@ -312,19 +312,16 @@ pub(crate) fn schedule_empty_stage_recent_notes(state: &mut WorkbenchState, wind
         if ctx.isolated || rune::is_headless() {
             ctx.window.sub.empty_stage_recent_notes =
                 scan_workspace_recent_markdown_notes(&root, 5);
-            ctx.window.sub.empty_stage_rx = None;
+            ctx.window.sub.empty_stage_slot.cancel();
             return;
         }
-        let (tx_ch, rx_ch) = std::sync::mpsc::channel();
-        let waker = ctx.window.sub.waker.clone();
-        ctx.window.sub.empty_stage_rx = Some(rx_ch);
-        let _ = rune::task::spawn("pica-empty-stage-recents", move || {
-            let notes = scan_workspace_recent_markdown_notes(&root, 5);
-            let _ = tx_ch.send(notes);
-            if let Some(wake) = waker {
-                wake();
-            }
-        });
+        let _ = ctx
+            .window
+            .sub
+            .empty_stage_slot
+            .spawn("pica-empty-stage-recents", move || {
+                scan_workspace_recent_markdown_notes(&root, 5)
+            });
     });
 }
 

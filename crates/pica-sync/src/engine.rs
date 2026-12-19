@@ -3,9 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::Utc;
@@ -508,6 +506,12 @@ impl<'a> SyncEngine<'a> {
         note: &str,
         mut on_progress: impl FnMut(SyncProgress),
     ) -> SyncResult<SyncReport> {
+        if self.local_state_is_corrupt() {
+            return Err(SyncError::Format(
+                "local sync-state.json is corrupt; refusing destructive 3-way sync and preserving original bytes"
+                    .to_owned(),
+            ));
+        }
         let plan = self.plan_sync()?;
         if plan.is_up_to_date() {
             let mut state = self.load_local_state();
@@ -1056,31 +1060,9 @@ impl<'a> SyncEngine<'a> {
     }
 
     fn materialize_blob_to_path(&self, sha256: &str, rel_path: &str) -> SyncResult<u64> {
-        static NEXT_MAT_SEQ: AtomicU64 = AtomicU64::new(0);
         let target = validate_workspace_rel_path(self.workspace_root, rel_path)?;
         let bytes = self.fetch_blob(sha256)?;
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent).map_err(|e| SyncError::io(parent, e))?;
-        }
-        let name = target
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("file");
-        let seq = NEXT_MAT_SEQ.fetch_add(1, Ordering::Relaxed);
-        let tmp = target.with_file_name(format!(".{name}.{}.{seq}.pica-tmp", std::process::id()));
-        let write_res = (|| -> std::io::Result<()> {
-            let mut f = fs::File::create(&tmp)?;
-            f.write_all(&bytes)?;
-            f.sync_all()
-        })();
-        if let Err(e) = write_res {
-            let _ = fs::remove_file(&tmp);
-            return Err(SyncError::io(&tmp, e));
-        }
-        if let Err(e) = fs::rename(&tmp, &target) {
-            let _ = fs::remove_file(&tmp);
-            return Err(SyncError::io(&target, e));
-        }
+        crate::atomic::write_atomic_synced(&target, &bytes)?;
         Ok(bytes.len() as u64)
     }
 
@@ -1092,6 +1074,12 @@ impl<'a> SyncEngine<'a> {
             sync_app_cache_root().join(ws_hash),
             std::env::temp_dir().join("pica-sync-cache").join(ws_hash),
         )
+    }
+
+    /// Returns the local sync metadata cache directory (for tests).
+    #[cfg(test)]
+    pub(crate) fn state_cache_dir(&self) -> PathBuf {
+        self.cache_dir()
     }
 
     fn cache_dir(&self) -> PathBuf {
@@ -1137,15 +1125,19 @@ impl<'a> SyncEngine<'a> {
     }
 
     fn save_hash_index(&self, index: &LocalHashIndex) {
-        let dir = self.cache_dir();
-        if fs::create_dir_all(&dir).is_ok()
+        let path = self.cache_dir().join("sync-index.json");
+        if !crate::atomic::is_corrupt_json_file::<LocalHashIndex>(&path)
             && let Ok(bytes) = serde_json::to_vec(index)
         {
-            let tmp = dir.join("sync-index.json.tmp");
-            if fs::write(&tmp, bytes).is_ok() {
-                let _ = fs::rename(&tmp, dir.join("sync-index.json"));
-            }
+            let _ = crate::atomic::write_atomic_synced(&path, &bytes);
         }
+    }
+
+    /// Returns `true` if `sync-state.json` exists on disk but cannot be parsed.
+    #[must_use]
+    pub fn local_state_is_corrupt(&self) -> bool {
+        let path = self.cache_dir().join("sync-state.json");
+        crate::atomic::is_corrupt_json_file::<LocalSyncState>(&path)
     }
 
     fn load_local_state(&self) -> LocalSyncState {
@@ -1182,14 +1174,12 @@ impl<'a> SyncEngine<'a> {
     }
 
     fn save_local_state_without_cursor(&self, state: &LocalSyncState) {
-        let dir = self.cache_dir();
-        if fs::create_dir_all(&dir).is_ok()
-            && let Ok(bytes) = serde_json::to_vec(state)
-        {
-            let tmp = dir.join("sync-state.json.tmp");
-            if fs::write(&tmp, bytes).is_ok() {
-                let _ = fs::rename(&tmp, dir.join("sync-state.json"));
-            }
+        let path = self.cache_dir().join("sync-state.json");
+        if crate::atomic::is_corrupt_json_file::<LocalSyncState>(&path) {
+            return;
+        }
+        if let Ok(bytes) = serde_json::to_vec(state) {
+            let _ = crate::atomic::write_atomic_synced(&path, &bytes);
         }
     }
 

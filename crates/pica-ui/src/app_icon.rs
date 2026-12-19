@@ -204,13 +204,20 @@ pub(crate) fn build_runtime_app_icon(pending_attention: bool) -> Result<rune::Ap
 }
 
 /// Asynchronously renders and applies the adaptive Light/Dark Dock & taskbar
-/// icon off the UI thread so startup and review-badge toggles never block.
+/// icon off the UI thread with a generation fence so stale renders never
+/// overwrite newer review-badge toggles.
 pub(crate) fn apply_runtime_app_icon_async(pending_attention: bool) {
+    static ICON_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     if rune::is_headless() {
         return;
     }
-    let _ = rune::task::spawn("pica-app-icon", move || {
-        if let Ok(pair) = build_runtime_app_icon(pending_attention) {
+    let expected = ICON_GEN
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        .wrapping_add(1);
+    crate::async_slot::spawn_cleanup_or_run("pica-app-icon", move || {
+        if let Ok(pair) = build_runtime_app_icon(pending_attention)
+            && ICON_GEN.load(std::sync::atomic::Ordering::SeqCst) == expected
+        {
             let _ = rune::set_app_icon_choice(pair);
         }
     });

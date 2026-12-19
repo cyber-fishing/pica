@@ -105,11 +105,13 @@ enum MonkeyOp {
     PointerDragEdgeStart,
     PointerRelease,
     CaretMotion(u8),
-    // G4: Real Disk Save, External Disk Conflict & Cold Crash Recovery
+    // G4: Real Disk Save, External Disk Conflict, Multi-Window & Cold Crash Recovery
     SaveActiveDoc,
     FaultExternalDiskEdit(u8),
     ResolveConflictKeepMine,
     ResolveConflictReloadDisk,
+    OpenOrCloseAuxWindow,
+    FaultCorruptPersistedFiles,
     FaultCrashAndColdRestart,
     // G5: Agent Read-Only Lock, CLI Write & Inline Review
     ToggleAgentReadOnly,
@@ -124,7 +126,7 @@ enum MonkeyOp {
     PeelToSafeBase,
 }
 
-const ALL_OPS: [MonkeyOp; 40] = [
+const ALL_OPS: [MonkeyOp; 42] = [
     MonkeyOp::SetProjectionLive,
     MonkeyOp::SetProjectionRaw,
     MonkeyOp::SetProjectionReading,
@@ -156,6 +158,8 @@ const ALL_OPS: [MonkeyOp; 40] = [
     MonkeyOp::FaultExternalDiskEdit(0),
     MonkeyOp::ResolveConflictKeepMine,
     MonkeyOp::ResolveConflictReloadDisk,
+    MonkeyOp::OpenOrCloseAuxWindow,
+    MonkeyOp::FaultCorruptPersistedFiles,
     MonkeyOp::FaultCrashAndColdRestart,
     MonkeyOp::ToggleAgentReadOnly,
     MonkeyOp::AgentCliDocWrite(0),
@@ -167,6 +171,17 @@ const ALL_OPS: [MonkeyOp; 40] = [
     MonkeyOp::PeelToSafeBase,
 ];
 
+/// Illegal-write probe candidates used for explicit 10% illegal-edge probing.
+const ILLEGAL_WRITE_OPS: [MonkeyOp; 5] = [
+    MonkeyOp::TypeText(13),
+    MonkeyOp::Undo,
+    MonkeyOp::ImeCommit,
+    MonkeyOp::PluginInvokeWrite,
+    MonkeyOp::AgentCliDocWrite(17),
+];
+
+type SiblingDocSnapshot = (pica_buffer::Revision, String, bool, Vec<(usize, usize)>);
+
 /// Layer 3 lockstep shadow oracle verified against real `WorkbenchState` after
 /// every single operation.
 #[derive(Clone, Debug, Default)]
@@ -176,6 +191,12 @@ struct ShadowModel {
     crash_restarts: usize,
     disk_conflicts_triggered: usize,
     plugin_breaker_trips: usize,
+    sibling_isolation_checks: usize,
+    illegal_probes_blocked: usize,
+    aux_window_ops: usize,
+    corrupt_file_checks: usize,
+    unique_legal_edges: BTreeSet<(String, &'static str)>,
+    unique_illegal_edges: BTreeSet<(String, &'static str)>,
     seen_g1: BTreeSet<String>,
     seen_g2: BTreeSet<String>,
     seen_g3: BTreeSet<String>,
@@ -183,6 +204,53 @@ struct ShadowModel {
     seen_g5: BTreeSet<String>,
     seen_g6_statuses: BTreeSet<String>,
     geometry_audits_passed: usize,
+}
+
+fn op_label(op: MonkeyOp) -> &'static str {
+    match op {
+        MonkeyOp::SetProjectionLive => "SetProjectionLive",
+        MonkeyOp::SetProjectionRaw => "SetProjectionRaw",
+        MonkeyOp::SetProjectionReading => "SetProjectionReading",
+        MonkeyOp::OpenTasksSurface => "OpenTasksSurface",
+        MonkeyOp::ToggleSettings => "ToggleSettings",
+        MonkeyOp::OpenSyntaxStudio => "OpenSyntaxStudio",
+        MonkeyOp::ReturnToWalkDoc => "ReturnToWalkDoc",
+        MonkeyOp::SwitchToOtherDoc => "SwitchToOtherDoc",
+        MonkeyOp::SplitOrFocusPane => "SplitOrFocusPane",
+        MonkeyOp::CloseAndReopenActiveTab => "CloseAndReopenActiveTab",
+        MonkeyOp::ToggleCommandPalette => "ToggleCommandPalette",
+        MonkeyOp::ToggleQuickOpen => "ToggleQuickOpen",
+        MonkeyOp::ToggleFindBar => "ToggleFindBar",
+        MonkeyOp::OpenExportDrawer => "OpenExportDrawer",
+        MonkeyOp::ToggleNotifications => "ToggleNotifications",
+        MonkeyOp::OpenLocalHistory => "OpenLocalHistory",
+        MonkeyOp::CloseDirtyTabAttempt => "CloseDirtyTabAttempt",
+        MonkeyOp::PressEscape => "PressEscape",
+        MonkeyOp::TypeText(_) => "TypeText",
+        MonkeyOp::Undo => "Undo",
+        MonkeyOp::Redo => "Redo",
+        MonkeyOp::ImePreedit => "ImePreedit",
+        MonkeyOp::ImeCommit => "ImeCommit",
+        MonkeyOp::ImeCancelAndZombieCommit => "ImeCancelAndZombieCommit",
+        MonkeyOp::PointerDragEdgeStart => "PointerDragEdgeStart",
+        MonkeyOp::PointerRelease => "PointerRelease",
+        MonkeyOp::CaretMotion(_) => "CaretMotion",
+        MonkeyOp::SaveActiveDoc => "SaveActiveDoc",
+        MonkeyOp::FaultExternalDiskEdit(_) => "FaultExternalDiskEdit",
+        MonkeyOp::ResolveConflictKeepMine => "ResolveConflictKeepMine",
+        MonkeyOp::ResolveConflictReloadDisk => "ResolveConflictReloadDisk",
+        MonkeyOp::OpenOrCloseAuxWindow => "OpenOrCloseAuxWindow",
+        MonkeyOp::FaultCorruptPersistedFiles => "FaultCorruptPersistedFiles",
+        MonkeyOp::FaultCrashAndColdRestart => "FaultCrashAndColdRestart",
+        MonkeyOp::ToggleAgentReadOnly => "ToggleAgentReadOnly",
+        MonkeyOp::AgentCliDocWrite(_) => "AgentCliDocWrite",
+        MonkeyOp::AgentInlineKeepAll => "AgentInlineKeepAll",
+        MonkeyOp::AgentInlineRevertAll => "AgentInlineRevertAll",
+        MonkeyOp::PluginInvokeWrite => "PluginInvokeWrite",
+        MonkeyOp::PluginInjectFaultStrike => "PluginInjectFaultStrike",
+        MonkeyOp::PluginResetBreaker => "PluginResetBreaker",
+        MonkeyOp::PeelToSafeBase => "PeelToSafeBase",
+    }
 }
 
 struct CatalogSets {
@@ -228,11 +296,13 @@ fn install_monkey_plugin(plugins_dir: &Path, rt: &mut TestRuntime) {
         r#"module.exports = {{
   runCommand(cmd) {{
     const doc = JSON.parse(__pica("doc.read", JSON.stringify({{ path: "{WALK_DOC}" }})));
-    const end = doc.content.length;
+    if (typeof doc.text !== "string") {{
+      throw new Error("missing doc.text from doc.read");
+    }}
     __pica("doc.apply_edits", JSON.stringify({{
       path: "{WALK_DOC}",
       expected_revision: doc.revision,
-      edits: [{{ start: end, end: end, replacement: " [p]" }}]
+      edits: [{{ start: 0, end: 0, replacement: "[p] " }}]
     }}));
     if (cmd === "fault") {{
       throw new Error("monkey injected fault");
@@ -252,10 +322,15 @@ fn install_monkey_plugin(plugins_dir: &Path, rt: &mut TestRuntime) {
         .discover_from_dir(plugins_dir, ExternalPluginSource::Workspace, true);
 }
 
+const CORRUPT_STATE_BYTES: &str = "recents = [[[";
+const CORRUPT_SESSION_BYTES: &str = "panes = [[[";
+const CORRUPT_USAGE_BYTES: &str = "{corrupt usage json kept verbatim";
+
 struct LiveMonkeyEnv {
     rt: TestRuntime,
     plugins_dir: tempfile::TempDir,
     recovery_dir: tempfile::TempDir,
+    corrupt_guard_dir: tempfile::TempDir,
     catalog: CatalogSets,
     shadow: ShadowModel,
 }
@@ -264,6 +339,22 @@ impl LiveMonkeyEnv {
     fn boot() -> Self {
         let plugins_dir = tempfile::tempdir().unwrap();
         let recovery_dir = tempfile::tempdir().unwrap();
+        let corrupt_guard_dir = tempfile::tempdir().unwrap();
+        fs::write(
+            corrupt_guard_dir.path().join("state.toml"),
+            CORRUPT_STATE_BYTES,
+        )
+        .unwrap();
+        fs::write(
+            corrupt_guard_dir.path().join("session.toml"),
+            CORRUPT_SESSION_BYTES,
+        )
+        .unwrap();
+        fs::write(
+            corrupt_guard_dir.path().join("usage_stats.json"),
+            CORRUPT_USAGE_BYTES,
+        )
+        .unwrap();
         let wb = TestWorkbench::new()
             .unwatched()
             .enable_all_plugins()
@@ -282,6 +373,7 @@ impl LiveMonkeyEnv {
             rt,
             plugins_dir,
             recovery_dir,
+            corrupt_guard_dir,
             catalog: CatalogSets::build(),
             shadow: ShadowModel::default(),
         }
@@ -294,6 +386,32 @@ impl LiveMonkeyEnv {
             .workspace
             .open_documents()
             .find_map(|(id, p)| (p == &rel).then_some(id))
+    }
+
+    fn other_doc_id(&self) -> Option<DocumentId> {
+        let rel = self.rt.state.workspace.resolve(OTHER_DOC).ok()?;
+        self.rt
+            .state
+            .workspace
+            .open_documents()
+            .find_map(|(id, p)| (p == &rel).then_some(id))
+    }
+
+    /// Bit-for-bit snapshot of untouched sibling document `other.md` (revision,
+    /// full text, dirty flag, and every attached pane selection).
+    fn snapshot_other_doc(&self) -> Option<SiblingDocSnapshot> {
+        let id = self.other_doc_id()?;
+        let doc = self.rt.state.workspace.document(id)?;
+        let sels: Vec<(usize, usize)> = doc
+            .pane_ids()
+            .filter_map(|pid| doc.pane(pid))
+            .flat_map(|p| {
+                p.selections()
+                    .iter()
+                    .map(|s| (s.anchor.get(), s.head.get()))
+            })
+            .collect();
+        Some((doc.revision(), doc.text().to_string(), doc.is_dirty(), sels))
     }
 
     fn walk_text(&self) -> String {
@@ -323,7 +441,24 @@ impl LiveMonkeyEnv {
             + u8::from(g4 != "Clean")
             + u8::from(g5 != "IdleWritable")
             + u8::from(g6 != "Dormant");
-        (format!("{g1}|{g2}|{g3}|{g4}|{g5}|{g6}"), depth)
+        // Sub-stage-enriched fingerprint so deep preconditions explore naturally without magic weights.
+        let win = self.rt.main_win();
+        let panes = win.sub.dock.pane_count().min(2);
+        let active_walk =
+            u8::from(self.rt.state.active_doc_id(MAIN_WINDOW_KEY) == self.walk_doc_id());
+        let has_aux = u8::from(!self.rt.shared_window_keys().is_empty());
+        let has_inline = u8::from(self.rt.state.app.inline_review.total_count() > 0);
+        let conflicted = u8::from(
+            self.walk_doc_id()
+                .is_some_and(|id| win.sub.autosave.is_conflicted(id)),
+        );
+        let ov_depth = self.current_host_write_ctx().overlays.active_count().min(3);
+        (
+            format!(
+                "{g1}|{g2}|{g3}|{g4}|{g5}|{g6}|p={panes}|ov={ov_depth}|w={active_walk}|ir={has_inline}|cf={conflicted}|aux={has_aux}"
+            ),
+            depth,
+        )
     }
 
     fn plugin_status_label(&self) -> &'static str {
@@ -388,6 +523,53 @@ impl LiveMonkeyEnv {
             .unwrap_or(false);
         let text_before = self.walk_text();
         let dirty_before = self.walk_is_dirty();
+        let walk_disk_before = fs::read(self.rt.root().join(WALK_DOC)).ok();
+        let active_is_walk = self.rt.state.active_doc_id(MAIN_WINDOW_KEY) == self.walk_doc_id();
+        let other_before = self.snapshot_other_doc();
+        let is_walk_only_op = matches!(
+            op,
+            MonkeyOp::FaultExternalDiskEdit(_)
+                | MonkeyOp::AgentCliDocWrite(_)
+                | MonkeyOp::PluginInvokeWrite
+                | MonkeyOp::PluginInjectFaultStrike
+        ) || (active_is_walk
+            && matches!(
+                op,
+                MonkeyOp::TypeText(_)
+                    | MonkeyOp::Undo
+                    | MonkeyOp::Redo
+                    | MonkeyOp::ImePreedit
+                    | MonkeyOp::ImeCommit
+                    | MonkeyOp::ImeCancelAndZombieCommit
+                    | MonkeyOp::SaveActiveDoc
+            ));
+        let is_illegal_probe = (!write_allowed_before
+            && matches!(
+                op,
+                MonkeyOp::TypeText(_)
+                    | MonkeyOp::Undo
+                    | MonkeyOp::Redo
+                    | MonkeyOp::ImePreedit
+                    | MonkeyOp::ImeCommit
+                    | MonkeyOp::PluginInvokeWrite
+            ))
+            || (self.shadow.agent_read_only_locked && matches!(op, MonkeyOp::AgentCliDocWrite(_)));
+        let before_key = format!(
+            "{}|{}|{}|{}",
+            status_before["nodes"]["g1"].as_str().unwrap_or("?"),
+            status_before["nodes"]["g2"].as_str().unwrap_or("?"),
+            status_before["nodes"]["g4"].as_str().unwrap_or("?"),
+            status_before["nodes"]["g5"].as_str().unwrap_or("?"),
+        );
+        if is_illegal_probe {
+            self.shadow
+                .unique_illegal_edges
+                .insert((before_key, op_label(op)));
+        } else {
+            self.shadow
+                .unique_legal_edges
+                .insert((before_key, op_label(op)));
+        }
 
         match op {
             MonkeyOp::SetProjectionLive => {
@@ -679,6 +861,55 @@ impl LiveMonkeyEnv {
                     }
                 }
             }
+            MonkeyOp::OpenOrCloseAuxWindow => {
+                let aux_key = self
+                    .rt
+                    .shared_window_keys()
+                    .first()
+                    .map(|k| (*k).to_owned());
+                if let Some(aux_key) = aux_key {
+                    let _ = self.rt.request_close_window(&aux_key);
+                } else {
+                    self.rt.with_tx(|s, tx| {
+                        dispatch_command_effect(s, MAIN_WINDOW_KEY, CommandEffect::NewWindow, tx);
+                    });
+                }
+                self.shadow.aux_window_ops += 1;
+            }
+            MonkeyOp::FaultCorruptPersistedFiles => {
+                let state_path = self.corrupt_guard_dir.path().join("state.toml");
+                let session_path = self.corrupt_guard_dir.path().join("session.toml");
+                let usage_path = self.corrupt_guard_dir.path().join("usage_stats.json");
+                let mut app_state = pica_settings::AppState::load(&state_path);
+                app_state.push_recent(
+                    self.rt.root().to_path_buf(),
+                    pica_settings::RecentKind::Folder,
+                );
+                let _ = app_state.save(&state_path);
+                let session = pica_settings::SessionState::load(&session_path);
+                let _ = session.save(&session_path);
+                {
+                    let mut tracker =
+                        crate::usage_stats::AppUsageTracker::load_at(usage_path.clone());
+                    tracker.record_edit_delta(1, 5);
+                }
+                if fs::read_to_string(&state_path).unwrap_or_default() != CORRUPT_STATE_BYTES {
+                    return Err(format!(
+                        "step #{step_idx} FaultCorruptPersistedFiles: corrupt state.toml was overwritten!"
+                    ));
+                }
+                if fs::read_to_string(&session_path).unwrap_or_default() != CORRUPT_SESSION_BYTES {
+                    return Err(format!(
+                        "step #{step_idx} FaultCorruptPersistedFiles: corrupt session.toml was overwritten!"
+                    ));
+                }
+                if fs::read_to_string(&usage_path).unwrap_or_default() != CORRUPT_USAGE_BYTES {
+                    return Err(format!(
+                        "step #{step_idx} FaultCorruptPersistedFiles: corrupt usage_stats.json was overwritten!"
+                    ));
+                }
+                self.shadow.corrupt_file_checks += 1;
+            }
             MonkeyOp::FaultCrashAndColdRestart => {
                 self.run_crash_and_cold_restart(step_idx)?;
             }
@@ -690,16 +921,25 @@ impl LiveMonkeyEnv {
             }
             MonkeyOp::AgentCliDocWrite(tag) => {
                 let mut res_err: Option<String> = None;
-                let payload = format!("{text_before}\nagent-edit-{tag}\n");
+                let rev = self
+                    .walk_doc_id()
+                    .and_then(|id| self.rt.state.workspace.document(id))
+                    .map_or(0, |d| d.revision().get());
+                let end = text_before.len();
+                let args = serde_json::json!({
+                    "path": WALK_DOC,
+                    "expected_revision": rev,
+                    "edits": [{ "range": { "start": end, "end": end }, "replacement": format!("\nagent-edit-{tag}\n") }]
+                });
                 self.rt.with_tx(|s, tx| {
                     if let Err((code, _)) = handle_cli_command(
                         s,
                         MAIN_WINDOW_KEY,
                         None,
-                        "doc_write",
-                        serde_json::json!({ "path": WALK_DOC, "content": payload }),
+                        "doc_apply_edits",
+                        args,
                         Some("monkey-agent"),
-                        None,
+                        Some("inline-review"),
                         tx,
                     ) {
                         res_err = Some(code);
@@ -800,6 +1040,27 @@ impl LiveMonkeyEnv {
         }
 
         self.rt.settle();
+        // Global blast-radius bound on illegal write probes: zero S2 disk mutation.
+        if is_illegal_probe {
+            let walk_disk_after = fs::read(self.rt.root().join(WALK_DOC)).ok();
+            if walk_disk_after != walk_disk_before {
+                return Err(format!(
+                    "step #{step_idx} ({op:?}) blast-radius violated: illegal probe mutated S2 on disk"
+                ));
+            }
+            self.shadow.illegal_probes_blocked += 1;
+        }
+        // Global sibling-isolation invariant: operations targeting only walk.md must NEVER
+        // mutate untouched sibling document `other.md` (revision, text, dirty flag, or selections).
+        if is_walk_only_op && other_before.is_some() {
+            let other_after = self.snapshot_other_doc();
+            if other_after != other_before {
+                return Err(format!(
+                    "step #{step_idx} ({op:?}) sibling isolation violated: untouched other.md changed while operating on walk.md"
+                ));
+            }
+            self.shadow.sibling_isolation_checks += 1;
+        }
         self.assert_step_invariants(step_idx, op)?;
         Ok(())
     }
@@ -1118,37 +1379,93 @@ fn run_coverage_guided_seed(
         let (fp, depth) = env.current_fingerprint();
         scheduler.observe_state(&fp, depth);
 
-        let blocking = env.rt.main_win().has_blocking_overlay();
-        let dirty = env.walk_is_dirty();
-        let conflicted = env
-            .walk_doc_id()
-            .is_some_and(|id| env.rt.main_win().sub.autosave.is_conflicted(id));
-        let breaker_tripped = env.plugin_status_label() == "PausedCircuitBreaker";
-        let weights: Vec<u64> = ALL_OPS
-            .iter()
-            .map(|op| match op {
-                MonkeyOp::PressEscape if blocking => 9,
-                MonkeyOp::FaultExternalDiskEdit(_) if dirty && !conflicted => 5,
-                MonkeyOp::ResolveConflictKeepMine | MonkeyOp::ResolveConflictReloadDisk
-                    if conflicted =>
-                {
-                    6
-                }
-                MonkeyOp::PluginResetBreaker if breaker_tripped => 5,
-                MonkeyOp::FaultCrashAndColdRestart => 1,
-                MonkeyOp::PeelToSafeBase => {
-                    if step % 28 == 27 {
-                        12
-                    } else {
-                        1
-                    }
-                }
-                _ => 2,
-            })
-            .collect();
-
-        let idx = scheduler.pick_op(&fp, &weights, &mut rng);
-        let mut op = ALL_OPS[idx];
+        // Per `graph-harness` 02/03: pick an orthogonal subgraph uniformly (zero magic weights),
+        // with 10% explicit illegal-write probing whenever write-gates or locks are active.
+        let status = build_state_graph_status_json(&env.rt.state, MAIN_WINDOW_KEY);
+        let write_blocked = !status["doc_write_allowed"].as_bool().unwrap_or(false)
+            || env.shadow.agent_read_only_locked;
+        let mut op = if write_blocked && (rng.next_u64() % 100) < 10 {
+            ILLEGAL_WRITE_OPS[rng.next_usize(ILLEGAL_WRITE_OPS.len())]
+        } else {
+            let target_graph = rng.next_usize(6);
+            let blocking = env.rt.main_win().has_blocking_overlay();
+            let g2_peel = target_graph == 1 && blocking && rng.next_bool();
+            let mask: Vec<u64> = ALL_OPS
+                .iter()
+                .map(|cand| {
+                    let in_graph = match target_graph {
+                        0 => matches!(
+                            cand,
+                            MonkeyOp::SetProjectionLive
+                                | MonkeyOp::SetProjectionRaw
+                                | MonkeyOp::SetProjectionReading
+                                | MonkeyOp::OpenTasksSurface
+                                | MonkeyOp::ToggleSettings
+                                | MonkeyOp::OpenSyntaxStudio
+                                | MonkeyOp::ReturnToWalkDoc
+                                | MonkeyOp::SwitchToOtherDoc
+                                | MonkeyOp::SplitOrFocusPane
+                                | MonkeyOp::CloseAndReopenActiveTab
+                        ),
+                        1 => {
+                            if g2_peel {
+                                matches!(cand, MonkeyOp::PressEscape | MonkeyOp::PeelToSafeBase)
+                            } else {
+                                matches!(
+                                    cand,
+                                    MonkeyOp::ToggleCommandPalette
+                                        | MonkeyOp::ToggleQuickOpen
+                                        | MonkeyOp::ToggleFindBar
+                                        | MonkeyOp::OpenExportDrawer
+                                        | MonkeyOp::ToggleNotifications
+                                        | MonkeyOp::OpenLocalHistory
+                                        | MonkeyOp::CloseDirtyTabAttempt
+                                        | MonkeyOp::PressEscape
+                                )
+                            }
+                        }
+                        2 => matches!(
+                            cand,
+                            MonkeyOp::TypeText(_)
+                                | MonkeyOp::Undo
+                                | MonkeyOp::Redo
+                                | MonkeyOp::ImePreedit
+                                | MonkeyOp::ImeCommit
+                                | MonkeyOp::ImeCancelAndZombieCommit
+                                | MonkeyOp::PointerDragEdgeStart
+                                | MonkeyOp::PointerRelease
+                                | MonkeyOp::CaretMotion(_)
+                        ),
+                        3 => matches!(
+                            cand,
+                            MonkeyOp::SaveActiveDoc
+                                | MonkeyOp::FaultExternalDiskEdit(_)
+                                | MonkeyOp::ResolveConflictKeepMine
+                                | MonkeyOp::ResolveConflictReloadDisk
+                                | MonkeyOp::OpenOrCloseAuxWindow
+                                | MonkeyOp::FaultCorruptPersistedFiles
+                                | MonkeyOp::FaultCrashAndColdRestart
+                        ),
+                        4 => matches!(
+                            cand,
+                            MonkeyOp::ToggleAgentReadOnly
+                                | MonkeyOp::AgentCliDocWrite(_)
+                                | MonkeyOp::AgentInlineKeepAll
+                                | MonkeyOp::AgentInlineRevertAll
+                        ),
+                        _ => matches!(
+                            cand,
+                            MonkeyOp::PluginInvokeWrite
+                                | MonkeyOp::PluginInjectFaultStrike
+                                | MonkeyOp::PluginResetBreaker
+                        ),
+                    };
+                    u64::from(in_graph)
+                })
+                .collect();
+            let idx = scheduler.pick_op(&fp, &mask, &mut rng);
+            ALL_OPS[idx]
+        };
         // Materialize deterministic payload tag for parameterized ops so replay/shrink is exact.
         op = match op {
             MonkeyOp::TypeText(_) => MonkeyOp::TypeText((rng.next_u64() & 0xFF) as u8),
@@ -1164,7 +1481,7 @@ fn run_coverage_guided_seed(
         executed.push(op);
 
         if let Err(err) = env.apply_op(op, step) {
-            let minimal = shrink_minimal(&executed, 40, |cand| replay_ops(cand).is_err());
+            let minimal = shrink_minimal(&executed, 160, |cand| replay_ops(cand).is_err());
             let snap = build_state_graph_status_json(&env.rt.state, MAIN_WINDOW_KEY);
             panic!(
                 "SCC monkey invariant failure on seed={seed:#x} step={step}/{steps}!\n\
@@ -1180,7 +1497,7 @@ fn run_coverage_guided_seed(
     }
 
     if let Err(err) = env.verify_bounded_peel_to_safe_base(steps) {
-        let minimal = shrink_minimal(&executed, 32, |cand| replay_ops(cand).is_err());
+        let minimal = shrink_minimal(&executed, 120, |cand| replay_ops(cand).is_err());
         panic!("SCC monkey final peel failed on seed={seed:#x}: {err}\nminimal={minimal:#?}");
     }
     assert_workbench_invariants(&mut env.rt, InvariantOptions::default(), "monkey-seed-end");
@@ -1197,8 +1514,14 @@ fn layer3_layer4_layer5_multi_seed_scc_shadow_monkey_preserves_all_invariants() 
     let mut all_g4 = BTreeSet::new();
     let mut all_g5 = BTreeSet::new();
     let mut all_g6 = BTreeSet::new();
+    let mut all_legal_edges = BTreeSet::new();
+    let mut all_illegal_edges = BTreeSet::new();
     let mut total_crashes = 0usize;
     let mut total_audits = 0usize;
+    let mut total_sibling_checks = 0usize;
+    let mut total_illegal_blocked = 0usize;
+    let mut total_aux_ops = 0usize;
+    let mut total_corrupt_checks = 0usize;
 
     for seed in [
         0x5730_0001u64,
@@ -1206,33 +1529,39 @@ fn layer3_layer4_layer5_multi_seed_scc_shadow_monkey_preserves_all_invariants() 
         0x5730_0003u64,
         0x5730_0004u64,
     ] {
-        let (shadow, _) = run_coverage_guided_seed(seed, 110, &mut scheduler);
+        let (shadow, _) = run_coverage_guided_seed(seed, 160, &mut scheduler);
         all_g1.extend(shadow.seen_g1);
         all_g2.extend(shadow.seen_g2);
         all_g3.extend(shadow.seen_g3);
         all_g4.extend(shadow.seen_g4);
         all_g5.extend(shadow.seen_g5);
         all_g6.extend(shadow.seen_g6_statuses);
+        all_legal_edges.extend(shadow.unique_legal_edges);
+        all_illegal_edges.extend(shadow.unique_illegal_edges);
         total_crashes += shadow.crash_restarts;
         total_audits += shadow.geometry_audits_passed;
+        total_sibling_checks += shadow.sibling_isolation_checks;
+        total_illegal_blocked += shadow.illegal_probes_blocked;
+        total_aux_ops += shadow.aux_window_ops;
+        total_corrupt_checks += shadow.corrupt_file_checks;
     }
 
     let report = scheduler.report();
     assert!(
-        report.unique_states >= 25,
-        "live SCC monkey should explore >= 25 distinct compound states, got {report:?}"
+        report.unique_states >= 45,
+        "live SCC monkey should explore >= 45 distinct compound states, got {report:?}"
     );
     assert!(
         report.max_compound_depth >= 3,
         "live SCC monkey should reach >= 3-way compound depth, got {report:?}"
     );
     assert!(
-        all_g1.len() >= 4,
-        "live SCC monkey should visit >= 4 G1 nodes, saw {all_g1:?}"
+        all_g1.len() >= 5,
+        "live SCC monkey should visit >= 5 G1 nodes, saw {all_g1:?}"
     );
     assert!(
-        all_g2.len() >= 3,
-        "live SCC monkey should visit >= 3 G2 nodes, saw {all_g2:?}"
+        all_g2.len() >= 4,
+        "live SCC monkey should visit >= 4 G2 nodes, saw {all_g2:?}"
     );
     assert!(
         all_g3.len() >= 3,
@@ -1243,18 +1572,147 @@ fn layer3_layer4_layer5_multi_seed_scc_shadow_monkey_preserves_all_invariants() 
         "live SCC monkey should visit >= 2 G4 nodes, saw {all_g4:?}"
     );
     assert!(
-        all_g5.contains("IdleWritable") && all_g5.contains("ReadOnlyLocked"),
-        "live SCC monkey must exercise both G5 writable & locked modes, saw {all_g5:?}"
+        all_g5.contains("IdleWritable")
+            && all_g5.contains("ReadOnlyLocked")
+            && all_g5.contains("InlineReviewPending"),
+        "live SCC monkey must exercise G5 writable, locked, and inline-review modes, saw {all_g5:?}"
     );
     assert!(
         all_g6.contains("AwakeIdle") || all_g6.contains("PausedCircuitBreaker"),
         "live SCC monkey must exercise live G6 plugin sandbox, saw {all_g6:?}"
     );
     assert!(
+        total_sibling_checks >= 15,
+        "must verify bit-for-bit sibling document isolation, got {total_sibling_checks}"
+    );
+    assert!(
+        total_illegal_blocked >= 10 && all_illegal_edges.len() >= 5,
+        "must probe illegal edges with zero blast radius, got blocked={total_illegal_blocked} unique_illegal={}",
+        all_illegal_edges.len()
+    );
+    assert!(
+        all_legal_edges.len() >= 60,
+        "must explore broad legal edge coverage, got {}",
+        all_legal_edges.len()
+    );
+    assert!(
+        total_aux_ops >= 2,
+        "must exercise dual-window open/close transitions, got {total_aux_ops}"
+    );
+    assert!(
+        total_corrupt_checks >= 2,
+        "must verify corrupt persisted files stay untouched, got {total_corrupt_checks}"
+    );
+    assert!(
         total_crashes >= 1,
         "must execute at least 1 cold crash restart"
     );
-    assert!(total_audits >= 20, "must run periodic L5 geometry audits");
+    assert!(total_audits >= 28, "must run periodic L5 geometry audits");
+}
+
+#[test]
+fn virtual_clock_dual_boundaries_enforce_settle_guard_collision_expiry_and_vm_reclaim() {
+    // 1. G2/G6 SettleGuard (450ms): must NOT settle at 449ms, MUST settle at 450ms.
+    let mut guard = crate::plugin_approval_ui::SettleGuard::new(Some(10.0));
+    assert!(!guard.is_settled());
+    guard.tick_clock(10.449);
+    assert!(
+        !guard.is_settled() && guard.remaining_ms() >= 1,
+        "SettleGuard fired early at 449ms!"
+    );
+    guard.tick_clock(10.450);
+    assert!(
+        guard.is_settled() && guard.remaining_ms() == 0,
+        "SettleGuard failed to unlock at 450ms!"
+    );
+
+    // 2. G5 multi-agent passive collision banner: stays active at TTL-1ms, expires at TTL+1ms.
+    let mut env = LiveMonkeyEnv::boot();
+    env.rt
+        .state
+        .workspace
+        .mcp_mut()
+        .execute_command(
+            "claude-code",
+            "doc_read",
+            serde_json::json!({ "path": WALK_DOC }),
+            None,
+        )
+        .expect("agent A doc_read");
+    env.rt
+        .state
+        .workspace
+        .mcp_mut()
+        .execute_command(
+            "codex",
+            "doc_read",
+            serde_json::json!({ "path": WALK_DOC }),
+            None,
+        )
+        .expect("agent B doc_read");
+    env.rt.settle();
+    let latest_ts = env
+        .rt
+        .state
+        .workspace
+        .mcp()
+        .recent_agent_touches()
+        .iter()
+        .map(|t| t.timestamp_ms)
+        .max()
+        .expect("agent touches recorded");
+    let ttl = crate::agent_inline_review::PASSIVE_COLLISION_DISPLAY_TTL_MS;
+    env.rt.main_win_mut().sub.collision_ui.clock_override_ms = Some(latest_ts + ttl - 1);
+    env.rt.frame(0.1);
+    env.rt.frame(0.05);
+    assert_eq!(
+        build_state_graph_status_json(&env.rt.state, MAIN_WINDOW_KEY)["nodes"]["g5"],
+        "CollisionAlertActive",
+        "G5 collision alert expired prematurely before TTL"
+    );
+    env.rt.main_win_mut().sub.collision_ui.clock_override_ms = Some(latest_ts + ttl + 1);
+    env.rt.frame(0.1);
+    env.rt.frame(0.05);
+    assert_eq!(
+        build_state_graph_status_json(&env.rt.state, MAIN_WINDOW_KEY)["nodes"]["g5"],
+        "IdleWritable",
+        "G5 collision alert failed to expire after TTL"
+    );
+
+    // 3. G6 idle VM reclaim (300s): VM stays alive at 299s, reclaimed at 301s.
+    let walk_id = env.walk_doc_id();
+    let host_ctx = env.current_host_write_ctx();
+    let s = &mut env.rt.state;
+    let win = s.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
+    win.sub
+        .external_plugins
+        .invoke_command_checked(
+            MONKEY_PLUGIN_ID,
+            "write_note",
+            &mut s.workspace,
+            walk_id,
+            false,
+            Some(host_ctx),
+        )
+        .expect("plugin wakes VM");
+    assert_eq!(win.sub.external_plugins.active_vm_count(), 1);
+    let now = std::time::Instant::now();
+    assert_eq!(
+        win.sub
+            .external_plugins
+            .reclaim_idle_vms(now + std::time::Duration::from_secs(299)),
+        0,
+        "plugin VM reclaimed prematurely at 299s"
+    );
+    assert_eq!(win.sub.external_plugins.active_vm_count(), 1);
+    assert_eq!(
+        win.sub
+            .external_plugins
+            .reclaim_idle_vms(now + std::time::Duration::from_secs(301)),
+        1,
+        "plugin VM not reclaimed after 300s idle timeout"
+    );
+    assert_eq!(win.sub.external_plugins.active_vm_count(), 0);
 }
 
 #[test]

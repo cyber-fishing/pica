@@ -382,6 +382,8 @@ pub(crate) struct UsageInsightsSnapshot {
 /// Application-wide persistent local usage tracker (owned by `AppSubsystems`).
 pub(crate) struct AppUsageTracker {
     storage_path: Option<PathBuf>,
+    corrupt_on_disk: bool,
+    persist_slot: TaskSlot<()>,
     data: PersistedUsageStats,
     observed: BTreeMap<DocumentId, (SyntaxId, Revision, DocumentTextStats)>,
     last_tick: Instant,
@@ -405,11 +407,19 @@ impl AppUsageTracker {
     }
 
     fn load_with_path(storage_path: Option<PathBuf>) -> Self {
-        let mut data = storage_path
-            .as_ref()
-            .and_then(|p| fs::read(p).ok())
-            .and_then(|bytes| serde_json::from_slice::<PersistedUsageStats>(&bytes).ok())
-            .unwrap_or_default();
+        let (mut data, corrupt_on_disk) = match storage_path.as_ref() {
+            None => (PersistedUsageStats::default(), false),
+            Some(path) => match fs::read(path) {
+                Ok(bytes) => match serde_json::from_slice::<PersistedUsageStats>(&bytes) {
+                    Ok(parsed) => (parsed, false),
+                    Err(_) => (PersistedUsageStats::default(), true),
+                },
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    (PersistedUsageStats::default(), false)
+                }
+                Err(_) => (PersistedUsageStats::default(), true),
+            },
+        };
         let today = today_key();
         data.total_opens = data.total_opens.saturating_add(1);
         let entry = data.daily.entry(today).or_default();
@@ -418,11 +428,13 @@ impl AppUsageTracker {
         let now = Instant::now();
         let mut tracker = Self {
             storage_path,
+            corrupt_on_disk,
+            persist_slot: TaskSlot::new(),
             data,
             observed: BTreeMap::new(),
             last_tick: now,
             last_persist: now,
-            dirty: true,
+            dirty: !corrupt_on_disk,
         };
         tracker.persist_if_due(true);
         tracker
@@ -599,7 +611,8 @@ impl AppUsageTracker {
     }
 
     pub(super) fn persist_if_due(&mut self, force: bool) {
-        if !self.dirty {
+        if !self.dirty || self.corrupt_on_disk {
+            self.dirty = false;
             return;
         }
         let Some(path) = self.storage_path.clone() else {
@@ -618,9 +631,8 @@ impl AppUsageTracker {
         if force {
             write_atomic(&path, &bytes);
         } else {
-            let _ = rune::task::spawn("pica-save-usage-stats", move || {
-                write_atomic(&path, &bytes);
-            });
+            self.persist_slot
+                .spawn("pica-save-usage-stats", move || write_atomic(&path, &bytes));
         }
     }
 }

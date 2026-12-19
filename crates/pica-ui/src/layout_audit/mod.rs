@@ -277,11 +277,10 @@ pub(crate) fn settle_math_and_layout(rt: &mut Runtime<WorkbenchState>) {
             !w.sub.workspace_stats.is_scanning()
                 && w.sub.problems.is_settled()
                 && w.sub.files_panel.is_note_titles_settled()
-                && w.sub.empty_stage_rx.is_none()
-                && w.sub.location_siblings_titles_rx.is_none()
-                && w.sub.path_probe_rx.is_none()
-                && w.sub.glossary_rx.is_none()
-                && w.sub.custom_syntax_rx.is_none()
+                && !w.sub.empty_stage_slot.is_running()
+                && !w.sub.location_siblings_titles_slot.is_running()
+                && !w.sub.path_probe_slot.is_running()
+                && !w.sub.glossary_slot.is_running()
                 && w.sub.sidecar.is_settled()
                 && !matches!(
                     w.search_host.outline().phase(),

@@ -344,26 +344,38 @@ pub(crate) fn open_private_file(path: &Path, create: bool) -> Result<File, IpcEr
     Ok(file)
 }
 
-/// Atomically writes a JSON discovery record to a `0600` private file.
+/// Atomically writes a JSON discovery record to a `0600` private file via a
+/// unique sibling temp file, `sync_all`, and atomic rename.
 pub(crate) fn write_private_json_atomic<T: Serialize>(
     path: &Path,
     record: &T,
 ) -> Result<(), IpcError> {
+    static NEXT_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let payload = serde_json::to_vec(record).map_err(|err| IpcError::Protocol(err.to_string()))?;
+    let seq = NEXT_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp_name = format!(
-        ".{}.tmp-{}",
+        ".{}.tmp-{}-{seq}",
         path.file_name().and_then(|n| n.to_str()).unwrap_or("ipc"),
         std::process::id()
     );
     let tmp_path = path
         .parent()
         .map_or_else(|| PathBuf::from(&tmp_name), |parent| parent.join(&tmp_name));
-    let mut file = open_private_file(&tmp_path, true)?;
-    file.set_len(0)?;
-    file.write_all(&payload)?;
-    file.sync_all()?;
-    drop(file);
-    std::fs::rename(&tmp_path, path)?;
+    let write_res = (|| -> Result<(), IpcError> {
+        let mut file = open_private_file(&tmp_path, true)?;
+        file.set_len(0)?;
+        file.write_all(&payload)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    if let Err(err) = std::fs::rename(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err.into());
+    }
     Ok(())
 }
 

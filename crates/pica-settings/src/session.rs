@@ -158,32 +158,30 @@ impl SessionState {
     }
 
     /// Loads `path`. A missing, unreadable or corrupt file yields an empty
-    /// session, and so does one from a newer Pica, which [`save`] leaves
-    /// alone.
+    /// session, and so does one from a newer Pica; [`save`] leaves newer or
+    /// corrupt files untouched on disk.
     ///
     /// [`save`]: Self::save
     #[must_use]
     pub fn load(path: &Path) -> Self {
         match read_versioned(path, SESSION_VERSION) {
             Versioned::Current(input) => toml::from_str(&input).unwrap_or_default(),
-            Versioned::Unusable => std::fs::read_to_string(path)
-                .ok()
-                .and_then(|input| migrate_v1(&input))
-                .unwrap_or_default(),
-            Versioned::Newer => Self::default(),
+            Versioned::Older(input) => migrate_v1(&input).unwrap_or_default(),
+            Versioned::Missing | Versioned::Newer | Versioned::Corrupt => Self::default(),
         }
     }
 
     /// Atomically writes the session to `path`, unless the file there was
-    /// written by a newer Pica, so downgrading and upgrading again loses
-    /// nothing.
+    /// written by a newer Pica or is corrupt on disk.
     ///
     /// # Errors
     ///
     /// Returns a serialization or I/O error; the old file is untouched.
     pub fn save(&self, path: &Path) -> Result<(), SettingsError> {
-        if matches!(read_versioned(path, SESSION_VERSION), Versioned::Newer) {
-            return Ok(());
+        match read_versioned(path, SESSION_VERSION) {
+            Versioned::Newer | Versioned::Corrupt => return Ok(()),
+            Versioned::Current(raw) if toml::from_str::<Self>(&raw).is_err() => return Ok(()),
+            Versioned::Missing | Versioned::Current(_) | Versioned::Older(_) => {}
         }
         write_atomic(path, toml::to_string_pretty(self)?.as_bytes())
     }
@@ -321,6 +319,18 @@ mod tests {
         assert!(SessionState::load(&path).panes.is_empty());
         sample().save(&path).expect("save is a no-op");
         assert_eq!(std::fs::read_to_string(&path).expect("read"), newer);
+    }
+
+    #[test]
+    fn a_corrupt_session_file_is_never_overwritten() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        for corrupt in ["panes = [[[", "version = 2\npanes = 123\n"] {
+            let path = directory.path().join("session.toml");
+            std::fs::write(&path, corrupt).expect("write");
+            assert_eq!(SessionState::load(&path), SessionState::default());
+            sample().save(&path).expect("corrupt save must be a no-op");
+            assert_eq!(std::fs::read_to_string(&path).expect("read"), corrupt);
+        }
     }
 
     #[test]

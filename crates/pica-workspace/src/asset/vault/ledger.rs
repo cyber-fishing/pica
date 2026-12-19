@@ -68,6 +68,13 @@ impl LedgerCheck {
 }
 
 impl AssetLedger {
+    /// Refuses overwriting an existing `ledger.json` that is unreadable, corrupt
+    /// JSON, or from an unsupported schema version.
+    pub(crate) fn ensure_not_corrupt(vault_abs: &Path) -> Result<(), WorkspaceError> {
+        let _ = Self::load_for_update(vault_abs)?;
+        Ok(())
+    }
+
     pub(crate) fn load_for_update(vault: &Path) -> Result<(Self, LedgerCheck), WorkspaceError> {
         let path = check_location(vault)?;
         let (bytes, metadata) = match disk::read_regular(&path, &path) {
@@ -131,5 +138,28 @@ impl AssetLedger {
             check.save(&ledger)?;
         }
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn corrupt_ledger_json_is_never_overwritten_by_save() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let vault = tmp.path().join(".pica-assets");
+        std::fs::create_dir_all(&vault).expect("mkdir");
+        let ledger_path = vault.join(MEDIA_LEDGER_FILE);
+        let corrupt = "{corrupt ledger bytes kept verbatim";
+        std::fs::write(&ledger_path, corrupt).expect("write corrupt");
+
+        let loaded = AssetLedger::load(&vault);
+        assert!(loaded.entries.is_empty());
+        assert!(loaded.save(&vault).is_err());
+        assert_eq!(
+            std::fs::read_to_string(&ledger_path).expect("read"),
+            corrupt
+        );
     }
 }

@@ -48,6 +48,56 @@ jobs:
         run: |
           cargo test --locked -p pica-ui --lib interaction_audit_tests::fuzz_deep_nightly -- --ignored --nocapture
 
+  scc-state-graph-monkey:
+    name: Multi-seed SCC L3/L4/L5 state-graph monkey (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: 'true'
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libfontconfig1-dev libfreetype6-dev libx11-dev libx11-xcb-dev \
+            libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxcb-xkb-dev libxi-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libxrandr-dev libwayland-dev libdbus-1-dev pkg-config
+      - name: Run multi-seed SCC state-graph monkey stress campaign
+        run: |
+          for seed in 573001 573002 573003 573004; do
+            PICA_MONKEY_SEED=$seed PICA_MONKEY_STEPS=600 \
+              cargo test --locked -p pica-ui --lib state_graph_monkey_tests::scc_monkey_stress_from_env -- --ignored --nocapture
+          done
+
+  core-coverage-and-mutation:
+    name: Tier-3 core coverage ratchet & mutation spot-check (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: 'true'
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov,cargo-mutants
+      - name: Generate Tier-3 core coverage JSON and enforce directory ratchet
+        run: |
+          cargo llvm-cov --locked -p pica-workbench -p pica-sync -p pica-workspace -p pica-ipc \
+            --json --output-path /tmp/pica-core-cov.json
+          python3 -I scripts/check-coverage-ratchet.py --report /tmp/pica-core-cov.json
+      - name: Run targeted mutation spot-check on state-graph cores
+        run: |
+          cargo mutants --cargo-arg=--locked -p pica-sync --file crates/pica-sync/src/state_graph.rs --timeout 60
+          cargo mutants --cargo-arg=--locked -p pica-workbench --file crates/pica-workbench/src/state_graph/write_gate.rs --timeout 60
+
   export-visual-check:
     name: Kitchen-sink PDF/HTML export & Typst PNG render
     runs-on: ubuntu-latest

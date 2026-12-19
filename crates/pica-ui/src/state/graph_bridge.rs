@@ -277,6 +277,7 @@ impl G4TrackerMut<'_> {
 
 impl AppSubsystems {
     /// Returns the workspace-scoped `G4` persistence node for `doc_id`.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn g4_node_for(&self, doc_id: DocumentId, is_dirty: bool) -> G4Node {
         if let Some(&node) = self.doc_persistence_nodes.get(&doc_id) {
@@ -335,7 +336,7 @@ impl AppSubsystems {
         .start_save(doc_id, &label);
     }
 
-    /// Maps a completed `SaveFlow` outcome to its exact `G4` transition.
+    /// Maps a completed `SaveFlow` outcome to its exact `G4` transition trace.
     pub(crate) fn record_g4_save_outcome(
         &mut self,
         doc_id: DocumentId,
@@ -343,10 +344,6 @@ impl AppSubsystems {
         outcome: &Result<SaveOutcome, WorkspaceError>,
         newer_edits: bool,
     ) -> G4StepResult {
-        // Any `FinishedSave` drained from `SaveFlow` came from an in-flight save;
-        // normalize the node to `Saving` first even if a watcher-triggered conflict
-        // bypassed `BeginSave`.
-        self.doc_persistence_nodes.insert(doc_id, G4Node::Saving);
         let event = match outcome {
             Ok(SaveOutcome::Saved) if newer_edits => G4Event::SavedWithNewerEdits,
             Ok(SaveOutcome::Saved) => G4Event::SavedExact,
@@ -355,7 +352,14 @@ impl AppSubsystems {
             }
             Err(_) => G4Event::IoError,
         };
-        self.step_g4(doc_id, doc_label, event)
+        let res = step_g4(
+            G4Node::Saving,
+            event,
+            doc_label,
+            Some(&mut self.graph_trace),
+        );
+        self.doc_persistence_nodes.insert(doc_id, res.next);
+        res
     }
 
     /// Drops stale `G4` persistence tracking entries for documents no longer open in `workspace`.
@@ -364,14 +368,9 @@ impl AppSubsystems {
             .retain(|&id, _| workspace.document(id).is_some() || self.save_flow.is_saving(id));
     }
 
-    /// Returns `true` when `G5` currently holds the Agent Read-Only Safety Lock.
-    #[must_use]
-    pub(crate) fn is_agent_read_only_locked(&self) -> bool {
-        self.agent_review_node == G5Node::ReadOnlyLocked
-    }
-
-    /// Reconciles `G5` (`agent_review_node`) with the active `settings.mcp.write_mode`
-    /// whenever settings are loaded, previewed, or reloaded from disk (`#569`).
+    /// Traces `G5` lock transitions when `settings.mcp.write_mode` changes.
+    /// Live `G5` node observation always derives directly from authoritative state
+    /// via [`observe_g5_node`] (zero shadow drift).
     pub(crate) fn sync_g5_write_mode(
         &mut self,
         write_mode: pica_settings::McpWriteMode,
@@ -380,18 +379,27 @@ impl AppSubsystems {
     ) {
         let want_locked = write_mode == pica_settings::McpWriteMode::ReadOnly;
         if want_locked && self.agent_review_node != G5Node::ReadOnlyLocked {
-            if self.agent_review_node == G5Node::IdleWritable {
-                let _ = self.step_g5(G5Event::EngageReadOnlyLock, "settings");
-            } else {
-                self.agent_review_node = G5Node::ReadOnlyLocked;
-            }
+            let _ = step_g5(
+                G5Node::IdleWritable,
+                G5Event::EngageReadOnlyLock,
+                "settings",
+                Some(&mut self.graph_trace),
+            );
+            self.agent_review_node = G5Node::ReadOnlyLocked;
         } else if !want_locked && self.agent_review_node == G5Node::ReadOnlyLocked {
-            let _ = self.step_g5(G5Event::ReleaseReadOnlyLock, "settings");
-            if has_inline_hunks {
-                self.agent_review_node = G5Node::InlineReviewPending;
+            let _ = step_g5(
+                G5Node::ReadOnlyLocked,
+                G5Event::ReleaseReadOnlyLock,
+                "settings",
+                Some(&mut self.graph_trace),
+            );
+            self.agent_review_node = if has_inline_hunks {
+                G5Node::InlineReviewPending
             } else if has_proposals {
-                self.agent_review_node = G5Node::ReviewRequiredQueued;
-            }
+                G5Node::ReviewRequiredQueued
+            } else {
+                G5Node::IdleWritable
+            };
         }
     }
 
@@ -416,6 +424,73 @@ fn collect_trace_lines(trace: &TransitionTrace, limit: usize) -> Vec<String> {
         .collect()
 }
 
+/// Pure read-only `observe()` projection deriving canonical `G4` persistence node
+/// directly from authoritative workspace & window subsystems (zero shadow drift).
+#[must_use]
+pub(crate) fn observe_g4_node(
+    state: &WorkbenchState,
+    window_key: &str,
+    active_doc: Option<DocumentId>,
+) -> G4Node {
+    if active_doc.is_none()
+        && state
+            .windows
+            .get(window_key)
+            .is_some_and(|w| w.sub.staged_open.active_path().is_some())
+    {
+        return G4Node::StagedLoading;
+    }
+    let Some(id) = active_doc else {
+        return G4Node::Clean;
+    };
+    if state.app.save_flow.is_saving(id) {
+        G4Node::Saving
+    } else if state
+        .windows
+        .values()
+        .any(|w| w.sub.autosave.is_conflicted(id))
+    {
+        G4Node::DiskConflict
+    } else if state
+        .windows
+        .values()
+        .any(|w| w.sub.save_errors.contains_key(&id))
+    {
+        G4Node::SaveFailed
+    } else if state
+        .workspace
+        .document(id)
+        .is_some_and(pica_editor::DocumentSession::is_dirty)
+    {
+        G4Node::Dirty
+    } else {
+        G4Node::Clean
+    }
+}
+
+/// Pure read-only `observe()` projection deriving canonical `G5` Agent review node
+/// directly from authoritative settings, collision banner, inline review, and MCP queue.
+#[must_use]
+pub(crate) fn observe_g5_node(state: &WorkbenchState, window_key: &str) -> G5Node {
+    if state.applied_settings(window_key).mcp.write_mode == pica_settings::McpWriteMode::ReadOnly {
+        return G5Node::ReadOnlyLocked;
+    }
+    if state
+        .windows
+        .get(window_key)
+        .is_some_and(|w| w.sub.collision_ui.active_doc_has_banner)
+    {
+        return G5Node::CollisionAlertActive;
+    }
+    if state.app.inline_review.total_count() > 0 {
+        return G5Node::InlineReviewPending;
+    }
+    if state.workspace.mcp().proposals().count() > 0 {
+        return G5Node::ReviewRequiredQueued;
+    }
+    G5Node::IdleWritable
+}
+
 /// Builds the live `state_graph` diagnostic snapshot exposed by `pica status --json` (`#565`).
 #[must_use]
 pub(crate) fn build_state_graph_status_json(
@@ -429,12 +504,6 @@ pub(crate) fn build_state_graph_status_json(
             .owns_window(window_key, |k| state.windows.contains_key(k));
 
     let active_doc = state.active_doc_id(window_key);
-    let active_dirty = active_doc.is_some_and(|id| {
-        state
-            .workspace
-            .document(id)
-            .is_some_and(pica_editor::DocumentSession::is_dirty)
-    });
     let active_proj = state.windows.get(window_key).and_then(|w| {
         let id = active_doc?;
         let pane_id = w.active_pane_id(id)?;
@@ -472,10 +541,8 @@ pub(crate) fn build_state_graph_status_json(
             )
         };
 
-    let g4_id = active_doc
-        .map(|id| state.app.g4_node_for(id, active_dirty).g4_node_id())
-        .unwrap_or("Clean");
-    let g5_id = state.app.agent_review_node.g5_node_id();
+    let g4_id = observe_g4_node(state, window_key, active_doc).g4_node_id();
+    let g5_id = observe_g5_node(state, window_key).g5_node_id();
     let app_lines = collect_trace_lines(&state.app.graph_trace, 16);
 
     serde_json::json!({

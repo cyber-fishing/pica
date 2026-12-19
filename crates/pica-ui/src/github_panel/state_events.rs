@@ -4,7 +4,6 @@ use std::time::{Duration, Instant};
 use pica_git::{GitConfig, Timeouts};
 use pica_workspace::ScanCancel;
 use rune::Tx;
-use rune::task::spawn;
 
 use crate::i18n;
 use crate::ui_kit::is_site_link;
@@ -188,7 +187,9 @@ impl GitHubHostState {
             dialog.cancel.cancel();
             self.docs_run_id = self.docs_run_id.saturating_add(1);
             if matches!(dialog.stage, DocsSiteStage::Review(_)) {
-                let _ = spawn("github-docs-cleanup".to_owned(), move || drop(dialog));
+                crate::async_slot::spawn_cleanup_or_run("github-docs-cleanup", move || {
+                    drop(dialog);
+                });
             }
         }
     }
@@ -288,9 +289,12 @@ impl GitHubHostState {
                 if !active {
                     if let Ok(saved) = result {
                         let service = Arc::clone(&self.service);
-                        let _ = spawn("github-undo-stale-signin".to_owned(), move || {
-                            let _ = service.undo_sign_in(&saved);
-                        });
+                        crate::async_slot::spawn_cleanup_or_run(
+                            "github-undo-stale-signin",
+                            move || {
+                                let _ = service.undo_sign_in(&saved);
+                            },
+                        );
                     }
                     return;
                 }

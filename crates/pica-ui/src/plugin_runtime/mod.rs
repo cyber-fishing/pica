@@ -31,12 +31,12 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use pica_settings::{
-    DiscoveredExternalPlugin, ExternalPluginCommand, ExternalPluginLoadIssue, PluginSettings,
-    discover_external_plugins,
-};
 #[cfg(test)]
-use pica_settings::{ExternalPluginSource, discover_external_plugins_in_dir};
+use pica_settings::discover_external_plugins_in_dir;
+use pica_settings::{
+    DiscoveredExternalPlugin, ExternalPluginCommand, ExternalPluginLoadIssue, ExternalPluginSource,
+    PluginSettings, discover_external_plugins,
+};
 use pica_workbench::plugin_contract::{
     CONTRACT_MAX_CONSECUTIVE_FAILURES, MAX_HEAP_BYTES, permission_spec, requires_content_hash_trust,
 };
@@ -274,13 +274,23 @@ impl ExternalPluginRuntime {
     }
 
     /// Creates an empty runtime backed by the default persistent approval store
-    /// and OS keyring secret vault (zero VMs spawned).
+    /// and OS keyring secret vault (zero VMs spawned), preserving corrupt files.
     #[must_use]
     pub(crate) fn new_persistent() -> Self {
-        let store_path = pica_settings::user_data_dir().join("plugin-approvals.json");
-        let approvals = PluginApprovalStore::load(store_path)
-            .unwrap_or_else(|_| PluginApprovalStore::in_memory());
-        Self::with_approvals(approvals)
+        let path = pica_settings::user_data_dir().join("plugin-approvals.json");
+        match PluginApprovalStore::load(&path) {
+            Ok(approvals) => Self::with_approvals(approvals),
+            Err(err) => {
+                let mut rt = Self::with_approvals(PluginApprovalStore::in_memory());
+                let reason = format!("corrupt plugin-approvals.json preserved untouched: {err}");
+                rt.discovery_issues.push(ExternalPluginLoadIssue {
+                    path,
+                    source: ExternalPluginSource::UserConfig,
+                    reason,
+                });
+                rt
+            }
+        }
     }
 
     /// Creates an isolated in-memory runtime (ideal for tests and isolated windows).
@@ -677,17 +687,13 @@ impl ExternalPluginRuntime {
                 changed = true;
             }
         }
-        if self.reclaim_idle_vms(Instant::now()) > 0 {
-            changed = true;
-        }
-        changed
+        changed | (self.reclaim_idle_vms(Instant::now()) > 0)
     }
 }
 
 fn is_timeout_error(msg: &str) -> bool {
     let lower = msg.to_ascii_lowercase();
-    lower.contains("time slice")
-        || lower.contains("timeout")
-        || lower.contains("step limit")
-        || lower.contains("cpu")
+    ["time slice", "timeout", "step limit", "cpu"]
+        .into_iter()
+        .any(|needle| lower.contains(needle))
 }

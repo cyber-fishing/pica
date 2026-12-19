@@ -300,7 +300,7 @@ impl MathStore {
     ) {
         let store = self.clone();
         let expected_gen = self.generation();
-        let _ = task::spawn("pica-math-scan", move || {
+        if task::spawn("pica-math-scan", move || {
             if store.generation() != expected_gen {
                 return;
             }
@@ -320,7 +320,11 @@ impl MathStore {
                 return;
             }
             store.prefetch_batch(keys, priority);
-        });
+        })
+        .is_err()
+        {
+            // Worker pool unavailable: skip speculative prefetch; visible formulas render on demand.
+        }
     }
 
     /// Returns `true` when `source` is already rasterized as a ready inline

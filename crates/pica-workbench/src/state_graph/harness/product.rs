@@ -117,17 +117,21 @@ impl ProductState {
             + u8::from(self.g6 != PluginLifecycleNode::Dormant)
     }
 
-    /// Compact state fingerprint used by [`super::CoverageGuidedScheduler`].
+    /// Sub-stage-enriched state fingerprint used by [`super::CoverageGuidedScheduler`]
+    /// so deep multi-step preconditions explore naturally without magic op weights.
     #[must_use]
     pub fn fingerprint(&self) -> String {
         format!(
-            "{}|{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}|ov={}|st={}|s3={}",
             self.g1.g1_node_id(),
             self.g2.active_g2_node(),
             self.g3.g3_node_id(),
             self.g4.g4_node_id(),
             self.g5.g5_node_id(),
             self.g6.g6_node_id(),
+            self.g2.active_count().min(3),
+            self.plugin_strikes.min(3),
+            u8::from(self.s3_draft_active),
         )
     }
 }

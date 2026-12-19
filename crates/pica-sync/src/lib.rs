@@ -9,12 +9,14 @@
 //! - 3-way multi-device bidirectional sync with non-destructive conflict copies,
 //!   single-file / full-snapshot restore, and unreferenced blob garbage collection.
 
+mod atomic;
 mod backend;
 mod credentials;
 mod crypto;
 mod engine;
 mod error;
 mod model;
+pub mod state_graph;
 
 pub use backend::{LocalDirBackend, S3Backend, SyncBackend, WebDavBackend, open_backend};
 pub use credentials::{

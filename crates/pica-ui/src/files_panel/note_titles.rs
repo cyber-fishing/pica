@@ -121,20 +121,28 @@ impl NoteTitleCache {
         }
 
         if let Some(waker) = waker.filter(|_| !(cfg!(test) || rune::is_headless())) {
-            for (key, _) in &to_probe {
+            let keys: Vec<String> = to_probe.iter().map(|(k, _)| k.clone()).collect();
+            for key in &keys {
                 self.pending.insert(key.clone());
                 self.stale.remove(key);
             }
             let tx = self.tx.clone();
             let waker = waker.clone();
-            let _ = rune::task::spawn("pica-files-note-titles", move || {
+            if rune::task::spawn("pica-files-note-titles", move || {
                 let results: NoteTitleBatch = to_probe
                     .into_iter()
                     .map(|(k, abs)| (k, read_markdown_head_title(&abs)))
                     .collect();
                 let _ = tx.send(results);
                 waker();
-            });
+            })
+            .is_err()
+            {
+                for key in keys {
+                    self.pending.remove(&key);
+                    self.stale.insert(key);
+                }
+            }
         } else {
             for (key, abs) in to_probe {
                 let title = read_markdown_head_title(&abs);

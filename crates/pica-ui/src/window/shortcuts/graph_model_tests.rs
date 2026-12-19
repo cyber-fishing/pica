@@ -317,16 +317,22 @@ fn fine_grained_g1_surface_g4_retry_and_g5_readonly_denial_are_traced_and_enforc
     });
     rt.settle();
 
-    // 3. G4 SaveFailed -> RetrySave via begin_g4_save.
+    // 3. G4 SaveFailed -> RetrySave via begin_g4_save & pure observe_g4_node.
     let _ = rt.state.app.step_g4(doc_id, "walk.md", G4Event::MutateDoc);
     let _ = rt.state.app.step_g4(doc_id, "walk.md", G4Event::BeginSave);
     let _ = rt.state.app.step_g4(doc_id, "walk.md", G4Event::IoError);
-    let s = &mut rt.state;
-    s.app.begin_g4_save(&s.workspace, doc_id);
+    rt.main_win_mut()
+        .sub
+        .save_errors
+        .insert(doc_id, "disk full".to_owned());
     assert_eq!(
         build_state_graph_status_json(&rt.state, MAIN_WINDOW_KEY)["nodes"]["g4"],
-        "Saving"
+        "SaveFailed"
     );
+    rt.main_win_mut().sub.save_errors.remove(&doc_id);
+    let s = &mut rt.state;
+    s.app.begin_g4_save(&s.workspace, doc_id);
+    assert_eq!(s.app.g4_node_for(doc_id, false).g4_node_id(), "Saving");
 
     // 4. G5 ReadOnlyLocked rejects mutating CLI/MCP command and logs DENIED trace.
     rt.with_tx(|state, tx| {
@@ -415,19 +421,23 @@ fn single_source_g3_cleanups_g4_prune_and_g5_settings_sync_stay_in_lockstep() {
         "ime_preedit must transition Idle -> ImeComposing | OK: {win_traces:?}"
     );
 
-    // 2. G5: sync_g5_write_mode keeps G5Node::ReadOnlyLocked synchronized with settings changes.
+    // 2. G5: pure observe_g5_node reflects authoritative settings.mcp.write_mode with zero shadow drift.
+    rt.main_win_mut()
+        .settings_panel
+        .set_mcp_write_mode(pica_settings::McpWriteMode::ReadOnly);
     rt.state
         .app
         .sync_g5_write_mode(pica_settings::McpWriteMode::ReadOnly, false, false);
-    assert!(rt.state.app.is_agent_read_only_locked());
     assert_eq!(
         build_state_graph_status_json(&rt.state, MAIN_WINDOW_KEY)["nodes"]["g5"],
         "ReadOnlyLocked"
     );
+    rt.main_win_mut()
+        .settings_panel
+        .set_mcp_write_mode(pica_settings::McpWriteMode::InlineReview);
     rt.state
         .app
         .sync_g5_write_mode(pica_settings::McpWriteMode::InlineReview, false, false);
-    assert!(!rt.state.app.is_agent_read_only_locked());
     assert_eq!(
         build_state_graph_status_json(&rt.state, MAIN_WINDOW_KEY)["nodes"]["g5"],
         "IdleWritable"

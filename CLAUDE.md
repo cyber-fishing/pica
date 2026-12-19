@@ -45,7 +45,7 @@ Design docs live in `docs/` (Chinese-first) and are normative. Read the relevant
 
 ### Full verification gate
 
-`./scripts/check.sh` is the mandatory local gate (GitHub Actions workflows are manual `workflow_dispatch` only):
+`./scripts/check.sh` is the mandatory local gate (also run automatically by `.github/workflows/ci.yml` on `push`/`pull_request`; `.github/workflows/nightly-fuzz.yml` runs nightly stress, coverage ratchet, and mutation spot-checks):
 
 ```bash
 cargo fmt --all -- --check
@@ -54,6 +54,7 @@ cargo clippy --locked --package pica-ui --no-default-features --all-targets -- -
 cargo test --locked --workspace
 cargo test --locked --package pica-ui --no-default-features
 scripts/check-boundaries.sh
+python3 -I scripts/check-architecture-purity.py
 python3 -I scripts/check-plugin-contract.py --check
 python3 -I scripts/check-file-budget.py
 python3 -I scripts/check-ui-invariants.py
@@ -183,3 +184,4 @@ Open engineering issues driving current work on `main`:
 - Keep `skills/pica/SKILL.md` and `docs/feature-status.zh-CN.md` synchronized whenever CLI or user-visible desktop behavior changes.
 - Every bug fix or syntax change needs a regression test covering UTF-8 / CJK / emoji / CRLF boundaries where applicable.
 - Never claim checks pass without running them; never weaken assertions or hide failures behind fallback hacks. Tests never touch real networks or live accounts.
+- **Anti-collusion human-approval redline (per `graph-harness`)**: implementation code may be freely refactored, but **four change classes require explicit human confirmation before landing** (guarded by `.github/CODEOWNERS`): (1) modifying canonical state-graph topology (`crates/pica-workbench/src/state_graph/catalog/`, `crates/pica-sync/src/state_graph.rs`), (2) loosening `observe()` projections (`crates/pica-ui/src/state/graph_bridge.rs`, `overlay_graph.rs`), (3) lowering coverage/file/UI ratchets (`scripts/coverage-ratchet.json`, `scripts/file-budget-ratchet.json`, `scripts/check-ui-invariants.py`), and (4) deleting or weakening safety invariants.

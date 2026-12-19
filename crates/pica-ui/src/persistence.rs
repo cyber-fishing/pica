@@ -685,6 +685,12 @@ pub(crate) struct StagedOpenOutcome {
     pub result: Result<Option<LoadedDocument>, WorkspaceError>,
 }
 
+type StagedEntry = (
+    WorkspacePath,
+    Arc<AtomicBool>,
+    Option<pica_workbench::tasks::TaskId>,
+);
+
 /// Cancellable background runner for large Markdown files (≥ 128 KiB) via [`StagedOpen`].
 ///
 /// Interactive opens occupy the single latest-wins `active` slot (clicking a new
@@ -693,20 +699,8 @@ pub(crate) struct StagedOpenOutcome {
 /// panes never cancels sibling tabs.
 pub(crate) struct StagedOpenHost {
     next_generation: u64,
-    active: Option<(
-        u64,
-        WorkspacePath,
-        Arc<AtomicBool>,
-        Option<pica_workbench::tasks::TaskId>,
-    )>,
-    queued: BTreeMap<
-        u64,
-        (
-            WorkspacePath,
-            Arc<AtomicBool>,
-            Option<pica_workbench::tasks::TaskId>,
-        ),
-    >,
+    active: Option<(u64, StagedEntry)>,
+    queued: BTreeMap<u64, StagedEntry>,
     tx: mpsc::Sender<StagedOpenOutcome>,
     rx: mpsc::Receiver<StagedOpenOutcome>,
     waker: Option<Waker>,
@@ -748,20 +742,7 @@ impl StagedOpenHost {
         task_id: Option<pica_workbench::tasks::TaskId>,
     ) -> (u64, Arc<AtomicBool>) {
         self.cancel();
-        let generation = self.next_generation;
-        self.next_generation = self.next_generation.saturating_add(1);
-        let cancel = Arc::new(AtomicBool::new(false));
-        let path = staged.path().clone();
-        self.active = Some((generation, path.clone(), Arc::clone(&cancel), task_id));
-        self.spawn_worker(
-            staged,
-            generation,
-            path,
-            preview,
-            task_id,
-            Arc::clone(&cancel),
-        );
-        (generation, cancel)
+        self.start_inner(staged, preview, task_id, false)
     }
 
     /// Starts loading `staged` off the UI thread as an independent queued restore
@@ -772,35 +753,34 @@ impl StagedOpenHost {
         preview: bool,
         task_id: Option<pica_workbench::tasks::TaskId>,
     ) -> (u64, Arc<AtomicBool>) {
+        self.start_inner(staged, preview, task_id, true)
+    }
+
+    fn start_inner(
+        &mut self,
+        staged: StagedOpen,
+        preview: bool,
+        task_id: Option<pica_workbench::tasks::TaskId>,
+        queued: bool,
+    ) -> (u64, Arc<AtomicBool>) {
         let generation = self.next_generation;
         self.next_generation = self.next_generation.saturating_add(1);
         let cancel = Arc::new(AtomicBool::new(false));
         let path = staged.path().clone();
-        self.queued
-            .insert(generation, (path.clone(), Arc::clone(&cancel), task_id));
-        self.spawn_worker(
-            staged,
-            generation,
-            path,
-            preview,
-            task_id,
+        let entry = (path.clone(), Arc::clone(&cancel), task_id);
+        if queued {
+            self.queued.insert(generation, entry);
+        } else {
+            self.active = Some((generation, entry));
+        }
+        let (tx, err_tx, err_path, waker, cancel_worker) = (
+            self.tx.clone(),
+            self.tx.clone(),
+            path.clone(),
+            self.waker.clone(),
             Arc::clone(&cancel),
         );
-        (generation, cancel)
-    }
-
-    fn spawn_worker(
-        &self,
-        staged: StagedOpen,
-        generation: u64,
-        path: WorkspacePath,
-        preview: bool,
-        task_id: Option<pica_workbench::tasks::TaskId>,
-        cancel_worker: Arc<AtomicBool>,
-    ) {
-        let tx = self.tx.clone();
-        let waker = self.waker.clone();
-        let _ = rune::task::spawn("pica-staged-open", move || {
+        if let Err(err) = rune::task::spawn("pica-staged-open", move || {
             let result = staged.load_unless_cancelled(&cancel_worker);
             let _ = tx.send(StagedOpenOutcome {
                 generation,
@@ -812,12 +792,25 @@ impl StagedOpenHost {
             if let Some(waker) = waker {
                 waker();
             }
-        });
+        }) {
+            let result = Err(WorkspaceError::Io {
+                path: err_path.as_str().into(),
+                source: err,
+            });
+            let _ = err_tx.send(StagedOpenOutcome {
+                generation,
+                path: err_path,
+                preview,
+                task_id,
+                result,
+            });
+        }
+        (generation, cancel)
     }
 
     /// Cancels the active interactive staged open, if any.
     pub(crate) fn cancel(&mut self) -> Option<pica_workbench::tasks::TaskId> {
-        if let Some((_, _, cancel, task_id)) = self.active.take() {
+        if let Some((_, (_, cancel, task_id))) = self.active.take() {
             cancel.store(true, Ordering::Relaxed);
             task_id
         } else {
@@ -837,7 +830,7 @@ impl StagedOpenHost {
     /// Cancels if `task_id` matches the active or any queued staged open,
     /// returning the cancelled generation ID when matched.
     pub(crate) fn cancel_task(&mut self, target: pica_workbench::tasks::TaskId) -> Option<u64> {
-        if let Some((gen_id, _, _, id)) = self.active.as_ref()
+        if let Some((gen_id, (_, _, id))) = self.active.as_ref()
             && *id == Some(target)
         {
             let gen_id = *gen_id;
@@ -858,10 +851,9 @@ impl StagedOpenHost {
     }
 
     /// Path currently loading off-thread, if any.
-    #[cfg(test)]
     #[must_use]
     pub(crate) fn active_path(&self) -> Option<&WorkspacePath> {
-        self.active.as_ref().map(|(_, path, _, _)| path)
+        self.active.as_ref().map(|(_, (path, _, _))| path)
     }
 
     /// Registers a queued staged open without spawning a worker thread, allowing
@@ -893,11 +885,11 @@ impl StagedOpenHost {
     pub(crate) fn drain(&mut self) -> Vec<StagedOpenOutcome> {
         let mut ready = Vec::new();
         while let Ok(outcome) = self.rx.try_recv() {
-            let matches_active = self
+            if self
                 .active
                 .as_ref()
-                .is_some_and(|(gen_id, _, _, _)| *gen_id == outcome.generation);
-            if matches_active {
+                .is_some_and(|(gen_id, _)| *gen_id == outcome.generation)
+            {
                 self.active = None;
                 ready.push(outcome);
             } else if self.queued.remove(&outcome.generation).is_some() {

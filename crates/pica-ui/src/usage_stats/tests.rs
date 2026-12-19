@@ -88,6 +88,20 @@ fn tracker_persists_opens_edits_and_highwater_marks() {
 }
 
 #[test]
+fn corrupt_usage_stats_file_is_never_overwritten_on_boot_or_drop() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("usage_stats.json");
+    let corrupt = "{corrupt json bytes kept verbatim";
+    fs::write(&file, corrupt).unwrap();
+    {
+        let mut tracker = AppUsageTracker::load_at(file.clone());
+        tracker.record_edit_delta(10, 50);
+        tracker.persist_if_due(true);
+    }
+    assert_eq!(fs::read_to_string(&file).unwrap(), corrupt);
+}
+
+#[test]
 fn streaming_rope_stats_match_string_stats_across_chunks() {
     for sample in [
         "",

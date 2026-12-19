@@ -183,6 +183,12 @@ def main():
     for error in errors:
         print(f"FAIL  {error}", file=sys.stderr)
     if errors:
+        print(
+            "      - remediation: keep the 19-crate one-way DAG in `scripts/check-workspace-dependencies.py`, "
+            "link Rune only from `{pica-desktop, pica-ui}`, avoid external Markdown parsers / MPL-2.0 / GPUI, "
+            "and obtain explicit human approval before expanding `PRODUCTION` edges.",
+            file=sys.stderr,
+        )
         return 1
     print(f"ok    workspace dependency boundaries ({len(members)} crates)")
     return 0

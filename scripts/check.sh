@@ -9,6 +9,7 @@ cargo clippy --locked --package pica-ui --no-default-features --all-targets -- -
 cargo test --locked --workspace
 cargo test --locked --package pica-ui --no-default-features
 scripts/check-boundaries.sh
+python3 -I scripts/check-architecture-purity.py
 python3 -I scripts/check-plugin-contract.py --check
 python3 -I scripts/check-file-budget.py
 python3 -I scripts/check-ui-invariants.py

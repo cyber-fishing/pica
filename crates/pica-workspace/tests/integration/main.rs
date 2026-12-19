@@ -25,6 +25,7 @@ mod sandbox;
 mod save;
 mod search;
 mod sidecar;
+mod simulation_walker;
 mod site_visibility_safety;
 mod staged_open;
 mod tree;

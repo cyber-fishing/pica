@@ -202,15 +202,12 @@ impl SyncRepoConfig {
         }
     }
 
-    /// Atomically writes `<workspace>/.pica-sync.toml`.
+    /// Atomically writes `<workspace>/.pica-sync.toml` via unique temp file + `fsync` + rename.
     pub fn save_to_workspace(&self, workspace_root: &Path) -> SyncResult<()> {
         let path = workspace_root.join(CONFIG_FILE_NAME);
         let rendered = toml::to_string_pretty(self)
             .map_err(|e| SyncError::Format(format!("serialize {CONFIG_FILE_NAME}: {e}")))?;
-        let tmp = workspace_root.join(".pica-sync.toml.tmp");
-        std::fs::write(&tmp, rendered).map_err(|e| SyncError::io(&tmp, e))?;
-        std::fs::rename(&tmp, &path).map_err(|e| SyncError::io(&path, e))?;
-        Ok(())
+        crate::atomic::write_atomic_synced(&path, rendered.as_bytes())
     }
 }
 

@@ -12,7 +12,7 @@ compilation, while existing tracked sites shrink toward zero as issues close:
   2. Inline `.on_drag(...)` closures in production `crates/pica-ui/src/` that
      omit `Phase::Up` or `.cancelled()` handling (fixed in #550; ratchet: 0).
   3. Ignored `let _ = ...spawn(` calls in production `crates/pica-ui/src/`
-     (tightened in #551; ratchet: 14).
+     (tightened to 0 via `TaskSlot` and `spawn_cleanup_or_run`).
 """
 
 from __future__ import annotations
@@ -23,10 +23,10 @@ from pathlib import Path
 import re
 import sys
 
-# Monotonic ratchets: tightened as tracked issues (#546, #549, #550, #551) landed.
+# Monotonic ratchets: all three interaction/async hygiene guards now enforced at 0.
 MAX_BARE_DOCUMENT_SCROLL = 0
 MAX_INCOMPLETE_ON_DRAG = 0
-MAX_IGNORED_SPAWN = 14
+MAX_IGNORED_SPAWN = 0
 
 TEST_ONLY_DIRS = frozenset({"tests", "benches", "examples", "layout_audit"})
 TEST_ONLY_FILES = frozenset(
@@ -176,14 +176,26 @@ def check_repo(
         by_rule[f.rule].append(f)
 
     limits = {
-        "bare-document-scroll": (max_bare_scroll, "#546/#549"),
-        "incomplete-on-drag": (max_incomplete_drag, "#550"),
-        "ignored-spawn": (max_ignored_spawn, "#551"),
+        "bare-document-scroll": (
+            max_bare_scroll,
+            "#546/#549",
+            "Use pane-scoped `win.active_scroll_key()` instead of bare `\"document-scroll\"` so split panes stay isolated.",
+        ),
+        "incomplete-on-drag": (
+            max_incomplete_drag,
+            "#550",
+            "Handle both `Phase::Up` and `drag.cancelled()` inside `.on_drag(...)` so drag gestures cannot leak.",
+        ),
+        "ignored-spawn": (
+            max_ignored_spawn,
+            "#551",
+            "Route background tasks through generation-fenced `TaskSlot` / `ProgressTaskSlot` in `crates/pica-ui/src/async_slot.rs` (or explicitly handle spawn failure) instead of `let _ = ...spawn(...)`.",
+        ),
     }
 
     ok = True
     messages: list[str] = []
-    for rule, (limit, issue) in limits.items():
+    for rule, (limit, issue, remediation) in limits.items():
         items = by_rule[rule]
         count = len(items)
         if count > limit:
@@ -193,6 +205,7 @@ def check_repo(
             )
             for item in items:
                 messages.append(f"        {item.rel_path}:{item.line}: {item.snippet}")
+            messages.append(f"      - remediation: {remediation}")
         elif count < limit:
             messages.append(
                 f"note  [{rule}] count dropped to {count} (ratchet {limit}); tighten limit in scripts/check-ui-invariants.py"

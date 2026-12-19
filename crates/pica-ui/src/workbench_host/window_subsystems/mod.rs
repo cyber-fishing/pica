@@ -4,7 +4,6 @@ mod lifecycle;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
-use std::sync::mpsc::Receiver;
 use std::time::Instant;
 
 use pica_editor::PaneId;
@@ -22,6 +21,7 @@ use super::{
 };
 use crate::agent_inline_review::CollisionUiState;
 use crate::artifact_panel::ArtifactPanelState;
+use crate::async_slot::{TaskSlot, WakerSlot};
 use crate::comments_panel::CommentsPanelState;
 use crate::comparison::ComparisonDialog;
 use crate::definitions::DefinitionPopover;
@@ -56,6 +56,12 @@ use crate::spell_host::SpellHost;
 use crate::status_chrome::{FeishuSyncBadge, NotificationCenterHost, TaskCenterHost, ToastHost};
 use crate::sync_panel::SyncPanelState;
 use crate::usage_stats::{DocWordStatsCache, WorkspaceStatsHost};
+
+/// Off-thread workspace glossary and custom syntax reload payload.
+pub(crate) type GlossaryLoadOutcome = (
+    (Vec<GlossaryEntry>, Vec<GlossaryRecord>),
+    CustomSyntaxRuleSet,
+);
 
 /// Per-window full-parity workbench subsystems owned inside [`crate::state::WindowState`].
 pub(crate) struct WindowSubsystems {
@@ -188,11 +194,13 @@ pub(crate) struct WindowSubsystems {
     pub(crate) return_origin: Option<ReturnOrigin>,
     /// Optional waker copy for tabs created lazily (PDF / Resource).
     pub(crate) waker: Option<Waker>,
+    /// Shared waker slot feeding all generation-fenced window background [`TaskSlot`]s.
+    pub(crate) waker_slot: WakerSlot,
     /// Deferred startup session loaded from disk and restored in `App::on_ready`
     /// after Frame 1 with `tx.instant()`.
     pub(crate) pending_startup_session: Option<SessionState>,
-    /// Background pre-loaded Markdown documents for startup session restore.
-    pub(crate) pending_session_restore_rx: Option<Receiver<PreparedSessionRestore>>,
+    /// Generation-fenced background pre-loader for startup session restore.
+    pub(crate) session_restore_slot: TaskSlot<PreparedSessionRestore>,
     /// Cached Feishu link badge updated in `poll_all` (zero disk I/O in `view()`).
     pub(crate) cached_feishu_status: Option<FeishuSyncBadge>,
     /// Media requests and mounted rows are scoped to the viewing window.
@@ -267,16 +275,16 @@ pub(crate) struct WindowSubsystems {
     pub(crate) launcher_last_filter: String,
     /// Cached up-to-5 recently modified Markdown notes shown on the Empty Workspace Stage.
     pub(crate) empty_stage_recent_notes: Vec<EmptyStageNote>,
-    /// Background channel delivering updated Empty Workspace Stage recent notes.
-    pub(crate) empty_stage_rx: Option<Receiver<Vec<EmptyStageNote>>>,
+    /// Generation-fenced background loader for Empty Workspace Stage recent notes.
+    pub(crate) empty_stage_slot: TaskSlot<Vec<EmptyStageNote>>,
     /// Active frosted sibling-switcher popover opened from `document-location-bar`.
     pub(crate) location_siblings: Option<LocationSiblingPopover>,
-    /// Background channel delivering extracted titles for `location_siblings`.
-    pub(crate) location_siblings_titles_rx: Option<Receiver<SiblingTitlesPayload>>,
+    /// Generation-fenced background loader for `location_siblings` titles.
+    pub(crate) location_siblings_titles_slot: TaskSlot<SiblingTitlesPayload>,
     /// Off-thread path existence cache for Welcome & Move-to-Workspace launchers (zero `stat()` in `view()`).
     pub(crate) path_exists_cache: BTreeMap<PathBuf, bool>,
-    /// Background channel delivering refreshed path-existence probe batches.
-    pub(crate) path_probe_rx: Option<Receiver<BTreeMap<PathBuf, bool>>>,
+    /// Generation-fenced background loader for path-existence probe batches.
+    pub(crate) path_probe_slot: TaskSlot<BTreeMap<PathBuf, bool>>,
     /// Last hashed input signature of probed recent/pinned launcher paths.
     pub(crate) last_path_probe_sig: u64,
     /// Last hashed signature passed to `TrayHost::sync` (zero every-frame tray syncs).
@@ -285,10 +293,8 @@ pub(crate) struct WindowSubsystems {
     pub(crate) glossary_root: PathBuf,
     /// Optional global glossary vault directory from settings.
     pub(crate) glossary_global_dir: Option<PathBuf>,
-    /// Background channel delivering refreshed glossary entries & records off-thread.
-    pub(crate) glossary_rx: Option<Receiver<(Vec<GlossaryEntry>, Vec<GlossaryRecord>)>>,
-    /// Background channel delivering workspace `.pica-syntax.toml` rules off-thread.
-    pub(crate) custom_syntax_rx: Option<Receiver<CustomSyntaxRuleSet>>,
+    /// Generation-fenced background loader for workspace glossary + `.pica-syntax.toml` rules.
+    pub(crate) glossary_slot: TaskSlot<GlossaryLoadOutcome>,
     /// Per-window workspace sidecar coordinator (disabled outside `Workspace` mode).
     pub(crate) sidecar: SidecarHost,
     /// Per-window UI state for the W3C Comments right-dock sidebar.

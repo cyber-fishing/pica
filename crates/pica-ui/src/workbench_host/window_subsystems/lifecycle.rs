@@ -14,6 +14,7 @@ use rune::Waker;
 use super::WindowSubsystems;
 use crate::agent_inline_review::CollisionUiState;
 use crate::artifact_panel::ArtifactPanelState;
+use crate::async_slot::{TaskSlot, WakerSlot};
 use crate::comments_panel::CommentsPanelState;
 use crate::comparison::ComparisonDialog;
 use crate::dock::{DockPane, PaneTab, WindowDock};
@@ -231,8 +232,9 @@ impl WindowSubsystems {
             last_theme_key: None,
             return_origin: None,
             waker: None,
+            waker_slot: WakerSlot::new(),
             pending_startup_session,
-            pending_session_restore_rx: None,
+            session_restore_slot: TaskSlot::new(),
             cached_feishu_status: None,
             last_media_sync: None,
             media_viewports: Default::default(),
@@ -272,17 +274,16 @@ impl WindowSubsystems {
             } else {
                 Vec::new()
             },
-            empty_stage_rx: None,
+            empty_stage_slot: TaskSlot::new(),
             location_siblings: None,
-            location_siblings_titles_rx: None,
+            location_siblings_titles_slot: TaskSlot::new(),
             path_exists_cache: BTreeMap::new(),
-            path_probe_rx: None,
+            path_probe_slot: TaskSlot::new(),
             last_path_probe_sig: 0,
             last_tray_sig: 0,
             glossary_root: root,
             glossary_global_dir: initial_glossary_global,
-            glossary_rx: None,
-            custom_syntax_rx: None,
+            glossary_slot: TaskSlot::new(),
             sidecar,
             comments_panel: CommentsPanelState::default(),
             table_resize_preview: None,
@@ -333,19 +334,10 @@ impl WindowSubsystems {
                 crate::custom_syntax::load_workspace_custom_syntax(&root);
             return;
         }
-        let (tx, rx) = std::sync::mpsc::channel();
-        self.glossary_rx = Some(rx);
-        let (stx, srx) = std::sync::mpsc::channel();
-        self.custom_syntax_rx = Some(srx);
-        let waker = self.waker.clone();
-        let _ = rune::task::spawn("pica-glossary-load", move || {
+        let _ = self.glossary_slot.spawn("pica-glossary-load", move || {
             let loaded = crate::definitions::load_workspace_glossary(&root, global_dir.as_deref());
             let syntax = crate::custom_syntax::load_workspace_custom_syntax(&root);
-            let _ = tx.send(loaded);
-            let _ = stx.send(syntax);
-            if let Some(w) = waker {
-                w();
-            }
+            (loaded, syntax)
         });
     }
 
@@ -357,6 +349,14 @@ impl WindowSubsystems {
             };
         }
         self.waker = Some(waker.clone());
+        self.waker_slot.install(waker.clone());
+        fan_out_waker!(waker;
+            self.session_restore_slot => install_waker,
+            self.empty_stage_slot => install_waker,
+            self.location_siblings_titles_slot => install_waker,
+            self.path_probe_slot => install_waker,
+            self.glossary_slot => install_waker,
+        );
         self.files_panel.install_waker(waker.clone());
         self.inbox_panel.install_waker(waker.clone());
         if self.session_mode.is_quick_note() && !(cfg!(test) || rune::is_headless()) {

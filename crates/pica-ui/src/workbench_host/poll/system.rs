@@ -187,26 +187,19 @@ pub(super) fn poll_desktop_chrome_and_probes(ctx: &mut WindowCtx<'_>, applied: &
             if ctx.isolated || cfg!(test) || rune::is_headless() {
                 ctx.window.sub.path_exists_cache = probe_all(probe_targets);
             } else {
-                let (ptx, prx) = std::sync::mpsc::channel();
-                ctx.window.sub.path_probe_rx = Some(prx);
-                let waker = ctx.window.sub.waker.clone();
-                let _ = rune::task::spawn("pica-path-probe", move || {
-                    let _ = ptx.send(probe_all(probe_targets));
-                    if let Some(w) = waker {
-                        w();
-                    }
-                });
+                let _ = ctx
+                    .window
+                    .sub
+                    .path_probe_slot
+                    .spawn("pica-path-probe", move || probe_all(probe_targets));
             }
         }
-        if let Some(rx) = &ctx.window.sub.path_probe_rx
-            && let Ok(map) = rx.try_recv()
+        if let Some(map) = ctx.window.sub.path_probe_slot.poll()
+            && ctx.window.sub.path_exists_cache != map
         {
-            ctx.window.sub.path_probe_rx = None;
-            if ctx.window.sub.path_exists_cache != map {
-                ctx.window.sub.path_exists_cache = map;
-                ctx.window.sub.last_tray_sig = 0;
-                changed = true;
-            }
+            ctx.window.sub.path_exists_cache = map;
+            ctx.window.sub.last_tray_sig = 0;
+            changed = true;
         }
     }
     if ctx.window_key == crate::state::MAIN_WINDOW_KEY {
@@ -333,16 +326,11 @@ pub(super) fn poll_active_doc_and_channels(
             .doc_word_stats
             .poll(ctx.workspace, active_id, &mut ctx.app.usage_tracker);
 
-    if let Some(rx) = &ctx.window.sub.empty_stage_rx
-        && let Ok(notes) = rx.try_recv()
-    {
+    if let Some(notes) = ctx.window.sub.empty_stage_slot.poll() {
         ctx.window.sub.empty_stage_recent_notes = notes;
-        ctx.window.sub.empty_stage_rx = None;
         changed = true;
     }
-    if let Some(rx) = &ctx.window.sub.glossary_rx
-        && let Ok((entries, records)) = rx.try_recv()
-    {
+    if let Some(((entries, records), rules)) = ctx.window.sub.glossary_slot.poll() {
         if ctx.window.sub.workspace_glossary != entries
             || ctx.window.sub.workspace_glossary_records != records
         {
@@ -351,11 +339,6 @@ pub(super) fn poll_active_doc_and_channels(
             ctx.window.sub.glossary_epoch = ctx.window.sub.glossary_epoch.wrapping_add(1);
             changed = true;
         }
-        ctx.window.sub.glossary_rx = None;
-    }
-    if let Some(rx) = &ctx.window.sub.custom_syntax_rx
-        && let Ok(rules) = rx.try_recv()
-    {
         if ctx.window.sub.workspace_custom_syntax != rules {
             ctx.window.sub.workspace_custom_syntax = rules.clone();
             ctx.window.snapshot_cache.borrow_mut().clear();
@@ -365,7 +348,6 @@ pub(super) fn poll_active_doc_and_channels(
             }
             changed = true;
         }
-        ctx.window.sub.custom_syntax_rx = None;
     }
     changed |= ctx.window.sub.files_panel.poll_note_titles();
     changed |= ctx.window.sub.inbox_panel.poll();
@@ -381,20 +363,16 @@ pub(super) fn poll_active_doc_and_channels(
         ctx.toast_error(err, now, None);
         changed = true;
     }
-    if let Some(rx) = &ctx.window.sub.location_siblings_titles_rx
-        && let Ok((dir_key, batch)) = rx.try_recv()
+    if let Some((dir_key, batch)) = ctx.window.sub.location_siblings_titles_slot.poll()
+        && let Some(pop) = ctx.window.sub.location_siblings.as_mut()
+        && pop.dir == dir_key
     {
-        ctx.window.sub.location_siblings_titles_rx = None;
-        if let Some(pop) = ctx.window.sub.location_siblings.as_mut()
-            && pop.dir == dir_key
-        {
-            for (rel, title) in batch {
-                if let Some(item) = pop.entries.iter_mut().find(|e| e.rel_path == rel)
-                    && item.title != title
-                {
-                    item.title = title;
-                    changed = true;
-                }
+        for (rel, title) in batch {
+            if let Some(item) = pop.entries.iter_mut().find(|e| e.rel_path == rel)
+                && item.title != title
+            {
+                item.title = title;
+                changed = true;
             }
         }
     }

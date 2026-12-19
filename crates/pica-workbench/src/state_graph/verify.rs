@@ -74,12 +74,22 @@ pub enum GraphViolation {
 impl fmt::Display for GraphViolation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::EmptyGraph => write!(f, "state graph must contain at least one node"),
-            Self::BudgetExceeded { detail } => write!(f, "graph budget exceeded: {detail}"),
-            Self::DuplicateNode(id) => write!(f, "duplicate node id '{id}'"),
-            Self::MissingInitialNode(id) => {
-                write!(f, "initial node '{id}' is not declared in nodes")
-            }
+            Self::EmptyGraph => write!(
+                f,
+                "state graph must contain at least one node | remediation: declare nodes in the graph spec"
+            ),
+            Self::BudgetExceeded { detail } => write!(
+                f,
+                "graph budget exceeded: {detail} | remediation: split into smaller orthogonal subgraphs (<= 64 nodes, <= 256 edges)"
+            ),
+            Self::DuplicateNode(id) => write!(
+                f,
+                "duplicate node id '{id}' | remediation: ensure every declared node id is unique"
+            ),
+            Self::MissingInitialNode(id) => write!(
+                f,
+                "initial node '{id}' is not declared in nodes | remediation: add '{id}' to nodes or point initial to an existing node"
+            ),
             Self::DanglingEdge {
                 from,
                 action,
@@ -87,14 +97,12 @@ impl fmt::Display for GraphViolation {
                 missing,
             } => write!(
                 f,
-                "edge {from} --({action})--> {to} references unknown node '{missing}'"
+                "edge {from} --({action})--> {to} references unknown node '{missing}' | remediation: declare node '{missing}' or fix the edge endpoint"
             ),
-            Self::UnlistedAction { node, action } => {
-                write!(
-                    f,
-                    "edge action '{action}' is not whitelisted on node '{node}'"
-                )
-            }
+            Self::UnlistedAction { node, action } => write!(
+                f,
+                "edge action '{action}' is not whitelisted on node '{node}' | remediation: add '{action}' to '{node}'.allowed_actions or remove the edge"
+            ),
             Self::ForbiddenStoreEffect {
                 node,
                 action,
@@ -102,24 +110,27 @@ impl fmt::Display for GraphViolation {
                 reason,
             } => write!(
                 f,
-                "node '{node}' action '{action}' emitted forbidden store op '{op}': {reason}"
+                "node '{node}' action '{action}' emitted forbidden store op '{op}': {reason} | remediation: remove the disallowed store effect or route through an authorized host gate"
             ),
             Self::BlockingNodeAllowsDocWrite(node) => write!(
                 f,
-                "node '{node}' sets blocks_doc_writes=true but allows write:S1"
+                "node '{node}' sets blocks_doc_writes=true but allows write:S1 | remediation: drop write:S1 from '{node}' so blocking overlays/read-only views cannot mutate Rope"
             ),
             Self::NotStronglyConnected {
                 scc_count,
                 components,
             } => write!(
                 f,
-                "graph is not strongly connected: found {scc_count} SCCs ({components:?})"
+                "graph is not strongly connected: found {scc_count} SCCs ({components:?}) | remediation: add exit/cancel/reset edges for sink or unreachable nodes so SCC == 1"
             ),
             Self::UnapprovedHighRiskEdge { from, action, op } => write!(
                 f,
-                "edge '{from}' --({action})--> emits high-risk '{op}' without approval gate"
+                "edge '{from}' --({action})--> emits high-risk '{op}' without approval gate | remediation: mark requires_approval=true or route through DecisionCard approval"
             ),
-            Self::PluginContractMismatch(msg) => write!(f, "plugin contract mismatch: {msg}"),
+            Self::PluginContractMismatch(msg) => write!(
+                f,
+                "plugin contract mismatch: {msg} | remediation: align plugin.toml [state_graph] with manifest permissions/slots and crates/pica-workbench/plugin-contract.json"
+            ),
         }
     }
 }

@@ -80,8 +80,8 @@ pub(crate) struct SiteVisibilityDialog {
     tree_generation: u64,
     /// Bumped on every load or toggle.
     revision: u64,
-    waker: Option<rune::Waker>,
-    load_rx: Option<std::sync::mpsc::Receiver<SiteVisibilityLoadResult>>,
+    waker_installed: bool,
+    load_slot: crate::async_slot::TaskSlot<SiteVisibilityLoadResult>,
 }
 
 impl Default for SiteVisibilityDialog {
@@ -102,14 +102,15 @@ impl SiteVisibilityDialog {
             error: None,
             tree_generation: 0,
             revision: 0,
-            waker: None,
-            load_rx: None,
+            waker_installed: false,
+            load_slot: crate::async_slot::TaskSlot::new(),
         }
     }
 
     /// Installs the Rune waker for off-thread loading in live desktop windows.
     pub(crate) fn install_waker(&mut self, waker: rune::Waker) {
-        self.waker = Some(waker);
+        self.waker_installed = true;
+        self.load_slot.install_waker(waker);
     }
 
     /// Whether the dialog is currently open.
@@ -135,7 +136,7 @@ impl SiteVisibilityDialog {
         self.open = true;
         self.tree_generation = self.tree_generation.saturating_add(1);
         self.revision = self.revision.saturating_add(1);
-        self.load_rx = None;
+        self.load_slot.cancel();
         Ok(())
     }
 
@@ -146,32 +147,21 @@ impl SiteVisibilityDialog {
         root: std::path::PathBuf,
         config: WorkspaceConfig,
     ) -> Result<(), String> {
-        if self.waker.is_none() || cfg!(test) || rune::is_headless() {
+        if !self.waker_installed || cfg!(test) || rune::is_headless() {
             return self.open(&root, config);
         }
-        let (tx, rx) = std::sync::mpsc::channel();
-        self.load_rx = Some(rx);
-        let waker = self.waker.clone();
-        let _ = rune::task::spawn("pica-site-visibility-load", move || {
-            let res = load_manage_tree(&root, config)
-                .map_err(|error| i18n::tr_fmt!("site_visibility.manage_failed", message => error));
-            let _ = tx.send(res);
-            if let Some(w) = waker {
-                w();
-            }
+        let _ = self.load_slot.spawn("pica-site-visibility-load", move || {
+            load_manage_tree(&root, config)
+                .map_err(|error| i18n::tr_fmt!("site_visibility.manage_failed", message => error))
         });
         Ok(())
     }
 
     /// Drains any completed off-thread load, returning `(changed, error_toast)`.
     pub(crate) fn poll(&mut self) -> (bool, Option<String>) {
-        let Some(rx) = &self.load_rx else {
+        let Some(result) = self.load_slot.poll() else {
             return (false, None);
         };
-        let Ok(result) = rx.try_recv() else {
-            return (false, None);
-        };
-        self.load_rx = None;
         match result {
             Ok((session, snapshot, tree)) => {
                 self.session = Some(session);
@@ -194,7 +184,7 @@ impl SiteVisibilityDialog {
         self.snapshot = None;
         self.tree = None;
         self.error = None;
-        self.load_rx = None;
+        self.load_slot.cancel();
     }
 
     /// Active [`ManageTree`] while open.

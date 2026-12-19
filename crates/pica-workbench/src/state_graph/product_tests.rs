@@ -111,6 +111,9 @@ fn layer2_multi_seed_20k_step_coverage_guided_product_walk_proves_cross_graph_la
     let mut seen_g6 = HashSet::new();
     let mut recovery_runs = 0usize;
 
+    let mut illegal_probes = 0usize;
+    let mut legal_steps = 0usize;
+
     for seed in [0x573_0001u64, 0x573_0002u64, 0x573_0003u64, 0x573_0004u64] {
         let mut rng = DeterministicRng::new(seed);
         let mut state = ProductState::default();
@@ -119,25 +122,76 @@ fn layer2_multi_seed_20k_step_coverage_guided_product_walk_proves_cross_graph_la
         for step in 0..5_000 {
             let fp = state.fingerprint();
             scheduler.observe_state(&fp, state.compound_depth());
-            let overlays_open = state.g2.topmost_floating().is_some();
-            let weights: Vec<u64> = events
-                .iter()
-                .map(|ev| match ev {
-                    ProductEvent::G2PressEscape if overlays_open => 8,
-                    ProductEvent::G1Switch(G1Node::WorkspaceDocLive)
-                        if state.g1 != G1Node::WorkspaceDocLive =>
-                    {
-                        4
+            // Per `graph-harness` 02-program-as-graph: pick an orthogonal subgraph first,
+            // then run a pure 90% legal / 10% illegal novelty-weighted step (zero magic weights).
+            let target_graph = rng.next_usize(6);
+            let belongs_to = |ev: ProductEvent, g: usize| match g {
+                0 => matches!(ev, ProductEvent::G1Switch(_) | ProductEvent::UserEditDoc),
+                1 => matches!(ev, ProductEvent::G2Mount(_) | ProductEvent::G2PressEscape),
+                2 => matches!(ev, ProductEvent::G3(_)),
+                3 => matches!(ev, ProductEvent::G4(_)),
+                4 => matches!(ev, ProductEvent::G5(_)),
+                _ => matches!(
+                    ev,
+                    ProductEvent::G6RequestApproval
+                        | ProductEvent::G6ApprovePlugin
+                        | ProductEvent::G6DenyPlugin
+                        | ProductEvent::G6WakeLowRisk
+                        | ProductEvent::G6InvokeCommand
+                        | ProductEvent::G6CommitDocWrite
+                        | ProductEvent::G6InjectFaultStrike
+                        | ProductEvent::G6ResetBreaker
+                        | ProductEvent::G6ToggleEnabled
+                ),
+            };
+            // Inside G2, choose symmetrically between mounting vs peeling when both are legal
+            // so the overlay stack depth executes an unbiased walk instead of saturating.
+            let g2_peel_turn =
+                target_graph == 1 && state.g2.topmost_floating().is_some() && rng.next_bool();
+            let mut legal_mask = Vec::with_capacity(events.len());
+            let mut illegal_mask = Vec::with_capacity(events.len());
+            let mut has_legal = false;
+            let mut has_illegal = false;
+            for &ev in &events {
+                if !belongs_to(ev, target_graph) {
+                    legal_mask.push(0u64);
+                    illegal_mask.push(0u64);
+                    continue;
+                }
+                let is_legal = match ev {
+                    ProductEvent::G2Mount(k) => {
+                        !g2_peel_turn
+                            && k != OverlayKind::PluginApprovalModal
+                            && !state.g2.is_active(k)
                     }
-                    ProductEvent::G3(G3Event::ImePreedit | G3Event::EnterTableCell)
-                        if state.doc_write_allowed() =>
-                    {
-                        3
+                    ProductEvent::G2PressEscape => {
+                        state.g2.topmost_floating().is_some()
+                            && (g2_peel_turn || state.g2.active_count() >= 6)
                     }
-                    _ => 1,
-                })
-                .collect();
-            let idx = scheduler.pick_op(&fp, &weights, &mut rng);
+                    _ => {
+                        let mut probe = state;
+                        step_product(&mut probe, ev, None).is_ok_and(|out| out.allowed)
+                    }
+                };
+                if is_legal {
+                    has_legal = true;
+                    legal_mask.push(1u64);
+                    illegal_mask.push(0u64);
+                } else {
+                    has_illegal = true;
+                    legal_mask.push(0u64);
+                    illegal_mask.push(1u64);
+                }
+            }
+            let do_illegal = has_illegal && ((rng.next_u64() % 100) < 10 || !has_legal);
+            let weights = if do_illegal {
+                illegal_probes += 1;
+                &illegal_mask
+            } else {
+                legal_steps += 1;
+                &legal_mask
+            };
+            let idx = scheduler.pick_op(&fp, weights, &mut rng);
             let ev = events[idx];
             step_product(&mut state, ev, Some(&mut trace)).unwrap_or_else(|err| {
                 panic!("seed={seed:#x} step={step} ev={ev:?}: {err}");
@@ -165,6 +219,7 @@ fn layer2_multi_seed_20k_step_coverage_guided_product_walk_proves_cross_graph_la
 
     let report = scheduler.report();
     assert_eq!(report.total_steps, 20_000);
+    assert!(legal_steps > 15_000 && illegal_probes >= 1_500);
     assert!(
         report.max_compound_depth >= 5,
         "coverage-guided walk should reach deep >=5-way compound states, got {}",

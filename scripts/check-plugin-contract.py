@@ -630,6 +630,11 @@ def check_or_generate(
             messages.append(
                 f"FAIL  plugin contract drift in {path}; run `python3 scripts/check-plugin-contract.py --generate`\n{diff}"
             )
+    if not ok:
+        messages.append(
+            "      - remediation: update `crates/pica-workbench/plugin-contract.json` only after reviewing "
+            "high-risk permission/budget impacts, then run `python3 -I scripts/check-plugin-contract.py --generate`."
+        )
     if ok:
         messages.append(
             f"ok    plugin contract ({len(contract['permissions'])} permissions, "

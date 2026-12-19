@@ -275,7 +275,7 @@ pub(super) fn poll_saves_recovery_and_media_import(
         );
         changed = true;
     }
-    if ctx.window.sub.pending_session_restore_rx.is_none()
+    if !ctx.window.sub.session_restore_slot.is_running()
         && ctx.window.sub.recovery.startup_report().is_some()
         && ctx.window.sub.workspace_stats.take_startup_gc()
         && ctx
@@ -603,24 +603,7 @@ pub(super) fn poll_session_restore_and_flush(
 ) -> bool {
     let mut changed = false;
     let prepared_restore = state
-        .with_window_mut(window_key, |w| {
-            let outcome = w
-                .sub
-                .pending_session_restore_rx
-                .as_ref()
-                .map(std::sync::mpsc::Receiver::try_recv);
-            match outcome {
-                Some(Ok(prepared)) => {
-                    w.sub.pending_session_restore_rx = None;
-                    Some(prepared)
-                }
-                Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
-                    w.sub.pending_session_restore_rx = None;
-                    None
-                }
-                Some(Err(std::sync::mpsc::TryRecvError::Empty)) | None => None,
-            }
-        })
+        .with_window_mut(window_key, |w| w.sub.session_restore_slot.poll())
         .flatten();
     if let Some(prepared) = prepared_restore {
         changed = true;

@@ -211,6 +211,29 @@ impl<Out: Send + 'static> TaskSlot<Out> {
     }
 }
 
+/// Spawns a fire-and-forget cleanup/teardown task off the UI thread; if the
+/// worker pool rejects the spawn, runs the cleanup closure synchronously so
+/// resources are still deterministically released without silently ignoring errors.
+pub(crate) fn spawn_cleanup_or_run<'a>(
+    name: impl Into<std::borrow::Cow<'a, str>>,
+    cleanup: impl FnOnce() + Send + 'static,
+) {
+    // Wrap in `Mutex<Option<_>>` so if `rune::task::spawn` ever returns `Err`,
+    // the closure is still executed once synchronously instead of being dropped silently.
+    let task_cell = Arc::new(Mutex::new(Some(cleanup)));
+    let worker_cell = Arc::clone(&task_cell);
+    if rune::task::spawn(name, move || {
+        if let Some(work) = lock_mutex(&worker_cell).take() {
+            work();
+        }
+    })
+    .is_err()
+        && let Some(work) = lock_mutex(&task_cell).take()
+    {
+        work();
+    }
+}
+
 /// Cloneable progress sink passed to [`ProgressTaskSlot::start`] workers.
 ///
 /// A generation owns a single pending snapshot. Superseded snapshots are

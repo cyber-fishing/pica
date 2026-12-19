@@ -131,12 +131,12 @@ impl AssetLedger {
         }
     }
 
-    /// Atomically persists `<vault_abs>/ledger.json`.
+    /// Atomically persists `<vault_abs>/ledger.json`, refusing to overwrite corrupt files.
     ///
     /// # Errors
-    ///
-    /// Returns [`WorkspaceError`] when creating the directory or writing fails.
+    /// Returns [`WorkspaceError`] on corrupt ledger, directory creation, or I/O failure.
     pub fn save(&self, vault_abs: &Path) -> Result<(), WorkspaceError> {
+        Self::ensure_not_corrupt(vault_abs)?;
         std::fs::create_dir_all(vault_abs)
             .map_err(|error| WorkspaceError::from_io(vault_abs, error))?;
         let path = vault_abs.join(MEDIA_LEDGER_FILE);

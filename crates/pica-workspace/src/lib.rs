@@ -126,8 +126,8 @@ pub use sidecar::{
     SIDECAR_COMMENTS_DIR, SIDECAR_META_DIR, SidecarError, SidecarStore, SidecarWorkspaceMode,
     TableFingerprint, TablePresentation, TextQuoteSelector, compute_document_fingerprints,
     compute_document_fingerprints_from_tree, compute_document_fingerprints_with_rules,
-    document_comments_hash, fnv1a_64, fnv1a_64_hex, is_sidecar_path, is_sidecar_rel,
-    relocate_selector, resolve_presentation, sha1_digest, sha1_hex, shard_file_name, shard_index,
+    document_comments_hash, fnv1a_64, fnv1a_64_hex, is_sidecar_rel, relocate_selector,
+    resolve_presentation, sha1_digest, sha1_hex, shard_file_name, shard_index,
 };
 pub use site_config::{SITE_CONFIG_FILE, SiteConfigSnapshot};
 pub use site_visibility::{

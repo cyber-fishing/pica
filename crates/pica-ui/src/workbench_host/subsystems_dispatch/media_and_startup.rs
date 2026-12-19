@@ -487,30 +487,25 @@ pub(in crate::workbench_host) fn start_async_session_restore(
         restore_session_state(state, window_key, &session, tx);
         return;
     }
-    let (done_tx, done_rx) = std::sync::mpsc::channel();
-    let waker = state
-        .with_window_mut(window_key, |window| {
-            window.sub.pending_session_restore_rx = Some(done_rx);
-            window.sub.waker.clone()
-        })
-        .flatten();
-    let _ = rune::task::spawn("pica-session-restore", move || {
-        let mut loaded_markdown = Vec::new();
-        let mut failed_markdown = Vec::new();
-        for item in staged {
-            let path = item.path().clone();
-            match item.load() {
-                Ok(loaded) => loaded_markdown.push(loaded),
-                Err(err) => failed_markdown.push((path, err.to_string())),
-            }
-        }
-        let _ = done_tx.send(PreparedSessionRestore {
-            session,
-            loaded_markdown,
-            failed_markdown,
-        });
-        if let Some(waker) = waker {
-            waker();
-        }
+    state.with_window_mut(window_key, |window| {
+        let _ = window
+            .sub
+            .session_restore_slot
+            .spawn("pica-session-restore", move || {
+                let mut loaded_markdown = Vec::new();
+                let mut failed_markdown = Vec::new();
+                for item in staged {
+                    let path = item.path().clone();
+                    match item.load() {
+                        Ok(loaded) => loaded_markdown.push(loaded),
+                        Err(err) => failed_markdown.push((path, err.to_string())),
+                    }
+                }
+                PreparedSessionRestore {
+                    session,
+                    loaded_markdown,
+                    failed_markdown,
+                }
+            });
     });
 }

@@ -246,6 +246,12 @@ impl ActiveOverlaySet {
         (self.0 & kind.bit()) != 0
     }
 
+    /// Number of overlays currently mounted in this bitset.
+    #[must_use]
+    pub const fn active_count(self) -> u32 {
+        self.0.count_ones()
+    }
+
     /// Returns `true` when any blocking modal, drawer, palette, or full surface
     /// overlay prevents editor mutations (`Write(S1)`).
     #[must_use]

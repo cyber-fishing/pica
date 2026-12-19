@@ -231,22 +231,19 @@ pub(crate) fn open_location_siblings_popover(
         });
         if !async_probes.is_empty() {
             let dir_owned = dir.to_owned();
-            let (ptx, prx) = std::sync::mpsc::channel();
-            ctx.window.sub.location_siblings_titles_rx = Some(prx);
-            let waker = ctx.window.sub.waker.clone();
-            let _ = rune::task::spawn("pica-sibling-titles", move || {
-                let results: Vec<(String, Option<String>)> = async_probes
-                    .into_iter()
-                    .map(|(rel, abs)| {
-                        let head = read_head_utf8(&abs, 2048);
-                        (rel, pica_workspace::extract_markdown_title(&head))
-                    })
-                    .collect();
-                let _ = ptx.send((dir_owned, results));
-                if let Some(wk) = waker {
-                    wk();
-                }
-            });
+            let _ = ctx.window.sub.location_siblings_titles_slot.spawn(
+                "pica-sibling-titles",
+                move || {
+                    let results: Vec<(String, Option<String>)> = async_probes
+                        .into_iter()
+                        .map(|(rel, abs)| {
+                            let head = read_head_utf8(&abs, 2048);
+                            (rel, pica_workspace::extract_markdown_title(&head))
+                        })
+                        .collect();
+                    (dir_owned, results)
+                },
+            );
         }
     });
 }

@@ -36,12 +36,12 @@ pub struct RecentEntry {
 }
 
 /// The persisted application state.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppState {
     version: u32,
-    /// Set when the file on disk was written by a newer Pica: it is never
-    /// replaced, so downgrading and upgrading again loses nothing.
+    /// Set when the file on disk was written by a newer Pica or is corrupt:
+    /// it is never silently replaced, preserving newer schemas and broken bytes.
     #[serde(skip)]
     keep_file: bool,
     /// The last window frame, if one was recorded.
@@ -54,6 +54,16 @@ pub struct AppState {
     /// of the Files sidebar and Quick Open.
     #[serde(default)]
     pinned_notes: BTreeMap<PathBuf, Vec<String>>,
+}
+
+impl PartialEq for AppState {
+    fn eq(&self, other: &Self) -> bool {
+        self.version == other.version
+            && self.window == other.window
+            && self.recents == other.recents
+            && self.pinned_workspaces == other.pinned_workspaces
+            && self.pinned_notes == other.pinned_notes
+    }
 }
 
 impl Default for AppState {
@@ -76,25 +86,31 @@ pub fn user_state_path() -> PathBuf {
 }
 
 impl AppState {
-    /// Loads `path`. A missing, unreadable or corrupt file yields an empty
-    /// state, and so does one from a newer Pica, which a later [`save`] then
-    /// leaves alone. Recent places that are not absolute paths are dropped:
-    /// they would be looked up against whatever directory Pica started in.
+    /// Loads `path`. A missing or older-schema file yields an empty state; a
+    /// corrupt or newer-schema file also loads empty in memory while locking
+    /// [`save`] so existing bytes on disk are never silently overwritten.
+    /// Recent places that are not absolute paths are dropped: they would be
+    /// looked up against whatever directory Pica started in.
     ///
     /// [`save`]: Self::save
     #[must_use]
     pub fn load(path: &Path) -> Self {
         let input = match read_versioned(path, STATE_VERSION) {
             Versioned::Current(input) => input,
-            Versioned::Newer => {
+            Versioned::Newer | Versioned::Corrupt => {
                 return Self {
                     keep_file: true,
                     ..Self::default()
                 };
             }
-            Versioned::Unusable => return Self::default(),
+            Versioned::Missing | Versioned::Older(_) => return Self::default(),
         };
-        let mut state = toml::from_str::<Self>(&input).unwrap_or_default();
+        let Ok(mut state) = toml::from_str::<Self>(&input) else {
+            return Self {
+                keep_file: true,
+                ..Self::default()
+            };
+        };
         state.recents.retain(|entry| entry.path.is_absolute());
         state.recents.truncate(RECENT_LIMIT);
         state.pinned_workspaces.retain(|path| path.is_absolute());
@@ -106,13 +122,13 @@ impl AppState {
     }
 
     /// Atomically writes the state to `path`, unless the file there came from
-    /// a newer Pica.
+    /// a newer Pica or is corrupt on disk.
     ///
     /// # Errors
     ///
     /// Returns a serialization or I/O error; the old file is untouched.
     pub fn save(&self, path: &Path) -> Result<(), SettingsError> {
-        if self.keep_file {
+        if self.keep_file || is_protected_state_file(path) {
             return Ok(());
         }
         write_atomic(path, toml::to_string_pretty(self)?.as_bytes())
@@ -261,6 +277,14 @@ impl AppState {
     }
 }
 
+fn is_protected_state_file(path: &Path) -> bool {
+    match read_versioned(path, STATE_VERSION) {
+        Versioned::Newer | Versioned::Corrupt => true,
+        Versioned::Current(raw) => toml::from_str::<AppState>(&raw).is_err(),
+        Versioned::Missing | Versioned::Older(_) => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -356,6 +380,24 @@ mod tests {
         state.push_recent(abs("notes"), RecentKind::Folder);
         state.save(&path).expect("save is a no-op");
         assert_eq!(std::fs::read_to_string(&path).expect("read"), newer);
+    }
+
+    #[test]
+    fn a_corrupt_state_file_is_never_overwritten() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        for corrupt in ["recents = [[[", "version = 1\nrecents = 42\n"] {
+            let path = directory.path().join("state.toml");
+            std::fs::write(&path, corrupt).expect("write");
+            let mut state = AppState::load(&path);
+            assert_eq!(state, AppState::default());
+            state.push_recent(abs("notes"), RecentKind::Folder);
+            state.save(&path).expect("corrupt save must be a no-op");
+            assert_eq!(std::fs::read_to_string(&path).expect("read"), corrupt);
+            let mut fresh = AppState::default();
+            fresh.push_recent(abs("other"), RecentKind::Folder);
+            fresh.save(&path).expect("fresh save must not clobber");
+            assert_eq!(std::fs::read_to_string(&path).expect("read"), corrupt);
+        }
     }
 
     #[test]

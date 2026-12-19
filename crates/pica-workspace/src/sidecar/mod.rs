@@ -29,7 +29,6 @@ mod store_meta;
 use std::path::PathBuf;
 
 use crate::error::WorkspaceError;
-use crate::path::WorkspacePath;
 
 pub use cleanup::{
     OrphanedSidecarPlan, OrphanedSidecarReport, clean_orphaned_sidecars, scan_orphaned_sidecars,
@@ -132,15 +131,6 @@ pub enum SidecarError {
     /// Underlying workspace sandbox error.
     #[error(transparent)]
     Workspace(#[from] WorkspaceError),
-}
-
-/// Returns `true` when `path` resides inside `.pica-meta/` or `.pica-comments/`.
-#[must_use]
-pub fn is_sidecar_path(path: &WorkspacePath) -> bool {
-    path.components().any(|part| {
-        part.eq_ignore_ascii_case(SIDECAR_META_DIR)
-            || part.eq_ignore_ascii_case(SIDECAR_COMMENTS_DIR)
-    })
 }
 
 /// Returns `true` when normalized workspace-relative string `rel` resides inside
