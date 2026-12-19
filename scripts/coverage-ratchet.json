@@ -2,12 +2,12 @@
   "policy": "Directory-aggregated monotonic coverage ratchet for Pica's Tier-3 high-risk cores. New 0%-covered production `.rs` files in protected_dirs are blocked. Never lower floors without explicit human approval.",
   "protected_dirs": {
     "crates/pica-ipc/src/": {
-      "line_pct": 80.31,
-      "region_pct": 78.98
+      "line_pct": 81.45,
+      "region_pct": 80.18
     },
     "crates/pica-sync/src/": {
-      "line_pct": 73.45,
-      "region_pct": 70.68
+      "line_pct": 74.35,
+      "region_pct": 71.47
     },
     "crates/pica-workbench/src/state_graph/": {
       "line_pct": 88.41,
@@ -15,7 +15,7 @@
     },
     "crates/pica-workspace/src/": {
       "line_pct": 82.97,
-      "region_pct": 80.46
+      "region_pct": 80.47
     }
   },
   "schema_version": 1

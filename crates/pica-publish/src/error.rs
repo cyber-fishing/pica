@@ -13,10 +13,10 @@ use crate::values::ConfigError;
 pub enum PublishError {
     /// Git refused or failed. Its messages never hold a secret.
     #[error(transparent)]
-    Git(#[from] GitError),
+    Git(GitError),
     /// The site could not be built.
     #[error(transparent)]
-    Export(#[from] ExportError),
+    Export(ExportError),
     /// The settings are not valid for the target.
     #[error(transparent)]
     Config(#[from] ConfigError),
@@ -74,6 +74,24 @@ pub enum FailureKind {
     CredentialsInAddress,
     /// Anything else; the error's message says what happened.
     Other,
+}
+
+impl From<GitError> for PublishError {
+    fn from(error: GitError) -> Self {
+        match error {
+            GitError::Cancelled => Self::Cancelled,
+            other => Self::Git(other),
+        }
+    }
+}
+
+impl From<ExportError> for PublishError {
+    fn from(error: ExportError) -> Self {
+        match error {
+            ExportError::Cancelled => Self::Cancelled,
+            other => Self::Export(other),
+        }
+    }
 }
 
 impl PublishError {

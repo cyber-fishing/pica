@@ -102,12 +102,29 @@ impl SseEvent {
         if self.data.is_empty() {
             out.push_str("data:\n");
         } else {
-            for line in self.data.split('\n') {
-                let line = line.strip_suffix('\r').unwrap_or(line);
-                out.push_str("data: ");
-                out.push_str(line);
-                out.push('\n');
+            // Split on `\r\n`, `\n`, and bare `\r` so no raw CR can ever
+            // truncate data or inject extra SSE fields/events on the wire.
+            let bytes = self.data.as_bytes();
+            let mut start = 0;
+            let mut i = 0;
+            while i < bytes.len() {
+                if bytes[i] == b'\r' || bytes[i] == b'\n' {
+                    out.push_str("data: ");
+                    out.push_str(&self.data[start..i]);
+                    out.push('\n');
+                    if bytes[i] == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                    start = i;
+                } else {
+                    i += 1;
+                }
             }
+            out.push_str("data: ");
+            out.push_str(&self.data[start..]);
+            out.push('\n');
         }
         out.push('\n');
         out.into_bytes()

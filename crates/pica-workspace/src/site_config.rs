@@ -8,7 +8,7 @@ use std::io::Read as _;
 use std::path::Path;
 
 use pica_buffer::Rope;
-use pica_markdown::{DialectFlags, SyntaxTree};
+use pica_markdown::SyntaxTree;
 
 use crate::atomic::write_atomic;
 use crate::error::WorkspaceError;
@@ -124,8 +124,9 @@ impl WorkspaceSession {
         if read.is_err() {
             return PageVisibility::Published;
         }
-        let source = Rope::from(String::from_utf8_lossy(&head).as_ref());
-        let tree = SyntaxTree::parse(&source, DialectFlags::pica());
+        let body = head.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&head);
+        let source = Rope::from(String::from_utf8_lossy(body).as_ref());
+        let tree = SyntaxTree::parse(&source, self.config().dialect);
         page_front_matter_visibility(&tree, &source)
     }
 

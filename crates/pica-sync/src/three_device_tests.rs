@@ -325,6 +325,18 @@ impl ThreeDeviceEnv {
             ));
         }
 
+        // Oracle 2b: After full 3-device convergence, `plan_backup` MUST report
+        // `unchanged == true`, `!would_create_snapshot`, and `blobs_to_upload == 0`.
+        let plan = self
+            .engine(0)
+            .plan_backup()
+            .map_err(|e| format!("plan_backup after convergence failed: {e}"))?;
+        if !plan.unchanged || plan.would_create_snapshot || plan.blobs_to_upload != 0 {
+            return Err(format!(
+                "plan_backup diverged after full convergence: {plan:?}"
+            ));
+        }
+
         // Oracle 2: Cold 4th-device restore from latest snapshot MUST succeed with zero missing blobs!
         let snaps = self
             .engine(0)

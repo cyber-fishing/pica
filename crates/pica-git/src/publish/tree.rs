@@ -67,18 +67,21 @@ pub(super) fn site_files(site: &Path) -> Result<BTreeSet<String>, GitError> {
 
 /// The paths a previous publish recorded. Lines that are not plain relative
 /// paths are ignored, so a hostile branch cannot aim a delete elsewhere.
-pub(super) fn read_manifest(root: &Path) -> BTreeSet<String> {
-    let Ok(text) = fs::read_to_string(root.join(MANIFEST)) else {
-        return BTreeSet::new();
-    };
+/// Refuses a symlink or non-regular manifest before reading a single byte.
+pub(super) fn read_manifest(root: &Path) -> Result<BTreeSet<String>, GitError> {
+    let path = contained(root, MANIFEST)?;
+    if target_metadata(&path)?.is_none() {
+        return Ok(BTreeSet::new());
+    }
+    let text = fs::read_to_string(&path)?;
     let mut lines = text.lines();
     if lines.next() != Some(HEADER) {
-        return BTreeSet::new();
+        return Ok(BTreeSet::new());
     }
-    lines
+    Ok(lines
         .filter(|line| is_plain(line) && *line != MANIFEST)
         .map(str::to_owned)
-        .collect()
+        .collect())
 }
 
 /// The manifest file's text for `files`.
@@ -118,7 +121,7 @@ pub(super) fn apply(
     files: &BTreeSet<String>,
     cancel: &CancelToken,
 ) -> Result<(), GitError> {
-    for stale in read_manifest(root).difference(files) {
+    for stale in read_manifest(root)?.difference(files) {
         check_cancelled(cancel)?;
         let path = contained(root, stale)?;
         match fs::remove_file(&path) {
@@ -278,10 +281,17 @@ mod tests {
             "{HEADER}\nok.html\n../escape\n/abs\na//b\n.git/config\nsub/dir/x.html\n{MANIFEST}\n"
         );
         fs::write(root.path().join(MANIFEST), text).expect("manifest");
-        let listed: Vec<String> = read_manifest(root.path()).into_iter().collect();
+        let listed: Vec<String> = read_manifest(root.path())
+            .expect("read manifest")
+            .into_iter()
+            .collect();
         assert_eq!(listed, ["ok.html", "sub/dir/x.html"]);
         fs::write(root.path().join(MANIFEST), "no header\nok.html\n").expect("manifest");
-        assert!(read_manifest(root.path()).is_empty());
+        assert!(
+            read_manifest(root.path())
+                .expect("read manifest")
+                .is_empty()
+        );
     }
 
     #[test]
@@ -314,7 +324,10 @@ mod tests {
         );
         assert!(root.path().join("笔记/n.html").is_file());
         assert_eq!(
-            read_manifest(root.path()).into_iter().collect::<Vec<_>>(),
+            read_manifest(root.path())
+                .expect("read manifest")
+                .into_iter()
+                .collect::<Vec<_>>(),
             ["keep.html", "笔记/n.html"]
         );
     }

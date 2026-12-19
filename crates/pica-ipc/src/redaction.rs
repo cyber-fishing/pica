@@ -104,25 +104,43 @@ pub fn is_sensitive_key(key: &str) -> bool {
         return false;
     }
 
-    // Whole normalized key exact/compound matches.
+    // Whole normalized key or compound two-word sensitive matches
+    // (catches prefixed/suffixed forms such as `github_api_key`, `oauthApiKey`,
+    // `ssh_private_key`, `aws_access_key`, `vault_encryption_key`, etc.).
     let joined = words.join("_");
-    if matches!(
-        joined.as_str(),
-        "apikey"
-            | "api_key"
-            | "access_key"
-            | "private_key"
-            | "signing_key"
-            | "session_key"
-            | "encryption_key"
-            | "master_key"
-            | "auth_header"
-            | "authorization"
-            | "bearer"
-            | "cookie"
-            | "cookies"
-            | "set_cookie"
-    ) {
+    let has_compound_secret = words.windows(2).any(|pair| {
+        matches!(
+            pair,
+            ["api", "key" | "keys"]
+                | ["access", "key" | "keys"]
+                | ["private", "key" | "keys"]
+                | ["signing", "key" | "keys"]
+                | ["session", "key" | "keys"]
+                | ["encryption", "key" | "keys"]
+                | ["master", "key" | "keys"]
+                | ["auth", "header" | "headers"]
+                | ["set", "cookie" | "cookies"]
+        )
+    });
+    if has_compound_secret
+        || matches!(
+            joined.as_str(),
+            "apikey"
+                | "api_key"
+                | "access_key"
+                | "private_key"
+                | "signing_key"
+                | "session_key"
+                | "encryption_key"
+                | "master_key"
+                | "auth_header"
+                | "authorization"
+                | "bearer"
+                | "cookie"
+                | "cookies"
+                | "set_cookie"
+        )
+    {
         return true;
     }
 

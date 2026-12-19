@@ -220,7 +220,9 @@ impl PublishTarget for GitRemoteTarget {
     }
 
     fn plan(&self, run: &Run<'_>, values: &ConfigValues) -> Result<PublishPlan, PublishError> {
-        let staged = stage(run, Destination::from_values(values))?;
+        let source = Source::of(run.context);
+        let destination = resolve(run, &source, values)?;
+        let staged = stage(run, destination)?;
         Ok(PublishPlan {
             values: staged.destination.to_values(),
             destination: staged.destination.lines(),
@@ -251,6 +253,7 @@ impl PublishTarget for GitRemoteTarget {
             .publisher
             .push(&staged.plan, run.cancel.git(), None)
             .map_err(|error| match error {
+                GitError::Cancelled => PublishError::Cancelled,
                 GitError::Timeout(duration) => PublishError::PushTimeout(duration),
                 other => PublishError::Git(other),
             })?;

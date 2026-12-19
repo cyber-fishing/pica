@@ -157,14 +157,14 @@ impl PublishService {
         values: &ConfigValues,
         url: Option<String>,
     ) -> Result<(), PublishError> {
-        let target = self.target(kind)?;
+        let (target, values) = self.prepare(kind, values)?;
         let receipt = Receipt {
             outcome: Outcome::Published,
             url,
             detail: None,
             not_remembered: false,
         };
-        let values = target.schema().remembered(values);
+        let values = target.schema().remembered(&values);
         Ok(self.remember(target.as_ref(), &values, &receipt)?)
     }
 
@@ -215,7 +215,12 @@ impl PublishService {
         values: &ConfigValues,
         error: &PublishError,
     ) {
-        if matches!(error, PublishError::Cancelled) {
+        if matches!(
+            error,
+            PublishError::Cancelled
+                | PublishError::Git(pica_git::GitError::Cancelled)
+                | PublishError::Export(pica_export::ExportError::Cancelled)
+        ) {
             return;
         }
         let last = LastResult {

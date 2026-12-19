@@ -141,6 +141,11 @@ impl WorkspaceSim {
         fs::write(ws_root.join(ACTIVE_DOC_REL), &initial_bytes).unwrap();
         fs::write(ws_root.join(TARGET_A_REL), "# Target\r\n").unwrap();
         fs::write(ws_root.join(PINNED_REL), PINNED_BYTES).unwrap();
+        fs::write(
+            ws_root.join("bom-hidden.md"),
+            "\u{FEFF}---\r\npublish: false\r\n---\r\n# Hidden BOM\r\n",
+        )
+        .unwrap();
 
         let mut ws =
             WorkspaceSession::open_unwatched(&ws_root, WorkspaceConfig::default()).unwrap();
@@ -573,6 +578,11 @@ impl WorkspaceSim {
         // 1. Sibling bit-for-bit isolation.
         if fs::read(self.ws.root().join(PINNED_REL)).unwrap() != PINNED_BYTES {
             return Err("pinned.md mutated by workspace simulation!".into());
+        }
+        // 1b. UTF-8 BOM + CRLF front-matter visibility must always stay hidden.
+        let bom_hidden = self.ws.resolve("bom-hidden.md").unwrap();
+        if !self.ws.front_matter_hides(&bom_hidden) {
+            return Err("UTF-8 BOM front-matter publish:false note reported as published!".into());
         }
         // 2. Zero-intrusion disk byte contract for active doc.
         if fs::read(self.ws.root().join(ACTIVE_DOC_REL)).unwrap() != self.expected_disk_bytes {
