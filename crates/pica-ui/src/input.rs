@@ -452,6 +452,14 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
                 crate::window::shortcuts::restore_surface_focus(state.window, tx);
                 true
             }
+            Key::Escape if state.window.sub.table_menu.active_cell.is_some() => {
+                let _ = state.window.step_and_apply_g3(
+                    pica_workbench::state_graph::g3_runtime::G3Event::ExitTableOrToRaw,
+                    false,
+                    None,
+                );
+                true
+            }
             _ => false,
         }
     };

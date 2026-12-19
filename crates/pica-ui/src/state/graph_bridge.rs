@@ -112,6 +112,9 @@ impl WindowState {
     ) {
         self.cancel_composition_in(workspace);
         self.clear_pointer_gesture();
+        if self.sub.table_menu.active_cell.is_some() {
+            let _ = self.step_and_apply_g3(G3Event::ExitTableOrToRaw, false, None);
+        }
     }
 
     /// Updates `self.sub.active_surface` and traces the canonical `G1` surface transition.

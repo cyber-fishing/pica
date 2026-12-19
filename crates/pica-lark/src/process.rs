@@ -94,6 +94,20 @@ pub(crate) fn run(job: &Job<'_>) -> Result<Captured, LarkError> {
     run_in(job, directory.path())
 }
 
+/// Retries transient Linux `ETXTBSY` errors that occur when another thread writes
+/// and closes a fresh executable script concurrently with `fork`/`exec`.
+fn spawn_retry_etxtbsy(command: &mut Command) -> io::Result<Child> {
+    for attempt in 0..8_u32 {
+        match command.spawn() {
+            Err(err) if err.kind() == io::ErrorKind::ExecutableFileBusy && attempt < 7 => {
+                thread::sleep(Duration::from_millis(10));
+            }
+            result => return result,
+        }
+    }
+    command.spawn()
+}
+
 /// Runs one command with `directory` as its working directory. The caller owns
 /// the directory, so it can stage inputs before and collect outputs after.
 pub(crate) fn run_in(job: &Job<'_>, directory: &Path) -> Result<Captured, LarkError> {
@@ -111,7 +125,7 @@ pub(crate) fn run_in(job: &Job<'_>, directory: &Path) -> Result<Captured, LarkEr
         .stderr(Stdio::piped());
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    let mut child = command.spawn().map_err(|error| {
+    let mut child = spawn_retry_etxtbsy(&mut command).map_err(|error| {
         if error.kind() == io::ErrorKind::NotFound {
             LarkError::CliNotFound
         } else {

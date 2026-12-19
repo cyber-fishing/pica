@@ -8,6 +8,7 @@ mod disk;
 mod dry_run;
 mod embedded;
 mod files;
+mod handoff_media_walker;
 #[cfg(unix)]
 mod hardening;
 mod inbox_handoff;

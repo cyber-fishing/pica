@@ -14,6 +14,7 @@ mod backend;
 mod credentials;
 mod crypto;
 mod engine;
+mod engine_helpers;
 mod error;
 mod model;
 pub mod state_graph;
@@ -35,3 +36,5 @@ pub use model::{
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod three_device_tests;

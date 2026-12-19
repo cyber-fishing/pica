@@ -97,6 +97,8 @@ enum MonkeyOp {
     PressEscape,
     // G3: Editor Micro-Interactions, IME, Drag Autoscroll & Motion
     TypeText(u8),
+    TypeRichMarkdown(u8),
+    EditInSplitPeerPane(u8),
     Undo,
     Redo,
     ImePreedit,
@@ -107,6 +109,7 @@ enum MonkeyOp {
     CaretMotion(u8),
     // G4: Real Disk Save, External Disk Conflict, Multi-Window & Cold Crash Recovery
     SaveActiveDoc,
+    StagedOpenLargeFileAndInterrupt(u8),
     FaultExternalDiskEdit(u8),
     ResolveConflictKeepMine,
     ResolveConflictReloadDisk,
@@ -126,7 +129,7 @@ enum MonkeyOp {
     PeelToSafeBase,
 }
 
-const ALL_OPS: [MonkeyOp; 42] = [
+const ALL_OPS: [MonkeyOp; 45] = [
     MonkeyOp::SetProjectionLive,
     MonkeyOp::SetProjectionRaw,
     MonkeyOp::SetProjectionReading,
@@ -146,6 +149,8 @@ const ALL_OPS: [MonkeyOp; 42] = [
     MonkeyOp::CloseDirtyTabAttempt,
     MonkeyOp::PressEscape,
     MonkeyOp::TypeText(0),
+    MonkeyOp::TypeRichMarkdown(0),
+    MonkeyOp::EditInSplitPeerPane(0),
     MonkeyOp::Undo,
     MonkeyOp::Redo,
     MonkeyOp::ImePreedit,
@@ -155,6 +160,7 @@ const ALL_OPS: [MonkeyOp; 42] = [
     MonkeyOp::PointerRelease,
     MonkeyOp::CaretMotion(0),
     MonkeyOp::SaveActiveDoc,
+    MonkeyOp::StagedOpenLargeFileAndInterrupt(0),
     MonkeyOp::FaultExternalDiskEdit(0),
     MonkeyOp::ResolveConflictKeepMine,
     MonkeyOp::ResolveConflictReloadDisk,
@@ -204,6 +210,8 @@ struct ShadowModel {
     seen_g5: BTreeSet<String>,
     seen_g6_statuses: BTreeSet<String>,
     geometry_audits_passed: usize,
+    cst_isomorphism_checks: usize,
+    staged_open_interrupts: usize,
 }
 
 fn op_label(op: MonkeyOp) -> &'static str {
@@ -227,6 +235,8 @@ fn op_label(op: MonkeyOp) -> &'static str {
         MonkeyOp::CloseDirtyTabAttempt => "CloseDirtyTabAttempt",
         MonkeyOp::PressEscape => "PressEscape",
         MonkeyOp::TypeText(_) => "TypeText",
+        MonkeyOp::TypeRichMarkdown(_) => "TypeRichMarkdown",
+        MonkeyOp::EditInSplitPeerPane(_) => "EditInSplitPeerPane",
         MonkeyOp::Undo => "Undo",
         MonkeyOp::Redo => "Redo",
         MonkeyOp::ImePreedit => "ImePreedit",
@@ -236,6 +246,7 @@ fn op_label(op: MonkeyOp) -> &'static str {
         MonkeyOp::PointerRelease => "PointerRelease",
         MonkeyOp::CaretMotion(_) => "CaretMotion",
         MonkeyOp::SaveActiveDoc => "SaveActiveDoc",
+        MonkeyOp::StagedOpenLargeFileAndInterrupt(_) => "StagedOpenLargeFileAndInterrupt",
         MonkeyOp::FaultExternalDiskEdit(_) => "FaultExternalDiskEdit",
         MonkeyOp::ResolveConflictKeepMine => "ResolveConflictKeepMine",
         MonkeyOp::ResolveConflictReloadDisk => "ResolveConflictReloadDisk",
@@ -532,10 +543,13 @@ impl LiveMonkeyEnv {
                 | MonkeyOp::AgentCliDocWrite(_)
                 | MonkeyOp::PluginInvokeWrite
                 | MonkeyOp::PluginInjectFaultStrike
+                | MonkeyOp::StagedOpenLargeFileAndInterrupt(_)
         ) || (active_is_walk
             && matches!(
                 op,
                 MonkeyOp::TypeText(_)
+                    | MonkeyOp::TypeRichMarkdown(_)
+                    | MonkeyOp::EditInSplitPeerPane(_)
                     | MonkeyOp::Undo
                     | MonkeyOp::Redo
                     | MonkeyOp::ImePreedit
@@ -547,6 +561,7 @@ impl LiveMonkeyEnv {
             && matches!(
                 op,
                 MonkeyOp::TypeText(_)
+                    | MonkeyOp::TypeRichMarkdown(_)
                     | MonkeyOp::Undo
                     | MonkeyOp::Redo
                     | MonkeyOp::ImePreedit
@@ -696,6 +711,57 @@ impl LiveMonkeyEnv {
                     ));
                 }
             }
+            MonkeyOp::TypeRichMarkdown(n) => {
+                const RICH_SNIPPETS: [&str; 6] = [
+                    "\n| 列A | 列B 🙂 |\n| --- | --- |\n| 1 | 2 |\n",
+                    "\n```rust\nlet x = \"中文\";\n```\n",
+                    "\n$$\n\\frac{a+b}{c}\n$$\n",
+                    "\n> [!NOTE] 提示\n> 段落内容\n",
+                    " **粗体** $x^2$ ~~删~~ [a](b.md) ",
+                    "🚀中文\n",
+                ];
+                if n.is_multiple_of(7) {
+                    self.rt.press_key(Key::Backspace);
+                } else {
+                    let snippet = RICH_SNIPPETS[(n as usize) % RICH_SNIPPETS.len()];
+                    self.rt.press_key(Key::Text(snippet.to_owned()));
+                }
+                if !write_allowed_before && self.walk_text() != text_before {
+                    return Err(format!(
+                        "step #{step_idx} TypeRichMarkdown: S1 mutated while doc_write_allowed == false"
+                    ));
+                }
+            }
+            MonkeyOp::EditInSplitPeerPane(n) => {
+                if self.rt.main_win().sub.dock.pane_count() == 2
+                    && !self.rt.main_win().has_blocking_overlay()
+                {
+                    self.rt.with_tx(|s, tx| {
+                        dispatch_command_effect(
+                            s,
+                            MAIN_WINDOW_KEY,
+                            CommandEffect::FocusNextPane,
+                            tx,
+                        );
+                    });
+                    self.rt.settle();
+                    if self.rt.state.active_doc_id(MAIN_WINDOW_KEY) == self.walk_doc_id() {
+                        let proj = if n.is_multiple_of(2) {
+                            ProjectionPolicy::RawSource
+                        } else {
+                            ProjectionPolicy::LiveWysiwyg
+                        };
+                        self.rt.state.route(MAIN_WINDOW_KEY, |w| {
+                            let _ = w.set_projection(proj);
+                        });
+                        if n.is_multiple_of(3) {
+                            self.rt.press(cmd_key('z'));
+                        } else {
+                            self.rt.press_key(Key::Text(format!("分屏{n}")));
+                        }
+                    }
+                }
+            }
             MonkeyOp::Undo => {
                 self.rt.press(cmd_key('z'));
                 if !write_allowed_before && self.walk_text() != text_before {
@@ -803,6 +869,70 @@ impl LiveMonkeyEnv {
                             disk.len()
                         ));
                     }
+                }
+            }
+            MonkeyOp::StagedOpenLargeFileAndInterrupt(n) => {
+                if !self.rt.main_win().has_blocking_overlay() {
+                    let large_path = self.rt.root().join("large-staged.md");
+                    if !large_path.exists() {
+                        let mut big = String::with_capacity(145_000);
+                        big.push_str("# 大文件分阶段加载 🙂\n\n");
+                        for i in 0..1600 {
+                            big.push_str(&format!(
+                                "## 章节 {i}\n\n正文段落 $x_{i}^2$ 与 **粗体** 内容。\n\n"
+                            ));
+                        }
+                        fs::write(&large_path, big).unwrap();
+                    }
+                    self.rt.state.route(MAIN_WINDOW_KEY, |w| {
+                        let _ = w.open_markdown("large-staged.md");
+                    });
+                    match n % 3 {
+                        0 => {
+                            if let Some(id) = self.walk_doc_id() {
+                                self.rt.with_tx(|s, tx| {
+                                    let slot = s.windows[MAIN_WINDOW_KEY].sub.dock.active_pane;
+                                    let tab = crate::dock::PaneTab::Document(id);
+                                    crate::workbench_host::activate_pane_tab(
+                                        s,
+                                        MAIN_WINDOW_KEY,
+                                        slot,
+                                        &tab,
+                                        tx,
+                                    );
+                                });
+                            }
+                        }
+                        1 => {
+                            self.rt.press(cmd_key('k'));
+                            self.rt.frame(0.016);
+                            self.rt.press_key(Key::Escape);
+                        }
+                        _ => {
+                            let _ = self.rt.settle_until(3000, 2, |r| {
+                                r.state.windows[MAIN_WINDOW_KEY]
+                                    .sub
+                                    .staged_open
+                                    .active_path()
+                                    .is_none()
+                            });
+                            self.rt.frame(0.016);
+                            if let Some(id) = self.walk_doc_id() {
+                                self.rt.with_tx(|s, tx| {
+                                    let slot = s.windows[MAIN_WINDOW_KEY].sub.dock.active_pane;
+                                    let tab = crate::dock::PaneTab::Document(id);
+                                    crate::workbench_host::activate_pane_tab(
+                                        s,
+                                        MAIN_WINDOW_KEY,
+                                        slot,
+                                        &tab,
+                                        tx,
+                                    );
+                                });
+                            }
+                        }
+                    }
+                    self.shadow.staged_open_interrupts += 1;
                 }
             }
             MonkeyOp::FaultExternalDiskEdit(tag) => {
@@ -1283,10 +1413,25 @@ impl LiveMonkeyEnv {
             .seen_g6_statuses
             .insert(self.plugin_status_label().to_owned());
 
-        // I5: Selection UTF-8/bounds & scroll finiteness checked on EVERY step.
+        // I5: Selection UTF-8/bounds, Incremental CST vs Full Reparse Isomorphism Oracle,
+        // & scroll finiteness checked on EVERY step.
         for (doc_id, _) in self.rt.state.workspace.open_documents() {
             if let Some(doc) = self.rt.state.workspace.document(doc_id) {
                 let text = doc.text().to_string();
+                if text.len() <= 32_768 {
+                    let live_tree = doc.syntax();
+                    let fresh_tree =
+                        pica_markdown::SyntaxTree::parse(doc.text(), live_tree.dialect());
+                    let live_dump = pica_markdown::debug_tree(&live_tree.root(), doc.text());
+                    let fresh_dump = pica_markdown::debug_tree(&fresh_tree.root(), doc.text());
+                    if live_dump != fresh_dump {
+                        return Err(format!(
+                            "step #{step_idx} ({op:?}) CST ISOMORPHISM VIOLATION on {doc_id:?} (len={})!\n--- LIVE ---\n{live_dump}\n--- FRESH ---\n{fresh_dump}",
+                            text.len()
+                        ));
+                    }
+                    self.shadow.cst_isomorphism_checks += 1;
+                }
                 for pid in doc.pane_ids() {
                     if let Some(pane) = doc.pane(pid) {
                         for sel in pane.selections().iter() {
@@ -1427,6 +1572,8 @@ fn run_coverage_guided_seed(
                         2 => matches!(
                             cand,
                             MonkeyOp::TypeText(_)
+                                | MonkeyOp::TypeRichMarkdown(_)
+                                | MonkeyOp::EditInSplitPeerPane(_)
                                 | MonkeyOp::Undo
                                 | MonkeyOp::Redo
                                 | MonkeyOp::ImePreedit
@@ -1439,6 +1586,7 @@ fn run_coverage_guided_seed(
                         3 => matches!(
                             cand,
                             MonkeyOp::SaveActiveDoc
+                                | MonkeyOp::StagedOpenLargeFileAndInterrupt(_)
                                 | MonkeyOp::FaultExternalDiskEdit(_)
                                 | MonkeyOp::ResolveConflictKeepMine
                                 | MonkeyOp::ResolveConflictReloadDisk
@@ -1469,7 +1617,16 @@ fn run_coverage_guided_seed(
         // Materialize deterministic payload tag for parameterized ops so replay/shrink is exact.
         op = match op {
             MonkeyOp::TypeText(_) => MonkeyOp::TypeText((rng.next_u64() & 0xFF) as u8),
+            MonkeyOp::TypeRichMarkdown(_) => {
+                MonkeyOp::TypeRichMarkdown((rng.next_u64() & 0xFF) as u8)
+            }
+            MonkeyOp::EditInSplitPeerPane(_) => {
+                MonkeyOp::EditInSplitPeerPane((rng.next_u64() & 0xFF) as u8)
+            }
             MonkeyOp::CaretMotion(_) => MonkeyOp::CaretMotion((rng.next_u64() & 0xFF) as u8),
+            MonkeyOp::StagedOpenLargeFileAndInterrupt(_) => {
+                MonkeyOp::StagedOpenLargeFileAndInterrupt((rng.next_u64() & 0xFF) as u8)
+            }
             MonkeyOp::FaultExternalDiskEdit(_) => {
                 MonkeyOp::FaultExternalDiskEdit((rng.next_u64() & 0xFF) as u8)
             }
@@ -1721,6 +1878,8 @@ fn layer4_targeted_deep_compound_fault_and_crash_recovery_repro_sequence() {
     // plugin 3-strike breaker + zombie IME + cold crash-restart in one shot.
     let ops = vec![
         MonkeyOp::TypeText(1),
+        MonkeyOp::TypeRichMarkdown(78), // Regression: GFM table enters G3::TableCellEditing; Escape must exit to Idle
+        MonkeyOp::PeelToSafeBase,
         MonkeyOp::TypeText(2),
         MonkeyOp::SaveActiveDoc,
         MonkeyOp::SplitOrFocusPane,
@@ -1789,7 +1948,7 @@ fn scc_monkey_stress_from_env() {
     let (shadow, _) = run_coverage_guided_seed(seed, steps, &mut scheduler);
     let report = scheduler.report();
     eprintln!(
-        "SCC monkey stress PASS: seed={seed:#x} steps={steps} unique_states={} unique_edges={} max_depth={} conflicts={} breaker_trips={} crash_restarts={} l5_audits={}",
+        "SCC monkey stress PASS: seed={seed:#x} steps={steps} unique_states={} unique_edges={} max_depth={} conflicts={} breaker_trips={} crash_restarts={} l5_audits={} cst_iso={} staged_interrupts={}",
         report.unique_states,
         report.unique_edges,
         report.max_compound_depth,
@@ -1797,5 +1956,7 @@ fn scc_monkey_stress_from_env() {
         shadow.plugin_breaker_trips,
         shadow.crash_restarts,
         shadow.geometry_audits_passed,
+        shadow.cst_isomorphism_checks,
+        shadow.staged_open_interrupts,
     );
 }

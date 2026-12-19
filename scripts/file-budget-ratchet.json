@@ -25,7 +25,7 @@
     "crates/pica-settings/src/model.rs": 852,
     "crates/pica-settings/src/styles.rs": 766,
     "crates/pica-sync/src/backend.rs": 1016,
-    "crates/pica-sync/src/engine.rs": 1356,
+    "crates/pica-sync/src/engine.rs": 1270,
     "crates/pica-ui/src/custom_syntax.rs": 1132,
     "crates/pica-ui/src/definitions.rs": 920,
     "crates/pica-ui/src/diff_ui.rs": 1261,

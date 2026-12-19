@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -12,6 +12,11 @@ use serde::{Deserialize, Serialize};
 use crate::backend::{SyncBackend, validate_workspace_rel_path};
 use crate::credentials::RepoSecrets;
 use crate::crypto::{EncryptionKey, sha256_hex};
+use crate::engine_helpers::{
+    BLOBS_PREFIX, SNAPSHOTS_PREFIX, blob_object_key, build_snapshot_manifest, conflict_copy_path,
+    derive_device_id, entries_match_content, now_unix_secs, snapshot_object_key,
+    snapshot_timestamp_ms, sync_app_cache_root,
+};
 use crate::error::{SyncError, SyncResult};
 use crate::model::{
     BackupPlan, BackupReport, ConflictPolicy, EntryKind, GcPlan, GcReport, RepoHeader,
@@ -20,8 +25,6 @@ use crate::model::{
 };
 
 const REPO_HEADER_KEY: &str = "repo.json";
-const SNAPSHOTS_PREFIX: &str = "snapshots/";
-const BLOBS_PREFIX: &str = "blobs/";
 const CURSORS_PREFIX: &str = "cursors/";
 /// Retain device sync baseline cursors updated within the past 90 days during GC.
 const ACTIVE_CURSOR_MAX_AGE_SECS: u64 = 90 * 24 * 60 * 60;
@@ -187,7 +190,6 @@ impl<'a> SyncEngine<'a> {
     /// or snapshot manifests.
     pub fn plan_backup(&self) -> SyncResult<BackupPlan> {
         let entries = self.scan_local_entries_inner(&mut |_| {}, false)?;
-        let state = self.load_local_state_readonly();
         let snapshots = self.list_snapshots()?;
         let latest = snapshots.first();
 
@@ -227,10 +229,14 @@ impl<'a> SyncEngine<'a> {
         let mut deduped_bytes = 0_u64;
         let mut files_to_upload = Vec::new();
 
+        let latest_live_hashes: BTreeSet<&str> = latest
+            .map(|snap| snap.entries.iter().map(|e| e.sha256.as_str()).collect())
+            .unwrap_or_default();
+
         for (sha, (paths, entry_bytes)) in &unique_map {
             let blob_key = blob_object_key(sha);
-            let exists = state.known_remote_blobs.contains(sha.as_str())
-                || self.backend.head_object(&blob_key)?;
+            let exists =
+                latest_live_hashes.contains(sha.as_str()) || self.backend.head_object(&blob_key)?;
             if exists {
                 deduped_blobs += 1;
                 deduped_bytes = deduped_bytes.saturating_add(*entry_bytes);
@@ -306,6 +312,14 @@ impl<'a> SyncEngine<'a> {
         let mut deduped_bytes = 0_u64;
         let mut rel_hash_overrides: BTreeMap<String, (String, u64)> = BTreeMap::new();
 
+        // Hashes referenced by the current latest remote snapshot are guaranteed live
+        // (GC always retains at least the latest snapshot). Any other hash—even if present
+        // in local `known_remote_blobs`—must be verified with `head_object` so a peer GC
+        // cannot poison our cache and create a snapshot referencing a deleted blob.
+        let latest_live_hashes: BTreeSet<&str> = latest
+            .map(|snap| snap.entries.iter().map(|e| e.sha256.as_str()).collect())
+            .unwrap_or_default();
+
         for (idx, (sha, (entry_path, entry_bytes))) in unique_map.iter().enumerate() {
             on_progress(SyncProgress {
                 completed: idx,
@@ -313,12 +327,13 @@ impl<'a> SyncEngine<'a> {
                 phase: "Uploading deduplicated blobs".into(),
             });
             let blob_key = blob_object_key(sha);
-            let exists = if state.known_remote_blobs.contains(sha.as_str()) {
-                true
-            } else if self.backend.head_object(&blob_key)? {
+            let exists = if latest_live_hashes.contains(sha.as_str())
+                || self.backend.head_object(&blob_key)?
+            {
                 state.known_remote_blobs.insert(sha.clone());
                 true
             } else {
+                state.known_remote_blobs.remove(sha.as_str());
                 false
             };
 
@@ -337,7 +352,7 @@ impl<'a> SyncEngine<'a> {
                     rel_hash_overrides
                         .insert(entry_path.clone(), (actual_sha.clone(), actual_bytes));
                 }
-                let already_there = state.known_remote_blobs.contains(&actual_sha)
+                let already_there = latest_live_hashes.contains(actual_sha.as_str())
                     || (actual_sha != *sha && self.backend.head_object(&actual_key)?);
                 if already_there {
                     state.known_remote_blobs.insert(actual_sha);
@@ -362,7 +377,8 @@ impl<'a> SyncEngine<'a> {
         }
 
         let parent_id = latest.map(|s| s.id.clone());
-        let manifest = build_snapshot_manifest(entries, parent_id, note);
+        let parent_ms = latest.map_or(0, snapshot_timestamp_ms);
+        let manifest = build_snapshot_manifest(entries, parent_id, parent_ms, note);
         let snap_key = snapshot_object_key(&manifest.id);
         let manifest_json = serde_json::to_vec(&manifest)
             .map_err(|e| SyncError::Format(format!("serialize snapshot: {e}")))?;
@@ -400,17 +416,9 @@ impl<'a> SyncEngine<'a> {
             }
         }
         out.sort_by(|a, b| {
-            let a_ms = if a.created_at_ms > 0 {
-                a.created_at_ms
-            } else {
-                a.created_at_secs.saturating_mul(1000)
-            };
-            let b_ms = if b.created_at_ms > 0 {
-                b.created_at_ms
-            } else {
-                b.created_at_secs.saturating_mul(1000)
-            };
-            b_ms.cmp(&a_ms).then_with(|| b.id.cmp(&a.id))
+            snapshot_timestamp_ms(b)
+                .cmp(&snapshot_timestamp_ms(a))
+                .then_with(|| b.id.cmp(&a.id))
         });
         Ok(out)
     }
@@ -568,7 +576,11 @@ impl<'a> SyncEngine<'a> {
         for conflict in &plan.conflicts {
             match policy {
                 ConflictPolicy::KeepBoth => {
-                    let conflict_path = conflict_copy_path(&conflict.path, &stamp);
+                    let conflict_path = self.unique_conflict_copy_path(
+                        &conflict.path,
+                        &stamp,
+                        &conflict.remote.sha256,
+                    )?;
                     self.materialize_blob_to_path(&conflict.remote.sha256, &conflict_path)?;
                     downloaded_files += 1;
                     conflict_copies.push(conflict_path);
@@ -1205,6 +1217,31 @@ impl<'a> SyncEngine<'a> {
         self.collect_active_peer_baselines_from(self.load_local_state())
     }
 
+    fn unique_conflict_copy_path(
+        &self,
+        rel_path: &str,
+        stamp: &str,
+        remote_sha256: &str,
+    ) -> SyncResult<String> {
+        let base = conflict_copy_path(rel_path, stamp);
+        let full = validate_workspace_rel_path(self.workspace_root, &base)?;
+        if !full.exists() {
+            return Ok(base);
+        }
+        let short = remote_sha256.get(..8).unwrap_or(remote_sha256);
+        let with_hash = conflict_copy_path(rel_path, &format!("{stamp}-{short}"));
+        if !validate_workspace_rel_path(self.workspace_root, &with_hash)?.exists() {
+            return Ok(with_hash);
+        }
+        for n in 2..=10_000_u32 {
+            let cand = conflict_copy_path(rel_path, &format!("{stamp}-{short}-{n}"));
+            if !validate_workspace_rel_path(self.workspace_root, &cand)?.exists() {
+                return Ok(cand);
+            }
+        }
+        Ok(with_hash)
+    }
+
     fn collect_active_peer_baselines_readonly(&self) -> BTreeSet<String> {
         self.collect_active_peer_baselines_from(self.load_local_state_readonly())
     }
@@ -1230,127 +1267,4 @@ impl<'a> SyncEngine<'a> {
         }
         pinned
     }
-}
-
-fn derive_device_id(cache_dir: &Path) -> String {
-    let host = std::env::var("HOSTNAME")
-        .or_else(|_| std::env::var("COMPUTERNAME"))
-        .unwrap_or_else(|_| "device".to_owned());
-    let clean_host: String = host
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
-        .take(24)
-        .collect();
-    let prefix = if clean_host.is_empty() {
-        "device"
-    } else {
-        clean_host.as_str()
-    };
-    let hash = &sha256_hex(cache_dir.to_string_lossy().as_bytes())[..12];
-    format!("{prefix}-{hash}")
-}
-
-fn sync_app_cache_root() -> PathBuf {
-    if let Some(dir) = std::env::var_os("PICA_DATA_DIR")
-        && !dir.is_empty()
-    {
-        return PathBuf::from(dir).join("sync-cache");
-    }
-    #[cfg(target_os = "windows")]
-    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
-    #[cfg(target_os = "macos")]
-    let base = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .map(|home| home.join("Library").join("Application Support"));
-    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
-    let base = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .map(|home| home.join(".local").join("share"))
-        });
-    base.unwrap_or_else(std::env::temp_dir)
-        .join("pica")
-        .join("sync-cache")
-}
-
-fn blob_object_key(sha256: &str) -> String {
-    let prefix = sha256.get(..2).unwrap_or("00");
-    format!("{BLOBS_PREFIX}{prefix}/{sha256}")
-}
-
-fn snapshot_object_key(id: &str) -> String {
-    format!("{SNAPSHOTS_PREFIX}{id}.json")
-}
-
-fn entries_match_content(a: &[SnapshotEntry], b: &[SnapshotEntry]) -> bool {
-    a.len() == b.len()
-        && a.iter()
-            .zip(b.iter())
-            .all(|(x, y)| x.path == y.path && x.sha256 == y.sha256)
-}
-
-fn build_snapshot_manifest(
-    entries: Vec<SnapshotEntry>,
-    parent_id: Option<String>,
-    note: &str,
-) -> SnapshotManifest {
-    let created_at_ms = now_unix_ms();
-    let created_at_secs = created_at_ms / 1000;
-    let total_bytes: u64 = entries.iter().map(|e| e.bytes).sum();
-    let unique_blobs = entries
-        .iter()
-        .map(|e| e.sha256.as_str())
-        .collect::<BTreeSet<_>>()
-        .len();
-    let mut fp_input = format!("{created_at_ms}:{note}:");
-    for e in &entries {
-        fp_input.push_str(&e.path);
-        fp_input.push('=');
-        fp_input.push_str(&e.sha256);
-        fp_input.push(';');
-    }
-    let short = &sha256_hex(fp_input.as_bytes())[..8];
-    let ts = Utc::now().format("%Y%m%dT%H%M%S%3fZ");
-    let id = format!("{ts}-{short}");
-    let device = std::env::var("HOSTNAME")
-        .or_else(|_| std::env::var("COMPUTERNAME"))
-        .unwrap_or_else(|_| "pica-device".to_owned());
-    SnapshotManifest {
-        id,
-        created_at_secs,
-        created_at_ms,
-        device,
-        note: note.to_owned(),
-        parent_id,
-        entries,
-        total_bytes,
-        unique_blobs,
-    }
-}
-
-fn conflict_copy_path(rel_path: &str, stamp: &str) -> String {
-    let p = Path::new(rel_path);
-    let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("file");
-    let new_name = match p.extension().and_then(|e| e.to_str()) {
-        Some(ext) => format!("{stem}.sync-conflict-{stamp}.{ext}"),
-        None => format!("{stem}.sync-conflict-{stamp}"),
-    };
-    match p.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => {
-            format!("{}/{new_name}", parent.to_string_lossy().replace('\\', "/"))
-        }
-        _ => new_name,
-    }
-}
-
-fn now_unix_secs() -> u64 {
-    now_unix_ms() / 1000
-}
-
-fn now_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
