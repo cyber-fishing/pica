@@ -11,8 +11,9 @@
 //!
 //! Nothing here parses Markdown: only the AST is rewritten.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use pica_markdown::rewrite_html_images;
 use pica_media::{Container, MAX_IMAGE_BYTES, MediaKind, decode_raster, probe_bytes};
@@ -69,6 +70,8 @@ pub(crate) struct Materializer {
     withheld: Vec<String>,
     /// Paths that are never copied.
     deny: Option<Deny>,
+    /// Optional workspace tree allow-list (blocks `.gitignore`d files in site export).
+    listed: Option<Arc<HashSet<String>>>,
     /// Polled before every image.
     budget: Budget,
 }
@@ -85,6 +88,28 @@ pub(crate) fn canonical_workspace_dirs(
         ));
     }
     Ok((base, root))
+}
+
+/// Whether `real` is a dot-file or lies below a dot-directory (such as `.env`,
+/// `.git/`, `.pica-cache/`, `.pica-publish/`, `.pica-site.toml`), excluding
+/// managed media payload files inside `.pica-assets/` (while still blocking
+/// `.pica-assets/ledger.json` and nested dot-files).
+pub(crate) fn is_hidden_dot_path(root: &Path, real: &Path) -> bool {
+    real.strip_prefix(root).is_ok_and(|relative| {
+        let mut parts = relative
+            .components()
+            .map(|part| part.as_os_str().to_string_lossy());
+        let Some(first) = parts.next() else {
+            return false;
+        };
+        if first.eq_ignore_ascii_case(pica_workspace::MANAGED_MEDIA_DIR) {
+            let rest: Vec<_> = parts.collect();
+            return rest.is_empty()
+                || (rest.len() == 1 && rest[0].eq_ignore_ascii_case("ledger.json"))
+                || rest.iter().any(|part| part.starts_with('.'));
+        }
+        first.starts_with('.') || parts.any(|part| part.starts_with('.'))
+    })
 }
 
 fn canonical_directory(path: &Path, what: &str) -> Result<PathBuf, ExportError> {
@@ -135,6 +160,7 @@ impl Materializer {
             skipped: Vec::new(),
             withheld: Vec::new(),
             deny: None,
+            listed: None,
             budget,
         })
     }
@@ -165,6 +191,7 @@ impl Materializer {
             skipped: Vec::new(),
             withheld: Vec::new(),
             deny: None,
+            listed: None,
             budget,
         })
     }
@@ -173,6 +200,13 @@ impl Materializer {
     /// reported by [`Materializer::withheld`], not as missing.
     pub(crate) fn deny(mut self, deny: Option<Deny>) -> Self {
         self.deny = deny;
+        self
+    }
+
+    /// Restricts copied local files (outside managed `.pica-assets/`) to the
+    /// workspace's listed tree, preventing `.gitignore`d files from leaking.
+    pub(crate) fn listed(mut self, listed: Option<Arc<HashSet<String>>>) -> Self {
+        self.listed = listed;
         self
     }
 
@@ -211,15 +245,36 @@ impl Materializer {
     }
 
     fn generated_url(&mut self, url: &str) -> Result<Option<Option<String>>, ExportError> {
+        let Some(file_name) = url.strip_prefix(GENERATED_PREFIX) else {
+            return Ok(None);
+        };
+        // Generated diagram names are strictly flat filenames inside `.pica-generated/`.
+        // Reject path separators, traversal segments, and empty names before touching disk.
+        if file_name.is_empty()
+            || file_name.contains(['/', '\\', '\0'])
+            || file_name == "."
+            || file_name == ".."
+        {
+            return Ok(None);
+        }
         if let Some(planned) = self.planned_generated.get(url)
             && let Store::Portable(store) = &mut self.store
         {
             return Ok(Some(planned.clone().map(|name| store.record_name(name))));
         }
-        let Some(generated) = self.generated.as_ref().map(|root| root.join(url)) else {
+        let Some(root) = self.generated.as_ref() else {
             return Ok(None);
         };
-        if !generated.is_file() {
+        let Ok(canonical_root) = root
+            .join(GENERATED_PREFIX.trim_end_matches('/'))
+            .canonicalize()
+        else {
+            return Ok(None);
+        };
+        let Ok(generated) = canonical_root.join(file_name).canonicalize() else {
+            return Ok(None);
+        };
+        if !(generated.starts_with(&canonical_root) && generated.is_file()) {
             return Ok(None);
         }
         if !self.is_portable() {
@@ -232,8 +287,8 @@ impl Materializer {
         )?))
     }
 
-    /// The canonical file a destination names, when it is a regular file
-    /// inside the root.
+    /// The canonical file a destination names, when it is a regular, visible
+    /// file inside the root.
     fn resolve(&mut self, url: &str) -> Option<PathBuf> {
         let raw_path = url.split(['?', '#']).next().unwrap_or_default();
         if raw_path.is_empty() {
@@ -247,11 +302,30 @@ impl Materializer {
         if !(real.starts_with(&self.root) && real.is_file()) {
             return None;
         }
+        if is_hidden_dot_path(&self.root, &real) {
+            return None;
+        }
         if self.denies(&real) {
             self.withheld.push(url.to_owned());
             return None;
         }
+        if let Some(listed) = &self.listed
+            && let Some(rel) = self.relative_slash(&real)
+            && !pica_workspace::is_managed_media_rel(&rel)
+            && !listed.contains(&rel)
+        {
+            return None;
+        }
         Some(real)
+    }
+
+    fn relative_slash(&self, real: &Path) -> Option<String> {
+        let relative = real.strip_prefix(&self.root).ok()?;
+        let parts: Vec<String> = relative
+            .components()
+            .map(|part| part.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        Some(parts.join("/"))
     }
 
     /// Whether the deny rule covers `real`, judged by the real file's place in
@@ -260,14 +334,10 @@ impl Materializer {
         let Some(deny) = &self.deny else {
             return false;
         };
-        let Ok(relative) = real.strip_prefix(&self.root) else {
+        let Some(rel) = self.relative_slash(real) else {
             return false;
         };
-        let parts: Vec<String> = relative
-            .components()
-            .map(|part| part.as_os_str().to_string_lossy().into_owned())
-            .collect();
-        deny(&parts.join("/"))
+        deny(&rel)
     }
 
     /// Puts `real` where the writer can reach it and returns the path to

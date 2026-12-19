@@ -423,6 +423,32 @@ impl WorkspaceSession {
         Ok(id)
     }
 
+    /// Restores exact `bytes` onto disk for open document `id` (for transactional
+    /// rollback) without altering the in-memory buffer, refreshing the tracked
+    /// disk fingerprint so subsequent saves do not report a false conflict.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkspaceError::UnknownDocument`], sandbox errors, or I/O errors.
+    pub fn restore_document_disk_bytes(
+        &mut self,
+        id: DocumentId,
+        bytes: &[u8],
+    ) -> Result<(), WorkspaceError> {
+        let open = self
+            .registry
+            .get_mut(id)
+            .ok_or(WorkspaceError::UnknownDocument(id))?;
+        let target = sandbox::save_target(&self.root, &open.canonical)?;
+        write_atomic(&target, bytes)?;
+        let metadata = std::fs::metadata(&target)
+            .map_err(|error| WorkspaceError::from_io(shown(&open.path), error))?;
+        let identity = file_id(&metadata);
+        open.fingerprint = Fingerprint::of(bytes, Some(&metadata));
+        self.registry.refresh_file_id(id, identity);
+        Ok(())
+    }
+
     fn read_disk(
         &self,
         id: DocumentId,

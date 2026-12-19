@@ -22,6 +22,7 @@ mod media;
 mod mermaid;
 mod pandoc;
 mod portable;
+mod portable_fs;
 mod process;
 mod runtime;
 mod site;

@@ -136,9 +136,10 @@ pub(crate) fn run(
         && let Some(obj) = args.as_object_mut()
         && let Some(flag) = obj.remove("dry_run")
     {
-        dry_run = flag
+        let requested = flag
             .as_bool()
             .ok_or_else(|| ToolError::InvalidParams("dry_run must be a boolean".to_owned()))?;
+        dry_run = dry_run || requested;
     }
     if tool.kind() == ToolKind::Write && ctx.mode == WriteMode::ReadOnly && !dry_run {
         return Err(policy::write_forbidden().into());

@@ -199,6 +199,7 @@ impl Build<'_> {
                 asset_prefix: &prefix,
                 assets_dir: ASSETS_DIRECTORY,
                 deny: Some(Arc::new(move |relative| hidden.is_hidden(relative))),
+                listed: Some(Arc::new(self.job.listed_files.clone())),
                 shared_assets: Some(shared_assets),
                 custom_syntax: Some(&self.job.custom_syntax),
                 workspace_glossary: &self.job.workspace_glossary,

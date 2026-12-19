@@ -94,7 +94,7 @@ pub(super) fn read_download(directory: &Path, max_bytes: u64) -> Result<Download
     let extension = name
         .strip_prefix(DOWNLOAD_STEM)
         .and_then(|rest| rest.strip_prefix('.'))
-        .filter(|extension| !extension.is_empty() && extension.len() <= 12)
+        .filter(|extension| super::media::is_safe_extension(extension))
         .map(str::to_ascii_lowercase);
     Ok(Downloaded { extension, bytes })
 }

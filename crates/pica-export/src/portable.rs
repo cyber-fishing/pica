@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use pica_buffer::Rope;
 use pica_markdown::SyntaxTree;
-use pica_media::{CopyError, MediaKind, copy_hashed, mark_process_start, sweep_stale_staging};
+use pica_media::{CopyError, MediaKind, copy_hashed};
 use sha2::{Digest, Sha256};
 use tempfile::{NamedTempFile, TempDir};
 
@@ -364,6 +364,8 @@ pub(crate) struct PortableInput<'a> {
     pub assets_dir: &'a str,
     /// Files that are never copied into the output.
     pub deny: Option<crate::materialize::Deny>,
+    /// Optional workspace tree allow-list (blocks `.gitignore`d files in site export).
+    pub listed: Option<Arc<HashSet<String>>>,
     pub shared_assets: Option<&'a SharedAssets>,
     /// Optional custom syntax rules to degrade before AST generation.
     pub custom_syntax: Option<&'a pica_markdown::CustomSyntaxRuleSet>,
@@ -454,7 +456,8 @@ pub(crate) fn prepare_portable(
         html,
         budget.clone(),
     )?
-    .deny(input.deny.clone());
+    .deny(input.deny.clone())
+    .listed(input.listed.clone());
     if let Some(path) = generated_path {
         render_mermaid_bodies(
             &mermaid_bodies,
@@ -540,6 +543,7 @@ impl ExportJob {
                 asset_prefix: "",
                 assets_dir: ASSETS_DIRECTORY,
                 deny: None,
+                listed: None,
                 shared_assets: None,
                 custom_syntax: Some(&self.custom_syntax),
                 workspace_glossary: &self.workspace_glossary,
@@ -587,114 +591,10 @@ pub(crate) struct PortableTarget<'a> {
     pub resource_root: &'a Path,
 }
 
-/// Creates a staging directory beside `output` after sweeping stale staging
-/// directories left by crashed processes.
-pub(crate) fn create_staging_dir(
-    output: &Path,
-    create_parent: bool,
-) -> Result<TempDir, ExportError> {
-    let parent = output
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    if create_parent {
-        std::fs::create_dir_all(parent)
-            .map_err(|error| ExportError::io("creating output parent directory", error))?;
-    }
-    mark_process_start();
-    sweep_stale_staging(parent, &is_export_staging);
-    tempfile::Builder::new()
-        .prefix(STAGING_PREFIX)
-        .tempdir_in(parent)
-        .map_err(|error| ExportError::io("creating the staging directory", error))
-}
-
-/// A staging directory this module creates next to an output: the prefix plus
-/// the six random characters `tempfile` appends.
-pub(crate) fn is_export_staging(name: &str) -> bool {
-    name.strip_prefix(STAGING_PREFIX).is_some_and(|rest| {
-        rest.len() == 6 && rest.bytes().all(|byte| byte.is_ascii_alphanumeric())
-    })
-}
-
-/// A plain, single-component file name.
-pub(crate) fn validate_file_name(name: &str) -> Result<(), ExportError> {
-    let plain = !name.is_empty()
-        && name.len() <= 255
-        && !name.contains(['/', '\\', '\0'])
-        && !name.chars().any(char::is_control)
-        && !matches!(name, "." | "..");
-    if plain {
-        Ok(())
-    } else {
-        Err(ExportError::invalid_argument(
-            "the document file name must be a plain file name",
-        ))
-    }
-}
-
-/// The output may be absent or an empty directory; anything else would be
-/// merged into or overwritten.
-///
-/// # Errors
-///
-/// [`ExportError::OutputExists`] for a file or a non-empty directory, or the
-/// I/O error of inspecting it.
-pub fn ensure_free(output: &Path) -> Result<(), ExportError> {
-    match std::fs::symlink_metadata(output) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(ExportError::io("inspecting the output directory", error)),
-        Ok(metadata) if metadata.is_dir() => {
-            let empty = std::fs::read_dir(output)
-                .map_err(|error| ExportError::io("inspecting the output directory", error))?
-                .next()
-                .is_none();
-            if empty {
-                Ok(())
-            } else {
-                Err(ExportError::OutputExists {
-                    path: output.to_path_buf(),
-                })
-            }
-        }
-        Ok(_) => Err(ExportError::OutputExists {
-            path: output.to_path_buf(),
-        }),
-    }
-}
-
-/// Moves the finished stage to `output`, replacing only an empty directory.
-pub(crate) fn publish(stage: &Path, output: &Path) -> Result<(), ExportError> {
-    ensure_free(output)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(stage, std::fs::Permissions::from_mode(0o755))
-            .map_err(|error| ExportError::io("setting the output permissions", error))?;
-    }
-    if output.is_dir() {
-        std::fs::remove_dir(output)
-            .map_err(|error| ExportError::io("replacing the empty output directory", error))?;
-    }
-    std::fs::rename(stage, output).map_err(|error| {
-        ExportError::io(format!("moving the export to {}", output.display()), error)
-    })
-}
-
-pub(crate) fn directory_size(directory: &Path) -> Result<u64, ExportError> {
-    let io = |error| ExportError::io("measuring the export", error);
-    let mut total = 0;
-    for entry in std::fs::read_dir(directory).map_err(io)? {
-        let entry = entry.map_err(io)?;
-        let metadata = entry.metadata().map_err(io)?;
-        total += if metadata.is_dir() {
-            directory_size(&entry.path())?
-        } else {
-            metadata.len()
-        };
-    }
-    Ok(total)
-}
+pub use crate::portable_fs::ensure_free;
+pub(crate) use crate::portable_fs::{
+    create_staging_dir, directory_size, publish, validate_file_name,
+};
 
 #[cfg(test)]
 #[path = "portable_tests.rs"]

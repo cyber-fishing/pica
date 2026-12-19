@@ -332,6 +332,7 @@ fn export_note_pandoc(
                 asset_prefix: &prefix,
                 assets_dir: &assets_dir,
                 deny: None,
+                listed: None,
                 shared_assets: shared_ref,
                 custom_syntax: Some(&ctx.req.custom_syntax),
                 workspace_glossary: &ctx.req.workspace_glossary,

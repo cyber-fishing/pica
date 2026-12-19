@@ -17,6 +17,7 @@
 mod activity;
 mod cache;
 mod clock;
+mod command_docs;
 mod convert;
 mod error;
 mod gate;

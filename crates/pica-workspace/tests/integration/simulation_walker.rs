@@ -14,10 +14,11 @@ use std::path::Path;
 
 use pica_buffer::{BufferOffset, TextEdit, Timestamp, Transaction};
 use pica_workspace::{
-    BlockPresentation, CellMerge, CommentStatus, DocumentId, NewCommentInput, NewReplyInput,
-    RecoveryDraft, RecoveryError, RecoveryStore, SaveOutcome, SidecarError, SidecarStore,
-    SidecarWorkspaceMode, TablePresentation, TextQuoteSelector, WorkspaceConfig, WorkspaceError,
-    WorkspaceSession, compute_document_fingerprints, is_sidecar_rel, scan_orphaned_sidecars,
+    BlockPresentation, CellMerge, CommentStatus, DiskState, DocumentId, NewCommentInput,
+    NewReplyInput, RecoveryDraft, RecoveryError, RecoveryStore, SaveOutcome, SidecarError,
+    SidecarStore, SidecarWorkspaceMode, TablePresentation, TextQuoteSelector, WorkspaceConfig,
+    WorkspaceError, WorkspaceSession, compute_document_fingerprints, is_sidecar_rel,
+    scan_orphaned_sidecars,
 };
 
 const ACTIVE_DOC_REL: &str = "notes/主文档.md";
@@ -72,10 +73,12 @@ enum SimOp {
     SidecarWritePresentation,
     SidecarCommentLifecycle,
     SidecarPruneAndOrphanScan,
+    RestoreDiskBytesRollback,
+    ReconcileWithDisk,
 }
 
 impl SimOp {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 12] = [
         Self::EditActiveDoc,
         Self::SaveActiveDoc,
         Self::ExternalDiskModify,
@@ -86,6 +89,8 @@ impl SimOp {
         Self::SidecarWritePresentation,
         Self::SidecarCommentLifecycle,
         Self::SidecarPruneAndOrphanScan,
+        Self::RestoreDiskBytesRollback,
+        Self::ReconcileWithDisk,
     ];
 }
 
@@ -490,6 +495,55 @@ impl WorkspaceSim {
                     return Err("live document falsely classified as orphaned sidecar!".into());
                 }
             }
+            SimOp::RestoreDiskBytesRollback => {
+                // Simulate transactional rollback restoring exact bytes to disk
+                // without disturbing the live in-memory buffer or dirty flag,
+                // while refreshing the tracked fingerprint so saves succeed.
+                let mem_before = self.ws.document(self.active_id).unwrap().to_bytes();
+                let dirty_before = self.ws.document(self.active_id).unwrap().is_dirty();
+                let restore_bytes = self.expected_disk_bytes.clone();
+                self.ws
+                    .restore_document_disk_bytes(self.active_id, &restore_bytes)
+                    .map_err(|e| format!("restore_document_disk_bytes failed: {e}"))?;
+                self.disk_diverged = false;
+                let mem_after = self.ws.document(self.active_id).unwrap().to_bytes();
+                let dirty_after = self.ws.document(self.active_id).unwrap().is_dirty();
+                if mem_after != mem_before || dirty_after != dirty_before {
+                    return Err(
+                        "restore_document_disk_bytes mutated in-memory buffer or dirty state!"
+                            .into(),
+                    );
+                }
+            }
+            SimOp::ReconcileWithDisk => {
+                let _stat_changed = self
+                    .ws
+                    .document_stat_changed(self.active_id)
+                    .map_err(|e| format!("document_stat_changed failed: {e}"))?;
+                let was_dirty = self.ws.document(self.active_id).unwrap().is_dirty();
+                let state = self
+                    .ws
+                    .reconcile_with_disk(self.active_id)
+                    .map_err(|e| format!("reconcile_with_disk failed: {e}"))?;
+                match (self.disk_diverged, was_dirty, state) {
+                    (false, _, DiskState::Unchanged) => {}
+                    (true, true, DiskState::Diverged) => {}
+                    (true, false, DiskState::Reloaded(id)) if id == self.active_id => {
+                        self.disk_diverged = false;
+                        let reloaded = self.ws.document(self.active_id).unwrap().to_bytes();
+                        if reloaded != self.expected_disk_bytes {
+                            return Err(
+                                "reconcile_with_disk reloaded bytes diverging from disk!".into()
+                            );
+                        }
+                    }
+                    other => {
+                        return Err(format!(
+                            "unexpected reconcile_with_disk transition: {other:?}"
+                        ));
+                    }
+                }
+            }
         }
         self.assert_invariants()
     }
@@ -507,6 +561,15 @@ impl WorkspaceSim {
                 assert!(self.ws.resolve("/etc/passwd").is_err());
                 let git_head = self.ws.resolve(".git/HEAD").unwrap();
                 assert!(!self.ws.is_listed(&git_head).unwrap());
+                // Closed/stale DocumentId must be rejected by restore_document_disk_bytes.
+                let pinned = self.ws.resolve(PINNED_REL).unwrap();
+                let stale_id = self.ws.open_document(&pinned).unwrap();
+                self.ws.close_document(stale_id);
+                let err = self
+                    .ws
+                    .restore_document_disk_bytes(stale_id, b"nope")
+                    .expect_err("stale DocumentId must fail restore_document_disk_bytes");
+                assert!(matches!(err, WorkspaceError::UnknownDocument(id) if id == stale_id));
             }
             IllegalProbe::SingleFileSidecar => {
                 let err = SidecarStore::open_in_mode(
@@ -718,12 +781,17 @@ fn multi_seed_coverage_guided_workspace_simulation_preserves_all_invariants() {
     let mut global_probes: BTreeMap<IllegalProbe, usize> = BTreeMap::new();
     let mut unique_fps: BTreeSet<String> = BTreeSet::new();
 
-    for seed in [0xA05B_0001u64, 0xA05B_0002u64, 0xA05B_0003u64] {
+    for seed in [
+        0xA05B_0001u64,
+        0xA05B_0002u64,
+        0xA05B_0003u64,
+        0xA05B_0004u64,
+    ] {
         let mut sim = WorkspaceSim::new();
         let mut rng = SplitMix64::new(seed);
         let mut fp_op_hits: BTreeMap<(String, SimOp), usize> = BTreeMap::new();
 
-        for step in 0..140 {
+        for step in 0..170 {
             let fp = sim.fingerprint();
             unique_fps.insert(fp.clone());
             if rng.chance_percent(10) {

@@ -12,6 +12,7 @@ use serde_json::{Map, Value, json};
 
 use crate::activity::{AgentTouch, ConcurrentAgentWarning, workspace_touch};
 use crate::clock;
+use crate::command_docs::command_doc;
 use crate::error::{ErrorCode, ToolFailure};
 use crate::gate::DocGate;
 use crate::identity::{ProposalOwner, resolve_client_identity};
@@ -42,11 +43,13 @@ struct PreOpFileState {
     was_open: bool,
     was_dirty: bool,
     pre_revision: Option<Revision>,
+    pre_saved_revision: Option<Revision>,
 }
 
 /// One completed step recorded for reverse-order atomic rollback.
 struct RollbackStep {
     command: String,
+    rename_pair: Option<(WorkspacePath, WorkspacePath)>,
     pre_states: Vec<PreOpFileState>,
 }
 
@@ -205,7 +208,8 @@ impl McpServer {
         let total = operations.len();
         let mut results: Vec<Value> = Vec::with_capacity(total);
         let mut rollback_stack: Vec<RollbackStep> = Vec::new();
-        let mut created_proposals: Vec<ProposalId> = Vec::new();
+        let pre_batch_proposals: HashSet<ProposalId> =
+            self.proposals.iter().map(|p| p.id).collect();
         let mut pending_touches: Vec<AgentTouch> = Vec::new();
         let mut collected_warnings: Vec<Value> = Vec::new();
         let agent_changes_start = self.agent_changes.len();
@@ -218,6 +222,12 @@ impl McpServer {
                 Err(failure) => {
                     if atomic {
                         if !dry_run {
+                            let created_proposals: Vec<ProposalId> = self
+                                .proposals
+                                .iter()
+                                .map(|p| p.id)
+                                .filter(|id| !pre_batch_proposals.contains(id))
+                                .collect();
                             self.rollback_batch(
                                 rollback_stack,
                                 &created_proposals,
@@ -241,10 +251,22 @@ impl McpServer {
                 }
             };
 
-            let pre_states = if atomic && !dry_run {
-                self.snapshot_pre_op(&op.command, &args)
+            let (pre_states, rename_pair) = if atomic && !dry_run {
+                let rename_pair = if op.command == "doc_rename" {
+                    args.get("from_path")
+                        .and_then(Value::as_str)
+                        .and_then(|from| self.workspace.resolve(from).ok())
+                        .zip(
+                            args.get("to_path")
+                                .and_then(Value::as_str)
+                                .and_then(|to| self.workspace.resolve(to).ok()),
+                        )
+                } else {
+                    None
+                };
+                (self.snapshot_pre_op(&op.command, &args), rename_pair)
             } else {
-                Vec::new()
+                (Vec::new(), None)
             };
 
             let outcome = if atomic && !dry_run {
@@ -273,11 +295,9 @@ impl McpServer {
                         collected_warnings.extend(warnings.iter().cloned());
                     }
                     if atomic && !dry_run {
-                        if let Some(pid) = res.get("proposal_id").and_then(Value::as_u64) {
-                            created_proposals.push(ProposalId::new(pid));
-                        }
                         rollback_stack.push(RollbackStep {
                             command: op.command.clone(),
+                            rename_pair,
                             pre_states,
                         });
                     }
@@ -292,6 +312,12 @@ impl McpServer {
                 Err(failure) => {
                     if atomic {
                         if !dry_run {
+                            let created_proposals: Vec<ProposalId> = self
+                                .proposals
+                                .iter()
+                                .map(|p| p.id)
+                                .filter(|id| !pre_batch_proposals.contains(id))
+                                .collect();
                             self.rollback_batch(
                                 rollback_stack,
                                 &created_proposals,
@@ -466,10 +492,15 @@ impl McpServer {
             let disk_bytes = std::fs::read(&disk_path).ok();
             let existed_on_disk = disk_bytes.is_some();
             let open_id = self.workspace.find_open(&rel);
-            let (was_open, was_dirty, pre_revision) =
+            let (was_open, was_dirty, pre_revision, pre_saved_revision) =
                 match open_id.and_then(|id| self.workspace.document(id)) {
-                    Some(doc) => (true, doc.is_dirty(), Some(doc.revision())),
-                    None => (false, false, None),
+                    Some(doc) => (
+                        true,
+                        doc.is_dirty(),
+                        Some(doc.revision()),
+                        Some(doc.saved_revision()),
+                    ),
+                    None => (false, false, None, None),
                 };
             snapshots.push(PreOpFileState {
                 rel,
@@ -479,6 +510,7 @@ impl McpServer {
                 was_open,
                 was_dirty,
                 pre_revision,
+                pre_saved_revision,
             });
         }
         snapshots
@@ -493,6 +525,16 @@ impl McpServer {
         self.proposals.discard_pending(created_proposals);
         self.agent_changes.truncate(agent_changes_start);
         for step in rollback_stack.into_iter().rev() {
+            // If this step renamed `from -> to`, reverse the rename through
+            // `WorkspaceSession::rename` first so any open (and possibly dirty)
+            // document retains its live buffer, undo history, and `DocumentId`.
+            if let Some((from_rel, to_rel)) = &step.rename_pair {
+                let from_disk = self.workspace.root().join(from_rel.as_str());
+                let to_disk = self.workspace.root().join(to_rel.as_str());
+                if to_disk.exists() && !from_disk.exists() {
+                    let _ = self.workspace.rename(to_rel, from_rel);
+                }
+            }
             for pre in step.pre_states {
                 if !pre.existed_on_disk {
                     if let Some(id) = self.workspace.find_open(&pre.rel) {
@@ -511,22 +553,24 @@ impl McpServer {
                     if changed_rev && let Some(doc) = self.workspace.document_mut(id) {
                         let _ = doc.undo(None);
                     }
-                    if !pre.was_dirty
-                        && let Some(bytes) = &pre.disk_bytes
+                    if let Some(saved_rev) = pre.pre_saved_revision
+                        && let Some(doc) = self.workspace.document_mut(id)
                     {
+                        doc.mark_saved_at(saved_rev);
+                    }
+                    if let Some(bytes) = &pre.disk_bytes {
                         let disk_changed =
                             std::fs::read(&pre.disk_path).ok().as_deref() != Some(bytes.as_slice());
                         if disk_changed {
-                            if step.command == "doc_rename" {
+                            if self
+                                .workspace
+                                .restore_document_disk_bytes(id, bytes)
+                                .is_err()
+                            {
                                 let _ = std::fs::write(&pre.disk_path, bytes);
+                            }
+                            if !pre.was_dirty && step.command == "doc_rename" {
                                 let _ = self.workspace.reconcile_with_disk(id);
-                            } else {
-                                let _ = self.workspace.save_document(id);
-                                if std::fs::read(&pre.disk_path).ok().as_deref()
-                                    != Some(bytes.as_slice())
-                                {
-                                    let _ = std::fs::write(&pre.disk_path, bytes);
-                                }
                             }
                         }
                     }
@@ -719,213 +763,4 @@ fn cap_response_value(value: Value, max_chars: usize) -> Value {
         "original_chars": original_chars,
         "max_response_chars": max_chars,
     })
-}
-
-struct CommandDoc {
-    summary: &'static str,
-    args: &'static str,
-    example: &'static str,
-    supports_dry_run: bool,
-    supports_block_ref: bool,
-}
-
-fn command_doc(name: &str) -> CommandDoc {
-    match name {
-        "workspace_list" => CommandDoc {
-            summary: "List files and subdirectories in the workspace.",
-            args: "{ dir?: string }",
-            example: r#"{"dir":"notes"}"#,
-            supports_dry_run: false,
-            supports_block_ref: false,
-        },
-        "workspace_search" => CommandDoc {
-            summary: "Search Markdown files with byte ranges and line previews.",
-            args: "{ query: string, regex?: bool, case_sensitive?: bool, whole_word?: bool, limit?: int }",
-            example: r#"{"query":"TODO","limit":20}"#,
-            supports_dry_run: false,
-            supports_block_ref: false,
-        },
-        "workspace_search_structured" => CommandDoc {
-            summary: "Search Markdown files returning heading breadcrumbs, section slugs, and nearby images.",
-            args: "{ query: string, regex?: bool, case_sensitive?: bool, whole_word?: bool, limit?: int }",
-            example: r#"{"query":"architecture"}"#,
-            supports_dry_run: false,
-            supports_block_ref: false,
-        },
-        "workspace_tags" => CommandDoc {
-            summary: "List workspace frontmatter and inline #tags with usage frequencies.",
-            args: "{ limit?: int, prefix?: string }",
-            example: r#"{"prefix":"area/"}"#,
-            supports_dry_run: false,
-            supports_block_ref: false,
-        },
-        "workspace_diagnostics" => CommandDoc {
-            summary: "Run CST and lint diagnostics across workspace Markdown files.",
-            args: "{ path?: string, severity?: string, limit?: int }",
-            example: r#"{}"#,
-            supports_dry_run: false,
-            supports_block_ref: false,
-        },
-        "workspace_apply_safe_fixes" => CommandDoc {
-            summary: "Apply safe VML lint fixes across one or more workspace files.",
-            args: "{ files: [{ path: string, expected_revision: int }], dry_run?: bool }",
-            example: r#"{"files":[{"path":"a.md","expected_revision":1}]}"#,
-            supports_dry_run: true,
-            supports_block_ref: false,
-        },
-        "doc_read" => CommandDoc {
-            summary: "Read document text (whole, line_range, section_slug, or block_ref) with revision and block fingerprints.",
-            args: "{ path: string, section_slug?: string, block_ref?: string, line_range?: {start,end}, byte_offset?: int }",
-            example: r##"{"path":"guide.md","block_ref":"#2~k7f2"}"##,
-            supports_dry_run: false,
-            supports_block_ref: true,
-        },
-        "doc_read_multimodal" => CommandDoc {
-            summary: "Read document as document-order multimodal segments (text, image, math, table).",
-            args: "{ path: string, section_slug?: string, line_range?: {start,end}, embed_images?: bool }",
-            example: r#"{"path":"guide.md","embed_images":false}"#,
-            supports_dry_run: false,
-            supports_block_ref: false,
-        },
-        "doc_context" => CommandDoc {
-            summary: "Return active section, surrounding CST blocks, and referenced local images.",
-            args: "{ path?: string, section_slug?: string, line?: int, window?: int, embed_images?: bool }",
-            example: r#"{"path":"guide.md","section_slug":"setup"}"#,
-            supports_dry_run: false,
-            supports_block_ref: false,
-        },
-        "doc_outline" => CommandDoc {
-            summary: "Return headings (with slugs & block_refs) and indexed CST blocks (#path~4char).",
-            args: "{ path: string }",
-            example: r#"{"path":"guide.md"}"#,
-            supports_dry_run: false,
-            supports_block_ref: true,
-        },
-        "doc_apply_edits" => CommandDoc {
-            summary: "Apply one or more byte/line-range or block_ref edits atomically.",
-            args: "{ path: string, expected_revision?: int, edits: [{ range?: ..., block_ref?: string, position?: replace|before|after|delete, replacement?: string }], dry_run?: bool }",
-            example: r##"{"path":"guide.md","edits":[{"block_ref":"#2~k7f2","replacement":"Updated text."}]}"##,
-            supports_dry_run: true,
-            supports_block_ref: true,
-        },
-        "doc_edit_section" => CommandDoc {
-            summary: "Replace, append, prepend, or insert after a heading section by section_slug or heading block_ref.",
-            args: "{ path: string, expected_revision?: int, section_slug?: string, block_ref?: string, mode: replace|append|prepend|insert_after, markdown: string, dry_run?: bool }",
-            example: r##"{"path":"guide.md","block_ref":"#1~k7f2","mode":"append","markdown":"More details."}"##,
-            supports_dry_run: true,
-            supports_block_ref: true,
-        },
-        "doc_create" => CommandDoc {
-            summary: "Create (or overwrite) a Markdown document.",
-            args: "{ path: string, content: string, overwrite?: bool, expected_revision?: int, dry_run?: bool }",
-            example: r##"{"path":"notes/new.md","content":"# New\n"}"##,
-            supports_dry_run: true,
-            supports_block_ref: false,
-        },
-        "doc_rename" => CommandDoc {
-            summary: "Rename or move a Markdown document and optionally rewrite workspace links.",
-            args: "{ from_path: string, to_path: string, update_links?: bool, allow_incomplete?: bool, dry_run?: bool }",
-            example: r#"{"from_path":"old.md","to_path":"new.md","update_links":true}"#,
-            supports_dry_run: true,
-            supports_block_ref: false,
-        },
-        "doc_ast" => CommandDoc {
-            summary: "Return Pandoc JSON AST built directly from Pica's CST.",
-            args: "{ path: string }",
-            example: r#"{"path":"guide.md"}"#,
-            supports_dry_run: false,
-            supports_block_ref: false,
-        },
-        "doc_backlinks" => CommandDoc {
-            summary: "List incoming and outgoing Markdown links for a document.",
-            args: "{ path: string }",
-            example: r#"{"path":"guide.md"}"#,
-            supports_dry_run: false,
-            supports_block_ref: false,
-        },
-        "doc_frontmatter" => CommandDoc {
-            summary: "Read leading YAML/TOML frontmatter as structured JSON.",
-            args: "{ path: string }",
-            example: r#"{"path":"guide.md"}"#,
-            supports_dry_run: false,
-            supports_block_ref: false,
-        },
-        "doc_metadata_suggest" => CommandDoc {
-            summary: "Suggest canonical title, summary, slug, and workspace tags via CST.",
-            args: "{ path: string, max_tags?: int }",
-            example: r#"{"path":"guide.md","max_tags":6}"#,
-            supports_dry_run: false,
-            supports_block_ref: false,
-        },
-        "doc_update_frontmatter" => CommandDoc {
-            summary: "Patch or remove YAML/TOML frontmatter keys atomically.",
-            args: "{ path: string, expected_revision: int, patch?: object, remove_keys?: [string], dry_run?: bool }",
-            example: r#"{"path":"guide.md","expected_revision":1,"patch":{"status":"published"}}"#,
-            supports_dry_run: true,
-            supports_block_ref: false,
-        },
-        "doc_diagnostics" => CommandDoc {
-            summary: "List structural, semantic, and lint diagnostics plus quick fixes.",
-            args: "{ path: string }",
-            example: r#"{"path":"guide.md"}"#,
-            supports_dry_run: false,
-            supports_block_ref: false,
-        },
-        "doc_apply_quickfix" => CommandDoc {
-            summary: "Apply a specific diagnostic quick fix atomically.",
-            args: "{ path: string, expected_revision: int, diagnostic_code: string, span: {start,end}, action_kind: string, dry_run?: bool }",
-            example: r#"{"path":"guide.md","expected_revision":1,"diagnostic_code":"VMD001","span":{"start":0,"end":4},"action_kind":"close_fence_at_end"}"#,
-            supports_dry_run: true,
-            supports_block_ref: false,
-        },
-        "doc_apply_lint_fixes" => CommandDoc {
-            summary: "Apply all safe VML lint fixes to a document atomically.",
-            args: "{ path: string, expected_revision: int, dry_run?: bool }",
-            example: r#"{"path":"guide.md","expected_revision":1}"#,
-            supports_dry_run: true,
-            supports_block_ref: false,
-        },
-        "doc_edit_table" => CommandDoc {
-            summary: "Edit a GFM table (insert/delete/update row or column) via CST.",
-            args: "{ path: string, expected_revision: int, table_index: int, op: object, dry_run?: bool }",
-            example: r#"{"path":"guide.md","expected_revision":1,"table_index":0,"op":{"type":"insert_row","at":1}}"#,
-            supports_dry_run: true,
-            supports_block_ref: false,
-        },
-        "doc_export" => CommandDoc {
-            summary: "Export a Markdown document via Pandoc/Typst into the workspace.",
-            args: "{ path: string, format: string, output_path: string, overwrite?: bool, dry_run?: bool }",
-            example: r#"{"path":"guide.md","format":"html","output_path":"guide.html"}"#,
-            supports_dry_run: true,
-            supports_block_ref: false,
-        },
-        "editor_get_context" => CommandDoc {
-            summary: "Read the live desktop editor's active file, cursor, selection, and surrounding blocks (live only).",
-            args: "{}",
-            example: r#"{}"#,
-            supports_dry_run: false,
-            supports_block_ref: false,
-        },
-        "editor_reveal" => CommandDoc {
-            summary: "Open a document in the live desktop editor and scroll to a section or byte offset (live only).",
-            args: "{ path: string, section_slug?: string, offset?: int }",
-            example: r#"{"path":"guide.md","section_slug":"setup"}"#,
-            supports_dry_run: false,
-            supports_block_ref: false,
-        },
-        "proposal_get" => CommandDoc {
-            summary: "Inspect the status and metadata of one proposal authored by this client.",
-            args: "{ proposal_id: int }",
-            example: r#"{"proposal_id":0}"#,
-            supports_dry_run: false,
-            supports_block_ref: false,
-        },
-        _ => CommandDoc {
-            summary: "Pica control-plane command.",
-            args: "{ ... }",
-            example: r#"{}"#,
-            supports_dry_run: false,
-            supports_block_ref: false,
-        },
-    }
 }

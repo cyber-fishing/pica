@@ -83,9 +83,15 @@ pub struct MediaRef {
     pub embedding: Embedding,
 }
 
+pub(super) fn is_safe_extension(extension: &str) -> bool {
+    !extension.is_empty()
+        && extension.len() <= 12
+        && extension.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
 pub(super) fn extension_of(name: &str) -> Option<&str> {
     let (stem, extension) = name.rsplit_once('.')?;
-    (!stem.is_empty() && !extension.is_empty() && extension.len() <= 12).then_some(extension)
+    (!stem.is_empty() && is_safe_extension(extension)).then_some(extension)
 }
 
 /// Stable local file name: images are `<token>.<ext>`, other media are
@@ -95,7 +101,7 @@ pub(super) fn stored_name(media: &MediaRef, downloaded_extension: Option<&str>) 
         .name
         .as_deref()
         .and_then(extension_of)
-        .or(downloaded_extension)
+        .or_else(|| downloaded_extension.filter(|ext| is_safe_extension(ext)))
         .unwrap_or("bin");
     match (&media.kind, &media.name) {
         (MediaKind::Image, _) | (_, None) => format!("{}.{extension}", media.token.as_str()),

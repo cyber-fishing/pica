@@ -19,6 +19,7 @@
 mod backend;
 mod host;
 mod protocol;
+mod svg_sanitize;
 mod telemetry;
 mod worker;
 

@@ -400,6 +400,7 @@ fn concurrent_http_sse_and_single_instance_chaos_walker() {
     let owner_tok = server.tokens().token_for(TokenScope::Owner).to_owned();
     let agent_tok = server.tokens().token_for(TokenScope::Agent).to_owned();
     let ro_tok = server.tokens().token_for(TokenScope::ReadOnly).to_owned();
+    assert_eq!(server.discovery_path(), Some(discovery.as_path()));
 
     // Spawn 2 live SSE subscribers that read a few events then drop abruptly.
     let sse_handles: Vec<_> = (0..2)
@@ -442,8 +443,8 @@ fn concurrent_http_sse_and_single_instance_chaos_walker() {
             let ro = ro_tok.clone();
             std::thread::spawn(move || {
                 let mut rng = Rng::new(0x1100_0000 + tid as u64);
-                for _ in 0..12 {
-                    match rng.range(7) {
+                for _ in 0..20 {
+                    match rng.range(11) {
                         0 => {
                             // GET /v1/status with random chunk size — verify zero secret leak!
                             let req = format!(
@@ -500,11 +501,46 @@ fn concurrent_http_sse_and_single_instance_chaos_walker() {
                             let resp = raw_http_exchange(addr, req.as_bytes(), 16);
                             assert!(resp.starts_with("HTTP/1.1 413 Payload Too Large"), "{resp}");
                         }
-                        _ => {
+                        6 => {
                             // Wrong token MUST get 401.
                             let req = "GET /v1/health HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer totally-wrong-token\r\n\r\n";
                             let resp = raw_http_exchange(addr, req.as_bytes(), 3);
                             assert!(resp.starts_with("HTTP/1.1 401 Unauthorized"), "{resp}");
+                        }
+                        7 => {
+                            // Missing Authorization header MUST get 401.
+                            let req = "GET /v1/health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+                            let resp = raw_http_exchange(addr, req.as_bytes(), 4);
+                            assert!(resp.starts_with("HTTP/1.1 401 Unauthorized"), "{resp}");
+                        }
+                        8 => {
+                            // Unknown route MUST get 404.
+                            let req = format!(
+                                "GET /v1/nonexistent HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {ro}\r\n\r\n"
+                            );
+                            let resp = raw_http_exchange(addr, req.as_bytes(), 8);
+                            assert!(resp.starts_with("HTTP/1.1 404 Not Found"), "{resp}");
+                        }
+                        9 => {
+                            // Malformed JSON RPC body MUST get 400.
+                            let body = "{not-json";
+                            let req = format!(
+                                "POST /v1/rpc HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {owner}\r\nContent-Length: {}\r\n\r\n{body}",
+                                body.len()
+                            );
+                            let resp = raw_http_exchange(addr, req.as_bytes(), 6);
+                            assert!(resp.starts_with("HTTP/1.1 400 Bad Request"), "{resp}");
+                        }
+                        _ => {
+                            // Valid GET /v1/health + malformed request-line probe.
+                            let ok_req = format!(
+                                "GET /v1/health?probe=1 HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {owner}\r\n\r\n"
+                            );
+                            let ok_resp = raw_http_exchange(addr, ok_req.as_bytes(), 12);
+                            assert!(ok_resp.starts_with("HTTP/1.1 200 OK"), "{ok_resp}");
+                            let bad_req = b"MALFORMED\r\n\r\n";
+                            let bad_resp = raw_http_exchange(addr, bad_req, 5);
+                            assert!(bad_resp.starts_with("HTTP/1.1 400 Bad Request"), "{bad_resp}");
                         }
                     }
                 }

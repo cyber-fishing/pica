@@ -297,18 +297,7 @@ impl PluginUiNode {
                 }
             }
             Self::Svg { markup, .. } => {
-                let lower = markup.to_ascii_lowercase();
-                if lower.contains("<script")
-                    || lower.contains("javascript:")
-                    || lower.contains("onload=")
-                    || lower.contains("onclick=")
-                    || lower.contains("onerror=")
-                    || lower.contains("<foreignobject")
-                {
-                    return Err(SandboxAbort::InvalidUi(
-                        "SVG node contains forbidden script or event handler markup".to_owned(),
-                    ));
-                }
+                super::svg_sanitize::validate_svg_markup(markup)?;
             }
             Self::Text { .. }
             | Self::Badge { .. }
@@ -417,8 +406,25 @@ impl SandboxContext {
         if self.cancelled.load(Ordering::Relaxed) || self.started_at.elapsed() >= self.timeout {
             return Err(SandboxAbort::Cancelled);
         }
-        let next = self.fuel_used.fetch_add(units, Ordering::Relaxed) + units;
-        if next > self.max_fuel {
+        let mut overflowed = false;
+        let mut next = 0_u64;
+        let _ = self
+            .fuel_used
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
+                match cur.checked_add(units) {
+                    Some(sum) => {
+                        overflowed = false;
+                        next = sum;
+                        Some(sum)
+                    }
+                    None => {
+                        overflowed = true;
+                        next = u64::MAX;
+                        Some(u64::MAX)
+                    }
+                }
+            });
+        if overflowed || next > self.max_fuel {
             return Err(SandboxAbort::FuelExhausted {
                 limit: self.max_fuel,
             });
@@ -439,8 +445,25 @@ impl SandboxContext {
     ///
     /// Returns [`SandboxAbort::MemoryLimitExceeded`] if the ceiling is breached.
     pub fn track_allocation(&self, bytes: usize) -> Result<(), SandboxAbort> {
-        let next = self.memory_used.fetch_add(bytes, Ordering::Relaxed) + bytes;
-        if next > self.memory_limit_bytes {
+        let mut overflowed = false;
+        let mut next = 0_usize;
+        let _ = self
+            .memory_used
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
+                match cur.checked_add(bytes) {
+                    Some(sum) => {
+                        overflowed = false;
+                        next = sum;
+                        Some(sum)
+                    }
+                    None => {
+                        overflowed = true;
+                        next = usize::MAX;
+                        Some(usize::MAX)
+                    }
+                }
+            });
+        if overflowed || next > self.memory_limit_bytes {
             return Err(SandboxAbort::MemoryLimitExceeded {
                 used: next,
                 limit: self.memory_limit_bytes,

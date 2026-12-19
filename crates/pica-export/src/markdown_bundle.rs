@@ -40,7 +40,7 @@ use pica_workspace::{AssetLedger, MANAGED_MEDIA_DIR};
 use crate::assets::degrade_if_enabled;
 use crate::error::ExportError;
 use crate::job::ExportReport;
-use crate::materialize::canonical_workspace_dirs;
+use crate::materialize::{canonical_workspace_dirs, is_hidden_dot_path};
 use crate::portable::{
     create_staging_dir, directory_size, ensure_free, publish, safe_extension, validate_file_name,
 };
@@ -368,7 +368,10 @@ fn resolve_local_file(doc_dir: &Path, workspace_root: &Path, raw_path: &str) -> 
         doc_dir.join(decoded)
     };
     let real = candidate.canonicalize().ok()?;
-    (real.starts_with(workspace_root) && real.is_file()).then_some(real)
+    (real.starts_with(workspace_root)
+        && real.is_file()
+        && !is_hidden_dot_path(workspace_root, &real))
+    .then_some(real)
 }
 
 #[cfg(test)]
