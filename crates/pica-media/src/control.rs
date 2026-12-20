@@ -59,10 +59,17 @@ pub fn fraction_of(position: Duration, duration: Option<Duration>) -> f32 {
 /// The position `fraction` of the way through `duration`.
 #[must_use]
 pub fn position_at(fraction: f32, duration: Option<Duration>) -> Duration {
-    match duration {
-        Some(total) if fraction.is_finite() => total.mul_f32(fraction.clamp(0.0, 1.0)),
-        _ => Duration::ZERO,
+    let Some(total) = duration else {
+        return Duration::ZERO;
+    };
+    if !fraction.is_finite() || fraction <= 0.0 {
+        return Duration::ZERO;
     }
+    if fraction >= 1.0 {
+        return total;
+    }
+    let scaled = total.as_secs_f64() * f64::from(fraction);
+    Duration::try_from_secs_f64(scaled).map_or(total, |pos| pos.min(total))
 }
 
 /// `position` moved by `seconds`, clamped to the playable range.
@@ -81,7 +88,15 @@ pub fn step_position(position: Duration, seconds: i32, duration: Option<Duration
 /// step so repeated presses do not drift.
 #[must_use]
 pub fn step_volume(volume: f32, delta: f32) -> f32 {
-    (((volume + delta) * 100.0).round() / 100.0).clamp(0.0, 1.0)
+    let base = if volume.is_finite() {
+        volume.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    if !delta.is_finite() {
+        return base;
+    }
+    (((base + delta) * 100.0).round() / 100.0).clamp(0.0, 1.0)
 }
 
 /// The box a video occupies: its natural aspect ratio fitted into
@@ -95,10 +110,25 @@ pub fn fit_video(natural: Option<(u32, u32)>, available_width: f32, max_height: 
         _ => (16.0, 9.0),
     };
     let known = matches!(natural, Some((w, h)) if w > 0 && h > 0);
-    let scale = (available_width / width)
-        .min(max_height / height)
+    let avail_w = if available_width.is_finite() {
+        available_width.max(1.0)
+    } else {
+        width
+    };
+    let max_h = if max_height.is_finite() {
+        max_height.max(1.0)
+    } else {
+        height
+    };
+    let scale = (avail_w / width)
+        .min(max_h / height)
         .min(if known { 1.0 } else { f32::INFINITY });
-    ((width * scale).max(1.0), (height * scale).max(1.0))
+    if !scale.is_finite() || scale <= 0.0 {
+        return (1.0, 1.0);
+    }
+    let fitted_w = (width * scale).clamp(1.0, avail_w);
+    let fitted_h = (height * scale).clamp(1.0, max_h);
+    (fitted_w, fitted_h)
 }
 
 /// `m:ss`, or `h:mm:ss` from one hour on.

@@ -136,14 +136,48 @@ pub(crate) fn run(job: &Job<'_>) -> Result<Captured, ExportError> {
         .stderr(Stdio::piped());
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    let mut child = command.spawn().map_err(|error| match error.kind() {
-        std::io::ErrorKind::NotFound => ExportError::RuntimeUnavailable {
-            detail: format!("{} could not be found", job.program.display()),
-        },
-        _ => ExportError::io(format!("starting {}", job.program.display()), error),
-    })?;
+    let mut child = spawn_with_etxtbsy_retry(&mut command, job.program)?;
 
     thread::scope(|scope| supervise(scope, &mut child, job))
+}
+
+/// Spawns `command`, retrying briefly on Unix `ETXTBSY` (`ExecutableFileBusy`).
+///
+/// On Linux, a concurrent thread executing `fork` while another thread writes a
+/// fresh helper script can temporarily inherit the writable fd until that
+/// sibling calls `exec`, causing `execve` to fail transiently with `ETXTBSY`.
+fn spawn_with_etxtbsy_retry(command: &mut Command, program: &Path) -> Result<Child, ExportError> {
+    const MAX_ATTEMPTS: usize = 12;
+    let mut delay = Duration::from_millis(5);
+    for attempt in 0..MAX_ATTEMPTS {
+        match command.spawn() {
+            Ok(child) => return Ok(child),
+            Err(error) if is_executable_file_busy(&error) && attempt + 1 < MAX_ATTEMPTS => {
+                thread::sleep(delay);
+                delay = (delay * 2).min(Duration::from_millis(50));
+            }
+            Err(error) => {
+                return Err(match error.kind() {
+                    io::ErrorKind::NotFound => ExportError::RuntimeUnavailable {
+                        detail: format!("{} could not be found", program.display()),
+                    },
+                    _ => ExportError::io(format!("starting {}", program.display()), error),
+                });
+            }
+        }
+    }
+    unreachable!("retry loop always returns on final attempt")
+}
+
+fn is_executable_file_busy(error: &io::Error) -> bool {
+    if error.kind() == io::ErrorKind::ExecutableFileBusy {
+        return true;
+    }
+    #[cfg(unix)]
+    if error.raw_os_error() == Some(26) {
+        return true;
+    }
+    false
 }
 
 /// Feeds the child, collects its output and waits for it, within the job's

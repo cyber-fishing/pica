@@ -38,7 +38,7 @@ fn settle(rt: &mut Runtime<SyncTestHost>) {
 
 fn wait_until_idle(panel: &mut SyncPanelState) -> Vec<SyncHostAction> {
     let mut collected = Vec::new();
-    for _ in 0..200 {
+    for _ in 0..1000 {
         let (_, actions) = panel.poll();
         collected.extend(actions);
         if !panel.is_running() {
@@ -48,6 +48,10 @@ fn wait_until_idle(panel: &mut SyncPanelState) -> Vec<SyncHostAction> {
     }
     let (_, actions) = panel.poll();
     collected.extend(actions);
+    assert!(
+        !panel.is_running(),
+        "sync panel worker did not become idle within 10s"
+    );
     collected
 }
 

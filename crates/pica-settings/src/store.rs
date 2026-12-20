@@ -287,7 +287,7 @@ pub fn default_user_data_dir() -> PathBuf {
 /// directory override for portable launches and integration tests.
 #[must_use]
 pub fn user_config_path() -> PathBuf {
-    if let Some(directory) = std::env::var_os("PICA_CONFIG_DIR") {
+    if let Some(directory) = std::env::var_os("PICA_CONFIG_DIR").filter(|v| !v.is_empty()) {
         return PathBuf::from(directory).join("settings.toml");
     }
     default_user_config_dir().join("settings.toml")
@@ -297,7 +297,7 @@ pub fn user_config_path() -> PathBuf {
 /// Honors `PICA_CONFIG_DIR` identically to [`user_config_path`].
 #[must_use]
 pub fn user_dictionary_path() -> PathBuf {
-    if let Some(directory) = std::env::var_os("PICA_CONFIG_DIR") {
+    if let Some(directory) = std::env::var_os("PICA_CONFIG_DIR").filter(|v| !v.is_empty()) {
         return PathBuf::from(directory).join("user-dictionary.txt");
     }
     default_user_config_dir().join("user-dictionary.txt")
@@ -307,7 +307,7 @@ pub fn user_dictionary_path() -> PathBuf {
 /// `PICA_DATA_DIR` is an explicit override for portable launches and tests.
 #[must_use]
 pub fn user_data_dir() -> PathBuf {
-    if let Some(directory) = std::env::var_os("PICA_DATA_DIR") {
+    if let Some(directory) = std::env::var_os("PICA_DATA_DIR").filter(|v| !v.is_empty()) {
         return PathBuf::from(directory);
     }
     default_user_data_dir()
@@ -345,7 +345,10 @@ pub(crate) fn write_if_current(
     bytes: &[u8],
     current: impl FnOnce() -> Result<bool, SettingsError>,
 ) -> Result<bool, SettingsError> {
-    let directory = path.parent().unwrap_or_else(|| Path::new("."));
+    let directory = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(directory)
         .map_err(|error| io("create the settings directory for", directory, error))?;
     let mut temporary = Builder::new()

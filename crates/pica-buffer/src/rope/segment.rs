@@ -37,11 +37,21 @@ fn is_word_ignorable(c: char) -> bool {
     pair.split_word_bound_indices().count() == 1
 }
 
+/// Returns `true` for a Regional Indicator code point (U+1F1E6..=U+1F1FF).
+///
+/// UAX #29 rules WB15/WB16 pair regional indicators from the start of their
+/// run (skipping WB4 ignorables), so parity depends on the entire preceding
+/// run rather than a bounded two-character lookbehind.
+fn is_regional_indicator(c: char) -> bool {
+    ('\u{1F1E6}'..='\u{1F1FF}').contains(&c)
+}
+
 /// Returns `true` when `chars` yields [`WORD_RULE_CHARS`] significant
-/// characters.
+/// characters (neither WB4-ignorable nor a Regional Indicator whose WB15/WB16
+/// parity depends on earlier characters).
 fn has_word_context(chars: impl Iterator<Item = char>) -> bool {
     chars
-        .filter(|&c| !is_word_ignorable(c))
+        .filter(|&c| !is_regional_indicator(c) && !is_word_ignorable(c))
         .take(WORD_RULE_CHARS)
         .count()
         == WORD_RULE_CHARS

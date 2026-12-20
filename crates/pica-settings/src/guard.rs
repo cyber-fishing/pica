@@ -313,51 +313,67 @@ fn is_path_within(candidate: &Path, root: &Path) -> bool {
     norm_candidate.starts_with(&norm_root)
 }
 
-/// Resolves symlinks on the deepest existing ancestor of `path` and lexically
-/// normalizes `.` / `..` components on the remainder.
+/// Anchors relative paths against the current working directory and resolves
+/// symlinks component-by-component before collapsing `.` and `..`, so neither
+/// relative targets (such as `.`) nor `symlink/..` traversals can bypass the
+/// profile safety guard.
 fn resolve_with_existing_prefix(path: &Path) -> PathBuf {
-    let lexical = normalize_lexical(path);
-    let mut existing = lexical.as_path();
-    let mut tail = Vec::new();
-    while !existing.exists() {
-        let Some(name) = existing.file_name() else {
-            break;
-        };
-        tail.push(name.to_os_string());
-        match existing.parent() {
-            Some(parent) if !parent.as_os_str().is_empty() => existing = parent,
-            _ => break,
+    let anchored = if path.is_relative() {
+        match std::env::current_dir() {
+            Ok(cwd) => cwd.join(path),
+            Err(_) => path.to_path_buf(),
         }
+    } else {
+        path.to_path_buf()
+    };
+    if let Ok(canon) = std::fs::canonicalize(&anchored) {
+        return canon;
     }
-    if !existing.exists() {
-        return lexical;
-    }
-    let mut resolved = std::fs::canonicalize(existing).unwrap_or_else(|_| existing.to_path_buf());
-    for part in tail.into_iter().rev() {
-        resolved.push(part);
-    }
-    normalize_lexical(&resolved)
+    resolve_components_following_symlinks(&anchored, 0)
 }
 
-fn normalize_lexical(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
+fn resolve_components_following_symlinks(path: &Path, depth: u8) -> PathBuf {
+    const MAX_SYMLINK_DEPTH: u8 = 40;
+    let mut cur = PathBuf::new();
     for comp in path.components() {
         match comp {
+            Component::Prefix(prefix) => cur.push(prefix.as_os_str()),
+            Component::RootDir => cur.push(comp.as_os_str()),
             Component::CurDir => {}
             Component::ParentDir => {
+                if let Ok(canon) = std::fs::canonicalize(&cur) {
+                    cur = canon;
+                }
                 if !matches!(
-                    out.components().next_back(),
+                    cur.components().next_back(),
                     None | Some(Component::RootDir | Component::Prefix(_) | Component::ParentDir)
                 ) {
-                    out.pop();
-                } else if !out.is_absolute() {
-                    out.push(comp.as_os_str());
+                    cur.pop();
+                } else if !cur.is_absolute() {
+                    cur.push(comp.as_os_str());
                 }
             }
-            other => out.push(other.as_os_str()),
+            Component::Normal(seg) => {
+                cur.push(seg);
+                if let Ok(canon) = std::fs::canonicalize(&cur) {
+                    cur = canon;
+                } else if depth < MAX_SYMLINK_DEPTH
+                    && let Ok(meta) = std::fs::symlink_metadata(&cur)
+                    && meta.file_type().is_symlink()
+                    && let Ok(link_target) = std::fs::read_link(&cur)
+                {
+                    let combined = if link_target.is_absolute() {
+                        link_target
+                    } else {
+                        cur.parent()
+                            .map_or_else(|| link_target.clone(), |p| p.join(&link_target))
+                    };
+                    cur = resolve_components_following_symlinks(&combined, depth + 1);
+                }
+            }
         }
     }
-    out
+    cur
 }
 
 #[cfg(test)]

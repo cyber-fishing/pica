@@ -46,6 +46,6 @@
     "crates/pica-workbench/src/plugin_packs.rs": 1075,
     "crates/pica-workspace/src/artifact.rs": 1001,
     "crates/pica-workspace/src/asset/vault.rs": 701,
-    "crates/pica-workspace/src/glossary.rs": 974
+    "crates/pica-workspace/src/glossary.rs": 858
   }
 }

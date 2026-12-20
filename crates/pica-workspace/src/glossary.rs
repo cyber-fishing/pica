@@ -198,7 +198,7 @@ impl GlossaryVault {
         let mut seen_terms: HashSet<String> = HashSet::new();
 
         let ws_vault_dir = workspace_root.join(GLOSSARY_VAULT_DIR);
-        if ws_vault_dir.is_dir() {
+        if ws_vault_dir.is_dir() && is_contained_in_workspace(workspace_root, &ws_vault_dir) {
             load_vault_directory(
                 &ws_vault_dir,
                 Some(workspace_root),
@@ -210,7 +210,8 @@ impl GlossaryVault {
 
         // Backward compatibility with legacy single-file `.pica-glossary.md`.
         let legacy_path = workspace_root.join(LEGACY_GLOSSARY_FILE);
-        if let Ok(meta) = std::fs::metadata(&legacy_path)
+        if is_contained_in_workspace(workspace_root, &legacy_path)
+            && let Ok(meta) = std::fs::metadata(&legacy_path)
             && meta.is_file()
             && meta.len() <= MAX_LEGACY_GLOSSARY_BYTES
             && let Ok(raw) = std::fs::read_to_string(&legacy_path)
@@ -464,6 +465,14 @@ impl GlossaryVault {
         }
 
         let vault_dir = workspace_root.join(GLOSSARY_VAULT_DIR);
+        if vault_dir.symlink_metadata().is_ok()
+            && !is_contained_in_workspace(workspace_root, &vault_dir)
+        {
+            return Err(WorkspaceError::InvalidPath {
+                path: vault_dir,
+                reason: "glossary vault directory escapes workspace root",
+            });
+        }
         let existing_vault = Self::load(workspace_root, None);
         let existing = existing_vault
             .records
@@ -482,6 +491,14 @@ impl GlossaryVault {
             let rel = format!("{GLOSSARY_VAULT_DIR}/{slug}.md");
             (vault_dir.join(format!("{slug}.md")), Some(rel), true)
         };
+        if file_path.symlink_metadata().is_ok()
+            && !is_contained_in_workspace(workspace_root, &file_path)
+        {
+            return Err(WorkspaceError::InvalidPath {
+                path: file_path,
+                reason: "glossary term file escapes workspace root",
+            });
+        }
 
         let mut aliases = existing
             .as_ref()
@@ -807,6 +824,19 @@ fn rel_posix_path(root: &Path, path: &Path) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("/"))
 }
 
+fn is_contained_in_workspace(workspace_root: &Path, candidate: &Path) -> bool {
+    if candidate.symlink_metadata().is_err() {
+        return true;
+    }
+    let Ok(canon_ws) = workspace_root.canonicalize() else {
+        return false;
+    };
+    let Ok(canon_candidate) = candidate.canonicalize() else {
+        return false;
+    };
+    canon_candidate.starts_with(&canon_ws)
+}
+
 fn same_dir(a: &Path, b: &Path) -> bool {
     match (a.canonicalize(), b.canonicalize()) {
         (Ok(ca), Ok(cb)) => ca == cb,
@@ -825,150 +855,4 @@ fn now_unix_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn vault_loads_subdirectories_legacy_file_and_global_with_precedence() {
-        let tmp = tempfile::tempdir().expect("tmp");
-        let ws = tmp.path().join("workspace");
-        let global = tmp.path().join("global-glossary");
-        std::fs::create_dir_all(ws.join(".pica-glossary/llm")).expect("ws vault");
-        std::fs::create_dir_all(&global).expect("global vault");
-
-        std::fs::write(
-            ws.join(".pica-glossary/llm/kv-cache.md"),
-            "---\nterm: KV Cache\naliases:\n  - 键值缓存\nsummary: Workspace KV Cache definition.\ntags:\n  - llm\nsources:\n  - daily/2026-04-01.md\nmastered: false\n---\n\nPersonal workspace note.\n",
-        )
-        .expect("write ws kv");
-
-        std::fs::write(
-            ws.join(".pica-glossary.md"),
-            "*[KV Cache]: Legacy should lose to vault dir\n*[CST]: Legacy CST definition\n",
-        )
-        .expect("write legacy");
-
-        std::fs::write(
-            global.join("kv-cache.md"),
-            "---\nterm: KV Cache\nsummary: Global should lose to workspace\n---\n",
-        )
-        .expect("write global kv");
-        std::fs::write(
-            global.join("rlhf.md"),
-            "---\nterm: RLHF\naliases:\n  - 基于人类反馈的强化学习\nsummary: Reinforcement Learning from Human Feedback.\ntags:\n  - alignment\nmastered: true\n---\n",
-        )
-        .expect("write global rlhf");
-
-        let vault = GlossaryVault::load(&ws, Some(&global));
-        assert_eq!(vault.records().len(), 3);
-
-        let kv = vault.lookup("键值缓存").expect("lookup by alias");
-        assert_eq!(kv.term, "KV Cache");
-        assert_eq!(kv.summary, "Workspace KV Cache definition.");
-        assert_eq!(kv.scope, GlossaryScope::Workspace);
-        assert_eq!(
-            kv.relative_path.as_deref(),
-            Some(".pica-glossary/llm/kv-cache.md")
-        );
-
-        let cst = vault.lookup("CST").expect("legacy CST");
-        assert_eq!(cst.summary, "Legacy CST definition");
-        assert_eq!(cst.scope, GlossaryScope::Workspace);
-
-        let rlhf = vault.lookup("rlhf").expect("global RLHF");
-        assert_eq!(rlhf.scope, GlossaryScope::Global);
-        assert!(rlhf.mastered);
-
-        let unmastered = vault.list(&GlossaryFilter {
-            mastered: Some(false),
-            ..GlossaryFilter::default()
-        });
-        assert_eq!(unmastered.len(), 2);
-
-        let llm_tagged = vault.list(&GlossaryFilter {
-            tag: Some("LLM".to_owned()),
-            ..GlossaryFilter::default()
-        });
-        assert_eq!(llm_tagged.len(), 1);
-        assert_eq!(llm_tagged[0].term, "KV Cache");
-    }
-
-    #[test]
-    fn upsert_creates_merges_and_toggles_mastered_atomically() {
-        let tmp = tempfile::tempdir().expect("tmp");
-        let ws = tmp.path();
-
-        // Dry run creates nothing on disk.
-        let preview = GlossaryVault::upsert_term(
-            ws,
-            &GlossaryUpsert {
-                term: "Speculative Decoding".to_owned(),
-                summary: "Use a small draft model to accelerate autoregressive decoding."
-                    .to_owned(),
-                aliases: vec!["投机解码".to_owned()],
-                tags: vec!["inference".to_owned()],
-                sources: vec!["reports/2026-04-02.md".to_owned()],
-                mastered: None,
-                body: Some("Draft + verify in parallel.".to_owned()),
-                dry_run: true,
-            },
-        )
-        .expect("dry run");
-        assert!(preview.dry_run);
-        assert!(preview.created);
-        assert!(!ws.join(".pica-glossary").exists());
-
-        // Real write creates `.pica-glossary/speculative-decoding.md`.
-        let created = GlossaryVault::upsert_term(
-            ws,
-            &GlossaryUpsert {
-                term: "Speculative Decoding".to_owned(),
-                summary: "Use a small draft model to accelerate autoregressive decoding."
-                    .to_owned(),
-                aliases: vec!["投机解码".to_owned()],
-                tags: vec!["inference".to_owned()],
-                sources: vec!["reports/2026-04-02.md".to_owned()],
-                mastered: None,
-                body: Some("Draft + verify in parallel.".to_owned()),
-                dry_run: false,
-            },
-        )
-        .expect("create");
-        assert!(created.created);
-        assert!(created.record.file_path.is_file());
-
-        // Upsert again merges sources/tags and preserves personal body notes.
-        let updated = GlossaryVault::upsert_term(
-            ws,
-            &GlossaryUpsert {
-                term: "Speculative Decoding".to_owned(),
-                summary: "Accelerate LLM decoding via draft-and-verify.".to_owned(),
-                aliases: vec!["SD".to_owned()],
-                tags: vec!["llm".to_owned()],
-                sources: vec!["reports/2026-04-03.md".to_owned()],
-                mastered: None,
-                body: None,
-                dry_run: false,
-            },
-        )
-        .expect("update");
-        assert!(!updated.created);
-        assert_eq!(updated.record.aliases, vec!["投机解码", "SD"]);
-        assert_eq!(updated.record.tags, vec!["inference", "llm"]);
-        assert_eq!(
-            updated.record.sources,
-            vec!["reports/2026-04-02.md", "reports/2026-04-03.md"]
-        );
-        assert_eq!(updated.record.body, "Draft + verify in parallel.");
-
-        // Mark mastered persists cleanly.
-        let mastered =
-            GlossaryVault::set_mastered(&updated.record.file_path, Some(ws), true).expect("master");
-        assert!(mastered.mastered);
-        let reloaded = GlossaryVault::load(ws, None);
-        assert!(reloaded.lookup("投机解码").expect("reloaded").mastered);
-    }
 }

@@ -278,6 +278,9 @@ fn probe_iso_bmff<R: Read + Seek>(reader: &mut R) -> io::Result<Option<MediaProb
         ]));
         let mut header_len = 8_u64;
         if size == 1 {
+            if at.checked_add(16).is_none_or(|end| end > length) {
+                return Ok(None);
+            }
             let mut wide = [0_u8; 8];
             reader.read_exact(&mut wide)?;
             size = u64::from_be_bytes(wide);
@@ -360,7 +363,7 @@ fn for_each_box(data: &[u8], visit: &mut impl FnMut(&[[u8; 4]], [u8; 4], &[u8]))
             let size =
                 u32::from_be_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]]) as usize;
             let kind = [data[at + 4], data[at + 5], data[at + 6], data[at + 7]];
-            if size < 8 || at + size > data.len() {
+            if size < 8 || at.checked_add(size).is_none_or(|end| end > data.len()) {
                 return;
             }
             let body = &data[at + 8..at + size];

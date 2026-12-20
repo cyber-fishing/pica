@@ -460,44 +460,9 @@ pub fn validate_action_argv(argv: &[String]) -> Result<(), PackError> {
         });
     }
     let program = &argv[0];
-    if program.trim().is_empty()
-        || program.chars().any(|c| c.is_whitespace() || c.is_control())
-        || program.contains('\0')
-    {
-        return Err(PackError::InvalidField {
-            field: "actions.argv",
-            reason:
-                "argv[0] must be a single executable path/name without whitespace or shell syntax"
-                    .to_owned(),
-        });
-    }
-    if is_forbidden_shell_program(program) {
-        return Err(PackError::InvalidField {
-            field: "actions.argv",
-            reason: format!(
-                "shell execution via '{program}' is forbidden; pass a direct executable and literal argv"
-            ),
-        });
-    }
+    validate_executable_token(program, "argv[0]")?;
     if is_env_wrapper(program) {
-        // Check first non-flag argument passed to `env` so `env sh -c ...` cannot bypass the shell ban.
-        for arg in argv.iter().skip(1) {
-            if arg == "--" {
-                continue;
-            }
-            if arg.starts_with('-') || arg.contains('=') {
-                continue;
-            }
-            if is_forbidden_shell_program(arg) {
-                return Err(PackError::InvalidField {
-                    field: "actions.argv",
-                    reason: format!(
-                        "shell execution via env wrapper '{arg}' is forbidden; pass a direct executable"
-                    ),
-                });
-            }
-            break;
-        }
+        validate_env_wrapper_argv(&argv[1..])?;
     }
     for (idx, arg) in argv.iter().enumerate() {
         if arg.len() > 4096 {
@@ -518,6 +483,124 @@ pub fn validate_action_argv(argv: &[String]) -> Result<(), PackError> {
         }
     }
     Ok(())
+}
+
+fn validate_executable_token(program: &str, context: &str) -> Result<(), PackError> {
+    if program.trim().is_empty()
+        || program.chars().any(|c| c.is_whitespace() || c.is_control())
+        || program.contains('\0')
+    {
+        return Err(PackError::InvalidField {
+            field: "actions.argv",
+            reason: format!(
+                "{context} must be a single executable path/name without whitespace or shell syntax"
+            ),
+        });
+    }
+    if is_forbidden_shell_program(program) {
+        return Err(PackError::InvalidField {
+            field: "actions.argv",
+            reason: format!(
+                "shell execution via '{program}' is forbidden; pass a direct executable and literal argv"
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// Validates arguments passed to an `env` wrapper so value-taking flags
+/// (`-u`, `-C`, `--unset`, `--chdir`), shell-splitting flags (`-S`,
+/// `--split-string`), unknown OS-specific flags, inline `KEY=VALUE` overrides,
+/// or nested `env` invocations cannot bypass the shell ban or env allowlist.
+fn validate_env_wrapper_argv(args: &[String]) -> Result<(), PackError> {
+    let mut rest = args;
+    loop {
+        let mut idx = 0usize;
+        let mut parse_flags = true;
+        let mut found_target: Option<usize> = None;
+
+        while idx < rest.len() {
+            let arg = &rest[idx];
+            if parse_flags && arg == "--" {
+                parse_flags = false;
+                idx += 1;
+                continue;
+            }
+            if parse_flags && arg == "-" {
+                idx += 1;
+                continue;
+            }
+            if parse_flags && arg.starts_with("--") {
+                if arg == "--ignore-environment" || arg == "--null" {
+                    idx += 1;
+                    continue;
+                }
+                if arg == "--unset" || arg == "--chdir" {
+                    idx += 2;
+                    continue;
+                }
+                if arg.starts_with("--unset=") || arg.starts_with("--chdir=") {
+                    idx += 1;
+                    continue;
+                }
+                return Err(PackError::InvalidField {
+                    field: "actions.argv",
+                    reason: format!(
+                        "unsupported or shell-splitting env option '{arg}' is forbidden in Layer 0 actions"
+                    ),
+                });
+            }
+            if parse_flags && arg.starts_with('-') {
+                let chars: Vec<char> = arg[1..].chars().collect();
+                let mut consumes_next = false;
+                for (pos, ch) in chars.iter().enumerate() {
+                    match ch {
+                        'i' | '0' => {}
+                        'u' | 'C' => {
+                            if pos + 1 == chars.len() {
+                                consumes_next = true;
+                            }
+                            break;
+                        }
+                        _ => {
+                            return Err(PackError::InvalidField {
+                                field: "actions.argv",
+                                reason: format!(
+                                    "unsupported or shell-splitting env option '{arg}' is forbidden in Layer 0 actions"
+                                ),
+                            });
+                        }
+                    }
+                }
+                idx += if consumes_next { 2 } else { 1 };
+                continue;
+            }
+            if let Some((key, value)) = arg.split_once('=') {
+                validate_action_env_entry(key, value).map_err(|err| PackError::InvalidField {
+                    field: "actions.argv",
+                    reason: format!("forbidden inline env assignment in argv: {err}"),
+                })?;
+                idx += 1;
+                continue;
+            }
+            found_target = Some(idx);
+            break;
+        }
+
+        let Some(target_idx) = found_target else {
+            return Err(PackError::InvalidField {
+                field: "actions.argv",
+                reason: "env wrapper must specify a direct target executable".to_owned(),
+            });
+        };
+        let target = &rest[target_idx];
+        validate_executable_token(target, "env target executable")?;
+        if is_env_wrapper(target) {
+            rest = &rest[target_idx + 1..];
+            continue;
+        }
+        return Ok(());
+    }
 }
 
 fn program_stem_lowercase(program: &str) -> String {

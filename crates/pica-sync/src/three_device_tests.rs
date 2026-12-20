@@ -350,6 +350,51 @@ impl ThreeDeviceEnv {
         let _ = fs::remove_dir_all(&self.cold_restore_dir);
         fs::create_dir_all(&self.cold_restore_dir).unwrap();
         let secrets = self.creds.load_all(&self.cfg.repo_id).unwrap();
+        // Oracle 2b: Read-only dry-run planners (`plan_backup`, `plan_restore`, `plan_gc`)
+        // must agree with converged state without mutating disk or remote blobs.
+        let ro_dev0 =
+            SyncEngine::open_readonly(&self.devs[0], &self.cfg, &self.cold_backend, &secrets)
+                .map_err(|e| format!("open_readonly dev0 failed: {e}"))?;
+        let bp = ro_dev0
+            .plan_backup()
+            .map_err(|e| format!("plan_backup after convergence failed: {e}"))?;
+        if !bp.unchanged || bp.would_create_snapshot || bp.blobs_to_upload != 0 {
+            return Err(format!(
+                "converged dev0 plan_backup unexpectedly reported changes: {bp:?}"
+            ));
+        }
+        let sp = ro_dev0
+            .plan_sync()
+            .map_err(|e| format!("plan_sync after convergence failed: {e}"))?;
+        if !sp.is_up_to_date() {
+            return Err(format!(
+                "converged dev0 plan_sync was not up to date: {sp:?}"
+            ));
+        }
+        let _ = ro_dev0
+            .plan_garbage_collect(1)
+            .map_err(|e| format!("plan_garbage_collect read-only failed: {e}"))?;
+        let ro_cold = SyncEngine::open_readonly(
+            &self.cold_restore_dir,
+            &self.cfg,
+            &self.cold_backend,
+            &secrets,
+        )
+        .map_err(|e| format!("open_readonly cold failed: {e}"))?;
+        let rp = ro_cold
+            .plan_restore(&latest_id, None)
+            .map_err(|e| format!("plan_restore failed: {e}"))?;
+        if rp.total_files != snap_a.len() {
+            return Err(format!(
+                "plan_restore file count {} != converged {}",
+                rp.total_files,
+                snap_a.len()
+            ));
+        }
+        if !snapshot_workspace(&self.cold_restore_dir).is_empty() {
+            return Err("open_readonly plan_restore mutated cold_restore_dir!".to_owned());
+        }
+
         let cold_eng = SyncEngine::open(
             &self.cold_restore_dir,
             &self.cfg,

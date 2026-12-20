@@ -6,16 +6,16 @@
       "region_pct": 81.25
     },
     "crates/pica-sync/src/": {
-      "line_pct": 74.35,
-      "region_pct": 71.47
+      "line_pct": 77.94,
+      "region_pct": 74.36
     },
     "crates/pica-workbench/src/state_graph/": {
       "line_pct": 88.41,
       "region_pct": 89.18
     },
     "crates/pica-workspace/src/": {
-      "line_pct": 83.04,
-      "region_pct": 80.5
+      "line_pct": 83.48,
+      "region_pct": 80.85
     }
   },
   "schema_version": 1
