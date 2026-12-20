@@ -491,15 +491,15 @@ impl SyntaxTree {
         source: &(impl TextSource + ?Sized),
     ) -> Option<&'static str> {
         let offset = BufferOffset::new(self.green.first_line_ending()? as usize);
-        let ending = source.slice(offset..offset + 2);
-        if ending.starts_with("\r\n") {
-            Some("\r\n")
-        } else if ending.starts_with('\r') {
-            Some("\r")
-        } else if ending.starts_with('\n') {
-            Some("\n")
-        } else {
-            None
+        let chunk = source.chunk_at(offset);
+        match chunk.as_bytes().first()? {
+            b'\n' => Some("\n"),
+            b'\r' => {
+                let lf = chunk.as_bytes().get(1) == Some(&b'\n')
+                    || (chunk.len() == 1 && source.chunk_at(offset + 1).starts_with('\n'));
+                Some(if lf { "\r\n" } else { "\r" })
+            }
+            _ => None,
         }
     }
 

@@ -1303,19 +1303,18 @@ pub fn run_proposal(args: &ProposalArgs, output: &mut dyn Write) -> Result<Outco
 
 /// Runs `pica call <COMMAND>`.
 pub fn run_call(args: &CallArgs, output: &mut dyn Write) -> Result<Outcome, CliError> {
-    let mut payload: Value = match &args.args_json {
+    let mut obj: Map<String, Value> = match &args.args_json {
         Some(raw) => serde_json::from_str(raw)
-            .map_err(|err| CliError::Usage(format!("--args-json is not valid JSON: {err}")))?,
-        None => json!({}),
+            .map_err(|err| CliError::Usage(format!("--args-json must be a JSON object: {err}")))?,
+        None => Map::new(),
     };
-    if let Some(obj) = payload.as_object_mut() {
-        if args.dry_run {
-            obj.insert("dry_run".to_owned(), Value::Bool(true));
-        }
-        if args.atomic {
-            obj.insert("atomic".to_owned(), Value::Bool(true));
-        }
+    if args.dry_run {
+        obj.insert("dry_run".to_owned(), Value::Bool(true));
     }
+    if args.atomic {
+        obj.insert("atomic".to_owned(), Value::Bool(true));
+    }
+    let payload = Value::Object(obj);
     let is_live_only = args.command.starts_with("ui_") || args.command.starts_with("editor_");
     let data = if is_live_only {
         let hint = if matches!(

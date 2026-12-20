@@ -5,10 +5,10 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use pica_buffer::BufferMetadata;
 use pica_markdown::{DialectFlags, GlossaryIndex, GlossarySource, SyntaxTree, collect_term_refs};
 use pica_workspace::{
     GlossaryFilter, GlossaryRecord, GlossaryScope, GlossarySort, GlossaryUpsert, GlossaryVault,
+    WorkspaceConfig, WorkspaceSession,
 };
 use serde_json::{Value, json};
 
@@ -273,17 +273,21 @@ fn run_add(args: &GlossaryAddArgs, out: &mut dyn Write) -> Result<Outcome, CliEr
 }
 
 fn run_check(args: &GlossaryCheckArgs, out: &mut dyn Write) -> Result<Outcome, CliError> {
-    let target = if args.file.is_absolute() || args.file.is_file() {
-        args.file.clone()
-    } else {
-        args.common.workspace.join(&args.file)
-    };
-    let bytes = std::fs::read(&target)
-        .map_err(|source| CliError::io(format!("cannot read {}", target.display()), source))?;
-    let (rope, _) = BufferMetadata::decode(&bytes).map_err(|source| CliError::Decode {
-        path: target.clone(),
-        source,
-    })?;
+    let mut session =
+        WorkspaceSession::open_unwatched(&args.common.workspace, WorkspaceConfig::default())?;
+    let input = args
+        .file
+        .to_str()
+        .ok_or_else(|| CliError::Usage("glossary check requires UTF-8 file paths".to_owned()))?;
+    let wp = session.resolve(input)?;
+    let doc_id = session.open_document(&wp)?;
+    let rope = session
+        .document(doc_id)
+        .ok_or(pica_workspace::WorkspaceError::UnknownDocument(doc_id))?
+        .text()
+        .clone();
+    session.close_document(doc_id);
+    let target = session.root().join(wp.as_str());
     let tree = SyntaxTree::parse(&rope, DialectFlags::pica());
 
     let vault = load_vault(&args.common.workspace);

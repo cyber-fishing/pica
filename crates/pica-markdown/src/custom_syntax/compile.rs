@@ -476,11 +476,14 @@ fn parse_fence_open(line: &str) -> Option<ParsedFenceHeader<'_>> {
 fn parse_title_and_attrs(remainder: &str) -> (String, BlockAttributeOverrides) {
     if let Some(brace_start) = remainder.rfind('{')
         && remainder.ends_with('}')
+        && remainder.as_bytes().get(brace_start.wrapping_sub(1)) != Some(&b'{')
     {
-        let title = remainder[..brace_start].trim().to_owned();
         let attr_str = &remainder[brace_start + 1..remainder.len() - 1];
-        let overrides = parse_kv_overrides(attr_str);
-        return (title, overrides);
+        if !attr_str.contains(['{', '}']) && attr_str.contains('=') {
+            let title = remainder[..brace_start].trim().to_owned();
+            let overrides = parse_kv_overrides(attr_str);
+            return (title, overrides);
+        }
     }
     (
         remainder.trim().to_owned(),

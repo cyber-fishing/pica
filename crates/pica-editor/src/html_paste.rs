@@ -267,7 +267,8 @@ fn render_block(
         "ol" => render_list(node, true, depth + 1)?,
         "table" => render_table(node, depth + 1)?,
         "div" if has_class(node, "math") && has_class(node, "display") => {
-            format!("$$\n{}\n$$", text_content(node, depth + 1)?.trim())
+            let body = sanitize_display_math(&text_content(node, depth + 1)?);
+            format!("$$\n{body}\n$$")
         }
         "thead" | "tbody" | "tfoot" | "tr" | "td" | "th" | "li" => {
             // These are meaningful inside their parent renderer. Outside it,
@@ -410,7 +411,10 @@ fn inline_code(code: &str) -> String {
 
 fn render_link(node: &Handle, depth: usize, in_cell: bool) -> Result<String, HtmlPasteError> {
     let label = render_inline_children(node, depth + 1, in_cell)?;
-    let Some(destination) = attribute(node, "href").filter(|url| is_safe_url(url, false)) else {
+    let Some(destination) = attribute(node, "href")
+        .map(|url| url.trim().to_owned())
+        .filter(|url| is_safe_url(url, false))
+    else {
         return Ok(label);
     };
     if label.trim().is_empty() {
@@ -425,20 +429,59 @@ fn render_link(node: &Handle, depth: usize, in_cell: bool) -> Result<String, Htm
 
 fn render_image(node: &Handle) -> String {
     let alt = attribute(node, "alt").unwrap_or_default();
-    let escaped_alt = alt
-        .replace('\\', "\\\\")
-        .replace('[', "\\[")
-        .replace(']', "\\]");
-    let Some(source) = attribute(node, "src").filter(|url| is_safe_url(url, false)) else {
+    let escaped_alt = escape_alt_text(&alt);
+    let Some(source) = attribute(node, "src")
+        .map(|url| url.trim().to_owned())
+        .filter(|url| is_safe_url(url, false))
+    else {
         return escaped_alt;
     };
     format!("![{escaped_alt}]({})", encode_destination(&source))
 }
 
+fn escape_alt_text(alt: &str) -> String {
+    let mut out = String::with_capacity(alt.len());
+    let mut saw_ws = false;
+    for ch in alt.chars() {
+        if ch.is_whitespace() || ch.is_control() {
+            saw_ws = !out.is_empty();
+            continue;
+        }
+        if saw_ws {
+            out.push(' ');
+            saw_ws = false;
+        }
+        match ch {
+            '\\' | '[' | ']' | '<' | '>' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn sanitize_display_math(raw: &str) -> String {
+    LineEnding::Lf
+        .normalize(raw)
+        .trim()
+        .lines()
+        .map(|line| {
+            if line.trim_start().starts_with("$$") {
+                line.replace("$$", "\\$\\$")
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn encode_destination(destination: &str) -> String {
     let mut output = String::with_capacity(destination.len());
     for character in destination.chars() {
-        if !character.is_ascii()
+        if (!character.is_ascii() && !character.is_whitespace() && !character.is_control())
             || character.is_ascii_alphanumeric()
             || matches!(
                 character,
@@ -496,7 +539,7 @@ fn code_block(node: &Handle, depth: usize) -> Result<String, HtmlPasteError> {
     let body = LineEnding::Lf.normalize(&text_content(code.as_ref().unwrap_or(node), depth + 1)?);
     let body = body.strip_prefix('\n').unwrap_or(&body);
     let body = body.strip_suffix('\n').unwrap_or(body);
-    let language = code
+    let language: String = code
         .as_ref()
         .and_then(|code| attribute(code, "class"))
         .and_then(|classes| {
@@ -504,7 +547,10 @@ fn code_block(node: &Handle, depth: usize) -> Result<String, HtmlPasteError> {
                 .split_ascii_whitespace()
                 .find_map(|class| class.strip_prefix("language-").map(str::to_owned))
         })
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .chars()
+        .filter(|ch| !ch.is_control() && *ch != '`' && *ch != '~')
+        .collect();
     let mut run = 0;
     let mut max_run = 0;
     for character in body.chars() {
@@ -691,84 +737,5 @@ fn collect_rows(
 }
 
 #[cfg(test)]
-mod tests {
-    use pica_markdown::{DialectFlags, HtmlOptions, SyntaxTree, render_html};
-
-    use super::*;
-
-    fn render(markdown: &str) -> String {
-        let tree = SyntaxTree::parse(markdown, DialectFlags::pica());
-        render_html(&tree, markdown, HtmlOptions::default())
-    }
-
-    #[test]
-    fn cjk_emoji_tables_links_and_math_survive_an_html_round_trip() {
-        let source = concat!(
-            "## 标题 🙂\n\n",
-            "一段 **粗体**、*强调*、`代码` 与 $x+y$。\n\n",
-            "[链接](https://example.com/a%20b)\n\n",
-            "| 名称 | 数量 |\n",
-            "| :--- | ---: |\n",
-            "| 茶 🍵 | **两杯** |\n\n",
-            "$$\nx_1 + x_2\n$$\n",
-        );
-        let html = render(source);
-        let markdown = html_to_markdown(&html).expect("Markdown");
-        assert_eq!(render(&markdown), html, "{markdown}");
-    }
-
-    #[test]
-    fn lists_code_and_escapes_are_canonical_markdown() {
-        let html = concat!(
-            "<ul><li>一 🙂</li><li>two<ul><li>nested</li></ul></li></ul>",
-            "<ol start='3'><li>third</li></ol>",
-            "<pre><code class='language-rust'>fn main() {\n  println!(\"界\");\n}</code></pre>",
-            "<p>a | b &lt;script&gt; [x]</p>",
-        );
-        let markdown = html_to_markdown(html).expect("Markdown");
-        assert!(
-            markdown.contains("- 一 🙂\n- two\n  - nested"),
-            "{markdown}"
-        );
-        assert!(markdown.contains("3. third"), "{markdown}");
-        assert!(markdown.contains("```rust\nfn main()"), "{markdown}");
-        assert!(
-            markdown.contains("a \\| b \\<script\\> \\[x\\]"),
-            "{markdown}"
-        );
-    }
-
-    #[test]
-    fn active_content_and_unsafe_urls_do_not_reach_markdown() {
-        let markdown = html_to_markdown(concat!(
-            "<script>alert(1)</script><style>body{}</style>",
-            "<p onclick='alert(1)'>safe <a href='javascript:alert(1)'>label</a> ",
-            "<img src='file:///etc/passwd' alt='secret'></p>",
-        ))
-        .expect("Markdown");
-        assert_eq!(markdown, "safe label secret");
-    }
-
-    #[test]
-    fn excessive_input_nesting_and_output_are_rejected() {
-        assert_eq!(
-            html_to_markdown(&"x".repeat(MAX_HTML_BYTES + 1)),
-            Err(HtmlPasteError::InputTooLarge)
-        );
-        let nested = format!(
-            "{}{}",
-            "<div>".repeat(MAX_DEPTH + 2),
-            "</div>".repeat(MAX_DEPTH + 2)
-        );
-        assert_eq!(html_to_markdown(&nested), Err(HtmlPasteError::TooDeep));
-        let extreme_nested = format!("{}{}", "<div>".repeat(15_000), "</div>".repeat(15_000));
-        assert_eq!(
-            html_to_markdown(&extreme_nested),
-            Err(HtmlPasteError::TooDeep)
-        );
-        assert_eq!(
-            limit_output("x".repeat(MAX_MARKDOWN_BYTES + 1)),
-            Err(HtmlPasteError::OutputTooLarge)
-        );
-    }
-}
+#[path = "html_paste_tests.rs"]
+mod tests;

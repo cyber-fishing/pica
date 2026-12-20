@@ -24,6 +24,21 @@ pub fn collect_protected_ranges(
     tree: &SyntaxTree,
     source: &(impl TextSource + ?Sized),
 ) -> Vec<Range<usize>> {
+    collect_protected_ranges_impl(tree, source, false)
+}
+
+fn collect_export_protected_ranges(
+    tree: &SyntaxTree,
+    source: &(impl TextSource + ?Sized),
+) -> Vec<Range<usize>> {
+    collect_protected_ranges_impl(tree, source, true)
+}
+
+fn collect_protected_ranges_impl(
+    tree: &SyntaxTree,
+    source: &(impl TextSource + ?Sized),
+    include_refs: bool,
+) -> Vec<Range<usize>> {
     let mut ranges: Vec<Range<usize>> = Vec::new();
     let root = tree.root();
     let mut blocks = root.child_nodes();
@@ -34,13 +49,14 @@ pub fn collect_protected_ranges(
             | SyntaxKind::IndentedCodeBlock
             | SyntaxKind::MathBlock
             | SyntaxKind::Frontmatter
-            | SyntaxKind::HtmlBlock => {
+            | SyntaxKind::HtmlBlock
+            | SyntaxKind::LinkReferenceDefinition => {
                 let r = node.range();
                 ranges.push(r.start.get()..r.end.get());
             }
             SyntaxKind::InlineContent => {
                 let resolved = tree.inline(source, &node);
-                collect_inline_protected(&resolved, &mut ranges);
+                collect_inline_protected(&resolved, include_refs, &mut ranges);
             }
             _ => stack.extend(node.child_nodes()),
         }
@@ -48,13 +64,20 @@ pub fn collect_protected_ranges(
     merge_ranges(ranges)
 }
 
-fn collect_inline_protected(node: &RedNode, out: &mut Vec<Range<usize>>) {
+fn collect_inline_protected(node: &RedNode, include_refs: bool, out: &mut Vec<Range<usize>>) {
     match node.kind() {
         SyntaxKind::CodeSpan
         | SyntaxKind::InlineMath
         | SyntaxKind::InlineHtml
         | SyntaxKind::Autolink
-        | SyntaxKind::Escape => {
+        | SyntaxKind::Escape
+        | SyntaxKind::Destination
+        | SyntaxKind::Title => {
+            let r = node.range();
+            out.push(r.start.get()..r.end.get());
+            return;
+        }
+        SyntaxKind::FootnoteRef | SyntaxKind::TermRef if include_refs => {
             let r = node.range();
             out.push(r.start.get()..r.end.get());
             return;
@@ -63,7 +86,7 @@ fn collect_inline_protected(node: &RedNode, out: &mut Vec<Range<usize>>) {
     }
     for child in node.children() {
         if let RedElement::Node(child_node) = child {
-            collect_inline_protected(&child_node, out);
+            collect_inline_protected(&child_node, include_refs, out);
         }
     }
 }
@@ -111,7 +134,7 @@ pub fn degrade_markdown_for_export(
         return raw_doc;
     }
 
-    let protected = collect_protected_ranges(tree, source);
+    let protected = collect_export_protected_ranges(tree, source);
     let block_matches = compiled.scan_blocks(tree, source);
 
     // Collect non-overlapping byte replacements over the original source.
@@ -173,8 +196,30 @@ fn degrade_custom_inline(rule: &CustomInlineRule, inner_text: &str) -> String {
         InlineExportStrategy::PlainText => decorated,
         InlineExportStrategy::Bold => format!("**{decorated}**"),
         InlineExportStrategy::Italic => format!("*{decorated}*"),
-        InlineExportStrategy::Code => format!("`{inner_text}`"),
+        InlineExportStrategy::Code => format_code_span(inner_text),
         InlineExportStrategy::Brackets => format!("[{decorated}]"),
+    }
+}
+
+fn format_code_span(code: &str) -> String {
+    let mut run = 0_usize;
+    let mut max_run = 0_usize;
+    for ch in code.chars() {
+        if ch == '`' {
+            run += 1;
+            max_run = max_run.max(run);
+        } else {
+            run = 0;
+        }
+    }
+    let fence = "`".repeat(max_run + 1);
+    let needs_pad = code.starts_with('`')
+        || code.ends_with('`')
+        || (code.starts_with(' ') && code.ends_with(' ') && code.chars().any(|c| c != ' '));
+    if needs_pad {
+        format!("{fence} {code} {fence}")
+    } else {
+        format!("{fence}{code}{fence}")
     }
 }
 
@@ -260,7 +305,7 @@ fn degrade_inline_in_fragment(compiled: &CompiledSyntaxRules, text: &str) -> Str
     }
     let rope = pica_buffer::Rope::from(text);
     let tree = SyntaxTree::parse(&rope, crate::DialectFlags::pica());
-    let protected = collect_protected_ranges(&tree, &rope);
+    let protected = collect_export_protected_ranges(&tree, &rope);
     let hits = compiled.scan_inline(text, 0, &protected);
     if hits.is_empty() {
         return text.to_owned();

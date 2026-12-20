@@ -302,6 +302,9 @@ pub fn frontmatter_rewrite(
         );
         return Ok(Some(TextEdit::replace(block.range(), replacement)));
     }
+    if patch.is_empty() {
+        return Ok(None);
+    }
     let body = emit_yaml(&patch_to_yaml(patch, 0)?)?;
     Ok(Some(TextEdit::insert(
         pica_buffer::BufferOffset::ZERO,
@@ -382,14 +385,18 @@ pub fn frontmatter_set_draft(
                 *item.decor_mut() = decor;
             }
         }
-        let newline = newline_of(&body);
-        let Some(body_node) = body_node else {
-            return Err(FrontmatterError::InvalidExisting);
+        let block_text = text_without_prefixes(source, &block);
+        let newline = newline_of(&block_text);
+        let rendered = with_newline(&document.to_string(), newline);
+        let edit = match body_node {
+            Some(body_node) => TextEdit::replace(body_node.range(), rendered),
+            None => {
+                let close = child_of_kind(&block, SyntaxKind::CloseFence)
+                    .ok_or(FrontmatterError::InvalidExisting)?;
+                TextEdit::insert(close.range().start, rendered)
+            }
         };
-        return Ok(Some(Transaction::new(vec![TextEdit::replace(
-            body_node.range(),
-            with_newline(&document.to_string(), newline),
-        )])));
+        return Ok(Some(Transaction::new(vec![edit])));
     }
 
     let (mut edits, explicit_document_end, yaml_draft_values) = yaml_draft_edits(
@@ -413,7 +420,8 @@ pub fn frontmatter_set_draft(
         }
         let close = child_of_kind(&block, SyntaxKind::CloseFence)
             .ok_or(FrontmatterError::InvalidExisting)?;
-        let newline = newline_of(&body);
+        let block_text = text_without_prefixes(source, &block);
+        let newline = newline_of(&block_text);
         let separator = if body.is_empty() || body.ends_with('\n') {
             String::new()
         } else {
@@ -527,6 +535,11 @@ fn emit_yaml(metadata: &Yaml) -> Result<String, FrontmatterError> {
     if let Some(rest) = output.strip_prefix("---\n") {
         output = rest.to_owned();
     }
+    if contains_closing_fence(&output, FrontmatterFormat::Yaml) {
+        return Err(FrontmatterError::Yaml(
+            "serialized YAML contains a line matching a frontmatter closing fence".to_owned(),
+        ));
+    }
     Ok(output)
 }
 
@@ -542,7 +555,76 @@ fn rewrite_toml(
         metadata.remove(key);
     }
     merge_toml(&mut metadata, patch, 0)?;
-    toml::to_string(&metadata).map_err(|error| FrontmatterError::Toml(error.to_string()))
+    let emitted = emit_toml_safe(&metadata)?;
+    if contains_closing_fence(&emitted, FrontmatterFormat::Toml) {
+        return Err(FrontmatterError::Toml(
+            "serialized TOML contains a line matching a frontmatter closing fence".to_owned(),
+        ));
+    }
+    Ok(emitted)
+}
+
+fn contains_closing_fence(body: &str, format: FrontmatterFormat) -> bool {
+    body.lines().any(|line| {
+        let trimmed = line.trim_end_matches([' ', '\t', '\r']);
+        match format {
+            FrontmatterFormat::Yaml => trimmed == "---" || trimmed == "...",
+            FrontmatterFormat::Toml => trimmed == "+++",
+        }
+    })
+}
+
+fn emit_toml_safe(table: &toml::Table) -> Result<String, FrontmatterError> {
+    let mut doc = toml_edit::DocumentMut::new();
+    for (key, value) in table {
+        doc.insert(key, toml_value_to_item(value)?);
+    }
+    Ok(doc.to_string())
+}
+
+fn toml_value_to_item(value: &toml::Value) -> Result<toml_edit::Item, FrontmatterError> {
+    match value {
+        toml::Value::Table(map) => {
+            let mut tbl = toml_edit::Table::new();
+            for (k, v) in map {
+                tbl.insert(k, toml_value_to_item(v)?);
+            }
+            Ok(toml_edit::Item::Table(tbl))
+        }
+        other => Ok(toml_edit::Item::Value(toml_value_to_edit(other)?)),
+    }
+}
+
+fn toml_value_to_edit(value: &toml::Value) -> Result<toml_edit::Value, FrontmatterError> {
+    Ok(match value {
+        toml::Value::String(s) => toml_edit::Value::from(s.as_str()),
+        toml::Value::Integer(n) => toml_edit::Value::from(*n),
+        toml::Value::Float(f) => toml_edit::Value::from(*f),
+        toml::Value::Boolean(b) => toml_edit::Value::from(*b),
+        toml::Value::Datetime(d) => {
+            let parsed: toml_edit::Datetime =
+                d.to_string()
+                    .parse()
+                    .map_err(|err: toml_edit::DatetimeParseError| {
+                        FrontmatterError::Toml(err.to_string())
+                    })?;
+            toml_edit::Value::from(parsed)
+        }
+        toml::Value::Array(items) => {
+            let mut arr = toml_edit::Array::new();
+            for item in items {
+                arr.push(toml_value_to_edit(item)?);
+            }
+            toml_edit::Value::Array(arr)
+        }
+        toml::Value::Table(map) => {
+            let mut inline = toml_edit::InlineTable::new();
+            for (k, v) in map {
+                inline.insert(k, toml_value_to_edit(v)?);
+            }
+            toml_edit::Value::InlineTable(inline)
+        }
+    })
 }
 
 fn merge_toml(
