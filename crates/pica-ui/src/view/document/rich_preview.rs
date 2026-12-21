@@ -28,8 +28,131 @@ fn range_touches_reveal(range: &Range<BufferOffset>, reveal: &[Range<BufferOffse
         .any(|r| r.start <= range.end && r.end >= range.start)
 }
 
-/// Minimum pane width (pt) to dock the live preview side-by-side on the right.
-pub(super) const WIDE_SPLIT_MIN_WIDTH: f32 = 860.0;
+/// Dock placement computed for an active rich block preview.
+#[derive(Clone, Copy, Debug)]
+enum PreviewDock {
+    Right { width: f32 },
+    Bottom { height: f32 },
+}
+
+/// Computes non-squeezing dock geometry for the active rich-block preview:
+/// - Reserves a font-scaled minimum editing width (`560..=660pt`) for the
+///   document editor so clicking into Mermaid/Math never crushes active code
+///   or prose lines.
+/// - For portrait/compact Mermaid diagrams (e.g. `flowchart TD`), hugs the
+///   diagram's intrinsic width instead of stealing 42%+ as empty dark void.
+/// - For wide landscape Mermaid diagrams (`flowchart LR`, Gantt, etc.) or
+///   narrow viewports where side-by-side would starve the editor, docks cleanly
+///   at the bottom so BOTH the code and diagram keep full horizontal width.
+fn resolve_preview_dock(
+    main_w: f32,
+    viewport_h: f32,
+    font_size: f32,
+    intrinsic_mermaid: Option<[f32; 2]>,
+    is_math: bool,
+) -> PreviewDock {
+    let min_editor_w = (font_size * 34.0 + 32.0).clamp(560.0, 660.0);
+    let max_side_w = (main_w * 0.40).clamp(300.0, 460.0).floor();
+    let bottom_h = (viewport_h * 0.36).clamp(180.0, 320.0).floor();
+
+    let desired_side_w = if is_math {
+        (main_w * 0.38).clamp(300.0, max_side_w).floor()
+    } else if let Some([diag_w, diag_h]) = intrinsic_mermaid {
+        let is_wide_landscape = diag_w > diag_h * 1.45 && diag_w > max_side_w - 32.0;
+        if is_wide_landscape {
+            return PreviewDock::Bottom { height: bottom_h };
+        }
+        (diag_w + 80.0).clamp(260.0, max_side_w).floor()
+    } else {
+        (main_w * 0.36).clamp(280.0, max_side_w).floor()
+    };
+
+    let min_side_w = if is_math { 300.0 } else { 260.0 };
+    let available_side = (main_w - min_editor_w).floor();
+    if available_side >= min_side_w {
+        let width = desired_side_w.min(available_side).min(max_side_w);
+        PreviewDock::Right { width }
+    } else {
+        PreviewDock::Bottom { height: bottom_h }
+    }
+}
+
+/// Returns the horizontal width (pt) consumed on the right by an active
+/// side-by-side rich preview for `document`, or `0.0` when inactive or docked
+/// at the bottom. Shared with [`crate::view::SharedDocMeta`] so body islands
+/// measure against the true editor column width.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::view) fn active_docked_preview_side_width(
+    host: &WorkbenchState,
+    state: &WindowView<'_>,
+    document: &pica_editor::DocumentSession,
+    pane: &pica_editor::PaneState,
+    is_focused_pane: bool,
+    projection: ProjectionPolicy,
+    reveal: &[Range<BufferOffset>],
+    main_w: f32,
+    theme: WorkbenchTheme,
+) -> f32 {
+    if !is_focused_pane
+        || state.window.syntax_studio.is_open()
+        || projection != ProjectionPolicy::LiveWysiwyg
+        || reveal.is_empty()
+    {
+        return 0.0;
+    }
+    let applied = state.window.settings_panel.applied_settings();
+    let math_enabled = applied
+        .plugins
+        .enabled(pica_workbench::plugins::ids::MATH_PREVIEW);
+    let mermaid_enabled = applied
+        .plugins
+        .enabled(pica_workbench::plugins::ids::MERMAID);
+    if !math_enabled && !mermaid_enabled {
+        return 0.0;
+    }
+    let caret_buffer = pane
+        .marked_range()
+        .as_ref()
+        .map_or(pane.selections().primary().head, |range| range.start);
+    let empty_nums = BTreeMap::new();
+    let Some(active) = detect_active_rich_edit(
+        document,
+        reveal,
+        caret_buffer,
+        math_enabled,
+        mermaid_enabled,
+        &empty_nums,
+    ) else {
+        return 0.0;
+    };
+    let (intrinsic_mermaid, is_math) = match active {
+        ActiveRichEdit::Math { .. } => (None, true),
+        ActiveRichEdit::Mermaid {
+            block_index,
+            ref source,
+            ..
+        } => {
+            let live_key = format!("mermaid-live-b{block_index}");
+            (
+                host.app
+                    .islands
+                    .mermaid
+                    .cached_intrinsic_size_for_key(&live_key, source, theme),
+                false,
+            )
+        }
+    };
+    match resolve_preview_dock(
+        main_w,
+        state.window.sub.viewport_height.max(360.0),
+        applied.typography.font_size,
+        intrinsic_mermaid,
+        is_math,
+    ) {
+        PreviewDock::Right { width } => width,
+        PreviewDock::Bottom { .. } => 0.0,
+    }
+}
 
 enum ActiveRichEdit {
     Math {
@@ -160,13 +283,39 @@ fn build_docked_rich_preview(
         &math_numbers,
     )?;
 
-    let is_wide = main_w >= WIDE_SPLIT_MIN_WIDTH;
-    let pane_w = if is_wide {
-        (main_w * 0.42).clamp(320.0, 560.0).floor()
-    } else {
-        main_w.max(240.0)
+    let applied = state.window.settings_panel.applied_settings();
+    let (intrinsic_mermaid, is_math) = match &active {
+        ActiveRichEdit::Math { .. } => (None, true),
+        ActiveRichEdit::Mermaid {
+            block_index,
+            source,
+            ..
+        } => {
+            let live_key = format!("{key_prefix}mermaid-live-b{block_index}");
+            (
+                host.app
+                    .islands
+                    .mermaid
+                    .cached_intrinsic_size_for_key(&live_key, source, theme),
+                false,
+            )
+        }
     };
-    let inner_w = (pane_w - 24.0).clamp(180.0, 620.0);
+    let dock = resolve_preview_dock(
+        main_w,
+        state.window.sub.viewport_height.max(360.0),
+        applied.typography.font_size,
+        intrinsic_mermaid,
+        is_math,
+    );
+    let pane_w = match dock {
+        PreviewDock::Right { width } => width,
+        PreviewDock::Bottom { .. } => main_w.max(240.0),
+    };
+    let inner_w = match dock {
+        PreviewDock::Right { .. } => (pane_w - 24.0).clamp(180.0, 560.0),
+        PreviewDock::Bottom { .. } => (pane_w - 32.0).clamp(200.0, 960.0),
+    };
     let zh = current_locale() == SIMPLIFIED_CHINESE;
     let done_label = if zh { "完成" } else { "Done" };
     let wk = WinKey::new(window_key);
@@ -178,7 +327,6 @@ fn build_docked_rich_preview(
             body,
             eq_label,
         } => {
-            let applied = state.window.settings_panel.applied_settings();
             let sheet = DocumentStyleSheet::resolve(theme, &applied.typography, &applied.styles);
             let rendered = block_math_preview_immediate(
                 &host.app.islands.math,
@@ -206,18 +354,19 @@ fn build_docked_rich_preview(
             exit_offset,
             source,
         } => {
-            let dkey = format!(
+            let elem_key = format!("{key_prefix}mermaid-live-b{block_index}");
+            let zoom_key = format!(
                 "{}live",
                 crate::rich_islands::MermaidZoomMap::diagram_key(id, pane_id, node_start)
             );
             let zoom_lens = wk.lens(|w| &mut w.sub.mermaid_zoom);
-            let current_zoom = state.window.sub.mermaid_zoom.get(&dkey);
+            let current_zoom = state.window.sub.mermaid_zoom.get(&zoom_key);
             let rendered = host
                 .app
                 .islands
                 .mermaid
                 .render_zoomable_card::<WorkbenchState>(
-                    &dkey,
+                    &elem_key,
                     &source,
                     theme,
                     inner_w,
@@ -278,7 +427,7 @@ fn build_docked_rich_preview(
         .min_w(0.0)
         .min_h(0.0)
         .px(12.0)
-        .py(14.0)
+        .py(12.0)
         .scroll(ScrollSpec::default())
         .items_center()
         .child(body_el);
@@ -287,26 +436,29 @@ fn build_docked_rich_preview(
         .key(root_key)
         .role("complementary")
         .label(heading)
-        .fill(theme.canvas)
+        .fill(theme.paper)
         .shrink_by(0.0)
         .motion(rune::Spring::NONE)
         .child(header)
         .child(scroll_body);
 
-    if is_wide {
-        panel = panel
-            .w(pane_w)
-            .h_full()
-            .min_h(0.0)
-            .border_sides([0.0, 0.0, 0.0, 1.0], theme.rule);
-        Some((panel, pane_w))
-    } else {
-        panel = panel
-            .w_full()
-            .min_w(0.0)
-            .h(260.0)
-            .border_sides([1.0, 0.0, 0.0, 0.0], theme.rule);
-        Some((panel, 0.0))
+    match dock {
+        PreviewDock::Right { width } => {
+            panel = panel
+                .w(width)
+                .h_full()
+                .min_h(0.0)
+                .border_sides([0.0, 0.0, 0.0, 1.0], theme.rule);
+            Some((panel, width))
+        }
+        PreviewDock::Bottom { height } => {
+            panel = panel
+                .w_full()
+                .min_w(0.0)
+                .h(height)
+                .border_sides([1.0, 0.0, 0.0, 0.0], theme.rule);
+            Some((panel, 0.0))
+        }
     }
 }
 

@@ -413,8 +413,13 @@ pub(super) fn poll_islands_and_scroll(
         .app
         .islands
         .poll_deferred(scale, now, allow_island_commit);
-    if islands_changed && scroll_settling {
-        state.with_window_mut(window_key, |w| w.sub.last_scroll_commit_at = now);
+    if islands_changed {
+        // Land async math, Mermaid, highlight, and media updates in one frame
+        // without spring-bouncing neighboring blocks.
+        tx.instant();
+        if scroll_settling {
+            state.with_window_mut(window_key, |w| w.sub.last_scroll_commit_at = now);
+        }
     }
     changed |= islands_changed;
     if scroll_settling && state.app.islands.has_deferred_work() {

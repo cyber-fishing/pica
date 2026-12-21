@@ -125,7 +125,7 @@ pub(crate) fn scroll_to_caret_smooth<S: WindowHost>(
                 doc.syntax().top_level_spans_from(index).next()
             {
                 let table =
-                    crate::rich_islands::table::table_element_key(doc.revision(), range.start);
+                    crate::rich_islands::table::table_element_key(doc.syntax(), range.start);
                 tx.scroll_center_unless_visible_in(scroll_key, format!("{prefix}{table}-scroll"));
             }
             return;

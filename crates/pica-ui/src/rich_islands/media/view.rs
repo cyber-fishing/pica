@@ -29,13 +29,21 @@ pub(crate) fn media_element_key(document: &str, destination: &str) -> String {
 }
 
 /// Stable Rune element key for one mounted media embed instance in `document`,
-/// disambiguating repeated embeds of the same destination by source byte offset.
+/// disambiguating repeated embeds by `(block_index, offset_within_leaf)` rather
+/// than volatile absolute document byte offsets so typing above an image never
+/// tears down and remounts its GPU surface.
 #[must_use]
 pub(crate) fn media_instance_element_key(document: &str, embed: &MediaEmbed) -> String {
+    let rel = embed
+        .node_range
+        .start
+        .get()
+        .saturating_sub(embed.range.start.get());
     format!(
-        "{}-n{}",
+        "{}-b{}-o{}",
         media_element_key(document, &embed.destination),
-        embed.node_range.start.get()
+        embed.block_index,
+        rel
     )
 }
 

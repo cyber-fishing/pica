@@ -171,7 +171,7 @@ impl TableModel {
         syntax: &SyntaxTree,
         table: &TableView,
         runs: &[Run],
-        revision: Revision,
+        _revision: Revision,
         key_prefix: &str,
     ) -> Self {
         let columns = table.display_column_count();
@@ -243,7 +243,7 @@ impl TableModel {
         Self {
             key: format!(
                 "{key_prefix}{}",
-                table_element_key(revision, table_range.start)
+                table_element_key(syntax, table_range.start)
             ),
             range: table_range,
             header,
@@ -290,8 +290,13 @@ impl TableModel {
     }
 }
 
-pub(crate) fn table_element_key(revision: Revision, start: BufferOffset) -> String {
-    format!("rich-table-r{}-{}", revision.get(), start.get())
+pub(crate) fn table_element_key(syntax: &SyntaxTree, start: BufferOffset) -> String {
+    let block_index = syntax.top_level_index_at(start).unwrap_or(0);
+    let block_start = syntax
+        .top_level_range(block_index)
+        .map_or(0, |r| r.start.get());
+    let rel = start.get().saturating_sub(block_start);
+    format!("rich-table-r-b{block_index}-{rel}")
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]

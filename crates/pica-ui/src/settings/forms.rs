@@ -371,9 +371,26 @@ pub(crate) fn workbench_theme_with_override(
     let typography = &settings.typography;
     let scale = typography.font_size / FONT_SIZE_DEFAULT;
     let chrome_scale = scale.clamp(0.85, 1.25);
-    theme.title = TextStyle::new(23.0 * chrome_scale, 520.0).lh(31.0 * chrome_scale);
-    theme.ui = TextStyle::new(13.0 * chrome_scale, 480.0).lh(19.0 * chrome_scale);
-    theme.detail = TextStyle::new(12.0 * chrome_scale, 400.0).lh(18.0 * chrome_scale);
+    let scale_style = |base: TextStyle| {
+        let size = base.size * chrome_scale;
+        let lh = base.line_px() * chrome_scale;
+        TextStyle {
+            size,
+            ..base.lh(lh)
+        }
+    };
+    theme.title = scale_style(theme.title);
+    theme.heading_md = scale_style(theme.heading_md);
+    theme.heading_sm = scale_style(theme.heading_sm);
+    theme.ui = scale_style(theme.ui);
+    theme.ui_strong = scale_style(theme.ui_strong);
+    theme.label_sm = scale_style(theme.label_sm);
+    theme.detail = scale_style(theme.detail);
+    theme.caption = scale_style(theme.caption);
+    theme.caption_strong = scale_style(theme.caption_strong);
+    theme.micro = scale_style(theme.micro);
+    theme.mono_sm = scale_style(theme.mono_sm);
+    theme.mono_xs = scale_style(theme.mono_xs);
     theme.body = TextStyle::new(typography.font_size, 400.0)
         .lh((typography.font_size * typography.line_height).round())
         .tracking(typography.letter_spacing);

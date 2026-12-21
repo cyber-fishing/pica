@@ -124,11 +124,25 @@ where
             let open_v = Rc::clone(&open);
             let report_v = Rc::clone(&report);
             let resolve_v = resolve_entry.as_ref().map(Rc::clone);
+            let entries_sig = {
+                use std::hash::{Hash as _, Hasher as _};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                for entry in document.entries() {
+                    entry.level.hash(&mut h);
+                    entry.slug.hash(&mut h);
+                    entry.display_title().hash(&mut h);
+                }
+                h.finish()
+            };
             body = col()
                 .key("outline-virtual-rows")
+                .motion(rune::Spring::NONE)
                 .w_full()
-                .growth(rune::GrowthSpec::default())
-                .virtual_rows_version((path, outline.revision(), count))
+                .growth(rune::GrowthSpec {
+                    spring: rune::Spring::NONE,
+                    ..rune::GrowthSpec::default()
+                })
+                .virtual_rows_version((path, count, entries_sig))
                 .virtual_rows(
                     count,
                     26.0,
@@ -310,17 +324,14 @@ fn outline_row<S: 'static>(
 
     let title_el = build_outline_title(index, entry, font, ink, math_ctx);
     let clamped_level = entry.level.clamp(1, 6);
-    let (badge_fill, badge_border, badge_ink) =
+    let (_badge_fill, _badge_border, badge_ink) =
         badge_theme.heading_badge_colors(clamped_level, false);
     let level_tag = row()
         .key(format!("outline-level-{index}"))
-        .w(21.0)
+        .w(20.0)
         .h(16.0)
         .shrink_by(0.0)
         .center()
-        .radius(3.5)
-        .fill(badge_fill)
-        .border(1.0, badge_border)
         .child(
             text(format!("H{clamped_level}"))
                 .font(badge_theme.mono_xs)

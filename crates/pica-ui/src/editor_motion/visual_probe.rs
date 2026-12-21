@@ -52,11 +52,8 @@ pub(super) fn try_probe_live_table_band<S: WindowHost>(
     if cols == 0 {
         return false;
     }
-    let table_key = format!(
-        "rich-table-r{}-{}",
-        document.revision().get(),
-        table.range().start.get()
-    );
+    let table_key =
+        crate::rich_islands::table::table_element_key(document.syntax(), table.range().start);
     let cell_keys: Vec<(usize, String)> = (0..cols)
         .map(|col| (col, format!("{table_key}-r{target_row}-c{col}")))
         .collect();

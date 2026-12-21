@@ -1,0 +1,713 @@
+//! Code-enforced UI visual, proportion, and editing ergonomics invariants.
+//!
+//! Geometry checks in `checks.rs` catch NaN rects, overlaps, and hard box escapes,
+//! but a UI can pass pure geometry while still being ergonomically broken for a
+//! human writer (for example, side margins eating 50% of a split pane, a live
+//! preview starving the code editor, a narrow code block silently slicing active
+//! Mermaid lines mid-glyph inside `code-scroll-x-*`, or bordered pill clutter).
+//!
+//! Every check in this module runs automatically inside [`super::audit_elements`]
+//! across the full test suite and CI/Canary matrix.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::collections::HashMap;
+
+use rune::ElementInfo;
+
+use super::{
+    AuditRect, LayoutAuditReport, boot_audit, is_descendant_of, key_of, parent_path, rect_fmt,
+    settle_math_and_layout,
+};
+
+/// Runs all visual-proportion and editing-ergonomics invariants on one settled frame.
+pub(super) fn audit_ui_ergonomics(
+    live: &[&ElementInfo],
+    by_path: &HashMap<&str, &ElementInfo>,
+    vp_rect: AuditRect,
+    report: &mut LayoutAuditReport,
+) {
+    audit_document_column_ergonomics(live, report);
+    audit_rich_preview_ergonomics(live, vp_rect, report);
+    audit_active_code_block_ergonomics(live, by_path, report);
+    audit_design_system_invariants(live, report);
+}
+
+/// E1. Document reading/editing columns must never be choked by cosmetic side margins.
+///
+/// When a pane is narrower than the user's configured `max_line_width + 2 * page_margin`,
+/// margins must collapse responsively rather than wasting dead space while squeezing
+/// prose or code blocks into tiny columns.
+fn audit_document_column_ergonomics(live: &[&ElementInfo], report: &mut LayoutAuditReport) {
+    let scrolls: Vec<&ElementInfo> = live
+        .iter()
+        .copied()
+        .filter(|e| key_of(e) == "document-scroll" || key_of(e).ends_with("-document-scroll"))
+        .collect();
+
+    for scroll in scrolls {
+        let sr = AuditRect::from_raw(scroll.rect);
+        if sr.w < 360.0 || sr.h < 80.0 {
+            continue;
+        }
+        let Some(rc) = live.iter().copied().find(|e| {
+            is_descendant_of(&e.path, &scroll.path)
+                && (key_of(e) == "document-reading-column"
+                    || key_of(e).ends_with("-document-reading-column"))
+        }) else {
+            continue;
+        };
+        let rcr = AuditRect::from_raw(rc.rect);
+        let pad_x = (rc.inset[0] + rc.inset[2]).max(0.0);
+        let content_w = (rcr.w - pad_x).max(0.0);
+
+        // E1a. Anti-squeeze floor: a >=460pt editor pane must never starve content below 420pt.
+        if sr.w >= 460.0 {
+            let min_usable = 420.0_f32.min(sr.w - 38.0);
+            if content_w + 1.5 < min_usable {
+                report.push(
+                    "document_column_squeezed",
+                    format!(
+                        "reading column '{}' inner width {:.1}pt is squeezed below {:.1}pt \
+                         inside {} (pad_x={:.1}pt)",
+                        key_of(rc),
+                        content_w,
+                        min_usable,
+                        rect_fmt(sr),
+                        pad_x,
+                    ),
+                );
+            }
+        }
+
+        // E1b. Margin waste guard: when the reading column is constrained by the pane width
+        // (rather than intentionally centered at `max_line_width`), horizontal padding must
+        // stay compact until the content reaches a comfortable reading width.
+        let pane_constrained = rcr.w >= sr.w - 14.0;
+        if pane_constrained && content_w < 520.0 && pad_x > 40.0 {
+            report.push(
+                "document_margin_waste",
+                format!(
+                    "constrained reading column '{}' wastes {:.1}pt on horizontal padding \
+                     while content is only {:.1}pt wide inside {}",
+                    key_of(rc),
+                    pad_x,
+                    content_w,
+                    rect_fmt(sr),
+                ),
+            );
+        } else if pane_constrained && content_w < 560.0 && pad_x > sr.w * 0.25 {
+            report.push(
+                "document_margin_waste",
+                format!(
+                    "constrained reading column '{}' spends {:.0}% ({:.1}pt) of {} on padding \
+                     while content is only {:.1}pt wide",
+                    key_of(rc),
+                    (pad_x / sr.w) * 100.0,
+                    pad_x,
+                    rect_fmt(sr),
+                    content_w,
+                ),
+            );
+        }
+    }
+}
+
+/// E2. Docked live previews (Mermaid / Math) must never starve the editor, waste
+/// excessive empty void beside a constrained editor, push sibling panels offscreen,
+/// or nest redundant card borders inside the preview panel.
+fn audit_rich_preview_ergonomics(
+    live: &[&ElementInfo],
+    vp_rect: AuditRect,
+    report: &mut LayoutAuditReport,
+) {
+    let previews: Vec<&ElementInfo> = live
+        .iter()
+        .copied()
+        .filter(|e| {
+            e.role == "complementary"
+                && (key_of(e).contains("mermaid-live-preview-b")
+                    || key_of(e).contains("math-live-preview-b"))
+        })
+        .collect();
+
+    for preview in previews {
+        let pk = key_of(preview);
+        let pr = AuditRect::from_raw(preview.rect);
+        let prefix = pk
+            .find("mermaid-live-preview-b")
+            .or_else(|| pk.find("math-live-preview-b"))
+            .map_or("", |i| &pk[..i]);
+        let expected_scroll = format!("{prefix}document-scroll");
+        let Some(scroll) = live.iter().copied().find(|e| key_of(e) == expected_scroll) else {
+            continue;
+        };
+        let sr = AuditRect::from_raw(scroll.rect);
+
+        let is_side_split = pr.x >= sr.right() - 2.0;
+        let is_bottom_split = pr.y >= sr.bottom() - 2.0;
+
+        if is_side_split {
+            let combined_w = sr.w + pr.w;
+            if sr.w < 520.0 {
+                report.push(
+                    "rich_preview_starves_editor_width",
+                    format!(
+                        "side-by-side preview '{}' {} leaves editor '{}' only {:.1}pt wide \
+                         (must be >= 520pt or dock at bottom)",
+                        pk,
+                        rect_fmt(pr),
+                        expected_scroll,
+                        sr.w,
+                    ),
+                );
+            }
+            if pr.w > sr.w + 1.0 || (combined_w > 1.0 && pr.w / combined_w > 0.44) {
+                report.push(
+                    "rich_preview_disproportionate_width",
+                    format!(
+                        "side-by-side preview '{}' ({:.1}pt, {:.0}%) steals too much width \
+                         from editor '{}' ({:.1}pt)",
+                        pk,
+                        pr.w,
+                        (pr.w / combined_w.max(1.0)) * 100.0,
+                        expected_scroll,
+                        sr.w,
+                    ),
+                );
+            }
+
+            // E2c. For settled non-zoomed Mermaid diagrams, a side-by-side preview must not
+            // hog huge empty void while the editor has not even reached full reading width.
+            if pk.contains("mermaid-live-preview-b") && sr.w < 740.0 {
+                let capture = live.iter().copied().find(|e| {
+                    is_descendant_of(&e.path, &preview.path) && key_of(e).ends_with("-capture")
+                });
+                if let Some(cap) = capture
+                    && let Some(drawing) = live.iter().copied().find(|e| {
+                        is_descendant_of(&e.path, &cap.path)
+                            && e.rect[2] > 10.0
+                            && e.rect[3] > 10.0
+                            && !key_of(e).ends_with("-canvas")
+                    })
+                {
+                    let diag_w = drawing.rect[2];
+                    let max_reasonable_w = (diag_w + 140.0).max(290.0);
+                    if pr.w > max_reasonable_w + 2.0 {
+                        report.push(
+                            "rich_preview_dead_void",
+                            format!(
+                                "Mermaid preview '{}' is {:.1}pt wide for a {:.1}pt diagram \
+                                 (dead void {:.1}pt) while editor '{}' is only {:.1}pt wide",
+                                pk,
+                                pr.w,
+                                diag_w,
+                                pr.w - diag_w,
+                                expected_scroll,
+                                sr.w,
+                            ),
+                        );
+                    }
+                }
+            }
+        } else if is_bottom_split {
+            let combined_h = sr.h + pr.h;
+            if sr.h < 160.0 || pr.h < 140.0 {
+                report.push(
+                    "rich_preview_starves_editor_height",
+                    format!(
+                        "bottom preview '{}' {} or editor '{}' {} is too cramped vertically",
+                        pk,
+                        rect_fmt(pr),
+                        expected_scroll,
+                        rect_fmt(sr),
+                    ),
+                );
+            }
+            if combined_h > 1.0 && pr.h / combined_h > 0.48 {
+                report.push(
+                    "rich_preview_disproportionate_height",
+                    format!(
+                        "bottom preview '{}' ({:.1}pt, {:.0}%) steals majority height from \
+                         editor '{}' ({:.1}pt)",
+                        pk,
+                        pr.h,
+                        (pr.h / combined_h) * 100.0,
+                        expected_scroll,
+                        sr.h,
+                    ),
+                );
+            }
+        }
+
+        // E2d. Frameless preview surface: inner Mermaid diagram host must not paint a
+        // redundant nested card border inside the already-separated preview panel.
+        if pk.contains("mermaid-live-preview-b") {
+            for desc in live
+                .iter()
+                .copied()
+                .filter(|e| is_descendant_of(&e.path, &preview.path))
+            {
+                if matches!(desc.role, "img" | "region")
+                    && key_of(desc).contains("mermaid-")
+                    && desc.border_color.is_some()
+                {
+                    report.push(
+                        "rich_preview_nested_card_frame",
+                        format!(
+                            "Mermaid diagram '{}' inside docked preview '{}' paints a redundant \
+                             nested card border",
+                            key_of(desc),
+                            pk,
+                        ),
+                    );
+                }
+            }
+        }
+
+        // E2e. Preview must never push outline-inspector outside the viewport.
+        if let Some(insp) = live
+            .iter()
+            .copied()
+            .find(|e| key_of(e) == "outline-inspector")
+        {
+            let ir = AuditRect::from_raw(insp.rect);
+            if !vp_rect.contains(ir, 1.0) || ir.w < 174.0 {
+                report.push(
+                    "rich_preview_extrudes_inspector",
+                    format!(
+                        "outline-inspector {} clipped or crushed while preview '{}' is open \
+                         (viewport {})",
+                        rect_fmt(ir),
+                        pk,
+                        rect_fmt(vp_rect),
+                    ),
+                );
+            }
+        }
+    }
+}
+
+/// E3. Code blocks in the editor must maintain usable editing width and never
+/// silently chop normal-length active code/Mermaid lines inside `code-scroll-x-*`.
+fn audit_active_code_block_ergonomics(
+    live: &[&ElementInfo],
+    by_path: &HashMap<&str, &ElementInfo>,
+    report: &mut LayoutAuditReport,
+) {
+    let scrolls: Vec<&ElementInfo> = live
+        .iter()
+        .copied()
+        .filter(|e| key_of(e) == "document-scroll" || key_of(e).ends_with("-document-scroll"))
+        .collect();
+
+    for scroll in scrolls {
+        let sr = AuditRect::from_raw(scroll.rect);
+        if sr.w < 460.0 {
+            continue;
+        }
+        let code_cards: Vec<&ElementInfo> = live
+            .iter()
+            .copied()
+            .filter(|e| {
+                is_descendant_of(&e.path, &scroll.path)
+                    && (key_of(e).starts_with("code-card-") || key_of(e).contains("-code-card-"))
+            })
+            .collect();
+
+        for card in code_cards {
+            // Skip code blocks nested inside multi-column custom blocks or tables.
+            let mut nested = false;
+            let mut cur = parent_path(&card.path);
+            while let Some(ap) = cur {
+                if let Some(anc) = by_path.get(ap) {
+                    let ak = key_of(anc);
+                    if ak.contains("rich-table-") || ak.contains("custom-block-") {
+                        nested = true;
+                        break;
+                    }
+                }
+                cur = parent_path(ap);
+            }
+            if nested {
+                continue;
+            }
+
+            let Some(body) = live.iter().copied().find(|e| {
+                let k = key_of(e);
+                is_descendant_of(&e.path, &card.path)
+                    && (k.starts_with("code-scroll-x-")
+                        || (k.contains("code-wrap-b") && !k.contains("code-wrap-btn-")))
+            }) else {
+                continue;
+            };
+            let br = AuditRect::from_raw(body.rect);
+            let body_inner_w = (br.w - body.inset[0] - body.inset[2]).max(0.0);
+            let min_code_w = 340.0_f32.min(sr.w - 110.0);
+            if body_inner_w + 1.5 < min_code_w {
+                report.push(
+                    "code_block_squeezed",
+                    format!(
+                        "code block '{}' (card={}) editable width {:.1}pt (body={}, inset={:?}) \
+                         is squeezed below {:.1}pt inside {}",
+                        key_of(card),
+                        rect_fmt(AuditRect::from_raw(card.rect)),
+                        body_inner_w,
+                        rect_fmt(br),
+                        body.inset,
+                        min_code_w,
+                        rect_fmt(sr),
+                    ),
+                );
+            }
+
+            // Close the `code-scroll-x-*` blind spot for actively edited code/Mermaid blocks:
+            // normal-length lines (<= 380pt) must never be horizontally truncated mid-glyph
+            // inside a >= 500pt document viewport.
+            if sr.w >= 500.0
+                && let Some(leaf) = live.iter().copied().find(|e| {
+                    is_descendant_of(&e.path, &body.path)
+                        && (key_of(e).starts_with("leaf-") || key_of(e).contains("-leaf-"))
+                })
+            {
+                let is_active_edit = live.iter().any(|e| {
+                    is_descendant_of(&e.path, &leaf.path) && key_of(e) == crate::view::EDITOR_CARET
+                }) || leaf
+                    .text
+                    .as_deref()
+                    .is_some_and(|t| t.starts_with("```") || t.starts_with("~~~"));
+                if is_active_edit
+                    && !leaf.wrap
+                    && let Some([tw, _]) = leaf.text_size
+                    && tw <= 380.0
+                    && body_inner_w + 2.0 < tw
+                {
+                    report.push(
+                        "active_code_silently_clipped",
+                        format!(
+                            "actively edited code leaf '{}' needs {:.1}pt but '{}' only \
+                             provides {:.1}pt inner width inside {} (lines sliced mid-glyph)",
+                            key_of(leaf),
+                            tw,
+                            key_of(body),
+                            body_inner_w,
+                            rect_fmt(sr),
+                        ),
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// E4. Automated #583 visual design-system structural constraints enforced on every frame.
+fn audit_design_system_invariants(live: &[&ElementInfo], report: &mut LayoutAuditReport) {
+    for el in live {
+        let k = key_of(el);
+        // E4a. Outline H1-H6 indicators and hover heading tags must stay borderless.
+        if (k.starts_with("outline-level-") || k.contains("heading-level-"))
+            && el.border_color.is_some()
+        {
+            report.push(
+                "heading_badge_bordered",
+                format!("heading indicator '{k}' paints a bordered pill (#583 Rule 2 violation)"),
+            );
+        }
+        // E4b. Location bar Gallery button must remain a flat borderless ghost control.
+        if (k == "location-open-gallery" || k.ends_with("-location-open-gallery"))
+            && el.border_color.is_some()
+        {
+            report.push(
+                "location_gallery_bordered",
+                format!(
+                    "location button '{k}' paints a redundant 4-sided border (#583 Rule 1 violation)"
+                ),
+            );
+        }
+    }
+}
+
+#[test]
+fn chrome_typography_hierarchy_stays_monotonic_across_all_font_sizes() {
+    use pica_settings::{FONT_SIZE_MAX, FONT_SIZE_MIN, Settings};
+
+    for dark in [false, true] {
+        for size in [
+            FONT_SIZE_MIN,
+            12.0,
+            14.0,
+            16.0,
+            18.0,
+            20.0,
+            24.0,
+            28.0,
+            FONT_SIZE_MAX,
+        ] {
+            let mut settings = Settings::default();
+            settings.typography.font_size = size;
+            let theme = crate::settings::workbench_theme_with_override(&settings, None, dark);
+            assert!(
+                theme.title.size > theme.heading_md.size
+                    && theme.heading_md.size > theme.heading_sm.size
+                    && theme.heading_sm.size >= theme.ui.size
+                    && theme.ui.size >= theme.detail.size
+                    && theme.detail.size >= theme.caption.size
+                    && theme.caption.size >= theme.micro.size,
+                "typography hierarchy inverted at font_size={size} (dark={dark}): \
+                 title={} heading_md={} heading_sm={} ui={} detail={} caption={} micro={}",
+                theme.title.size,
+                theme.heading_md.size,
+                theme.heading_sm.size,
+                theme.ui.size,
+                theme.detail.size,
+                theme.caption.size,
+                theme.micro.size,
+            );
+        }
+    }
+}
+
+#[test]
+fn mermaid_editing_with_large_font_large_margin_and_outline_never_squeezes_code() {
+    // Reproduces the exact reported failure mode:
+    // Chinese `flowchart TD` Mermaid diagram + large reading font (20pt) + large user
+    // page_margin (140pt) + right Outline inspector open across desktop viewport widths.
+    let md = concat!(
+        "# 04-蒙特卡洛方法\n\n",
+        "## 走到底（不使用自举）\n\n",
+        "```mermaid\n",
+        "flowchart TD\n",
+        "    MS0((\"状态 S_t\")) --> MA0[\"动作 A_t\"]\n",
+        "    MA0 -->|\"奖励 R_{t+1}\"| MS1((\"状态 S_{t+1}\"))\n",
+        "    MS1 --> MA1[\"动作 A_{t+1}\"]\n",
+        "    MA1 -->|\"奖励 R_{t+2}\"| MDots[\"… 持续采样\"]\n",
+        "    MDots -->|\"末步奖励\"| MEnd[\"终止状态（汇总真实回报 G_t）\"]\n",
+        "```\n\n",
+        "将蒙特卡洛方法的回溯图与动态规划的回溯图放在一起对照，可以看到三处本质区别：\n\n",
+        "1. **回溯方式不同（单轨迹采样 vs 一步全宽回溯）**：动态规划在当前节点只向下展开一步。\n",
+    );
+
+    for dark in [true, false] {
+        for (vw, vh) in [
+            (1024.0, 760.0),
+            (1200.0, 780.0),
+            (1280.0, 820.0),
+            (1440.0, 860.0),
+        ] {
+            let mut rt = boot_audit(&[("04-mc.md", md)], "04-mc.md", (vw, vh), dark);
+            rt.with_tx(|s, _| {
+                let w = s.windows.get_mut(crate::state::MAIN_WINDOW_KEY).unwrap();
+                w.sub.sidebar_collapsed = true;
+                w.outline_inspector_open = true;
+                w.right_inspector_tab = crate::state::RightInspectorTab::Outline;
+                w.settings_panel.update_typography(|t| {
+                    t.font_size = 20.0;
+                    t.page_margin = 140.0;
+                    t.max_line_width = 688.0;
+                });
+                assert!(w.settings_panel.save());
+            });
+            settle_math_and_layout(&mut rt);
+
+            // Enter the Mermaid block right on `flowchart TD` (exact user caret position).
+            rt.place_caret_at("flowchart TD");
+            settle_math_and_layout(&mut rt);
+
+            let tag = format!(
+                "mermaid-td-large-font-margin-{}x{}-dark={dark}",
+                vw as u32, vh as u32
+            );
+            super::audit_runtime(&rt).assert_clean(&tag);
+
+            assert!(
+                rt.has_key_prefix("mermaid-live-preview-b"),
+                "{tag}: Mermaid live preview must mount"
+            );
+            let scroll = rt.element_rect("document-scroll");
+            let rc = rt.element("document-reading-column");
+            let content_w = rc.rect[2] - rc.inset[0] - rc.inset[2];
+            assert!(
+                content_w >= 540.0,
+                "{tag}: active editor content width {content_w:.1}pt must stay comfortable \
+                 (scroll_w={:.1}pt, pad_x={:.1}pt)",
+                scroll[2],
+                rc.inset[0] + rc.inset[2],
+            );
+        }
+    }
+}
+
+#[test]
+fn wide_landscape_mermaid_auto_docks_bottom_to_preserve_full_width() {
+    let md = concat!(
+        "# Landscape Flowchart\n\n",
+        "```mermaid\n",
+        "flowchart LR\n",
+        "    A[Input Stage] --> B[Tokenize & Parse] --> C[Semantic Analysis] --> D[Layout Engine] --> E[GPU Paint]\n",
+        "```\n\n",
+        "Following prose.\n",
+    );
+    let mut rt = boot_audit(&[("wide.md", md)], "wide.md", (1280.0, 820.0), true);
+    rt.with_tx(|s, _| {
+        let w = s.windows.get_mut(crate::state::MAIN_WINDOW_KEY).unwrap();
+        w.sub.sidebar_collapsed = true;
+    });
+    settle_math_and_layout(&mut rt);
+    rt.place_caret_at("flowchart LR");
+    settle_math_and_layout(&mut rt);
+
+    super::audit_runtime(&rt).assert_clean("wide-landscape-mermaid-auto-bottom");
+    let els = rt.elements();
+    let scroll = AuditRect::from_raw(
+        els.iter()
+            .find(|e| !e.exiting && key_of(e) == "document-scroll")
+            .expect("document-scroll")
+            .rect,
+    );
+    let preview = AuditRect::from_raw(
+        els.iter()
+            .find(|e| !e.exiting && key_of(e).starts_with("mermaid-live-preview-b"))
+            .expect("mermaid-live-preview-b")
+            .rect,
+    );
+    assert!(
+        preview.y >= scroll.bottom() - 2.0,
+        "wide flowchart LR preview {} should auto-dock below document-scroll {} for full width",
+        rect_fmt(preview),
+        rect_fmt(scroll),
+    );
+    assert!(
+        preview.w >= scroll.w - 4.0,
+        "bottom-docked wide Mermaid preview {} should span full editor width {}",
+        rect_fmt(preview),
+        rect_fmt(scroll),
+    );
+}
+
+#[test]
+fn typing_above_and_inside_rich_islands_never_causes_key_churn_or_skeleton_flash() {
+    use std::collections::BTreeSet;
+
+    // Realistic virtualized document (>64 blocks) with table, math, Mermaid, and code
+    // below an editable paragraph, plus Outline inspector open.
+    let mut md = String::from(
+        "# 04-蒙特卡洛方法\n\n\
+         这是正在编辑的段落，后面跟着表格、公式、Mermaid 图和代码块。\n\n\
+         | 方法 | 更新方式 | 偏差 |\n\
+         | --- | --- | --- |\n\
+         | MC | 完整轨迹 $G_t$ | 零偏差 |\n\
+         | TD | 单步自举 | 有偏差 |\n\n\
+         $$\nV(s) \\leftarrow V(s) + \\alpha (G_t - V(s))\n$$\n\n\
+         ```mermaid\n\
+         flowchart TD\n\
+             A[状态 S_t] --> B[动作 A_t]\n\
+             B --> C[奖励 R_t]\n\
+             C --> D[终止状态]\n\
+         ```\n\n\
+         ```rust\n\
+         fn step(v: f64, g: f64) -> f64 {\n\
+             v + 0.1 * (g - v)\n\
+         }\n\
+         ```\n\n",
+    );
+    for i in 0..72 {
+        md.push_str(&format!("第 {i} 段补充内容用于触发虚拟化渲染路径。\n\n"));
+    }
+
+    let mut rt = boot_audit(&[("flash.md", &md)], "flash.md", (1280.0, 860.0), true);
+    rt.with_tx(|s, _| {
+        let w = s.windows.get_mut(crate::state::MAIN_WINDOW_KEY).unwrap();
+        w.outline_inspector_open = true;
+        w.right_inspector_tab = crate::state::RightInspectorTab::Outline;
+    });
+    settle_math_and_layout(&mut rt);
+
+    let snapshot_island_keys = |rt: &crate::test_support::TestRuntime| -> BTreeSet<String> {
+        rt.elements()
+            .into_iter()
+            .filter(|e| !e.exiting && e.opacity > 0.01)
+            .filter_map(|e| e.key)
+            .filter(|k| {
+                k.starts_with("rich-table-")
+                    || k.starts_with("mermaid-b")
+                    || k.starts_with("rich-media-")
+                    || k.starts_with("inline-math-")
+            })
+            .collect()
+    };
+
+    let assert_frame_calm = |label: &str,
+                             before: &BTreeSet<String>,
+                             rt: &crate::test_support::TestRuntime| {
+        let after = snapshot_island_keys(rt);
+        let removed: Vec<&String> = before.difference(&after).collect();
+        let added: Vec<&String> = after.difference(before).collect();
+        assert!(
+            removed.is_empty() && added.is_empty(),
+            "{label}: typing caused rich-island key churn (remount flash) — removed={removed:?}, added={added:?}"
+        );
+        let els = rt.elements();
+        let exiting: Vec<&str> = els
+            .iter()
+            .filter(|e| e.exiting)
+            .map(|e| e.key.as_deref().unwrap_or(&e.path))
+            .collect();
+        let moving: Vec<&str> = els
+            .iter()
+            .filter(|e| !e.exiting && e.moving)
+            .map(|e| e.key.as_deref().unwrap_or(&e.path))
+            .collect();
+        assert!(
+            exiting.is_empty() && moving.is_empty(),
+            "{label}: typing triggered unexpected exit/spring motion — exiting={exiting:?}, moving={moving:?}"
+        );
+        assert_eq!(rt.paint_keep_mismatches(), 0, "{label}: PaintKeep mismatch");
+    };
+
+    // 1. Typing & Chinese IME Preedit/Commit above table/math/Mermaid/code must cause ZERO key churn.
+    rt.place_caret_at("这是正在编辑的段落");
+    settle_math_and_layout(&mut rt);
+    let before_type = snapshot_island_keys(&rt);
+    assert!(
+        before_type.iter().any(|k| k.starts_with("rich-table-"))
+            && before_type.iter().any(|k| k.starts_with("mermaid-b")),
+        "baseline must mount both table and Mermaid islands: {before_type:?}"
+    );
+    rt.ime_frame(rune::Ime::Preedit("ceshi".into(), Some((5, 5)), Vec::new()));
+    rt.frame(crate::test_support::FRAME_DT);
+    assert_frame_calm("ime-preedit-above-islands", &before_type, &rt);
+    rt.ime_frame(rune::Ime::Commit("测试".into()));
+    rt.frame(crate::test_support::FRAME_DT);
+    assert_frame_calm("ime-commit-above-islands", &before_type, &rt);
+
+    // 2. Typing inside Mermaid must NEVER flash a loading skeleton or bounce preview width.
+    settle_math_and_layout(&mut rt);
+    rt.place_caret_at("状态 S_t");
+    settle_math_and_layout(&mut rt);
+    let preview_key = rt
+        .keys_with_prefix("mermaid-live-preview-b")
+        .into_iter()
+        .next()
+        .expect("mermaid live preview mounted");
+    let preview_w_before = rt.element_rect(&preview_key)[2];
+    let before_mermaid_islands = snapshot_island_keys(&rt);
+    rt.ime_frame(rune::Ime::Commit("2".into()));
+    rt.frame(crate::test_support::FRAME_DT);
+    assert_frame_calm("type-inside-mermaid", &before_mermaid_islands, &rt);
+    let preview_w_after = rt.element_rect(&preview_key)[2];
+    assert!(
+        (preview_w_after - preview_w_before).abs() <= 1.0,
+        "Mermaid live preview width bounced from {preview_w_before:.1}pt to {preview_w_after:.1}pt while typing"
+    );
+    let has_mermaid_loading_flash = rt.elements().iter().any(|e| {
+        !e.exiting
+            && e.role == "status"
+            && e.label
+                .as_deref()
+                .is_some_and(|l| l.starts_with("Mermaid ") && l.contains(':'))
+    });
+    assert!(
+        !has_mermaid_loading_flash,
+        "Mermaid live preview flashed back to a loading skeleton on keystroke"
+    );
+}

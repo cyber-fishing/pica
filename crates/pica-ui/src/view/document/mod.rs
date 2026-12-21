@@ -24,6 +24,8 @@ pub(super) use self::popovers::{
     trailing_caret_element,
 };
 #[allow(unused_imports)]
+pub(super) use self::rich_preview::active_docked_preview_side_width;
+#[allow(unused_imports)]
 pub(super) use self::semantic::semantic_document;
 #[allow(unused_imports)]
 pub(super) use self::virtualized::virtualized_document;

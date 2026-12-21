@@ -146,23 +146,25 @@ pub(super) fn render_mermaid_leaf(
     let doc_id = ctx.id;
     let pane_id = ctx.pane_id;
     let diagram_offset = leaf.content_range.start.get();
-    let dkey = crate::rich_islands::MermaidZoomMap::diagram_key(doc_id, pane_id, diagram_offset);
+    let zoom_key =
+        crate::rich_islands::MermaidZoomMap::diagram_key(doc_id, pane_id, diagram_offset);
+    let elem_key = format!("{}mermaid-b{}-l{}", ctx.key_prefix, block.index, leaf.index);
     let zoom_lens = ctx.wk.lens(|w| &mut w.sub.mermaid_zoom);
-    let current_zoom = ctx.state.window.sub.mermaid_zoom.get(&dkey);
+    let current_zoom = ctx.state.window.sub.mermaid_zoom.get(&zoom_key);
     let blk_idx = block.index;
     let rel_off = leaf
         .content_range
         .start
         .get()
         .saturating_sub(block.range.start.get());
-    let export_cap_key = format!("{dkey}-capture");
+    let export_cap_key = format!("{elem_key}-capture");
     let export_name = format!("diagram-{}.png", block.index + 1);
     ctx.host
         .app
         .islands
         .mermaid
         .render_zoomable_card::<WorkbenchState>(
-            &dkey,
+            &elem_key,
             &code,
             ctx.theme,
             ctx.avail_width,
@@ -325,8 +327,9 @@ pub(super) fn collect_leaf_inline_extras(
         } = &leaf.kind
     {
         extract_fenced_code_source(ctx.document, block.index, leaf).and_then(|src| {
-            let (_, slot) = ctx.host.app.islands.highlight.lookup_for_owner(
+            let (_, slot) = ctx.host.app.islands.highlight.lookup_for_owner_in_block(
                 ctx.id,
+                block.index,
                 &src,
                 lang,
                 ctx.document.revision(),
@@ -407,17 +410,20 @@ pub(super) fn collect_leaf_inline_extras(
                 },
             );
             let math_key = format!(
-                "{}inline-math-{}-{}",
-                ctx.key_prefix,
-                sp.range.start.get(),
-                sp.range.end.get()
+                "{}inline-math-b{}-l{}-s{span_idx}",
+                ctx.key_prefix, block.index, leaf.index
             );
             inline_replacements.push((
                 sp.range,
                 w + 4.0,
                 h,
                 baseline,
-                row().key(math_key).px(2.0).items_center().child(clickable),
+                row()
+                    .key(math_key)
+                    .motion(rune::Spring::NONE)
+                    .px(2.0)
+                    .items_center()
+                    .child(clickable),
             ));
         }
     }

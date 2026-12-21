@@ -279,6 +279,7 @@ pub(crate) fn table_island_view_with_edit<S: 'static>(
     // scroll containers (never unbounded multi-thousand-pixel narrow tables).
     let scroll_shell = el()
         .key(format!("{table_key}-grid-frame"))
+        .motion(rune::Spring::NONE)
         .w_full()
         .min_w(0.0);
     let grid = if wide {
@@ -296,6 +297,7 @@ pub(crate) fn table_island_view_with_edit<S: 'static>(
 
     let mut table_col = col()
         .key(table_key.clone())
+        .motion(rune::Spring::NONE)
         .role("table")
         .label(format!("Table: {rows} rows, {columns} columns"))
         .row_count(rows)

@@ -27,7 +27,7 @@ pub(super) fn frame(
     let level_label = format!("H{clamped_level}");
     let badge_h = 16.0_f32;
     let top_pad = ((hb.font.line_px() - badge_h) * 0.5).max(0.0);
-    let (badge_fill, badge_border, badge_ink) =
+    let (_badge_fill, _badge_border, badge_ink) =
         theme.heading_badge_colors(clamped_level, leaf_revealed);
     let mut badge_pill = row()
         .key(format!(
@@ -44,9 +44,6 @@ pub(super) fn frame(
                 .size(24., badge_h)
                 .center()
                 .group_opacity(0., 1.)
-                .radius(4.0)
-                .fill(badge_fill)
-                .border(1.0, badge_border)
                 .child(
                     text(level_label)
                         .font(theme.mono_xs)

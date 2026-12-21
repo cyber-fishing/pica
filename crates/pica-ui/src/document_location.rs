@@ -288,10 +288,9 @@ pub(crate) fn view_with_projection<S: 'static>(
                 .gap(4.0)
                 .shrink_by(0.0)
                 .items_center()
-                .radius(5.0)
-                .fill(theme.sunken)
-                .border(1.0, theme.rule.alpha(0.55))
-                .hover_fill(theme.active_tab)
+                .radius(4.0)
+                .fill(rune::Color::TRANSPARENT)
+                .hover_fill(theme.hover)
                 .on_press(move |s: &mut S, tx: &mut Tx| {
                     cb_gallery(
                         s,

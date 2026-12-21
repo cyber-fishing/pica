@@ -843,10 +843,26 @@ impl SharedDocMeta {
             agent_sig = agent_sig.wrapping_mul(0x0100_0000_01b3);
         }
         let pane_w = crate::workbench_chrome::estimated_pane_width(state.window, pane_slot);
+        let is_focused_pane =
+            pane_slot.is_none_or(|slot| slot == state.window.sub.dock.active_pane);
+        let live_theme =
+            crate::settings_host::applied_theme(state, state.window.last_system_dark.get());
+        let side_preview_w = document::active_docked_preview_side_width(
+            host,
+            state,
+            document,
+            pane,
+            is_focused_pane,
+            policy,
+            reveal,
+            pane_w,
+            live_theme,
+        );
+        let editor_pane_w = (pane_w - side_preview_w).max(280.0);
         let avail_width = if state.window.syntax_studio.is_open() {
             crate::syntax_studio::preview_width(pane_w, state.window.syntax_studio.focused_style)
         } else {
-            compute_page_column_geometry(pane_w, &typography).2
+            compute_page_column_geometry(editor_pane_w, &typography).2
         };
         let highlight_enabled = crate::plugins::syntax_highlighting_active(plugins);
         if highlight_enabled {
@@ -948,11 +964,16 @@ pub(crate) fn compute_page_column_geometry(
         pica_settings::MAX_LINE_WIDTH_MIN,
         pica_settings::MAX_LINE_WIDTH_MAX,
     );
-    let horiz_pad = if pane_w < 460.0 {
-        desired_margin.min(18.0)
-    } else {
-        desired_margin.min(((pane_w - 240.0) * 0.5).max(18.0))
-    };
+    let font_size = typography
+        .font_size
+        .clamp(pica_settings::FONT_SIZE_MIN, pica_settings::FONT_SIZE_MAX);
+    // Cosmetic side margins must never starve the reading/editing column below a
+    // font-scaled comfortable measure (~34em, clamped to 520..=680pt and capped
+    // by `max_content_w`). On split or narrowed panes margins collapse smoothly
+    // down to 16pt instead of eating half the pane and chopping code/prose.
+    let comfortable_content = (font_size * 34.0).clamp(520.0, 680.0).min(max_content_w);
+    let max_pad_for_content = ((pane_w - comfortable_content) * 0.5).max(16.0);
+    let horiz_pad = desired_margin.min(max_pad_for_content);
     let outer_max_w = max_content_w + horiz_pad * 2.0;
     let avail_width = (pane_w - horiz_pad * 2.0).min(max_content_w).max(160.0);
     (horiz_pad, outer_max_w, avail_width)

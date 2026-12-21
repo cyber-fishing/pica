@@ -251,6 +251,7 @@ pub(in crate::view) fn leaf_element(
         let cb = sheet.code_block;
         let mut card = col()
             .key(format!("{key_prefix}code-card-{bk}"))
+            .motion(rune::Spring::NONE)
             .w_full()
             .radius(cb.radius)
             .clip_rounded(cb.radius)

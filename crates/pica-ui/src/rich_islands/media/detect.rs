@@ -17,6 +17,8 @@ use super::size_attr::*;
 pub(crate) struct MediaEmbed {
     /// Document revision that produced this embed.
     pub revision: Revision,
+    /// Top-level Markdown block index containing this embed (stable across typing above it).
+    pub block_index: usize,
     /// Raw destination reported by the CST.
     pub destination: String,
     /// Visible alt text without syntax delimiters or `|width` suffix.
@@ -108,7 +110,7 @@ pub(crate) fn detect_in_range(
                 &leaf.kind,
                 &leaf.content_range,
             ) {
-                embeds.push(item.into_media_embed(revision, leaf.range.clone()));
+                embeds.push(item.into_media_embed(revision, index, leaf.range.clone()));
             } else {
                 let found = media_embeds_in_cst(
                     document.text(),
@@ -120,13 +122,14 @@ pub(crate) fn detect_in_range(
                     embeds.extend(
                         found
                             .into_iter()
-                            .map(|item| item.into_media_embed(revision, leaf.range.clone())),
+                            .map(|item| item.into_media_embed(revision, index, leaf.range.clone())),
                     );
                 } else if let Some((destination, raw_alt)) = standalone_media(document.text(), leaf)
                 {
                     let (clean_alt, size_spec) = parse_alt_with_size_spec(&raw_alt);
                     embeds.push(MediaEmbed {
                         revision,
+                        block_index: index,
                         destination,
                         alt: clean_alt.to_owned(),
                         size_spec,
@@ -152,6 +155,10 @@ pub(crate) fn leaf_media_embeds(
         return (vec![embed], true);
     }
     let revision = document.revision();
+    let block_index = document
+        .syntax()
+        .top_level_index_at(leaf.range.start)
+        .unwrap_or(0);
     let embeds = media_embeds_in_cst(
         document.text(),
         document.syntax(),
@@ -159,7 +166,7 @@ pub(crate) fn leaf_media_embeds(
         &leaf.content_range,
     )
     .into_iter()
-    .map(|item| item.into_media_embed(revision, leaf.range.clone()))
+    .map(|item| item.into_media_embed(revision, block_index, leaf.range.clone()))
     .collect();
     (embeds, false)
 }
@@ -176,10 +183,12 @@ impl ExtractedCstEmbed {
     pub(super) fn into_media_embed(
         self,
         revision: Revision,
+        block_index: usize,
         range: Range<BufferOffset>,
     ) -> MediaEmbed {
         MediaEmbed {
             revision,
+            block_index,
             destination: self.destination,
             alt: self.alt,
             size_spec: self.size_spec,
@@ -376,13 +385,17 @@ pub(crate) fn standalone_media_from_leaf(
     leaf: &crate::document::LeafSnapshot,
 ) -> Option<MediaEmbed> {
     let revision = document.revision();
+    let block_index = document
+        .syntax()
+        .top_level_index_at(leaf.range.start)
+        .unwrap_or(0);
     if let Some(item) = standalone_media_in_cst(
         document.text(),
         document.syntax(),
         &leaf.kind,
         &leaf.content_range,
     ) {
-        return Some(item.into_media_embed(revision, leaf.range.clone()));
+        return Some(item.into_media_embed(revision, block_index, leaf.range.clone()));
     }
     if !matches!(leaf.kind, LeafKind::Paragraph) {
         return None;
@@ -397,6 +410,7 @@ pub(crate) fn standalone_media_from_leaf(
     let (clean_alt, size_spec) = parse_alt_with_size_spec(&raw_alt);
     Some(MediaEmbed {
         revision,
+        block_index,
         destination,
         alt: clean_alt.to_owned(),
         size_spec,

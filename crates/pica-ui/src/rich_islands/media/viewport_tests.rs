@@ -248,6 +248,7 @@ fn offscreen_image_prefetch_and_header_skeleton_keep_zero_layout_shift() {
 
     let embed = MediaEmbed {
         revision: Revision::new(1),
+        block_index: 0,
         destination: "ahead.svg".to_owned(),
         alt: "Ahead Diagram".to_owned(),
         size_spec: None,

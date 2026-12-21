@@ -180,10 +180,7 @@ pub(super) fn table(
             })),
         );
     }
-    let menu_key = format!(
-        "{}-actions",
-        table_element_key(target.revision, range.start)
-    );
+    let menu_key = format!("{}-actions", table_element_key(doc.syntax(), range.start));
     let open = state.window.sub.table_menu.is_open_for(&range);
     let toggle = callbacks.on_toggle_menu;
     let trigger = chip(format!("{menu_key}-button"), tr("inspector.more"), theme)

@@ -163,6 +163,7 @@ struct CompletedJob {
 
 struct MermaidInner {
     cache: RenderCache<MermaidKey, Arc<MermaidDiagram>>,
+    last_ready: HashMap<String, (bool, Arc<MermaidDiagram>)>,
     queued: VecDeque<RenderJob>,
     queued_keys: HashSet<MermaidKey>,
     in_flight: HashSet<(u64, MermaidKey)>,
@@ -176,6 +177,7 @@ impl MermaidInner {
     fn new() -> Self {
         Self {
             cache: RenderCache::with_cost_limit(MAX_CACHE_ENTRIES, MAX_MERMAID_CACHE_BYTES),
+            last_ready: HashMap::new(),
             queued: VecDeque::new(),
             queued_keys: HashSet::new(),
             in_flight: HashSet::new(),
@@ -218,6 +220,7 @@ impl MermaidInner {
     fn cancel_all(&mut self) {
         self.generation = self.generation.saturating_add(1);
         self.cache.clear();
+        self.last_ready.clear();
         self.queued.clear();
         self.queued_keys.clear();
         self.completed.clear();
@@ -714,13 +717,29 @@ impl MermaidStore {
         }
     }
 
-    /// Renders a Mermaid diagram with interactive `rune_kit::ZoomPan` zoom/pan
-    /// controls whenever the diagram is wider than `max_width` (or has already
-    /// been manually zoomed), falling back to a direct card otherwise.
-    ///
-    /// Optional `on_edit` enables click-to-edit / Source toggle, and optional
-    /// `on_export_png` mounts an isolated subtree PNG export button targeting
-    /// `format!("{diagram_key}-capture")`.
+    /// Intrinsic `[width, height]` of a cached Mermaid diagram, falling back to
+    /// the last ready render for `diagram_key` while re-rendering mid-keystroke.
+    #[must_use]
+    pub(crate) fn cached_intrinsic_size_for_key(
+        &self,
+        diagram_key: &str,
+        source: &str,
+        theme: WorkbenchTheme,
+    ) -> Option<[f32; 2]> {
+        let mut inner = lock(&self.shared.inner);
+        let key = MermaidKey::new(source.trim(), theme, inner.epoch);
+        if let Some(Slot::Ready(diagram)) = inner.cache.get(&key) {
+            return Some(diagram.size);
+        }
+        inner
+            .last_ready
+            .get(diagram_key)
+            .filter(|(dark, _)| *dark == theme.dark)
+            .map(|(_, d)| d.size)
+    }
+
+    /// Renders a Mermaid diagram (interactive `ZoomPan` when wider than `max_width`),
+    /// framelessly when both `on_edit` and `on_export_png` are `None`.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn render_zoomable_card<S: 'static>(
@@ -734,9 +753,32 @@ impl MermaidStore {
         on_edit: Option<impl Fn(&mut S, &mut Tx) + Clone + 'static>,
         on_export_png: Option<impl Fn(&mut S, &mut Tx) + Clone + 'static>,
     ) -> El {
+        let frameless = on_edit.is_none() && on_export_png.is_none();
         let viewport_w = sanitize_viewport_width(max_width);
         let trimmed = source.trim();
-        match self.lookup_or_schedule(source, trimmed, theme) {
+        let outcome = match self.lookup_or_schedule(source, trimmed, theme) {
+            LookupResult::Ready(diagram) => {
+                let mut inner = lock(&self.shared.inner);
+                if inner.last_ready.len() >= MAX_CACHE_ENTRIES
+                    && !inner.last_ready.contains_key(diagram_key)
+                {
+                    inner.last_ready.clear();
+                }
+                inner
+                    .last_ready
+                    .insert(diagram_key.to_owned(), (theme.dark, Arc::clone(&diagram)));
+                LookupResult::Ready(diagram)
+            }
+            LookupResult::Pending => lock(&self.shared.inner)
+                .last_ready
+                .get(diagram_key)
+                .filter(|(dark, _)| *dark == theme.dark)
+                .map_or(LookupResult::Pending, |(_, d)| {
+                    LookupResult::Ready(Arc::clone(d))
+                }),
+            failed => failed,
+        };
+        match outcome {
             LookupResult::Ready(diagram) => {
                 let capture_key = format!("{diagram_key}-capture");
                 let manual_zoom = zoom.is_some_and(|state| !state.fitted());
@@ -745,7 +787,7 @@ impl MermaidStore {
                     let capture_body = col()
                         .key(capture_key)
                         .w_full()
-                        .padding(12.0)
+                        .padding(if frameless { 4.0 } else { 12.0 })
                         .items_center()
                         .child(diagram.drawing(w, h));
                     if on_export_png.is_some() {
@@ -768,6 +810,7 @@ impl MermaidStore {
                         let body = attach_edit_press(capture_body, on_edit);
                         return col()
                             .key(diagram_key.to_owned())
+                            .motion(rune::Spring::NONE)
                             .role("img")
                             .label(diagram_a11y_label(trimmed))
                             .w_full()
@@ -776,14 +819,18 @@ impl MermaidStore {
                             .child(header)
                             .child(body);
                     }
-                    let card = col()
+                    let mut card = col()
                         .key(diagram_key.to_owned())
+                        .motion(rune::Spring::NONE)
                         .role("img")
                         .label(diagram_a11y_label(trimmed))
                         .w_full()
-                        .fill(diagram.surface)
-                        .border_sides([1.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.55))
                         .child(capture_body);
+                    if !frameless {
+                        card = card
+                            .fill(diagram.surface)
+                            .border_sides([1.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.55));
+                    }
                     return attach_edit_press(card, on_edit);
                 }
 
@@ -818,15 +865,20 @@ impl MermaidStore {
                     on_edit,
                     on_export_png,
                 );
-                col()
+                let mut container = col()
                     .key(diagram_key.to_owned())
+                    .motion(rune::Spring::NONE)
                     .role("region")
                     .label(diagram_a11y_label(trimmed))
                     .w_full()
-                    .fill(diagram.surface)
-                    .border_sides([1.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.55))
                     .child(toolbar)
-                    .child(el().key(capture_key).w_full().h(viewport_h).child(canvas))
+                    .child(el().key(capture_key).w_full().h(viewport_h).child(canvas));
+                if !frameless {
+                    container = container
+                        .fill(diagram.surface)
+                        .border_sides([1.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.55));
+                }
+                container
             }
             LookupResult::Failed(message) => attach_edit_press(
                 error_fallback_card(diagram_key, trimmed, &message, theme),

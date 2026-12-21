@@ -224,6 +224,7 @@ fn audio_player_island_renders_controls_and_accessible_sliders_in_runtime() {
             .unwrap();
     let embed = MediaEmbed {
         revision: Revision::new(1),
+        block_index: 0,
         destination: "voice.wav".to_owned(),
         alt: "语音笔记".to_owned(),
         size_spec: None,

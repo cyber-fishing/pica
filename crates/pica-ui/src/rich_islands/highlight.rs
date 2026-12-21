@@ -338,6 +338,7 @@ struct PendingJob {
 
 struct Inner {
     cache: RenderCache<CodeKey, Arc<[ScopeSpan]>>,
+    last_ready: HashMap<(DocumentId, usize, Arc<str>), Arc<[ScopeSpan]>>,
     pending: HashMap<CodeKey, PendingJob>,
     #[cfg(test)]
     failed_keys: HashSet<CodeKey>,
@@ -351,6 +352,7 @@ impl Default for Inner {
     fn default() -> Self {
         Self {
             cache: RenderCache::new(CACHE_CAPACITY),
+            last_ready: HashMap::new(),
             pending: HashMap::new(),
             #[cfg(test)]
             failed_keys: HashSet::new(),
@@ -439,11 +441,7 @@ impl HighlightStore {
     }
 
     /// Document-scoped variant of [`Self::lookup`] used by production editor views.
-    ///
-    /// Tracks `owner` alongside `revision` on pending jobs so editing or closing
-    /// one document cancels only obsolete pending parses for that document without
-    /// cancelling sibling open documents, while content-addressed `Ready` entries
-    /// remain reusable across documents and revisions.
+    #[cfg(all(test, feature = "syntax-highlighting"))]
     #[must_use]
     pub(crate) fn lookup_for_owner(
         &self,
@@ -453,6 +451,60 @@ impl HighlightStore {
         revision: Revision,
     ) -> Option<(CodeKey, HighlightSlot)> {
         self.lookup_inner(Some(owner), source, language, revision)
+    }
+
+    /// Block-scoped stale-while-revalidate lookup: preserves the block's last ready
+    /// highlight spans (clamped safely to UTF-8 boundaries) while re-highlighting on
+    /// active typing so code blocks never flash monochrome white between keystrokes.
+    #[must_use]
+    pub(crate) fn lookup_for_owner_in_block(
+        &self,
+        owner: DocumentId,
+        block_index: usize,
+        source: &CodeSource,
+        language: &str,
+        revision: Revision,
+    ) -> Option<(CodeKey, HighlightSlot)> {
+        let (key, slot) = self.lookup_inner(Some(owner), source, language, revision)?;
+        let slot_key = (owner, block_index, Arc::clone(&key.language));
+        let mut inner = lock(&self.inner);
+        match &slot {
+            HighlightSlot::Ready(spans) => {
+                if inner.last_ready.len() >= CACHE_CAPACITY
+                    && !inner.last_ready.contains_key(&slot_key)
+                {
+                    inner.last_ready.clear();
+                }
+                inner.last_ready.insert(slot_key, Arc::clone(spans));
+                Some((key, slot))
+            }
+            HighlightSlot::Pending => {
+                let fallback = inner.last_ready.get(&slot_key).map(|prev| {
+                    let max_len = source.content.len();
+                    let clamped: Vec<ScopeSpan> = prev
+                        .iter()
+                        .filter_map(|sp| {
+                            let s = source
+                                .content
+                                .floor_char_boundary(sp.range.start.min(max_len));
+                            let e = source
+                                .content
+                                .floor_char_boundary(sp.range.end.min(max_len));
+                            (s < e).then_some(ScopeSpan {
+                                range: s..e,
+                                scope: sp.scope,
+                            })
+                        })
+                        .collect();
+                    Arc::from(clamped)
+                });
+                Some((
+                    key,
+                    fallback.map_or(HighlightSlot::Pending, HighlightSlot::Ready),
+                ))
+            }
+            HighlightSlot::Failed => Some((key, slot)),
+        }
     }
 
     fn lookup_inner(
@@ -545,11 +597,10 @@ impl HighlightStore {
         lock(&self.inner).advance_owner_revision(owner, revision);
     }
 
-    /// Releases revision tracking and cancels pending jobs waited on exclusively by `owner`
-    /// when a document closes, preserving reusable content-addressed `Ready` entries.
     pub(crate) fn cancel_owner(&self, owner: DocumentId) {
         let mut inner = lock(&self.inner);
         inner.owner_revisions.remove(&owner);
+        inner.last_ready.retain(|(doc, _, _), _| *doc != owner);
         inner.cancel_matching_waiters(|o, _| o == Some(owner));
     }
 
@@ -613,6 +664,7 @@ impl HighlightStore {
         inner.cancelled = inner.cancelled.saturating_add(inner.pending.len());
         inner.pending.clear();
         inner.cache.clear();
+        inner.last_ready.clear();
         #[cfg(test)]
         inner.failed_keys.clear();
         inner.owner_revisions.clear();
@@ -718,162 +770,8 @@ impl HighlightStore {
     }
 }
 
-#[cfg(feature = "syntax-highlighting")]
-mod backend {
-    use std::cell::RefCell;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use rune_highlights::{Highlighter, Lang, Token};
-
-    #[cfg(test)]
-    use super::within_limits;
-    use super::{CANCELLED, HighlightError, HighlightRequest, ScopeSpan};
-    use crate::theme::CodeScope;
-
-    thread_local! {
-        static HIGHLIGHTER: RefCell<Highlighter> = RefCell::new(Highlighter::new());
-    }
-
-    fn resolve_lang(language: &str) -> Option<Lang> {
-        let trimmed = language.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        if let Some(lang) = Lang::from_name(trimmed) {
-            return (lang != Lang::PLAIN).then_some(lang);
-        }
-        let mapped = match trimmed.to_ascii_lowercase().as_str() {
-            "postgres" | "postgresql" | "psql" | "mysql" | "sqlite" | "tsql" => "sql",
-            "ksh" => "shellscript",
-            "plist" | "xaml" => "xml",
-            "nasm" => "asm",
-            "wast" => "wasm",
-            "bazel" | "bzl" | "starlark" | "python3" => "python",
-            "node" => "javascript",
-            _ => return None,
-        };
-        Lang::from_name(mapped).filter(|&lang| lang != Lang::PLAIN)
-    }
-
-    pub(super) fn canonical_language(language: &str) -> Option<&'static str> {
-        resolve_lang(language).map(Lang::name)
-    }
-
-    fn scope_from_token(token: Token) -> Option<CodeScope> {
-        let name = token.name();
-        match name {
-            "none" | "background" | "foreground" | "primary" | "text.jsx" | "predictive"
-            | "hint" => return None,
-            "string.escape" => return Some(CodeScope::Escape),
-            "text.literal" | "link_text" | "link_uri" => return Some(CodeScope::String),
-            "title" | "emphasis" | "emphasis.strong" => return Some(CodeScope::Keyword),
-            "diff.plus" => return Some(CodeScope::String),
-            "diff.minus" => return Some(CodeScope::Attribute),
-            _ => {}
-        }
-        let root = name.split('.').next().unwrap_or(name);
-        match root {
-            "keyword" => Some(CodeScope::Keyword),
-            "string" => Some(CodeScope::String),
-            "number" | "float" => Some(CodeScope::Number),
-            "boolean" | "constant" | "variant" => Some(CodeScope::Constant),
-            "comment" => Some(CodeScope::Comment),
-            "function" | "method" => Some(CodeScope::Function),
-            "type" | "module" | "constructor" | "namespace" | "enum" => Some(CodeScope::Type),
-            "variable" | "label" => Some(CodeScope::Variable),
-            "property" | "field" => Some(CodeScope::Property),
-            "operator" => Some(CodeScope::Operator),
-            "punctuation" => Some(CodeScope::Punctuation),
-            "tag" | "selector" => Some(CodeScope::Tag),
-            "attribute" | "preproc" | "diff" => Some(CodeScope::Attribute),
-            "escape" | "character" => Some(CodeScope::Escape),
-            "embedded" => Some(CodeScope::Embedded),
-            _ => None,
-        }
-    }
-
-    pub(super) fn render(request: &HighlightRequest) -> Result<Vec<ScopeSpan>, HighlightError> {
-        run_highlight(
-            request.key.language.as_ref(),
-            request.source.content.as_ref(),
-            &request.cancel,
-        )
-    }
-
-    #[cfg(test)]
-    pub(super) fn highlight_sync(
-        language: &str,
-        code: &str,
-    ) -> Result<Vec<ScopeSpan>, HighlightError> {
-        let Some(canonical) = canonical_language(language) else {
-            return Err(HighlightError::Unsupported);
-        };
-        let trimmed = code.trim_end_matches(['\n', '\r']);
-        if !within_limits(trimmed) {
-            return Ok(Vec::new());
-        }
-        let cancel = AtomicUsize::new(0);
-        run_highlight(canonical, trimmed, &cancel)
-    }
-
-    fn run_highlight(
-        canonical: &str,
-        source_text: &str,
-        cancel: &AtomicUsize,
-    ) -> Result<Vec<ScopeSpan>, HighlightError> {
-        if cancel.load(Ordering::SeqCst) & CANCELLED != 0 {
-            return Err(HighlightError::Cancelled);
-        }
-        let Some(lang) = resolve_lang(canonical) else {
-            return Err(HighlightError::Unsupported);
-        };
-        let tokens = HIGHLIGHTER.with(|cell| cell.borrow_mut().highlight(lang, source_text));
-        if cancel.load(Ordering::SeqCst) & CANCELLED != 0 {
-            return Err(HighlightError::Cancelled);
-        }
-        let len = source_text.len();
-        let mut spans: Vec<ScopeSpan> = Vec::with_capacity(tokens.len());
-        for (range, token) in tokens {
-            if range.start >= range.end || range.end > len {
-                continue;
-            }
-            let Some(scope) = scope_from_token(token) else {
-                continue;
-            };
-            if let Some(prev) = spans.last_mut()
-                && prev.scope == scope
-                && prev.range.end == range.start
-            {
-                prev.range.end = range.end;
-            } else {
-                spans.push(ScopeSpan { range, scope });
-            }
-        }
-        Ok(spans)
-    }
-}
-
-#[cfg(not(feature = "syntax-highlighting"))]
-mod backend {
-    use super::{HighlightError, HighlightRequest, ScopeSpan};
-
-    pub(super) fn canonical_language(_language: &str) -> Option<&'static str> {
-        None
-    }
-
-    pub(super) fn render(request: &HighlightRequest) -> Result<Vec<ScopeSpan>, HighlightError> {
-        let _ = &request.source;
-        Ok(Vec::new())
-    }
-
-    #[cfg(test)]
-    pub(super) fn highlight_sync(
-        _language: &str,
-        _code: &str,
-    ) -> Result<Vec<ScopeSpan>, HighlightError> {
-        Ok(Vec::new())
-    }
-}
+#[path = "highlight_backend.rs"]
+mod backend;
 
 #[cfg(test)]
 #[path = "highlight_tests.rs"]
