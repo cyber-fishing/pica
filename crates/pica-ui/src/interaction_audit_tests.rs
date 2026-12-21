@@ -1661,3 +1661,34 @@ fn wave4_550_double_click_word_drag_and_drag_cancel_cleanup() {
         "wave4_550 tab drag cancel",
     );
 }
+
+#[test]
+fn structural_enter_above_memoized_blocks_never_duplicates_live_keys() {
+    for policy in [ProjectionPolicy::LiveWysiwyg, ProjectionPolicy::RawSource] {
+        let mut rt = TestWorkbench::new()
+            .with_file(
+                "shift.md",
+                "# Heading\n\nFirst paragraph.\n\nSecond paragraph.\n\nThird paragraph.\n",
+            )
+            .open_markdown("shift.md")
+            .projection(policy)
+            .boot((1100.0, 720.0), true);
+        rt.focus_editor();
+        assert_workbench_invariants(
+            &mut rt,
+            InvariantOptions::default(),
+            &format!("shift-initial({policy:?})"),
+        );
+        // Pressing Enter repeatedly at the top splits/inserts blocks ahead of memoized
+        // suffix blocks (`mblk-*-s*`); shifted blocks must refresh their inner keys and
+        // never collide with the newly inserted block's `block-*` / `leaf-b*` keys.
+        for step in 0..4 {
+            rt.press_key(Key::Enter);
+            assert_workbench_invariants(
+                &mut rt,
+                InvariantOptions::default(),
+                &format!("shift-enter-{step}({policy:?})"),
+            );
+        }
+    }
+}

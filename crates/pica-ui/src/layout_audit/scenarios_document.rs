@@ -593,6 +593,7 @@ fn style_studio_presets_custom_hex_toml_roundtrip_and_font_families_pass_audit()
             true,
         );
         h_rt.click_settle("desk-outline");
+        settle_math_and_layout(&mut h_rt);
         audit_runtime(&h_rt).assert_clean("heading-level-badges-editor-and-outline");
         assert_eq!(h_rt.keys_with_prefix("heading-level-").len(), 4);
         assert_eq!(h_rt.keys_with_prefix("outline-level-").len(), 4);

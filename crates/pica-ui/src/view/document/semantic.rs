@@ -178,11 +178,19 @@ pub(super) fn memoized_block_row(
             .block_signature(id, document.revision(), block_index)
     };
     let width_bucket = (shared.avail_width / 16.0).round() as i32;
+    let source_start_row =
+        (!is_live).then(|| document.text().offset_to_point(block_range.start).row);
     let id_key = memo_id();
     let memo_ver = (
+        // Inner block/leaf/gutter keys and click-offset resolvers embed `block_index`,
+        // and RawSource gutters embed the 1-based starting line number. Including both
+        // prevents shifted blocks from reusing stale inner keys or gutter numbers after
+        // structural Enter/Backspace edits while staying 100% cache-hit on intra-block typing.
         // These controls retain the originating revision for guarded edits.
         // Plain text and other islands remain reusable across revisions.
         (
+            block_index,
+            source_start_row,
             offset_dep,
             (is_table
                 || is_code_block
