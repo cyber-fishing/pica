@@ -123,46 +123,79 @@ impl CaretModality {
         }
     }
 
-    /// Windows-style top indicator tab dimensions `(width, height)` encoding live
-    /// letter-case state (`Lower` -> subtle cap, `Shift` / uppercase preedit ->
-    /// medium tab, `Caps Lock` -> prominent beacon).
+    /// Compact glyph rendered inside the top caret flag for active case states
+    /// (`"A"` for Caps Lock, `"⇧"` for Shift / uppercase Pinyin, `None` for lowercase).
+    #[must_use]
+    pub(crate) const fn top_badge_label(self) -> Option<&'static str> {
+        if self.is_caps_lock() {
+            Some("A")
+        } else if self.is_shift_or_upper_preedit() {
+            Some("⇧")
+        } else {
+            None
+        }
+    }
+
+    /// Compact glyph rendered inside the bottom caret flag for the active input method
+    /// (`"EN"`, `"拼"`, `"双"`, `"五"`, `"Rm"`, `"注"`, `"仓"`, `"中"`, `"あ"`, `"한"`).
+    /// Hidden while actively composing Pinyin so it never crowds preedit or OS candidates.
+    #[must_use]
+    pub(crate) const fn bottom_badge_label(self) -> Option<&'static str> {
+        if self.composing {
+            return None;
+        }
+        Some(match self.effective_method() {
+            InputMethodKind::Unknown | InputMethodKind::English => "EN",
+            InputMethodKind::Pinyin => "拼",
+            InputMethodKind::Shuangpin => "双",
+            InputMethodKind::Wubi => "五",
+            InputMethodKind::Rime => "Rm",
+            InputMethodKind::Zhuyin => "注",
+            InputMethodKind::Cangjie => "仓",
+            InputMethodKind::ChineseOther => "中",
+            InputMethodKind::Japanese => "あ",
+            InputMethodKind::Korean => "한",
+        })
+    }
+
+    /// Top indicator flag dimensions `(width, height)` encoding live letter-case state
+    /// (`Lower` -> subtle cap, `Shift` / `CapsLock` -> steady readable glyph flag).
     #[must_use]
     pub(crate) const fn top_cap_size(self) -> (f32, f32) {
         if self.is_caps_lock() {
-            (10.0, 4.2)
+            (14.0, 12.0)
         } else if self.is_shift_or_upper_preedit() {
-            (8.0, 3.2)
+            (13.0, 11.5)
         } else {
             (5.2, 2.2)
         }
     }
 
-    /// Windows-style bottom indicator tab dimensions `(width, height)` encoding
-    /// active input method (`English` -> quiet slim terminal, `CJK / Pinyin` ->
-    /// prominent solid accent tab, `Composing` -> wide active IME tab).
+    /// Bottom indicator flag dimensions `(width, height)` encoding active input method
+    /// (`English` -> crisp outlined `EN` flag, `CJK` -> solid accent glyph flag,
+    /// `Composing` -> sleek solid anchor bar).
     #[must_use]
     pub(crate) const fn bottom_cap_size(self) -> (f32, f32) {
         if self.composing {
-            (9.4, 3.8)
-        } else if self.is_cjk() {
-            (8.8, 3.8)
-        } else {
-            (5.2, 2.2)
+            return (10.0, 3.6);
+        }
+        match self.effective_method() {
+            InputMethodKind::Unknown | InputMethodKind::English => (19.0, 11.5),
+            InputMethodKind::Rime => (19.0, 12.0),
+            _ => (15.0, 12.0),
         }
     }
 
-    /// Caret vertical bar and top/bottom indicator tab color calibrated to
-    /// Pica's monochrome-ink + single slate-blue accent palette.
+    /// Caret vertical bar color calibrated to Pica's monochrome-ink + single-accent
+    /// palette so CJK / IME mode stands out clearly from direct English input.
     #[must_use]
     pub(crate) fn caret_color(self, theme: WorkbenchTheme) -> Color {
-        if self.composing {
-            theme.preedit
-        } else if self.is_cjk() {
-            theme.syntax.link
+        if self.composing || self.is_cjk() {
+            theme.accent
         } else if matches!(self.case, CaseState::CapsLock | CaseState::ShiftUpper) {
             theme.strong
         } else {
-            theme.ink.alpha(0.90)
+            theme.ink.alpha(0.92)
         }
     }
 }
@@ -377,6 +410,7 @@ fn is_unambiguous_ascii_input(ch: char) -> bool {
 }
 
 const DELAYED_REPROBE_SECS: f64 = 0.16;
+const ACTIVE_OS_POLL_SECS: f64 = 0.55;
 
 /// Per-window input-method modality state machine and off-thread OS input-source probe.
 #[derive(Default)]
@@ -387,6 +421,7 @@ pub(crate) struct InputModalityTracker {
     probe_slot: TaskSlot<ProbeResult>,
     probe_unavailable: bool,
     reprobe_at: Option<f64>,
+    next_active_poll_at: Option<f64>,
 }
 
 impl InputModalityTracker {
@@ -604,6 +639,36 @@ impl InputModalityTracker {
             self.request_os_probe();
         } else {
             tx.wake_at(deadline);
+        }
+    }
+
+    /// Periodically refreshes OS input-source state while the editor caret is
+    /// actively focused so OS-intercepted IME switches (`Super+Space`,
+    /// `Ctrl+Space`, `Globe`, menu-bar clicks) update promptly without burning
+    /// any CPU when unfocused or idle.
+    pub(crate) fn poll_active_os_probe(&mut self, active: bool, now: f64, tx: &mut rune::Tx) {
+        if !active
+            || self.probe_unavailable
+            || !cfg!(any(target_os = "linux", target_os = "macos"))
+            || rune::is_headless()
+            || cfg!(test)
+            || !now.is_finite()
+        {
+            self.next_active_poll_at = None;
+            return;
+        }
+        match self.next_active_poll_at {
+            Some(deadline) if now >= deadline => {
+                self.next_active_poll_at = Some(now + ACTIVE_OS_POLL_SECS);
+                self.request_os_probe();
+                tx.wake_at(now + ACTIVE_OS_POLL_SECS);
+            }
+            Some(deadline) => tx.wake_at(deadline),
+            None => {
+                let next = now + ACTIVE_OS_POLL_SECS;
+                self.next_active_poll_at = Some(next);
+                tx.wake_at(next);
+            }
         }
     }
 

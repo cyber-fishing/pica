@@ -1112,6 +1112,7 @@ pub(super) fn audit_card_and_text_containment(
             || k == crate::view::EDITOR_CARET_TOP_CAP
             || k == crate::view::EDITOR_CARET_MODALITY
             || k == "editor-caret-slot"
+            || el.path.contains("/editor-caret-slot/")
             || k.contains("scroll-x")
             || k.contains("-popover")
             || k.contains("-menu")
@@ -1255,6 +1256,7 @@ pub(super) fn audit_universal_text_box_containment(
             || k == crate::view::EDITOR_CARET_TOP_CAP
             || k == crate::view::EDITOR_CARET_MODALITY
             || k == "editor-caret-slot"
+            || el.path.contains("/editor-caret-slot/")
         {
             continue;
         }

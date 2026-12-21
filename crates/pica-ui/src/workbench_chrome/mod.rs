@@ -758,9 +758,7 @@ pub(crate) fn can_show_media_reminder(window: &crate::state::WindowState) -> boo
         && effective_surface(window) == ActiveSurface::Document
 }
 
-/// Renders the bottom status bar combining `status_chrome::status_bar_view`
-/// (with Task Center + Notification Center popovers) and the preserved
-/// `document-status` / `status-message` notice region.
+/// Renders the bottom status bar combining `status_chrome::status_bar_view` and notice popovers.
 pub(crate) fn status_bar_section(
     state: &WorkbenchState,
     window_view: &WindowView<'_>,
@@ -844,6 +842,7 @@ pub(crate) fn status_bar_section(
         agent_read_only,
         feishu_status,
         target,
+        input_modality: (surface == ActiveSurface::Document).then(|| window.caret_modality()),
     };
 
     let wk = WinKey::new(window_key);
@@ -874,6 +873,7 @@ pub(crate) fn status_bar_section(
             props.problem_count.hash(&mut h);
             props.review_pending_count.hash(&mut h);
             props.agent_read_only.hash(&mut h);
+            props.input_modality.hash(&mut h);
             std::mem::discriminant(&props.feishu_status).hash(&mut h);
             if let Some(fs) = props.feishu_status {
                 std::mem::discriminant(&fs).hash(&mut h);

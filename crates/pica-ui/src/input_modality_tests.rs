@@ -172,13 +172,31 @@ fn pinyin_preedit_advances_caret_with_zero_cursor_and_renders_visible_modality_b
     rt.ime(Ime::Enabled);
     rt.step();
 
-    // Initial state on focus renders Windows-style thickened caret (2.6pt) with
-    // centered compact top & bottom indicator tabs (zero floating text overlap!).
+    let caret_text_in =
+        |rt: &crate::test_support::TestRuntime, container: &str| -> Option<String> {
+            let needle = format!("/{container}/");
+            rt.elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.path.contains(&needle) && e.text.is_some())
+                .and_then(|e| e.text)
+        };
+
+    // Initial state on focus renders thickened caret (2.6pt) with steady readable `EN` bottom flag
+    // and status-bar modality readout (zero horizontal reflow!).
     let init_caret = rt.element_rect(EDITOR_CARET);
     let init_top = rt.element_rect(EDITOR_CARET_TOP_CAP);
     let init_bot = rt.element_rect(EDITOR_CARET_MODALITY);
     assert_eq!(
         rt.element(EDITOR_CARET_MODALITY).label.as_deref(),
+        Some("en")
+    );
+    assert_eq!(
+        caret_text_in(&rt, EDITOR_CARET_MODALITY).as_deref(),
+        Some("EN")
+    );
+    assert_eq!(caret_text_in(&rt, EDITOR_CARET_TOP_CAP), None);
+    assert_eq!(
+        rt.element("status-input-modality").text.as_deref(),
         Some("en")
     );
     assert!(
@@ -199,7 +217,8 @@ fn pinyin_preedit_advances_caret_with_zero_cursor_and_renders_visible_modality_b
     let x_before = init_caret[0];
 
     // Step 1: OS IME emits `Some((0, 0))` while Pinyin grows (`n` -> `ni'hao` -> `ni'hao'shi'jie`).
-    // Caret MUST move forward on every keystroke instead of staying frozen on the left!
+    // Caret MUST move forward on every keystroke instead of staying frozen on the left,
+    // and bottom badge collapses to a sleek anchor bar so it never crowds Pinyin text!
     rt.ime(Ime::Preedit("n".to_owned(), Some((0, 0)), Vec::new()));
     rt.step();
     let x_n = rt.element_rect(EDITOR_CARET)[0];
@@ -211,9 +230,10 @@ fn pinyin_preedit_advances_caret_with_zero_cursor_and_renders_visible_modality_b
         rt.element(EDITOR_CARET_MODALITY).label.as_deref(),
         Some("拼·输入")
     );
+    assert_eq!(caret_text_in(&rt, EDITOR_CARET_MODALITY), None);
     assert!(
-        rt.element_rect(EDITOR_CARET_MODALITY)[2] > init_bot[2] + 3.0,
-        "composing bottom tab must expand distinctly wider than EN idle tab"
+        rt.element_rect(EDITOR_CARET_MODALITY)[3] < 5.0,
+        "composing bottom tab must collapse into slim non-crowding anchor bar"
     );
 
     rt.ime(Ime::Preedit(
@@ -240,19 +260,23 @@ fn pinyin_preedit_advances_caret_with_zero_cursor_and_renders_visible_modality_b
         "caret must keep advancing as Pinyin segments grow: nihao={x_nihao}, long={x_long}"
     );
 
-    // Step 2: Uppercase Pinyin widens top cap for Shift/uppercase while keeping bottom tab wide.
+    // Step 2: Uppercase Pinyin raises readable `⇧` top flag while keeping bottom anchor slim.
     rt.ime(Ime::Preedit("Pica".to_owned(), Some((4, 4)), Vec::new()));
     rt.step();
     assert_eq!(
         rt.element(EDITOR_CARET_MODALITY).label.as_deref(),
         Some("⇧A")
     );
+    assert_eq!(
+        caret_text_in(&rt, EDITOR_CARET_TOP_CAP).as_deref(),
+        Some("⇧")
+    );
     assert!(
-        rt.element_rect(EDITOR_CARET_TOP_CAP)[2] > init_top[2] + 2.0,
-        "uppercase Pinyin must widen top indicator tab"
+        rt.element_rect(EDITOR_CARET_TOP_CAP)[2] > init_top[2] + 5.0,
+        "uppercase Pinyin must expand top indicator flag for visible `⇧`"
     );
 
-    // Step 3: Commit Chinese text -> replaces Pinyin cleanly and keeps prominent bottom CJK tab.
+    // Step 3: Commit Chinese text -> replaces Pinyin cleanly and displays solid accent `拼` flag.
     rt.ime(Ime::Commit("你好世界".to_owned()));
     rt.step();
     rt.settle();
@@ -267,20 +291,28 @@ fn pinyin_preedit_advances_caret_with_zero_cursor_and_renders_visible_modality_b
         rt.element(EDITOR_CARET_MODALITY).label.as_deref(),
         Some("拼")
     );
+    assert_eq!(
+        caret_text_in(&rt, EDITOR_CARET_MODALITY).as_deref(),
+        Some("拼")
+    );
+    assert_eq!(
+        rt.element("status-input-modality").text.as_deref(),
+        Some("拼")
+    );
     let py_top = rt.element_rect(EDITOR_CARET_TOP_CAP);
     let py_bot = rt.element_rect(EDITOR_CARET_MODALITY);
     assert!(
-        py_bot[2] > init_bot[2] + 3.0 && py_bot[3] > init_bot[3] + 1.0,
-        "CJK bottom tab must be visibly wider/taller than EN tab: en={init_bot:?}, py={py_bot:?}"
+        py_bot[2] >= 14.0 && py_bot[3] >= 11.0,
+        "CJK bottom flag must stay readable: py={py_bot:?}"
     );
     let py_cx = caret_rect[0] + caret_rect[2] * 0.5;
     assert!(
         ((py_top[0] + py_top[2] * 0.5) - py_cx).abs() < 0.5
             && ((py_bot[0] + py_bot[2] * 0.5) - py_cx).abs() < 0.5,
-        "CJK top/bottom tabs must stay horizontally centered on caret shaft"
+        "CJK top/bottom flags must stay horizontally centered on caret shaft"
     );
 
-    // Step 4: Physical Shift press widens top cap (`拼⇧`) without leaf jitter.
+    // Step 4: Physical Shift press raises readable `⇧` top flag (`拼⇧`) without leaf jitter.
     let leaf_key = rt
         .elements()
         .into_iter()
@@ -298,7 +330,11 @@ fn pinyin_preedit_advances_caret_with_zero_cursor_and_renders_visible_modality_b
         rt.element(EDITOR_CARET_MODALITY).label.as_deref(),
         Some("拼⇧")
     );
-    assert!(rt.element_rect(EDITOR_CARET_TOP_CAP)[2] > py_top[2] + 2.0);
+    assert_eq!(
+        caret_text_in(&rt, EDITOR_CARET_TOP_CAP).as_deref(),
+        Some("⇧")
+    );
+    assert!(rt.element_rect(EDITOR_CARET_TOP_CAP)[2] > py_top[2] + 5.0);
     assert_eq!(rt.element_rect(&leaf_key), leaf_rect_before);
     rt.physical_input(PhysicalInput::Modifiers(Mods::default()));
     rt.step();
@@ -306,16 +342,20 @@ fn pinyin_preedit_advances_caret_with_zero_cursor_and_renders_visible_modality_b
         rt.element(EDITOR_CARET_MODALITY).label.as_deref(),
         Some("拼")
     );
+    assert_eq!(caret_text_in(&rt, EDITOR_CARET_TOP_CAP), None);
 
-    // Step 5: Direct ASCII keystroke switches bottom tab back to compact EN (`en`); Caps Lock
-    // expands top beacon to 10.0pt and caret bar to 3.0pt without shifting the document leaf!
+    // Step 5: Direct ASCII keystroke switches bottom flag back to `EN`; Caps Lock
+    // raises readable `A` top flag (`14.0x12.0pt`) and 3.0pt caret bar without shifting the leaf!
     rt.key(KeyEvent::from(Key::Text("a".to_owned())));
     rt.step();
     assert_eq!(
         rt.element(EDITOR_CARET_MODALITY).label.as_deref(),
         Some("en")
     );
-    assert!((rt.element_rect(EDITOR_CARET_MODALITY)[2] - 5.2).abs() < 0.05);
+    assert_eq!(
+        caret_text_in(&rt, EDITOR_CARET_MODALITY).as_deref(),
+        Some("EN")
+    );
     assert_eq!(rt.element_rect(&leaf_key)[1], leaf_rect_before[1]);
 
     rt.main_win_mut()
@@ -327,10 +367,18 @@ fn pinyin_preedit_advances_caret_with_zero_cursor_and_renders_visible_modality_b
         rt.element(EDITOR_CARET_MODALITY).label.as_deref(),
         Some("CAPS")
     );
+    assert_eq!(
+        caret_text_in(&rt, EDITOR_CARET_TOP_CAP).as_deref(),
+        Some("A")
+    );
+    assert_eq!(
+        rt.element("status-input-modality").text.as_deref(),
+        Some("CAPS")
+    );
     let caps_top_rect = rt.element_rect(EDITOR_CARET_TOP_CAP);
     assert!(
-        (caps_top_rect[2] - 10.0).abs() < 0.05 && (caps_top_rect[3] - 4.2).abs() < 0.05,
-        "Caps Lock top beacon must expand to 10.0x4.2pt: {caps_top_rect:?}"
+        (caps_top_rect[2] - 14.0).abs() < 0.05 && (caps_top_rect[3] - 12.0).abs() < 0.05,
+        "Caps Lock top flag must expand to 14.0x12.0pt: {caps_top_rect:?}"
     );
     assert!(
         (rt.element_rect(EDITOR_CARET)[2] - 3.0).abs() < 0.05,

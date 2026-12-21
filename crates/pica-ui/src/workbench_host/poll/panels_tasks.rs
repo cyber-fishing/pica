@@ -69,15 +69,18 @@ pub(super) fn poll_caret_blink_and_surface_sync(
     const BLINK_PERIOD: f64 = 0.55;
     const BLINK_IDLE_LIMIT_SECS: f64 = 60.0;
     let elapsed = (now - ctx.window.caret_activity_at).max(0.0);
-    if ctx.window.window_focused
+    let caret_active = ctx.window.window_focused
         && ctx.window.editor_focused
         && ctx.window.caret_onscreen.get()
         && !composing
         && !rune::is_headless()
         && ctx.window.sub.active_surface == ActiveSurface::Document
         && active_id.is_some()
-        && elapsed < BLINK_IDLE_LIMIT_SECS
-    {
+        && elapsed < BLINK_IDLE_LIMIT_SECS;
+    ctx.window
+        .input_modality
+        .poll_active_os_probe(caret_active, now, tx);
+    if caret_active {
         let step = (elapsed / BLINK_PERIOD).floor();
         let visible = (step as u64).is_multiple_of(2);
         ctx.window.caret_blink_visible = visible;

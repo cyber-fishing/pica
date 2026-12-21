@@ -115,6 +115,9 @@ impl ActiveTargetStatus {
     }
 }
 
+/// Status bar element key for the active editor input-method & case readout.
+pub(crate) const STATUS_INPUT_MODALITY_KEY: &str = "status-input-modality";
+
 /// Read-only snapshot rendered by [`status_bar_view`].
 #[derive(Clone, Debug)]
 pub(crate) struct StatusBarProps {
@@ -136,6 +139,8 @@ pub(crate) struct StatusBarProps {
     pub feishu_status: Option<FeishuSyncBadge>,
     /// Active target readout (editor cursor/projection, PDF page/zoom, or Media kind).
     pub target: Option<ActiveTargetStatus>,
+    /// Active editor input-method & case modality (`EN` / `CAPS` / `拼` / `拼·A` / `Rime`).
+    pub input_modality: Option<crate::input_modality::CaretModality>,
 }
 
 impl Default for StatusBarProps {
@@ -151,6 +156,7 @@ impl Default for StatusBarProps {
             agent_read_only: false,
             feishu_status: None,
             target: None,
+            input_modality: None,
         }
     }
 }
@@ -274,6 +280,28 @@ pub(crate) fn status_bar_view<S: 'static>(
             theme,
             &kit,
             on_action.clone(),
+        );
+    }
+
+    if let Some(modality) = props.input_modality {
+        let color = if modality.is_cjk() || modality.composing {
+            theme.accent
+        } else if modality.is_caps_lock() {
+            theme.strong
+        } else {
+            theme.muted.alpha(0.88)
+        };
+        bar = bar.child(
+            text(modality.status_label())
+                .key(STATUS_INPUT_MODALITY_KEY)
+                .font(if modality.is_cjk() || modality.is_caps_lock() {
+                    theme.caption_strong
+                } else {
+                    theme.mono_xs
+                })
+                .color(color)
+                .single_line()
+                .shrink_by(0.0),
         );
     }
 

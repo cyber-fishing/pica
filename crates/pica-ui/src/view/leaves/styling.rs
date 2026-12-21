@@ -5,7 +5,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use pica_editor::{LeafKind, RunStyle, TokenClass};
-use rune::{Color, El, InlineAlign, InlineBox, Span, TextStyle, el};
+use rune::{Color, El, InlineAlign, InlineBox, Span, TextStyle, el, row, text};
 
 use crate::document::{LeafSnapshot, TextRun};
 use crate::input_modality::CaretModality;
@@ -127,31 +127,85 @@ pub(super) fn caret_slot_with_offset(
     let (top_w, top_h) = modality.top_cap_size();
     let top_x = offset_xy[0] - (top_w - caret_w) * 0.5;
     let top_y = top_offset - top_h + 1.0;
-    let top_cap = el()
-        .key(EDITOR_CARET_TOP_CAP)
-        .no_scroll_anchor()
-        .motion(rune::Spring::NONE)
-        .size(top_w, top_h)
-        .pin(Some(top_x), Some(top_y), None, None)
-        .radius(top_h * 0.5)
-        .fill(fill)
-        .live_fill(live_fill)
-        .a11y_hidden();
+    let top_cap = if let Some(top_label) = modality.top_badge_label() {
+        let badge_font = TextStyle::new(8.5, 700.0).lh(10.0).mono();
+        row()
+            .key(EDITOR_CARET_TOP_CAP)
+            .no_scroll_anchor()
+            .motion(rune::Spring::NONE)
+            .size(top_w, top_h)
+            .pin(Some(top_x), Some(top_y), None, None)
+            .center()
+            .radius(3.0)
+            .fill(theme.strong)
+            .child(
+                text(top_label)
+                    .font(badge_font)
+                    .color(theme.paper)
+                    .single_line()
+                    .a11y_hidden(),
+            )
+            .a11y_hidden()
+    } else {
+        el().key(EDITOR_CARET_TOP_CAP)
+            .no_scroll_anchor()
+            .motion(rune::Spring::NONE)
+            .size(top_w, top_h)
+            .pin(Some(top_x), Some(top_y), None, None)
+            .radius(top_h * 0.5)
+            .fill(fill)
+            .live_fill(live_fill)
+            .a11y_hidden()
+    };
 
     let (bot_w, bot_h) = modality.bottom_cap_size();
     let bot_x = offset_xy[0] - (bot_w - caret_w) * 0.5;
     let bot_y = top_offset + caret_h - 1.0;
-    let bot_cap = el()
-        .key(EDITOR_CARET_MODALITY)
-        .label(modality.status_label())
-        .no_scroll_anchor()
-        .motion(rune::Spring::NONE)
-        .size(bot_w, bot_h)
-        .pin(Some(bot_x), Some(bot_y), None, None)
-        .radius(bot_h * 0.5)
-        .fill(fill)
-        .live_fill(live_fill)
-        .a11y_hidden();
+    let bot_cap = if let Some(bot_label) = modality.bottom_badge_label() {
+        let is_cjk = modality.is_cjk();
+        let (badge_fill, badge_ink, badge_font) = if is_cjk {
+            let fg = if theme.dark {
+                theme.sunken
+            } else {
+                Color::WHITE
+            };
+            (theme.accent, fg, TextStyle::new(8.5, 700.0).lh(10.0))
+        } else {
+            (
+                theme.sunken,
+                theme.ink.alpha(0.84),
+                TextStyle::new(7.5, 650.0).lh(9.5).mono(),
+            )
+        };
+        row()
+            .key(EDITOR_CARET_MODALITY)
+            .label(modality.status_label())
+            .no_scroll_anchor()
+            .motion(rune::Spring::NONE)
+            .size(bot_w, bot_h)
+            .pin(Some(bot_x), Some(bot_y), None, None)
+            .center()
+            .radius(2.5)
+            .fill(badge_fill)
+            .child(
+                text(bot_label)
+                    .font(badge_font)
+                    .color(badge_ink)
+                    .single_line()
+                    .a11y_hidden(),
+            )
+            .a11y_hidden()
+    } else {
+        el().key(EDITOR_CARET_MODALITY)
+            .label(modality.status_label())
+            .no_scroll_anchor()
+            .motion(rune::Spring::NONE)
+            .size(bot_w, bot_h)
+            .pin(Some(bot_x), Some(bot_y), None, None)
+            .radius(bot_h * 0.5)
+            .fill(theme.accent)
+            .a11y_hidden()
+    };
 
     let wrapper = el()
         .key("editor-caret-slot")
