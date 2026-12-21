@@ -17,7 +17,6 @@
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
 use std::fs;
-use std::process::Command;
 
 use pica_git::{
     CancelToken, GitConfig, GitError, PublishRequest, Publisher, Repo, github_pages_url,
@@ -250,6 +249,7 @@ fn fuzz_unsafe_repo_config_non_utf8_subsection_cannot_bypass_safety() {
 #[test]
 fn fuzz_publish_cache_symlink_case_git_and_newline_manifest_injection() {
     use std::os::unix::fs::symlink;
+    use std::process::Command;
 
     let tmp = tempfile::tempdir().expect("tempdir");
     let cancel = CancelToken::new();

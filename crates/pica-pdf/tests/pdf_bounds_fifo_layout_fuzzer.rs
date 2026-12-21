@@ -15,11 +15,8 @@
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
 use std::sync::Arc;
-use std::sync::mpsc;
-use std::thread;
-use std::time::Duration;
 
-use pica_pdf::{ContinuousLayout, PageInfo, PdfError, load_unless_cancelled, parse};
+use pica_pdf::{ContinuousLayout, PageInfo, parse};
 
 struct Rng(u64);
 
@@ -53,6 +50,11 @@ impl Rng {
 #[test]
 fn fifo_inside_workspace_does_not_hang_load_unless_cancelled() {
     use std::process::Command;
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
+
+    use pica_pdf::{PdfError, load_unless_cancelled};
 
     let tmp = tempfile::tempdir().expect("tempdir");
     let fifo = tmp.path().join("hang.pdf");
