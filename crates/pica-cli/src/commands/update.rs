@@ -169,7 +169,7 @@ mod tests {
 
     #[test]
     fn read_only_check_by_default_and_no_transfer_if_current() {
-        let Command::Update(mut args) = Cli::try_parse_from(["pica", "update", "--json"])
+        let Some(Command::Update(mut args)) = Cli::try_parse_from(["pica", "update", "--json"])
             .unwrap()
             .command
         else {

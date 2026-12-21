@@ -5,6 +5,7 @@ mod config;
 mod control;
 mod doc;
 mod export;
+mod op;
 mod workspace;
 
 use std::path::PathBuf;
@@ -32,6 +33,7 @@ pub use export::{
     DryRunJsonArgs, ExportArgs, ExportSiteArgs, GlossaryModeArg, LinkPolicyArg, PublishSiteArgs,
     SiteBuildArgs, SiteTheme, TargetFormat,
 };
+pub use op::{OpAction, OpArgs, OpCowAction, OpTestSuite};
 pub use workspace::{
     BackupAction, BackupArgs, CheckArgs, CleanArgs, ConflictPolicyArg, FormatArgs, MediaAction,
     MediaArgs, SearchArgs,
@@ -41,14 +43,20 @@ pub use workspace::{
 #[derive(Debug, Parser)]
 #[command(name = "pica", version, about, propagate_version = true)]
 pub struct Cli {
+    /// Print the canonical self-describing AI Agent skill (`SKILL.md`) and exit
+    /// (same source of truth as `pica op skill`, matching `hc --skill`).
+    #[arg(long)]
+    pub skill: bool,
     /// What to do.
     #[command(subcommand)]
-    pub command: Command,
+    pub command: Option<Command>,
 }
 
 /// The subcommands.
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Inject AI Agent skills, inspect live capabilities, run zero-mutation CoW mock tests, and manage CoW branches.
+    Op(OpArgs),
     /// Check GitHub for a newer stable Pica release, optionally saving the verified package.
     Update(UpdateArgs),
     /// Inspect the live Pica desktop control plane (or report offline status).

@@ -17,11 +17,12 @@ pub use cli::{
     DaemonArgs, DocAction, DocArgs, DryRunJsonArgs, ExportArgs, ExportSiteArgs, FormatArgs,
     GlossaryAction, GlossaryAddArgs, GlossaryArgs, GlossaryCheckArgs, GlossaryListArgs,
     GlossaryLookupArgs, GlossaryModeArg, GlossarySearchArgs, IpcOutputArgs, MetadataAction,
-    MetadataArgs, ModeArg, OpenArgs, OutputFormat, PluginsAction, PluginsArgs, ProjectionArg,
-    PromptAction, PromptArgs, ProposalAction, ProposalArgs, PublishSiteArgs, RangeArgs, SearchArgs,
-    SectionOpArg, SettingsCommandArgs, SiteBuildArgs, SiteTheme, StateGraphAction, StateGraphArgs,
-    StateGraphTarget, StatusArgs, StyleAction, StyleArgs, TargetFormat, TextPayloadArgs, UiAction,
-    UiArgs, UpdateArgs, WatchArgs, WorkspaceJsonArgs,
+    MetadataArgs, ModeArg, OpAction, OpArgs, OpCowAction, OpTestSuite, OpenArgs, OutputFormat,
+    PluginsAction, PluginsArgs, ProjectionArg, PromptAction, PromptArgs, ProposalAction,
+    ProposalArgs, PublishSiteArgs, RangeArgs, SearchArgs, SectionOpArg, SettingsCommandArgs,
+    SiteBuildArgs, SiteTheme, StateGraphAction, StateGraphArgs, StateGraphTarget, StatusArgs,
+    StyleAction, StyleArgs, TargetFormat, TextPayloadArgs, UiAction, UiArgs, UpdateArgs, WatchArgs,
+    WorkspaceJsonArgs,
 };
 pub use commands::Outcome;
 pub use error::CliError;
@@ -38,8 +39,18 @@ pub fn run(
     input: &mut dyn BufRead,
     output: &mut dyn Write,
 ) -> Result<Outcome, CliError> {
-    enforce_cli_profile_guard(cli)?;
-    match &cli.command {
+    if cli.skill {
+        return commands::op::run_skill_flag(output);
+    }
+    let Some(command) = &cli.command else {
+        return Err(CliError::Usage(
+            "a subcommand or `--skill` is required (run `pica --help` or `pica --skill`)"
+                .to_owned(),
+        ));
+    };
+    enforce_cli_profile_guard(command)?;
+    match command {
+        Command::Op(args) => commands::op::run(args, input, output),
         Command::Update(args) => commands::update::run(args, output),
         Command::Status(args) => commands::control::run_status(args, output),
         Command::Daemon(args) => commands::daemon::run(args, output),
@@ -87,8 +98,19 @@ fn guard_optional_config_dir(config_dir: Option<&std::path::Path>) -> Result<(),
 
 /// Enforces the Debug / headless / automation profile safety guard before any
 /// CLI command touches default real user configuration or data directories.
-fn enforce_cli_profile_guard(cli: &Cli) -> Result<(), CliError> {
-    match &cli.command {
+fn enforce_cli_profile_guard(command: &Command) -> Result<(), CliError> {
+    match command {
+        Command::Op(args) => match &args.action {
+            OpAction::Skill {
+                install: Some(dir),
+                dry_run: false,
+                ..
+            } => guard_target(dir),
+            OpAction::Skill { .. } | OpAction::Capabilities { .. } | OpAction::Test { .. } => {
+                Ok(())
+            }
+            OpAction::Cow { conn, .. } => guard_target(&conn.workspace),
+        },
         Command::Style(args) => guard_optional_config_dir(args.settings.config_dir.as_deref()),
         Command::Plugins(args) => {
             guard_optional_config_dir(args.settings.config_dir.as_deref())?;

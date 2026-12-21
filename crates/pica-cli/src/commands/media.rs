@@ -337,7 +337,7 @@ mod tests {
         ])
         .unwrap();
         let mut buf = Vec::new();
-        if let Command::Media(args) = cli.command {
+        if let Some(Command::Media(args)) = cli.command {
             run(&args, &mut buf).unwrap();
         }
         let status_json: serde_json::Value = serde_json::from_slice(&buf).unwrap();
@@ -365,7 +365,7 @@ mod tests {
         ])
         .unwrap();
         buf.clear();
-        if let Command::Media(args) = cli.command {
+        if let Some(Command::Media(args)) = cli.command {
             run(&args, &mut buf).unwrap();
         }
 
@@ -387,7 +387,7 @@ mod tests {
         ])
         .unwrap();
         buf.clear();
-        if let Command::Export(args) = cli.command {
+        if let Some(Command::Export(args)) = cli.command {
             crate::commands::export::run(&args, &mut buf).unwrap();
         }
         let exported = std::fs::read_to_string(export_out.join("index.md")).unwrap();
@@ -406,7 +406,7 @@ mod tests {
         ])
         .unwrap();
         buf.clear();
-        if let Command::Media(args) = cli.command {
+        if let Some(Command::Media(args)) = cli.command {
             run(&args, &mut buf).unwrap();
         }
         let gc_json: serde_json::Value = serde_json::from_slice(&buf).unwrap();
@@ -440,7 +440,7 @@ mod tests {
         ])
         .unwrap();
         let mut buf = Vec::new();
-        if let Command::Media(args) = cli.command {
+        if let Some(Command::Media(args)) = cli.command {
             run(&args, &mut buf).unwrap();
         }
         let dry_json: serde_json::Value = serde_json::from_slice(&buf).unwrap();
@@ -462,7 +462,7 @@ mod tests {
         ])
         .unwrap();
         buf.clear();
-        if let Command::Media(args) = cli.command {
+        if let Some(Command::Media(args)) = cli.command {
             run(&args, &mut buf).unwrap();
         }
         let report_json: serde_json::Value = serde_json::from_slice(&buf).unwrap();
