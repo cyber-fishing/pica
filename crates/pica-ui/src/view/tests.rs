@@ -918,7 +918,11 @@ fn caret_blink_and_movement_never_jitter_text_layout() {
     let (first_leaf_key, first_rect_on) = leaves[0].clone();
     let (second_leaf_key, second_rect_on) = leaves[1].clone();
     let caret_on = rt.element(EDITOR_CARET);
-    assert_eq!(caret_on.rect[2], 2.0);
+    assert!(
+        (caret_on.rect[2] - 2.6).abs() < 0.05,
+        "expected thickened default caret width ~2.6pt, got {}",
+        caret_on.rect[2]
+    );
     assert!(caret_on.rect[3] >= 16.0);
     assert_ne!(caret_on.fill, Color::TRANSPARENT);
 

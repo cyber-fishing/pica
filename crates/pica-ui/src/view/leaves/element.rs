@@ -177,6 +177,7 @@ pub(in crate::view) fn leaf_element(
         caret_at.and_then(|at| (at > 0 && at < content.len()).then(|| content.as_bytes()[at - 1]));
     let mut element = text(content)
         .key(leaf_k.clone())
+        .motion(rune::Spring::NONE)
         .label(label)
         .font(font)
         .color(text_color)

@@ -101,37 +101,58 @@ impl CaretModality {
         })
     }
 
-    /// Explicit horizontal badge width in logical points so Rune's absolute
-    /// out-of-flow layout never collapses text inside the `0.0`-width caret slot.
+    /// Semantic modality label used for accessibility metadata and state
+    /// inspection (e.g. `en`, `EN`, `CAPS`, `拼`, `拼⇧`, `拼·A`, `拼·输入`).
     #[must_use]
-    pub(crate) fn badge_width(tag: &str) -> f32 {
-        let mut units = 0.0_f32;
-        for ch in tag.chars() {
-            if ch.is_ascii() {
-                units += 6.2;
-            } else if ch == '·' {
-                units += 4.5;
-            } else {
-                units += 10.5;
-            }
+    pub(crate) const fn status_label(self) -> &'static str {
+        match self.tag_label() {
+            Some(tag) => tag,
+            None => "拼·输入",
         }
-        (units + 8.0).ceil().max(18.0)
     }
 
-    /// Caret vertical bar thickness calibrated to input method and case state.
+    /// Thickened vertical caret shaft width calibrated to input method and case state.
     #[must_use]
     pub(crate) const fn caret_width(self) -> f32 {
-        if self.is_caps_lock() {
-            2.5
-        } else if self.composing || self.is_cjk() || matches!(self.case, CaseState::ShiftUpper) {
-            2.2
+        if self.is_caps_lock() || self.composing {
+            3.0
+        } else if self.is_cjk() || matches!(self.case, CaseState::ShiftUpper) {
+            2.8
         } else {
-            2.0
+            2.6
         }
     }
 
-    /// Caret vertical bar color calibrated to Pica's monochrome-ink + single
-    /// slate-blue accent palette.
+    /// Windows-style top indicator tab dimensions `(width, height)` encoding live
+    /// letter-case state (`Lower` -> subtle cap, `Shift` / uppercase preedit ->
+    /// medium tab, `Caps Lock` -> prominent beacon).
+    #[must_use]
+    pub(crate) const fn top_cap_size(self) -> (f32, f32) {
+        if self.is_caps_lock() {
+            (10.0, 4.2)
+        } else if self.is_shift_or_upper_preedit() {
+            (8.0, 3.2)
+        } else {
+            (5.2, 2.2)
+        }
+    }
+
+    /// Windows-style bottom indicator tab dimensions `(width, height)` encoding
+    /// active input method (`English` -> quiet slim terminal, `CJK / Pinyin` ->
+    /// prominent solid accent tab, `Composing` -> wide active IME tab).
+    #[must_use]
+    pub(crate) const fn bottom_cap_size(self) -> (f32, f32) {
+        if self.composing {
+            (9.4, 3.8)
+        } else if self.is_cjk() {
+            (8.8, 3.8)
+        } else {
+            (5.2, 2.2)
+        }
+    }
+
+    /// Caret vertical bar and top/bottom indicator tab color calibrated to
+    /// Pica's monochrome-ink + single slate-blue accent palette.
     #[must_use]
     pub(crate) fn caret_color(self, theme: WorkbenchTheme) -> Color {
         if self.composing {
@@ -141,7 +162,7 @@ impl CaretModality {
         } else if matches!(self.case, CaseState::CapsLock | CaseState::ShiftUpper) {
             theme.strong
         } else {
-            theme.ink.alpha(0.88)
+            theme.ink.alpha(0.90)
         }
     }
 }
