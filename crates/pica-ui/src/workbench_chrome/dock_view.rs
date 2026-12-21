@@ -336,7 +336,7 @@ pub(super) fn render_surface(
                         };
                         right_tools = right_tools.child(location_tool_btn(
                             "format-doc-btn",
-                            &glyphs::SPARKLE,
+                            &crate::status_chrome::ICON_PENCIL,
                             fmt_label.clone(),
                             format!("{fmt_label} ({fmt_shortcut})"),
                             compact_actions,
@@ -457,7 +457,7 @@ pub(super) fn doc_action_toast_view(
             .py(4.0)
             .gap(7.0)
             .items_center()
-            .hover_fill(theme.raised.alpha(if theme.dark { 0.96 } else { 0.98 }))
+            .hover_fill(theme.raised)
             .on_press(wk.on_state(dismiss_doc_flash))
             .child(icon(glyph, 13.0).color(tone).shrink_by(0.0))
             .child(
@@ -469,7 +469,7 @@ pub(super) fn doc_action_toast_view(
                     .shrink(),
             ),
         theme,
-        999.0,
+        8.0,
     )
     .transition(
         Transition::move_edge(Edge::Top)
@@ -566,6 +566,7 @@ pub(super) fn disk_conflict_banner_view(
     let msg = crate::i18n::tr_fmt!("shell.disk_conflict", name => name);
     let kit = theme.kit();
 
+    let (_, warn_bg) = theme.callout_colors(crate::theme::CalloutFamily::Warning);
     row()
         .key(format!("{key_prefix}disk-conflict-banner"))
         .role("alert")
@@ -575,7 +576,7 @@ pub(super) fn disk_conflict_banner_view(
         .gap(10.0)
         .items_center()
         .justify_between()
-        .fill(theme.warning.alpha(if theme.dark { 0.16 } else { 0.10 }))
+        .fill(warn_bg)
         .border_sides([0.0, 0.0, 1.0, 0.0], theme.warning.alpha(0.35))
         .child(
             row()

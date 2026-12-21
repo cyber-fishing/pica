@@ -211,27 +211,13 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
                     crate::i18n::tr("settings.section_typography_description"),
                     theme,
                 ))
-                .child(
-                    row()
-                        .w_full()
-                        .min_w(0.0)
-                        .flex_wrap()
-                        .items_start()
-                        .gap(20.0)
-                        .child(col().grow(1.0).min_w(260.0).gap(10.0).child(numbers))
-                        .child(
-                            col()
-                                .grow(1.0)
-                                .min_w(260.0)
-                                .gap(10.0)
-                                .child(crate::style_customizer::font_families_section(
-                                    panel,
-                                    theme,
-                                    Rc::clone(&lens),
-                                ))
-                                .child(sample),
-                        ),
-                )
+                .child(numbers)
+                .child(crate::style_customizer::font_families_section(
+                    panel,
+                    theme,
+                    Rc::clone(&lens),
+                ))
+                .child(sample)
                 .child(crate::style_customizer::syntax_studio_typography_link_card(
                     theme,
                     Rc::clone(&lens),
@@ -602,10 +588,12 @@ fn theme_preview(
 }
 
 fn section_heading(title: String, theme: WorkbenchTheme) -> El {
+    let h2_size = (theme.title.size * 0.80).max(theme.heading_md.size + 1.5);
+    let h2_lh = (h2_size * 1.35).round();
     text(title)
         .role("heading")
         .level(2)
-        .font(theme.title)
+        .font(rune::TextStyle::new(h2_size, 580.0).lh(h2_lh))
         .color(theme.ink)
 }
 

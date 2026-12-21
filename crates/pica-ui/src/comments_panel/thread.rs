@@ -228,7 +228,6 @@ pub(super) fn quote_excerpt(quote: &str, anchored: bool, theme: WorkbenchTheme) 
         .gap(6.)
         .px(9.)
         .py(5.)
-        .radius(4.)
         .border_sides([0., 0., 0., 2.], theme.accent.alpha(0.55))
         .child(
             text(quote.to_owned())

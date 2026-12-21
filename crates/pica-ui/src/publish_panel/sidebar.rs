@@ -399,34 +399,32 @@ impl PublishSidebarState {
             Err(reason) => format!("{kind_label} · {reason}"),
         };
         let status_variant = match (&row_item.restored, &row_item.last) {
-            (Err(_), _) => BadgeVariant::Danger,
-            (Ok(_), Some(last)) if last.ok => BadgeVariant::Success,
-            (Ok(_), Some(_)) => BadgeVariant::Warning,
-            (Ok(_), None) => BadgeVariant::Neutral,
+            (Err(_), _) => Some(BadgeVariant::Danger),
+            (Ok(_), Some(last)) if last.ok => Some(BadgeVariant::Success),
+            (Ok(_), Some(_)) => Some(BadgeVariant::Warning),
+            (Ok(_), None) => None,
         };
+
+        let mut header_row = row().gap(6.0).center_y().child(
+            text(title)
+                .font(theme.label_sm)
+                .color(theme.ink)
+                .truncate()
+                .shrink(),
+        );
+        if let Some(variant) = status_variant {
+            header_row = header_row
+                .child(spacer())
+                .child(Badge::new(kind_label).variant(variant).build(&kit));
+        }
 
         let mut card = col()
             .key(format!("publish-target-row-{index}"))
-            .px(10.0)
-            .py(8.0)
-            .gap(6.0)
-            .radius(8.0)
-            .fill(theme.raised)
-            .border(1.0, theme.rule)
-            .child(
-                row()
-                    .gap(6.0)
-                    .center_y()
-                    .child(
-                        text(title)
-                            .font(theme.ui)
-                            .color(theme.ink)
-                            .truncate()
-                            .shrink(),
-                    )
-                    .child(spacer())
-                    .child(Badge::new(kind_label).variant(status_variant).build(&kit)),
-            )
+            .px(4.0)
+            .py(9.0)
+            .gap(5.0)
+            .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.55))
+            .child(header_row)
             .child(
                 text(detail)
                     .font(theme.detail)

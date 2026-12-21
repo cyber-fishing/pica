@@ -12,7 +12,7 @@ use rune_psychoscript::{HostNode, NodeArgs, Palette, ScriptOptions};
 
 use crate::i18n::tr;
 use crate::theme::WorkbenchTheme;
-use crate::ui_kit::{Tone, action_chip_tx, card, notice_banner, status_badge};
+use crate::ui_kit::{Tone, action_chip_tx, status_badge};
 
 /// Stable keys for external plugin panel UI & layout audit tests.
 pub(crate) const PLUGIN_PANEL_ROOT_KEY: &str = "external-plugin-panel-root";
@@ -214,7 +214,11 @@ fn button_host_node() -> HostNode {
             .to_owned();
         let color = tone_color(args.string("tone"), theme);
         let fill = if args.string("tone") == Some("accent") {
-            theme.accent.alpha(if theme.dark { 0.2 } else { 0.12 })
+            crate::theme::mix_surface(
+                theme.paper,
+                theme.accent,
+                if theme.dark { 0.10 } else { 0.12 },
+            )
         } else {
             theme.sunken
         };
@@ -228,7 +232,6 @@ fn button_host_node() -> HostNode {
             .radius(5.0)
             .cursor(Cursor::Pointer)
             .fill(fill)
-            .border(1.0, theme.rule)
             .hover(theme.hover)
             .child(text(label).font(theme.caption).color(color).a11y_hidden());
         Ok(args.on_press(btn, "onPress"))
@@ -412,9 +415,16 @@ pub(crate) fn render_panel_error_card<S: 'static>(
     on_reload: impl Fn(&mut S, &mut Tx) + 'static,
     on_disable: impl Fn(&mut S, &mut Tx) + 'static,
 ) -> El {
-    let mut err_card = card(theme)
+    let (_, err_bg) = theme.callout_colors(crate::theme::CalloutFamily::Danger);
+    let mut err_card = col()
         .key(PLUGIN_PANEL_ERROR_KEY)
-        .border(1.0, theme.error.alpha(0.55))
+        .w_full()
+        .min_w(0.0)
+        .px(12.0)
+        .py(10.0)
+        .gap(8.0)
+        .fill(err_bg)
+        .border_sides([0.0, 0.0, 0.0, 2.0], theme.error.alpha(0.70))
         .child(
             row().w_full().min_w(0.0).items_center().gap(6.0).child(
                 text(format!(
@@ -437,12 +447,15 @@ pub(crate) fn render_panel_error_card<S: 'static>(
                 .wrap_anywhere(),
         );
     if has_last_good {
-        err_card = err_card.child(notice_banner(
-            "external-plugin-last-good-banner",
-            tr("plugins_runtime.panel_last_good_hint"),
-            Tone::Warning,
-            theme,
-        ));
+        err_card = err_card.child(
+            text(tr("plugins_runtime.panel_last_good_hint"))
+                .key("external-plugin-last-good-banner")
+                .font(theme.detail)
+                .color(theme.warning)
+                .w_full()
+                .min_w(0.0)
+                .wrap_anywhere(),
+        );
     }
     err_card.child(
         row()

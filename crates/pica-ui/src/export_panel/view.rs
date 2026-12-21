@@ -8,7 +8,6 @@ use rune_kit::{ControlSize, IconButton, IconButtonVariant};
 use crate::i18n;
 use crate::text_bounds::BoundedElExt;
 use crate::theme::{WorkbenchTheme, frosted_surface};
-use crate::ui_kit::sunken_card;
 
 use super::messages::unavailable_message;
 use super::state::{ExportPanel, ExportTarget};
@@ -226,15 +225,24 @@ pub(super) fn detail_wrap(label: String, color: Color, theme: WorkbenchTheme) ->
     text(label).font(theme.detail).color(color).wrap_in_box()
 }
 
-pub(super) fn card_box(key: &'static str, fill: Color, border: Color, theme: WorkbenchTheme) -> El {
-    sunken_card(theme)
+pub(super) fn card_box(
+    key: &'static str,
+    fill: Color,
+    left_bar: Option<Color>,
+    _theme: WorkbenchTheme,
+) -> El {
+    let mut box_el = col()
         .key(key)
+        .w_full()
+        .min_w(0.0)
         .px(10.0)
         .py(8.0)
-        .radius(8.0)
-        .fill(fill)
-        .border(1.0, border)
-        .clip_rounded(8.0)
+        .gap(6.0)
+        .fill(fill);
+    if let Some(bar) = left_bar {
+        box_el = box_el.border_sides([0.0, 0.0, 0.0, 2.0], bar);
+    }
+    box_el
 }
 
 pub(super) fn labelled(theme: WorkbenchTheme, label: String, content: El) -> El {

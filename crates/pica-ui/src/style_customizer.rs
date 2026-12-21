@@ -7,7 +7,7 @@ use std::rc::Rc;
 use pica_settings::{
     AccentPalette, BlockStyleOverride, InlineStyleOverride, StylePresetId, SyntaxStylesSettings,
 };
-use rune::{Color, Cursor, El, TextStyle, col, el, row, text, text_input};
+use rune::{Cursor, El, col, el, row, text, text_input};
 
 use crate::i18n::tr;
 use crate::settings::{PanelLens, SettingsPanel};
@@ -554,22 +554,18 @@ fn font_preset_chip<S: 'static>(
         .fill(if selected {
             theme.active_tab
         } else {
-            Color::TRANSPARENT
+            theme.sunken
         })
-        .border(
-            1.0,
-            if selected {
-                theme.accent.alpha(0.6)
-            } else {
-                theme.rule.alpha(0.55)
-            },
-        )
         .hover(theme.hover)
         .focus_ring(1.5, 1.0, focus_color(theme))
         .on_press(move |host: &mut S, _tx: &mut rune::Tx| on_press(host))
         .child(
             text(label)
-                .font(TextStyle::new(11.0, if selected { 520.0 } else { 440.0 }).lh(14.0))
+                .font(if selected {
+                    theme.caption_strong
+                } else {
+                    theme.caption
+                })
                 .color(if selected { theme.ink } else { theme.muted })
                 .a11y_hidden(),
         )

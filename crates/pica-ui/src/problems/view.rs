@@ -289,10 +289,12 @@ fn render_fix_notice<S: 'static>(
     kit: &Kit,
     on_command: impl Fn(&mut S, ProblemsCommand, &mut Tx) + Clone + 'static,
 ) -> El {
-    let tone = if notice.failed > 0 {
-        theme.error
+    let failed = notice.failed > 0;
+    let tone = if failed { theme.error } else { theme.saved };
+    let bg = if failed {
+        theme.callout_colors(crate::theme::CalloutFamily::Danger).1
     } else {
-        theme.saved
+        theme.sunken
     };
     let mut box_el = col()
         .key("problems-fix-notice")
@@ -300,7 +302,7 @@ fn render_fix_notice<S: 'static>(
         .px(20.0)
         .py(10.0)
         .gap(4.0)
-        .fill(tone.alpha(if theme.dark { 0.14 } else { 0.08 }))
+        .fill(bg)
         .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule)
         .child(
             row()

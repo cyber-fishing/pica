@@ -99,13 +99,14 @@ pub(crate) fn view<S: 'static>(
         .child(header);
 
     if let Some(error) = panel.error() {
+        let (_, err_bg) = theme.callout_colors(crate::theme::CalloutFamily::Danger);
         page = page.child(
             row()
                 .key("agent-review-error")
                 .w_full()
                 .px(20.0)
                 .py(10.0)
-                .fill(theme.error.alpha(if theme.dark { 0.16 } else { 0.10 }))
+                .fill(err_bg)
                 .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule)
                 .child(
                     text(error.to_owned())
@@ -180,10 +181,12 @@ fn render_rename_summary<S: 'static>(
     kit: &Kit,
     on_command: impl Fn(&mut S, ReviewCommand, &mut Tx) + Clone + 'static,
 ) -> El {
-    let tone = if summary.has_remaining || !summary.save_failed.is_empty() {
-        theme.warning
+    let warn = summary.has_remaining || !summary.save_failed.is_empty();
+    let tone = if warn { theme.warning } else { theme.saved };
+    let bg = if warn {
+        theme.callout_colors(crate::theme::CalloutFamily::Warning).1
     } else {
-        theme.saved
+        theme.sunken
     };
     let mut card = col()
         .key("agent-rename-summary")
@@ -191,7 +194,7 @@ fn render_rename_summary<S: 'static>(
         .px(20.0)
         .py(10.0)
         .gap(4.0)
-        .fill(tone.alpha(if theme.dark { 0.14 } else { 0.08 }))
+        .fill(bg)
         .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule)
         .child(
             row()

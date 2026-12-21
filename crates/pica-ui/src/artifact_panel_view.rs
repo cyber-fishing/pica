@@ -132,7 +132,7 @@ pub(crate) fn view<S: 'static>(
         })
         .child(header);
     if let Some(error) = panel.error.as_deref() {
-        let err_bg = theme.error.alpha(if theme.dark { 0.16 } else { 0.10 });
+        let (_, err_bg) = theme.callout_colors(crate::theme::CalloutFamily::Danger);
         page = page.child(
             row()
                 .key("artifact-error")
@@ -256,32 +256,32 @@ fn render_artifact_list<S: 'static>(
         let fill = if active {
             theme.active_tab
         } else {
-            theme.paper
+            rune::Color::TRANSPARENT
         };
         let hover = if active {
             theme.active_tab
         } else {
             theme.hover
         };
-        let border = if active { theme.accent } else { theme.rule };
-        list = list.child(
-            button_base(
-                format!("artifact-item-{}", summary.id),
-                summary.title.clone(),
-                theme,
-            )
-            .w_full()
-            .px(10.0)
-            .py(9.0)
-            .radius(8.0)
-            .fill(fill)
-            .hover_fill(hover)
-            .border(1.0, border)
-            .on_press(move |s: &mut S, tx: &mut Tx| {
-                cmd(s, ArtifactCommand::SelectArtifact(id_select.clone()), tx)
-            })
-            .child(body),
-        );
+        let mut row_btn = button_base(
+            format!("artifact-item-{}", summary.id),
+            summary.title.clone(),
+            theme,
+        )
+        .w_full()
+        .px(10.0)
+        .py(9.0)
+        .fill(fill)
+        .hover_fill(hover)
+        .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.55))
+        .on_press(move |s: &mut S, tx: &mut Tx| {
+            cmd(s, ArtifactCommand::SelectArtifact(id_select.clone()), tx)
+        })
+        .child(body);
+        if active {
+            row_btn = row_btn.border_sides([0.0, 0.0, 0.0, 2.0], theme.accent);
+        }
+        list = list.child(row_btn);
     }
     list.scroll_bar(kit)
 }

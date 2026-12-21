@@ -1,5 +1,5 @@
 use pica_sync::{BackendConfig, SyncRepoConfig};
-use rune::{Cursor, El, TextStyle, col, icon, row, text};
+use rune::{Cursor, El, col, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize};
 
 use crate::i18n::{text as tr_text, tr, tr_fmt};
@@ -112,11 +112,9 @@ pub(crate) fn settings_card_view<S: 'static>(
         .key("sync-auto-backup-card")
         .w_full()
         .min_w(0.0)
-        .px(12.0)
-        .py(10.0)
+        .pt(10.0)
         .gap(8.0)
-        .radius(8.0)
-        .fill(theme.sunken)
+        .border_sides([1.0, 0.0, 0.0, 0.0], theme.rule.alpha(0.55))
         .child(auto_switch_item);
 
     if auto_enabled {
@@ -308,7 +306,7 @@ fn dashboard_view<S: 'static>(
                 .justify_between()
                 .child(
                     text(tr("sync.snapshots_title"))
-                        .font(TextStyle::new(11.5, 600.0).lh(16.0))
+                        .font(theme.label_sm)
                         .color(theme.muted),
                 )
                 .child(
@@ -320,19 +318,11 @@ fn dashboard_view<S: 'static>(
 
     if panel.snapshots.is_empty() {
         snap_section = snap_section.child(
-            col()
+            text(tr("sync.snapshots_empty"))
                 .key("sync-snapshots-empty")
-                .w_full()
-                .px(10.0)
-                .py(10.0)
-                .radius(7.0)
-                .fill(theme.paper)
-                .child(
-                    text(tr("sync.snapshots_empty"))
-                        .font(theme.detail)
-                        .color(theme.muted)
-                        .wrap_anywhere(),
-                ),
+                .font(theme.detail)
+                .color(theme.muted)
+                .wrap_anywhere(),
         );
     } else {
         for (idx, snap) in panel.snapshots.iter().take(20).enumerate() {
@@ -354,11 +344,10 @@ fn dashboard_view<S: 'static>(
             let mut card = col()
                 .key(format!("sync-snapshot-{idx}"))
                 .w_full()
-                .px(9.0)
+                .px(4.0)
                 .py(9.0)
                 .gap(4.0)
-                .radius(7.0)
-                .fill(theme.paper)
+                .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.55))
                 .child(
                     row()
                         .w_full()
@@ -367,7 +356,7 @@ fn dashboard_view<S: 'static>(
                         .gap(6.0)
                         .child(
                             text(format_timestamp(snap.created_at_secs))
-                                .font(TextStyle::new(12.0, 560.0).lh(16.0))
+                                .font(theme.label_sm)
                                 .color(theme.ink)
                                 .truncate(),
                         )
@@ -386,7 +375,7 @@ fn dashboard_view<S: 'static>(
                 )
                 .child(
                     text(format!("{} · {}", snap.device, meta))
-                        .font(TextStyle::new(11.0, 420.0).lh(15.0))
+                        .font(theme.caption)
                         .color(theme.muted)
                         .wrap_anywhere(),
                 );

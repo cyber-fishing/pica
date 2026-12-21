@@ -27,7 +27,7 @@ use rune::{El, Key, KeyEvent, Tx, col, el, row, spacer, text};
 
 use crate::i18n::{tr, tr_fmt};
 use crate::theme::WorkbenchTheme;
-use crate::ui_kit::{Tone, action_chip_tx, card, notice_banner, status_badge, sunken_card};
+use crate::ui_kit::{Tone, action_chip_tx, notice_banner, status_badge, sunken_card};
 
 /// Mandatory anti-accidental-approval settle delay after opening a `DecisionCard`.
 pub(crate) const SETTLE_GUARD_MS: u64 = 450;
@@ -279,14 +279,20 @@ pub(crate) fn decision_card_modal<S: 'static>(
     let settled = remaining_ms == 0;
     let hash_changed = modal.reason == ApprovalReason::ContentHashChanged;
 
-    let mut verified_box = card(theme)
+    let mut verified_box = col()
         .key(APPROVAL_VERIFIED_KEY)
-        .border(
-            1.0,
+        .w_full()
+        .min_w(0.0)
+        .px(12.0)
+        .py(10.0)
+        .gap(8.0)
+        .fill(theme.paper)
+        .border_sides(
+            [0.0, 0.0, 0.0, 2.0],
             if hash_changed {
-                theme.error.alpha(0.55)
+                theme.error.alpha(0.75)
             } else {
-                theme.accent.alpha(0.45)
+                theme.accent.alpha(0.65)
             },
         )
         .child(

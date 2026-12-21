@@ -229,12 +229,10 @@ pub(super) fn render_decisions(
         let mut card = col()
             .key(format!("agent-review-decision-{}", decision.id.get()))
             .w_full()
-            .px(10.0)
-            .py(8.0)
+            .px(4.0)
+            .py(9.0)
             .gap(3.0)
-            .radius(8.0)
-            .fill(theme.paper)
-            .border(1.0, theme.rule)
+            .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.55))
             .child(
                 row()
                     .w_full()
@@ -288,11 +286,12 @@ pub(super) fn render_review_collision_banner<S: 'static>(
     } else {
         collision.banner_en.clone()
     };
-    let tone = if collision.has_peer_write {
-        theme.error
+    let family = if collision.has_peer_write {
+        crate::theme::CalloutFamily::Danger
     } else {
-        theme.warning
+        crate::theme::CalloutFamily::Warning
     };
+    let (tone, bg) = theme.callout_colors(family);
     let dismiss_label = tr("status.notice_dismiss");
     let close_btn = rune_kit::IconButton::new(&glyphs::CLOSE)
         .variant(rune_kit::IconButtonVariant::Ghost)
@@ -310,10 +309,9 @@ pub(super) fn render_review_collision_banner<S: 'static>(
         .px(10.0)
         .py(6.0)
         .gap(6.0)
-        .radius(6.0)
         .items_center()
-        .fill(tone.alpha(if theme.dark { 0.16 } else { 0.10 }))
-        .border(1.0, tone.alpha(0.32))
+        .fill(bg)
+        .border_sides([0.0, 0.0, 0.0, 2.0], tone.alpha(0.65))
         .child(
             icon(&glyphs::WARNING, 13.0)
                 .shrink_by(0.0)
@@ -494,12 +492,10 @@ pub(super) fn render_rereview_queue<S: 'static>(
                 .key(format!("agent-rereview-item-{idx}"))
                 .w_full()
                 .min_w(0.0)
-                .px(10.0)
-                .py(8.0)
+                .px(4.0)
+                .py(9.0)
                 .gap(4.0)
-                .radius(8.0)
-                .fill(theme.paper)
-                .border(1.0, theme.rule)
+                .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.55))
                 .child(
                     text(item.title.clone())
                         .font(theme.ui_strong)

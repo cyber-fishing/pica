@@ -8,7 +8,7 @@ use rune_kit::{ButtonVariant, Checkbox, Dialog, SegmentedControl};
 
 use crate::i18n;
 use crate::theme::WorkbenchTheme;
-use crate::ui_kit::{card, mount_dialog, sunken_card};
+use crate::ui_kit::{mount_dialog, sunken_card};
 
 use super::dialogs::ModalCx;
 use super::helpers::{is_zh_locale, loss_text, skipped_media_text, target_name};
@@ -348,8 +348,13 @@ pub(super) fn build_conflict_dialog<S: 'static>(
         })
         .build(&mcx.kit)
         .key(format!("feishu-conflict-pick-{index}"));
-        let block_card = card(mcx.theme)
+        let block_card = col()
             .key(format!("feishu-conflict-block-{index}"))
+            .w_full()
+            .min_w(0.0)
+            .pb(12.0)
+            .gap(8.0)
+            .border_sides([0.0, 0.0, 1.0, 0.0], mcx.theme.rule.alpha(0.6))
             .child(
                 row()
                     .w_full()
@@ -429,17 +434,11 @@ fn conflict_side_box(label: &str, content: &str, selected: bool, theme: Workbenc
     } else {
         lines.join("\n")
     };
-    col()
-        .w_full()
-        .px(8.0)
-        .py(6.0)
-        .gap(2.0)
-        .radius(4.0)
-        .fill(theme.sunken)
-        .border(
-            if selected { 1.5 } else { 1.0 },
-            if selected { theme.accent } else { theme.rule },
-        )
+    let mut box_el = col().w_full().px(10.0).py(7.0).gap(2.0).fill(theme.sunken);
+    if selected {
+        box_el = box_el.border_sides([0.0, 0.0, 0.0, 2.0], theme.accent);
+    }
+    box_el
         .child(text(label).font(theme.detail).color(theme.muted))
         .child(
             text(preview)
@@ -450,26 +449,26 @@ fn conflict_side_box(label: &str, content: &str, selected: bool, theme: Workbenc
 }
 
 pub(super) fn loss_warnings_el(losses: &[RichLoss], theme: WorkbenchTheme) -> El {
+    let (warn_ink, warn_bg) = theme.callout_colors(crate::theme::CalloutFamily::Warning);
     let mut list = col()
         .key("feishu-losses")
         .w_full()
         .px(10.0)
         .py(8.0)
         .gap(4.0)
-        .radius(6.0)
-        .fill(theme.warning.alpha(if theme.dark { 0.14 } else { 0.09 }))
-        .border(1.0, theme.warning.alpha(0.45))
+        .fill(warn_bg)
+        .border_sides([0.0, 0.0, 0.0, 2.0], warn_ink.alpha(0.65))
         .child(
             text(i18n::tr("feishu_sync.losses_heading"))
                 .font(theme.detail)
-                .color(theme.warning)
+                .color(warn_ink)
                 .wrap_anywhere(),
         );
     for loss in losses {
         list = list.child(
             text(format!("· {}", loss_text(loss)))
                 .font(theme.detail)
-                .color(theme.warning)
+                .color(warn_ink)
                 .wrap_anywhere(),
         );
     }

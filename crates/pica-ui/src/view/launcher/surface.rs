@@ -155,7 +155,7 @@ impl LauncherCtx<'_> {
                         is_selected,
                         &ICON_QUICK_WRITE,
                         14.5,
-                        theme.accent,
+                        if is_selected { theme.accent } else { theme.ink },
                         crate::i18n::tr("welcome.quick_note"),
                         theme.heading_sm,
                         Some(crate::i18n::tr("welcome.quick_note_hint")),

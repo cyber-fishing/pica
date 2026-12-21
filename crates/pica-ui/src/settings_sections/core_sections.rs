@@ -330,8 +330,7 @@ pub(crate) fn editor_section<S: 'static>(
                     .pr(4.0)
                     .py(2.0)
                     .radius(4.0)
-                    .fill(theme.canvas)
-                    .border(1.0, theme.rule)
+                    .fill(theme.sunken)
                     .child(text(word.clone()).font(theme.caption).color(theme.ink))
                     .child(
                         crate::ui_kit::button_base(

@@ -39,18 +39,11 @@ pub(super) fn runtime_section<S: 'static>(
         RuntimeCheck::Done(_) => (i18n::tr("export.runtime_blocked"), BadgeVariant::Danger),
     };
     let broken = needs_repair_hint(panel.check());
+    let (_, err_bg) = theme.callout_colors(crate::theme::CalloutFamily::Danger);
     let mut box_el = card_box(
         "export-runtime-status",
-        if broken {
-            theme.error.alpha(if theme.dark { 0.12 } else { 0.06 })
-        } else {
-            theme.sunken
-        },
-        if broken {
-            theme.error.alpha(0.32)
-        } else {
-            theme.rule
-        },
+        if broken { err_bg } else { theme.sunken },
+        broken.then_some(theme.error.alpha(0.65)),
         theme,
     )
     .child(
@@ -392,10 +385,11 @@ pub(super) fn overwrite_banner<S: 'static>(
         .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
     let message = i18n::tr_fmt!("export.overwrite_message", name => name);
     let confirm = Rc::clone(&actions.confirm_overwrite);
+    let (_, warn_bg) = theme.callout_colors(crate::theme::CalloutFamily::Warning);
     card_box(
         "export-overwrite-banner",
-        theme.warning.alpha(if theme.dark { 0.14 } else { 0.10 }),
-        theme.warning.alpha(0.45),
+        warn_bg,
+        Some(theme.warning.alpha(0.65)),
         theme,
     )
     .child(
@@ -441,7 +435,7 @@ pub(super) fn run_status_section<S: 'static>(
             revision,
             stage,
         } => Some(
-            card_box("export-progress", theme.sunken, theme.rule, theme)
+            card_box("export-progress", theme.sunken, None, theme)
                 .child(Progress::new(None).label(stage_message(*stage)).build(kit))
                 .child(
                     row()
@@ -470,38 +464,35 @@ pub(super) fn run_status_section<S: 'static>(
         ExportRun::Succeeded(report) => {
             let reveal_path = report.output.clone();
             Some(
-                card_box(
-                    "export-succeeded",
-                    theme.saved.alpha(if theme.dark { 0.14 } else { 0.09 }),
-                    theme.saved.alpha(0.4),
-                    theme,
-                )
-                .child(detail_wrap(success_message(report), theme.ink, theme))
-                .child(
-                    row().w_full().justify_end().child(
-                        Button::new(i18n::tr("export.reveal"))
-                            .variant(ButtonVariant::Outline)
-                            .control_size(ControlSize::Small)
-                            .on_press(move |_state: &mut S, tx: &mut Tx| {
-                                let _ = tx.reveal_path(&reveal_path);
-                            })
-                            .build(kit)
-                            .key(EXPORT_REVEAL_BUTTON_KEY),
+                card_box("export-succeeded", theme.sunken, None, theme)
+                    .child(detail_wrap(success_message(report), theme.ink, theme))
+                    .child(
+                        row().w_full().justify_end().child(
+                            Button::new(i18n::tr("export.reveal"))
+                                .variant(ButtonVariant::Outline)
+                                .control_size(ControlSize::Small)
+                                .on_press(move |_state: &mut S, tx: &mut Tx| {
+                                    let _ = tx.reveal_path(&reveal_path);
+                                })
+                                .build(kit)
+                                .key(EXPORT_REVEAL_BUTTON_KEY),
+                        ),
                     ),
-                ),
             )
         }
         ExportRun::Rejected(failure) | ExportRun::Failed(failure) => {
-            let tint = if matches!(failure, Failure::Cancelled) {
-                theme.muted
+            let cancelled = matches!(failure, Failure::Cancelled);
+            let tint = if cancelled { theme.muted } else { theme.error };
+            let bg = if cancelled {
+                theme.sunken
             } else {
-                theme.error
+                theme.callout_colors(crate::theme::CalloutFamily::Danger).1
             };
             Some(
                 card_box(
                     "export-failure",
-                    tint.alpha(if theme.dark { 0.14 } else { 0.08 }),
-                    tint.alpha(0.35),
+                    bg,
+                    (!cancelled).then_some(theme.error.alpha(0.65)),
                     theme,
                 )
                 .child(detail_wrap(failure_message(failure), tint, theme)),

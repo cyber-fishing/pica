@@ -441,6 +441,7 @@ fn notice_bar_view<S: 'static>(
     kit: &rune_kit::Kit,
     get_mut: impl for<'a> Fn(&'a mut S) -> &'a mut PdfTabState + Clone + 'static,
 ) -> El {
+    let (_, warn_bg) = theme.callout_colors(crate::theme::CalloutFamily::Warning);
     row()
         .key(tab.el_key("pdf-notice"))
         .w_full()
@@ -449,7 +450,7 @@ fn notice_bar_view<S: 'static>(
         .gap(8.0)
         .items_center()
         .justify_between()
-        .fill(theme.warning.alpha(if theme.dark { 0.16 } else { 0.12 }))
+        .fill(warn_bg)
         .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule)
         .child(
             text(message.to_owned())

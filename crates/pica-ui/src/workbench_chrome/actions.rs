@@ -185,7 +185,7 @@ pub(crate) fn toggle(s: &WorkbenchState, w: &WindowState, wk: &WinKey, t: Workbe
                 toggle_panel(s, k, tx);
             }
         }))
-        .child(icon(&LIST, 15.).color(t.accent))
+        .child(icon(&LIST, 15.).color(if active { t.accent } else { t.muted }))
         .child(
             text(label)
                 .font(t.ui_strong)
@@ -489,7 +489,7 @@ pub(super) fn panel(
                 item(
                     "format-doc-btn",
                     tr("desk.format"),
-                    &glyphs::SPARKLE,
+                    &crate::status_chrome::ICON_PENCIL,
                     &host
                         .app
                         .keybindings

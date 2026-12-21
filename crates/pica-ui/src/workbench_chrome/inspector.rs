@@ -105,7 +105,7 @@ pub(crate) fn outline_inspector_view(
             .preserve_focus_on_press(true)
             .cursor(Cursor::Pointer)
             .fill(if selected {
-                theme.accent.alpha(0.12)
+                theme.active_tab
             } else {
                 Color::TRANSPARENT
             })
@@ -127,7 +127,7 @@ pub(crate) fn outline_inspector_view(
             .child(
                 text(label)
                     .font(if selected { theme.ui_strong } else { theme.ui })
-                    .color(if selected { theme.accent } else { theme.ink })
+                    .color(if selected { theme.ink } else { theme.muted })
                     .a11y_hidden(),
             )
             .children(

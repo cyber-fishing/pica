@@ -100,10 +100,7 @@ pub(super) fn count_label(count: usize) -> String {
 
 pub(super) fn entry_icon_el(kind: FolderEntryKind, size: f32, theme: WorkbenchTheme) -> El {
     let (glyph, color) = match kind {
-        FolderEntryKind::Directory => (
-            &glyphs::FOLDER,
-            theme.accent.alpha(if theme.dark { 0.86 } else { 0.82 }),
-        ),
+        FolderEntryKind::Directory => (&glyphs::FOLDER, theme.ink),
         FolderEntryKind::Markdown => (&glyphs::FILE_TEXT, theme.muted),
         FolderEntryKind::Image => (&glyphs::FILE_IMAGE, theme.muted),
         FolderEntryKind::Pdf | FolderEntryKind::Media | FolderEntryKind::Other => {

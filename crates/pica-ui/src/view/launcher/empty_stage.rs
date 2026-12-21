@@ -11,9 +11,10 @@ pub(crate) fn empty_state(theme: WorkbenchTheme) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .center()
-        .px(32.0)
-        .gap(12.0)
+        .items_start()
+        .px(48.0)
+        .py(56.0)
+        .gap(10.0)
         .child(
             text(crate::i18n::tr("welcome.empty_doc_title"))
                 .key("empty-title")
@@ -125,18 +126,16 @@ pub(crate) fn workspace_empty_stage_view(
                 )
                 .w_full()
                 .min_w(0.0)
-                .px(10.0)
+                .px(8.0)
                 .py(7.0)
                 .gap(8.0)
                 .items_center()
-                .radius(6.0)
-                .fill(theme.raised)
+                .radius(5.0)
                 .on_press(wk.on_tx(move |s, k, tx| {
                     let _ = crate::workbench_host::open_workspace_path_interactive(
                         s, k, &rel, false, tx,
                     );
                 }))
-                .child(rune::icon(&rune_kit::glyphs::FILE, 13.5).color(theme.muted))
                 .child(
                     col()
                         .grow(1.0)
@@ -167,9 +166,9 @@ pub(crate) fn workspace_empty_stage_view(
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .center()
-        .px(32.0)
-        .py(24.0)
+        .items_start()
+        .px(48.0)
+        .py(48.0)
         .scroll(ScrollSpec::default())
         .child(stage)
 }

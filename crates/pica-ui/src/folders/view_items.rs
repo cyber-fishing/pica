@@ -141,21 +141,19 @@ fn gallery_card<S: 'static>(
         );
     }
 
-    // Pure-tonal borderless card elevation: calm surface step over canvas,
-    // zero loud accent rims or heavy outlines.
+    // Pure-tonal borderless surface elevation: strictly brighter than canvas in
+    // dark mode (`paper` -> raised selected) with zero 1px card boxes (#583).
     let card_fill = if selected {
         if theme.dark {
-            oklch(0.268, 0.008, 255.0)
+            oklch(0.288, 0.008, 255.0)
         } else {
             theme.active_tab
         }
-    } else if theme.dark {
-        oklch(0.228, 0.006, 255.0)
     } else {
         theme.paper
     };
     let card_hover = if theme.dark {
-        oklch(0.256, 0.007, 255.0)
+        oklch(0.275, 0.008, 255.0)
     } else {
         oklch(1.000, 0.000, 255.0)
     };
@@ -173,12 +171,11 @@ fn gallery_card<S: 'static>(
         .child(card_header);
 
     if selected {
-        body = body.border(
+        body = body.outline(
             1.0,
-            theme.accent.alpha(if theme.dark { 0.48 } else { 0.42 }),
+            0.0,
+            theme.accent.alpha(if theme.dark { 0.45 } else { 0.40 }),
         );
-    } else {
-        body = body.border(1.0, theme.rule.alpha(if theme.dark { 0.45 } else { 0.55 }));
     }
 
     if let Some(ex) = excerpt

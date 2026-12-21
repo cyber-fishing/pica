@@ -239,24 +239,14 @@ pub(in crate::files_panel) fn build_scope_bar<S: 'static, E: EditHook<S>, A: Act
         .items_center()
         .radius(5.0)
         .fill(if gallery_active {
-            theme.accent.alpha(if theme.dark { 0.22 } else { 0.14 })
-        } else if theme.dark {
-            theme.raised
-        } else {
-            theme.paper
-        })
-        .border(
-            1.0,
-            if gallery_active {
-                theme.accent.alpha(0.45)
-            } else {
-                theme.rule.alpha(0.65)
-            },
-        )
-        .hover_fill(if gallery_active {
-            theme.accent.alpha(if theme.dark { 0.28 } else { 0.20 })
-        } else {
             theme.active_tab
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover_fill(if gallery_active {
+            theme.active_tab
+        } else {
+            theme.hover
         })
         .on_press(move |s: &mut S, tx: &mut rune::Tx| {
             act_gallery(s, FilesAction::OpenFolderGallery(target_rel.clone()), tx);
@@ -264,7 +254,7 @@ pub(in crate::files_panel) fn build_scope_bar<S: 'static, E: EditHook<S>, A: Act
         .child(
             icon(&ICON_GALLERY_GRID, 11.5)
                 .color(if gallery_active {
-                    theme.accent
+                    theme.ink
                 } else {
                     theme.muted
                 })

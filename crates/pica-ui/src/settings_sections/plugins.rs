@@ -181,7 +181,7 @@ fn layer0_packs_subsection<S: 'static>(
                         .gap(2.0)
                         .child(
                             text(tr("settings.plugins_layer0_title"))
-                                .font(theme.ui)
+                                .font(theme.heading_sm)
                                 .color(theme.ink),
                         )
                         .child(
@@ -278,7 +278,9 @@ fn layer0_packs_subsection<S: 'static>(
                                     .items_center()
                                     .gap(8.0)
                                     .child(
-                                        text(pack_name.clone()).font(theme.detail).color(theme.ink),
+                                        text(pack_name.clone())
+                                            .font(theme.label_sm)
+                                            .color(theme.ink),
                                     )
                                     .child(status_pill(
                                         format!("settings-pack-status-{pack_id}"),
@@ -337,7 +339,7 @@ fn layer1_sandbox_subsection<S: 'static>(
                 .gap(2.0)
                 .child(
                     text(tr("settings.plugins_layer1_title"))
-                        .font(theme.ui)
+                        .font(theme.heading_sm)
                         .color(theme.ink),
                 )
                 .child(
@@ -414,21 +416,9 @@ fn layer1_sandbox_subsection<S: 'static>(
         let mut card = col()
             .key(format!("settings-sandbox-card-{id}"))
             .w_full()
-            .pl(if paused_reason.is_some() { 10.0 } else { 0.0 })
             .py(10.0)
             .gap(6.0)
-            .border_sides(
-                if paused_reason.is_some() {
-                    [0.0, 0.0, 0.0, 2.0]
-                } else {
-                    [1.0, 0.0, 0.0, 0.0]
-                },
-                if paused_reason.is_some() {
-                    theme.error.alpha(0.70)
-                } else {
-                    theme.rule.alpha(0.55)
-                },
-            )
+            .border_sides([1.0, 0.0, 0.0, 0.0], theme.rule.alpha(0.55))
             .child(
                 row()
                     .w_full()
@@ -444,7 +434,7 @@ fn layer1_sandbox_subsection<S: 'static>(
                                 row()
                                     .items_center()
                                     .gap(8.0)
-                                    .child(text(name).font(theme.detail).color(theme.ink))
+                                    .child(text(name).font(theme.label_sm).color(theme.ink))
                                     .child(status_pill(
                                         format!("settings-sandbox-status-{id}"),
                                         badge_label,

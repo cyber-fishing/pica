@@ -12,7 +12,7 @@ use super::task_center::{
     task_activity_summary, task_actor_label, task_kind_icon, task_phase_style,
     task_progress_fraction,
 };
-use super::{ICON_INBOX, TASK_PAGE_KEY, TaskActionPayload, small_icon_button};
+use super::{TASK_PAGE_KEY, TaskActionPayload, small_icon_button};
 use crate::i18n::{tr, tr_fmt};
 use crate::text_bounds::BoundedElExt;
 use crate::theme::{WorkbenchTheme, frosted_surface};
@@ -185,10 +185,8 @@ pub(crate) fn task_center_view<S: 'static>(
             col()
                 .key("task-center-empty")
                 .w_full()
-                .py(68.0)
-                .center()
-                .gap(12.0)
-                .child(icon(&ICON_INBOX, 28.).color(theme.muted))
+                .py(28.0)
+                .items_start()
                 .child(text(tr("tasks.empty")).font(theme.ui).color(theme.muted)),
         );
     } else {
@@ -634,12 +632,12 @@ fn task_details_view(
     }
     let mut box_el = col().w_full().min_w(0.0).gap(3.0);
     if failed {
+        let (_, err_bg) = theme.callout_colors(crate::theme::CalloutFamily::Danger);
         box_el = box_el
-            .px(6.0)
-            .py(4.0)
-            .radius(5.0)
-            .fill(theme.error.alpha(if theme.dark { 0.14 } else { 0.08 }))
-            .clip_rounded(5.0);
+            .px(8.0)
+            .py(5.0)
+            .fill(err_bg)
+            .border_sides([0.0, 0.0, 0.0, 2.0], theme.error.alpha(0.65));
     }
     if show_message {
         let mut msg = text(trimmed_msg)

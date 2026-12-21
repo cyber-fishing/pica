@@ -261,13 +261,10 @@ fn build_preview_pane(panel: &QuickOpen, theme: WorkbenchTheme) -> El {
         .w(280.0)
         .shrink_by(0.0)
         .h(360.0)
-        .px(12.0)
+        .px(14.0)
         .py(10.0)
-        .pr(14.0)
         .gap(8.0)
-        .radius(8.0)
-        .clip_rounded(8.0)
-        .fill(theme.canvas.alpha(if theme.dark { 0.62 } else { 0.72 }))
+        .border_sides([0.0, 0.0, 0.0, 1.0], theme.rule)
         .scroll(ScrollSpec {
             stick_bottom: false,
         });

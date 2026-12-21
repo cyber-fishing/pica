@@ -106,20 +106,12 @@ pub(crate) fn ai_prompts_section<S: 'static>(
                 .min_h(28.0)
                 .px(10.0)
                 .center()
-                .radius(6.0)
+                .radius(5.0)
                 .fill(if is_selected {
                     theme.active_tab
                 } else {
                     theme.sunken
                 })
-                .border(
-                    1.0,
-                    if is_selected {
-                        theme.accent
-                    } else {
-                        theme.rule
-                    },
-                )
                 .hover(theme.hover)
                 .focus_ring(1.5, 1.0, focus_color(theme))
                 .on_press(move |host: &mut S, _tx: &mut Tx| {
@@ -127,7 +119,11 @@ pub(crate) fn ai_prompts_section<S: 'static>(
                 })
                 .child(
                     text(chip_label)
-                        .font(theme.detail)
+                        .font(if is_selected {
+                            theme.caption_strong
+                        } else {
+                            theme.detail
+                        })
                         .color(if is_selected { theme.ink } else { theme.muted })
                         .a11y_hidden(),
                 ),
@@ -206,14 +202,29 @@ pub(crate) fn ai_prompts_section<S: 'static>(
                     .w_full()
                     .min_w(0.0)
                     .flex_wrap()
-                    .gap(10.0)
-                    .child(prompt_field(
-                        "settings-ai-prompt-id",
-                        "settings.ai_prompts_field_id",
-                        None,
-                        &form.id,
-                        |f| &mut f.id,
-                    ))
+                    .gap(12.0)
+                    .child(
+                        col().w(180.0).min_w(140.0).child(setting_item::text_item(
+                            SettingItemMeta::new(
+                                "settings-ai-prompt-id",
+                                tr("settings.ai_prompts_field_id"),
+                            )
+                            .stacked(),
+                            &form.id,
+                            TextItemOptions::default(),
+                            theme,
+                            {
+                                let edit_l = Rc::clone(&lens);
+                                move |host| &mut edit_l(host).prompt_form_mut().id
+                            },
+                            {
+                                let chg_l = Rc::clone(&lens);
+                                move |host, _tx| {
+                                    chg_l(host).apply_selected_prompt_edits();
+                                }
+                            },
+                        )),
+                    )
                     .child(prompt_field(
                         "settings-ai-prompt-name",
                         "settings.ai_prompts_field_name",
@@ -234,7 +245,7 @@ pub(crate) fn ai_prompts_section<S: 'static>(
                     .w_full()
                     .min_w(0.0)
                     .flex_wrap()
-                    .gap(10.0)
+                    .gap(12.0)
                     .child(prompt_field(
                         "settings-ai-prompt-output-dir",
                         "settings.ai_prompts_field_output_dir",
@@ -250,27 +261,20 @@ pub(crate) fn ai_prompts_section<S: 'static>(
                         |f| &mut f.filename,
                     )),
             )
-            .child(
-                row()
-                    .w_full()
-                    .min_w(0.0)
-                    .flex_wrap()
-                    .gap(10.0)
-                    .child(prompt_field(
-                        "settings-ai-prompt-frontmatter",
-                        "settings.ai_prompts_field_frontmatter",
-                        Some("settings.ai_prompts_field_frontmatter_hint"),
-                        &form.frontmatter,
-                        |f| &mut f.frontmatter,
-                    ))
-                    .child(prompt_field(
-                        "settings-ai-prompt-headings",
-                        "settings.ai_prompts_field_headings",
-                        Some("settings.ai_prompts_field_headings_hint"),
-                        &form.headings,
-                        |f| &mut f.headings,
-                    )),
-            )
+            .child(prompt_field(
+                "settings-ai-prompt-frontmatter",
+                "settings.ai_prompts_field_frontmatter",
+                Some("settings.ai_prompts_field_frontmatter_hint"),
+                &form.frontmatter,
+                |f| &mut f.frontmatter,
+            ))
+            .child(prompt_field(
+                "settings-ai-prompt-headings",
+                "settings.ai_prompts_field_headings",
+                Some("settings.ai_prompts_field_headings_hint"),
+                &form.headings,
+                |f| &mut f.headings,
+            ))
             .child(body_item);
 
         if let Some(err) = form.error.as_deref() {

@@ -1,5 +1,5 @@
 use pica_sync::BackendConfig;
-use rune::{El, FileDialogOptions, TextEdit, TextStyle, Tx, col, row, text};
+use rune::{El, FileDialogOptions, TextEdit, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize};
 
 use crate::i18n::tr;
@@ -215,7 +215,7 @@ pub(super) fn config_form_view<S: 'static>(
     if panel.backend_choice != BackendChoice::LocalDir {
         form = form.child(
             text(tr("sync.keychain_hint"))
-                .font(TextStyle::new(11.0, 420.0).lh(15.5))
+                .font(theme.caption)
                 .color(theme.muted)
                 .wrap_anywhere(),
         );

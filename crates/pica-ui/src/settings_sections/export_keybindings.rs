@@ -118,15 +118,15 @@ pub(crate) fn keybindings_section<S: 'static>(
             target => SettingsPanel::shortcut_title(target_id);
             "Shortcut conflict"
         );
+        let (_, warn_bg) = theme.callout_colors(crate::theme::CalloutFamily::Warning);
         block = block.child(
             row()
                 .key("settings-keybinding-conflict-banner")
                 .w_full()
                 .px(10.0)
                 .py(8.0)
-                .radius(6.0)
-                .fill(theme.raised)
-                .outline(1.0, 0.0, theme.warning)
+                .fill(warn_bg)
+                .border_sides([0.0, 0.0, 0.0, 2.0], theme.warning.alpha(0.65))
                 .items_center()
                 .justify_between()
                 .gap(8.0)

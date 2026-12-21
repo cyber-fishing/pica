@@ -164,14 +164,12 @@ impl PublishWizardState {
                                 theme,
                             )
                             .w_full()
-                            .px(14.0)
+                            .px(10.0)
                             .py(12.0)
                             .gap(12.0)
                             .items_center()
                             .justify_between()
-                            .radius(8.0)
-                            .fill(theme.paper)
-                            .border(1.0, theme.rule)
+                            .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.55))
                             .on_press(move |s: &mut S| a_choice(s).choose_target(kind, None))
                             .child(
                                 col()

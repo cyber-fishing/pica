@@ -100,7 +100,7 @@ impl SettingsSection {
             Self::Backup => &crate::status_chrome::ICON_CLOUD_SYNC,
             Self::Export => &crate::status_chrome::ICON_EXTERNAL_LINK,
             Self::Statistics => &crate::usage_stats::ICON_STATS,
-            Self::AiPrompts => &glyphs::SPARKLE,
+            Self::AiPrompts => &glyphs::FILE_TEXT,
             Self::Plugins => &PLUGIN_ICON,
             Self::About => &glyphs::INFO,
         }
@@ -374,9 +374,9 @@ fn nav_item<S: 'static>(
         .shrink_by(0.0)
         .px(10.0)
         .items_center()
-        .radius(7.0)
+        .radius(6.0)
         .fill(if selected {
-            theme.accent.alpha(if theme.dark { 0.15 } else { 0.09 })
+            theme.active_tab
         } else {
             Color::TRANSPARENT
         })
@@ -386,49 +386,55 @@ fn nav_item<S: 'static>(
         })
         .child(
             icon(section.glyph(), 16.0)
-                .color(if selected { theme.accent } else { theme.muted })
+                .color(if selected { theme.ink } else { theme.muted })
                 .a11y_hidden(),
         )
         .child(
             text(label)
                 .min_w(0.0)
                 .truncate()
-                .font(if selected { theme.heading_sm } else { theme.ui })
-                .color(if selected { theme.accent } else { theme.ink })
+                .font(if selected { theme.ui_strong } else { theme.ui })
+                .color(if selected { theme.ink } else { theme.muted })
                 .a11y_hidden(),
         )
 }
 
 pub(super) fn section_heading_block(title: String, theme: WorkbenchTheme) -> El {
+    let h2_size = (theme.title.size * 0.80).max(theme.heading_md.size + 1.5);
+    let h2_lh = (h2_size * 1.35).round();
     col().w_full().min_w(0.0).gap(18.0).child(
         text(title)
             .role("heading")
             .level(2)
-            .font(theme.title)
+            .font(rune::TextStyle::new(h2_size, 580.0).lh(h2_lh))
             .color(theme.ink),
     )
 }
 
 pub(super) fn section_block(title: String, description: String, theme: WorkbenchTheme) -> El {
-    col()
-        .w_full()
-        .min_w(0.0)
-        .gap(16.0)
-        .child(
-            text(title)
-                .role("heading")
-                .level(2)
-                .font(theme.title)
-                .color(theme.ink),
-        )
-        .child(
-            text(description)
-                .font(theme.detail)
-                .color(theme.muted)
-                .w_full()
-                .min_w(0.0)
-                .wrap_anywhere(),
-        )
+    let h2_size = (theme.title.size * 0.80).max(theme.heading_md.size + 1.5);
+    let h2_lh = (h2_size * 1.35).round();
+    col().w_full().min_w(0.0).gap(16.0).child(
+        col()
+            .w_full()
+            .min_w(0.0)
+            .gap(4.0)
+            .child(
+                text(title)
+                    .role("heading")
+                    .level(2)
+                    .font(rune::TextStyle::new(h2_size, 580.0).lh(h2_lh))
+                    .color(theme.ink),
+            )
+            .child(
+                text(description)
+                    .font(theme.detail)
+                    .color(theme.muted)
+                    .w_full()
+                    .min_w(0.0)
+                    .wrap_anywhere(),
+            ),
+    )
 }
 
 pub(super) fn small_button<S: 'static>(

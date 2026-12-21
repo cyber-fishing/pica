@@ -30,8 +30,8 @@ pub(crate) fn recovery_banner_view(
         .px(12.0)
         .py(8.0)
         .gap(6.0)
-        .fill(theme.accent.alpha(if theme.dark { 0.14 } else { 0.08 }))
-        .border_sides([0.0, 0.0, 1.0, 0.0], theme.accent.alpha(0.30))
+        .fill(crate::theme::mix_surface(theme.paper, theme.accent, 0.08))
+        .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule)
         .child(
             row()
                 .w_full()
@@ -198,11 +198,11 @@ pub(super) fn move_to_workspace_modal_view(
             .py(7.0)
             .gap(8.0)
             .items_center()
-            .radius(6.0)
+            .radius(5.0)
             .fill(if choosing && selected {
-                theme.accent.alpha(0.10)
+                theme.active_tab
             } else {
-                theme.raised
+                Color::TRANSPARENT
             })
             .on_press(wk.on_tx(move |s, k, tx| {
                 s.with_window_mut(k, |w| {
@@ -506,6 +506,7 @@ pub(super) fn move_to_workspace_modal_view(
     }
 
     if issues {
+        let (_, err_bg) = theme.callout_colors(crate::theme::CalloutFamily::Danger);
         let mut issues_col = col()
             .key("move-ws-blocking-list")
             .w_full()
@@ -514,8 +515,8 @@ pub(super) fn move_to_workspace_modal_view(
             .px(10.0)
             .py(8.0)
             .gap(4.0)
-            .radius(6.0)
-            .fill(theme.error.alpha(if theme.dark { 0.14 } else { 0.08 }))
+            .fill(err_bg)
+            .border_sides([0.0, 0.0, 0.0, 2.0], theme.error.alpha(0.65))
             .scroll(rune::ScrollSpec::default());
         for (idx, issue) in modal.blocking_issues.iter().enumerate() {
             issues_col = issues_col.child(

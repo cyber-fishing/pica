@@ -220,11 +220,7 @@ pub(super) fn render_dock_pane(
                 .radius(5.5)
                 .clip_rounded(5.5)
                 .cursor(rune::Cursor::Pointer)
-                .fill(if is_tab_active && is_focused {
-                    theme.accent.alpha(0.12)
-                } else {
-                    tc.fill
-                })
+                .fill(tc.fill)
                 .hover(tc.hover)
                 .children(several.then(|| {
                     button_base(
@@ -279,7 +275,7 @@ pub(super) fn render_dock_pane(
         .px(8.0)
         .gap(4.0)
         .items_center()
-        .fill(theme.canvas)
+        .fill(theme.titlebar_bg())
         .child(header_tabs)
         .children(mode)
         .children(several.then(|| {

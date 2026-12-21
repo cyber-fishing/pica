@@ -30,16 +30,18 @@ fn display_compact_path(path: &Path) -> String {
 }
 
 fn enter_pill(theme: WorkbenchTheme) -> El {
-    crate::ui_kit::status_badge("↵", crate::ui_kit::Tone::Accent, theme)
-        .px(6.0)
-        .radius(4.0)
+    text("↵")
+        .font(theme.mono_xs)
+        .color(theme.muted)
+        .shrink_by(0.0)
+        .a11y_hidden()
 }
 
 fn shortcut_hint(label: &str, selected: bool, theme: WorkbenchTheme) -> El {
     text(label)
         .font(theme.caption)
         .color(if selected {
-            theme.accent.alpha(0.85)
+            theme.ink
         } else {
             theme.muted.alpha(0.85)
         })
@@ -78,15 +80,13 @@ impl LauncherCtx<'_> {
         on_press: Option<LauncherPressHandler>,
     ) -> El {
         let theme = self.theme;
-        let selected_fill = theme.accent.alpha(if theme.dark { 0.16 } else { 0.10 });
-        let selected_hover = theme.accent.alpha(if theme.dark { 0.21 } else { 0.15 });
         let row_fill = if is_selected {
-            selected_fill
+            theme.active_tab
         } else {
             Color::TRANSPARENT
         };
         let row_hover = if is_selected {
-            selected_hover
+            theme.active_tab
         } else {
             theme.hover
         };
