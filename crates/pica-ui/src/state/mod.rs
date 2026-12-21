@@ -4,6 +4,7 @@
 //! selections and composition ranges. Rune receives only derived snapshots;
 //! its widgets are never a second editable document buffer.
 
+mod block_layout;
 mod documents;
 mod editing;
 mod graph_bridge;
@@ -19,6 +20,8 @@ use self::open::install_waker_on_window;
 pub(crate) const MAIN_WINDOW_KEY: &str = "main";
 
 #[allow(unused_imports)]
+pub(crate) use self::block_layout::{HeightEnvStamp, VirtualHeightTable};
+#[allow(unused_imports)]
 pub(crate) use self::graph_bridge::build_state_graph_status_json;
 #[allow(unused_imports)]
 pub use self::host::WorkbenchState;
@@ -29,8 +32,8 @@ pub(crate) use self::host::{
 };
 #[allow(unused_imports)]
 pub(crate) use self::types::{
-    CachedDocMetadata, CachedSnapshot, CaretAffinityState, HeightEnvStamp, MAX_BLOCK_CACHE_ENTRIES,
-    RightInspectorTab, VirtualHeightTable, WindowState,
+    CachedDocMetadata, CachedSnapshot, CaretAffinityState, MAX_BLOCK_CACHE_ENTRIES,
+    RightInspectorTab, WindowState,
 };
 #[allow(unused_imports)]
 pub use self::types::{CaretAffinity, WorkbenchError};

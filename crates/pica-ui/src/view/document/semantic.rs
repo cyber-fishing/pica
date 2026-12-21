@@ -300,7 +300,7 @@ pub(in crate::view) fn semantic_document(
 
     let mut caret_rendered = false;
     let mut prev_buf_end = BufferOffset::ZERO;
-    let mut blocks = col().w_full();
+    let mut blocks = col().w_full().motion(rune::Spring::NONE);
 
     if let Some(model) = &shared.frontmatter {
         let card = build_frontmatter_card(
@@ -322,6 +322,11 @@ pub(in crate::view) fn semantic_document(
         );
     }
 
+    state
+        .window
+        .virtual_height_table
+        .borrow_mut()
+        .sync_doc_ids(id, document.syntax());
     let doc_end = document.text().end();
     let is_live = snapshot.policy.is_rendered();
     let trailing_empty_line =
@@ -337,6 +342,13 @@ pub(in crate::view) fn semantic_document(
             && (shared.caret_buffer < block_upper
                 || (is_final_block && shared.caret_buffer == block_upper));
         let cur_prev = prev_buf_end;
+        let stable_id = state
+            .window
+            .virtual_height_table
+            .borrow()
+            .stable_id(id, block.index);
+        let is_blank_block = document.syntax().top_level_kind(block.index)
+            == Some(pica_markdown::SyntaxKind::BlankLines);
         let block_el = memoized_block_row(
             state.window,
             document,
@@ -349,11 +361,18 @@ pub(in crate::view) fn semantic_document(
             scale,
             block.oversized_bytes.is_some(),
             caret_in_block,
-            || format!("{key_prefix}{}", block_key(id, block.index)),
+            || format!("{key_prefix}mblk-{}-s{stable_id}", document_key(id)),
             |is_memoized| {
                 if is_memoized {
                     let mut dummy_caret = false;
-                    render_semantic_block(&ctx, block, cur_prev, &mut dummy_caret, None)
+                    let inner =
+                        render_semantic_block(&ctx, block, cur_prev, &mut dummy_caret, None);
+                    let wrapper = col().w_full().motion(rune::Spring::NONE).child(inner);
+                    if is_blank_block {
+                        wrapper.no_scroll_anchor()
+                    } else {
+                        wrapper
+                    }
                 } else {
                     render_semantic_block(
                         &ctx,

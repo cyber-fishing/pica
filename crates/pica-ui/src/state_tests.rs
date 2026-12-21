@@ -622,7 +622,6 @@ fn closing_document_evicts_only_its_window_caches() {
         let first = state.open_markdown("first.md").unwrap();
         let second = state.open_markdown("second.md").unwrap();
         let stamp = HeightEnvStamp {
-            block_count: 1,
             width_bucket: 600,
             theme_epoch: 0,
             policy: ProjectionPolicy::LiveWysiwyg,
@@ -647,4 +646,176 @@ fn closing_document_evicts_only_its_window_caches() {
         assert!(!w.sub.ephemeral_code_wrap.contains(&(first, (0, 0))));
         assert!(w.sub.ephemeral_folded_code.contains(&(second, (0, 0))));
     }
+}
+
+#[test]
+fn virtual_height_table_preserves_measured_heights_and_stable_ids_across_mid_doc_enter() {
+    let mut md = String::from("# Stable Layout\n\n");
+    for i in 1..=80 {
+        md.push_str(&format!(
+            "Paragraph {i}: measured height stability test.\n\n"
+        ));
+    }
+    let (_tmp, mut state) = TestWorkbench::new()
+        .unwatched()
+        .with_file("long.md", &md)
+        .into_state();
+    let id = state.open_markdown("long.md").unwrap();
+    let pid = state.windows[MAIN_WINDOW_KEY].active_pane_id(id).unwrap();
+    let stamp = HeightEnvStamp {
+        width_bucket: 680,
+        theme_epoch: 1,
+        policy: ProjectionPolicy::LiveWysiwyg,
+    };
+
+    let (old_count, id_before_10, id_before_40, id_before_120, epoch0) = {
+        let syntax = state.workspace.document(id).unwrap().syntax().clone();
+        let count = syntax.top_level_count();
+        let mut tbl = state.windows[MAIN_WINDOW_KEY]
+            .virtual_height_table
+            .borrow_mut();
+        let ep = tbl.sync_syntax(id, pid, stamp, &syntax);
+        for idx in 0..count {
+            tbl.record(id, pid, stamp, idx, 30.0 + (idx as f32) * 1.5);
+        }
+        (
+            count,
+            tbl.stable_id(id, 10),
+            tbl.stable_id(id, 40),
+            tbl.stable_id(id, 120),
+            ep,
+        )
+    };
+    assert!(old_count > 130);
+
+    // Insert a brand-new paragraph right after block 20 (changing `top_level_count()`).
+    let insert_at = state
+        .workspace
+        .document(id)
+        .unwrap()
+        .syntax()
+        .top_level_range(20)
+        .unwrap()
+        .end;
+    {
+        let doc = state.workspace.document_mut(id).unwrap();
+        let tx = pica_buffer::Transaction::new(vec![pica_buffer::TextEdit::insert(
+            insert_at,
+            "\nInserted mid-doc paragraph.\n",
+        )]);
+        doc.commit(None, &tx, None, pica_buffer::Timestamp::from_millis(10))
+            .unwrap();
+    }
+
+    let new_syntax = state.workspace.document(id).unwrap().syntax().clone();
+    let new_count = new_syntax.top_level_count();
+    let delta = new_count - old_count;
+    assert!(delta >= 1, "expected block count growth, delta={delta}");
+
+    let mut tbl = state.windows[MAIN_WINDOW_KEY]
+        .virtual_height_table
+        .borrow_mut();
+    let epoch1 = tbl.sync_syntax(id, pid, stamp, &new_syntax);
+    assert!(
+        epoch1 > epoch0,
+        "structural insert must bump topology_epoch"
+    );
+
+    // Prefix block IDs and measured heights stay 100% untouched.
+    assert_eq!(tbl.stable_id(id, 10), id_before_10);
+    assert_eq!(tbl.get(id, pid, stamp, 10), Some(30.0 + 10.0 * 1.5));
+
+    // Suffix block IDs and measured heights shift cleanly to their exact new indices (zero wipe!).
+    assert_eq!(tbl.stable_id(id, 40 + delta), id_before_40);
+    assert_eq!(tbl.get(id, pid, stamp, 40 + delta), Some(30.0 + 40.0 * 1.5));
+    assert_eq!(tbl.stable_id(id, 120 + delta), id_before_120);
+    assert_eq!(
+        tbl.get(id, pid, stamp, 120 + delta),
+        Some(30.0 + 120.0 * 1.5)
+    );
+    assert!(
+        tbl.measured_count(id) >= old_count - 3,
+        "measured heights must be incrementally shifted, not wiped: got {} of {old_count}",
+        tbl.measured_count(id)
+    );
+}
+
+#[test]
+fn typing_wrap_and_enter_land_in_one_frame_with_zero_spring_jitter() {
+    use rune::{Key, KeyEvent};
+
+    let mut md = String::from("# Zero Jitter\n\n");
+    for i in 1..=80 {
+        md.push_str(&format!(
+            "Paragraph {i}: baseline prose line for layout jitter audit.\n\n"
+        ));
+    }
+    let mut rt = TestWorkbench::new()
+        .with_file("jitter.md", &md)
+        .open_markdown("jitter.md")
+        .live()
+        .boot_strict((1000.0, 720.0), true);
+    let doc_id = rt.state.active_document().unwrap();
+    rt.settle();
+
+    // Scroll down so blocks 0..10 are offscreen above and block 16 is near top of viewport.
+    rt.with_tx(|s, tx| {
+        let key = s.windows[MAIN_WINDOW_KEY].active_scroll_key();
+        tx.scroll_to_instant(key, 0.0, 620.0);
+    });
+    rt.settle();
+
+    // Place caret at the end of a visible block and record measured height count + a block above.
+    let target_block = 20;
+    let caret_off = rt
+        .state
+        .workspace
+        .document(doc_id)
+        .unwrap()
+        .syntax()
+        .top_level_range(target_block)
+        .unwrap()
+        .end;
+    rt.with_tx(|s, _| {
+        s.select_buffer_range(caret_off..caret_off, false);
+    });
+    rt.settle();
+    let measured_before = rt
+        .main_win()
+        .virtual_height_table
+        .borrow()
+        .measured_count(doc_id);
+    assert!(measured_before >= 8);
+
+    // Press Enter twice (creates new BlankLines + Paragraph) -> must land in 1 single frame
+    // with ZERO multi-frame spring oscillation and WITHOUT wiping VirtualHeightTable!
+    rt.key(KeyEvent::from(Key::Enter));
+    rt.key(KeyEvent::from(Key::Enter));
+    rt.step();
+    let caret_y_frame1 = rt.element_rect(crate::view::EDITOR_CARET)[1];
+    let scroll_y_frame1 = rt.main_win().editor_scroll_y.get();
+    let measured_after = rt
+        .main_win()
+        .virtual_height_table
+        .borrow()
+        .measured_count(doc_id);
+    assert!(
+        measured_after >= measured_before.saturating_sub(2),
+        "Enter must preserve measured heights incrementally: before={measured_before}, after={measured_after}"
+    );
+
+    // Step 12 more animation frames -> caret Y and scroll Y MUST NOT spring-oscillate!
+    for _ in 0..12 {
+        rt.frame(1.0 / 60.0);
+    }
+    let caret_y_later = rt.element_rect(crate::view::EDITOR_CARET)[1];
+    let scroll_y_later = rt.main_win().editor_scroll_y.get();
+    assert!(
+        (caret_y_later - caret_y_frame1).abs() < 0.5,
+        "Enter must land in 1 frame without spring bounce: frame1={caret_y_frame1}, later={caret_y_later}"
+    );
+    assert!(
+        (scroll_y_later - scroll_y_frame1).abs() < 0.5,
+        "scroll viewport must not jitter after Enter: frame1={scroll_y_frame1}, later={scroll_y_later}"
+    );
 }

@@ -221,22 +221,33 @@ pub(in crate::view) fn virtualized_document(
     let est_sheet = shared_meta.sheet;
     let est_width_bucket = (est_avail_w / 16.0).round() as i32;
     let height_stamp = crate::state::HeightEnvStamp {
-        block_count,
         width_bucket: est_width_bucket,
         theme_epoch: shared_meta.theme_epoch,
         policy,
     };
+    let topology_epoch = state.window.virtual_height_table.borrow_mut().sync_syntax(
+        id,
+        pane_id,
+        height_stamp,
+        document.syntax(),
+    );
     let height_table_est = std::rc::Rc::clone(&state.window.virtual_height_table);
     let height_table_row = std::rc::Rc::clone(&state.window.virtual_height_table);
-    // Key height estimates on structural block count + layout width/theme rather than
-    // every text revision so typing inside one paragraph never recomputes O(N) off-screen
-    // row estimates; visible rows record their measured rendered heights via `on_layout_any`.
+    // Incrementally sync measured heights across Enter/Backspace via SyntaxTree lineage;
+    // intra-block typing/wrapping keeps `topology_epoch` unchanged and avoids offscreen
+    // rescans, while structural inserts/merges shift surviving measured heights cleanly.
+    let media_dims_epoch = if is_live && media_enabled {
+        host.app.islands.media.dimensions_epoch()
+    } else {
+        0
+    };
     let est_version = (
         id,
-        block_count,
         est_width_bucket,
         shared_meta.theme_epoch,
         policy,
+        topology_epoch,
+        media_dims_epoch,
     );
     let per_row = block_count <= super::heights::PER_ROW_LIMIT;
     let source_font = theme.source;
@@ -249,7 +260,11 @@ pub(in crate::view) fn virtualized_document(
     let rows = col()
         .key(format!("{key_prefix}document-virtual-blocks"))
         .w_full()
-        .growth(rune::GrowthSpec::default())
+        .growth(rune::GrowthSpec {
+            spring: rune::Spring::NONE,
+            ..rune::GrowthSpec::default()
+        })
+        .motion(rune::Spring::NONE)
         .whole_rows()
         // Calibrated with measured `VirtualHeightTable` feedback: 0.6-viewport
         // overscan + 0.3-viewport edge threshold keeps continuous wheel scrolling
@@ -259,10 +274,10 @@ pub(in crate::view) fn virtualized_document(
         // overscan anchor drift.
         .virtual_overscan(0.6, 0.3)
         .virtual_fill(rune::VirtualFill::Eager)
-        // The key is positional, including the trailing insertion row.
-        // Growing the list never changes the keys of existing slots.
-        .virtual_rows_version((id, key_prefix))
-        .virtual_rows_append_only();
+        // Bump keys version only on structural block inserts/deletes (`topology_epoch`)
+        // so Rune drops stale shifted neighbor heights and immediately adopts the
+        // incrementally shifted measured heights from `VirtualHeightTable`.
+        .virtual_rows_version((id, key_prefix, topology_epoch));
     let rows = if per_row {
         let rows = if policy.is_read_only() {
             let wk_known = wk.clone();
@@ -292,7 +307,22 @@ pub(in crate::view) fn virtualized_document(
                 }
                 let wv = s.view(Some(&wk_est))?;
                 let (doc, _, _) = wv.document_and_pane_in_slot(pane_slot, id)?;
-                super::heights::row_height(doc, index, est_avail_w, policy, &est_sheet, source_font)
+                let media_info = (is_live && media_enabled)
+                    .then(|| {
+                        s.workspace
+                            .document_path(id)
+                            .map(|p| (&s.app.islands.media, p.as_str()))
+                    })
+                    .flatten();
+                super::heights::row_height(
+                    doc,
+                    index,
+                    est_avail_w,
+                    policy,
+                    &est_sheet,
+                    source_font,
+                    media_info,
+                )
             })
     } else {
         rows
@@ -484,7 +514,7 @@ pub(in crate::view) fn virtualized_document(
                     // pinned to its relative viewport offset.
                     let is_blank_block = doc.syntax().top_level_kind(index)
                         == Some(pica_markdown::SyntaxKind::BlankLines);
-                    let mut row_wrapper = col().w_full();
+                    let mut row_wrapper = col().w_full().motion(rune::Spring::NONE);
                     if per_row {
                         let tbl = std::rc::Rc::clone(&height_table_row);
                         row_wrapper = row_wrapper.on_layout_any(move |rect, tx| {
@@ -507,6 +537,7 @@ pub(in crate::view) fn virtualized_document(
                     }
                 };
 
+                let stable_id = wv.window.virtual_height_table.borrow().stable_id(id, index);
                 memoized_block_row(
                     wv.window,
                     doc,
@@ -519,7 +550,7 @@ pub(in crate::view) fn virtualized_document(
                     scale,
                     is_oversized,
                     caret_in_block,
-                    || format!("{pfx_build}mblk-{}-{index}", document_key(id)),
+                    || format!("{pfx_build}mblk-{}-s{stable_id}", document_key(id)),
                     |_| build_row(),
                 )
             },

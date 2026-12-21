@@ -214,7 +214,7 @@ pub fn paste_content<S: WindowHost>(state: &mut S, content: &ClipboardContent, t
                     .push_error(err.to_string(), tx.clock(), Some(tx));
             }
         }
-        reveal_after_edit(state, tx);
+        reveal_after_mutation(state, tx);
     });
 }
 
@@ -240,7 +240,7 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
                 state.window.input_modality.on_key_text(t);
                 let handled = state.smart_insert_text(t);
                 if handled {
-                    reveal_after_edit(state, tx);
+                    reveal_after_mutation(state, tx);
                 }
                 handled
             }
@@ -290,7 +290,7 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
         };
         // Copy, save and select-all must leave the current reading position intact.
         if handled && !matches!(command, 'a' | 'c' | 's') {
-            reveal_after_edit(state, tx);
+            reveal_after_mutation(state, tx);
         }
         return handled;
     }
@@ -310,7 +310,7 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
             state.toggle_task_at_caret()
         };
         if handled {
-            reveal_after_edit(state, tx);
+            reveal_after_mutation(state, tx);
             return true;
         }
     }
@@ -322,7 +322,7 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
             state.set_heading_level(level)
         };
         if handled {
-            reveal_after_edit(state, tx);
+            reveal_after_mutation(state, tx);
             return true;
         }
     }
@@ -346,7 +346,7 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
                 }
             };
             if handled {
-                reveal_after_edit(state, tx);
+                reveal_after_mutation(state, tx);
                 return true;
             }
         }
@@ -472,6 +472,12 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
     };
     state.clear_vertical_goal();
     if handled && !matches!(event.key, Key::Escape) {
+        if matches!(
+            event.key,
+            Key::Text(_) | Key::Enter | Key::Backspace | Key::Delete | Key::Tab
+        ) {
+            tx.instant();
+        }
         reveal_after_edit(state, tx);
     }
     handled
@@ -502,6 +508,7 @@ fn ime_window(state: &mut WindowViewMut<'_>, event: &Ime, tx: &mut Tx) -> bool {
             state.ime_preedit_with(text.clone(), *cursor, clauses.clone());
             state.window.caret_activity_at = tx.clock();
             if !text.is_empty() {
+                tx.instant();
                 reveal_caret(tx);
             }
             true
@@ -531,7 +538,7 @@ fn ime_window(state: &mut WindowViewMut<'_>, event: &Ime, tx: &mut Tx) -> bool {
         Ime::Disabled | Ime::Select(_) => false,
     };
     if handled && matches!(event, Ime::Commit(_)) {
-        reveal_after_edit(state, tx);
+        reveal_after_mutation(state, tx);
     }
     handled
 }
@@ -543,8 +550,14 @@ fn paste_window(state: &mut WindowViewMut<'_>, text: &str, tx: &mut Tx) {
         return;
     }
     if state.insert_text(text) {
-        reveal_after_edit(state, tx);
+        reveal_after_mutation(state, tx);
     }
+}
+
+/// Direct text mutations land in one frame with zero layout-spring bounce.
+fn reveal_after_mutation(window: &WindowViewMut<'_>, tx: &mut Tx) {
+    tx.instant();
+    reveal_after_edit(window, tx);
 }
 
 fn reveal_after_edit(window: &WindowViewMut<'_>, tx: &mut Tx) {
@@ -599,8 +612,8 @@ pub(crate) fn resolve_heading_shortcut(
     if !is_primary_shortcut(event, is_mac) || !event.mods.alt || event.mods.shift {
         return None;
     }
-    if let Some(code) = physical {
-        let level = match code {
+    if let Some(code) = physical
+        && let Some(level) = match code {
             PhysicalKeyCode::Digit0 | PhysicalKeyCode::Numpad0 => Some(0),
             PhysicalKeyCode::Digit1 | PhysicalKeyCode::Numpad1 => Some(1),
             PhysicalKeyCode::Digit2 | PhysicalKeyCode::Numpad2 => Some(2),
@@ -609,22 +622,20 @@ pub(crate) fn resolve_heading_shortcut(
             PhysicalKeyCode::Digit5 | PhysicalKeyCode::Numpad5 => Some(5),
             PhysicalKeyCode::Digit6 | PhysicalKeyCode::Numpad6 => Some(6),
             _ => None,
-        };
-        if level.is_some() {
-            return level;
         }
+    {
+        return Some(level);
     }
     if let Some(ch @ '0'..='6') = key_base {
         return Some((ch as u8) - b'0');
     }
     let ch = match &event.key {
-        Key::Command(c) => Some(*c),
-        Key::Text(s) if s.chars().count() == 1 => s.chars().next(),
-        _ => None,
-    }?;
+        Key::Command(c) => *c,
+        Key::Text(s) if s.chars().count() == 1 => s.chars().next()?,
+        _ => return None,
+    };
     match ch {
         '0'..='6' => Some((ch as u8) - b'0'),
-        // macOS US Option+0..=6 non-ASCII fallbacks when backend omits physical_key/key_base.
         'º' => Some(0),
         '¡' => Some(1),
         '™' | '²' => Some(2),
@@ -636,47 +647,8 @@ pub(crate) fn resolve_heading_shortcut(
     }
 }
 
-fn resolve_primary_shift_action(
-    event: &KeyEvent,
-    physical: Option<PhysicalKeyCode>,
-    key_base: Option<char>,
-) -> Option<PrimaryShiftAction> {
-    if let Some(code) = physical {
-        match code {
-            PhysicalKeyCode::KeyX => return Some(PrimaryShiftAction::Strikethrough),
-            PhysicalKeyCode::KeyH => return Some(PrimaryShiftAction::Highlight),
-            PhysicalKeyCode::KeyK => return Some(PrimaryShiftAction::InsertLink),
-            PhysicalKeyCode::Digit7 | PhysicalKeyCode::Numpad7 => {
-                return Some(PrimaryShiftAction::OrderedList);
-            }
-            PhysicalKeyCode::Digit8 | PhysicalKeyCode::Numpad8 => {
-                return Some(PrimaryShiftAction::UnorderedList);
-            }
-            PhysicalKeyCode::Digit9 | PhysicalKeyCode::Numpad9 => {
-                return Some(PrimaryShiftAction::TaskList);
-            }
-            PhysicalKeyCode::Period => return Some(PrimaryShiftAction::Blockquote),
-            _ => {}
-        }
-    }
-    if let Some(base) = key_base {
-        match base.to_ascii_lowercase() {
-            'x' => return Some(PrimaryShiftAction::Strikethrough),
-            'h' => return Some(PrimaryShiftAction::Highlight),
-            'k' => return Some(PrimaryShiftAction::InsertLink),
-            '7' => return Some(PrimaryShiftAction::OrderedList),
-            '8' => return Some(PrimaryShiftAction::UnorderedList),
-            '9' => return Some(PrimaryShiftAction::TaskList),
-            '.' => return Some(PrimaryShiftAction::Blockquote),
-            _ => {}
-        }
-    }
-    let ch = match &event.key {
-        Key::Command(c) => Some(c.to_ascii_lowercase()),
-        Key::Text(s) if s.chars().count() == 1 => s.chars().next().map(|c| c.to_ascii_lowercase()),
-        _ => None,
-    }?;
-    match ch {
+fn match_shift_char(ch: char) -> Option<PrimaryShiftAction> {
+    match ch.to_ascii_lowercase() {
         'x' => Some(PrimaryShiftAction::Strikethrough),
         'h' => Some(PrimaryShiftAction::Highlight),
         'k' => Some(PrimaryShiftAction::InsertLink),
@@ -686,6 +658,41 @@ fn resolve_primary_shift_action(
         '.' | '>' => Some(PrimaryShiftAction::Blockquote),
         _ => None,
     }
+}
+
+fn resolve_primary_shift_action(
+    event: &KeyEvent,
+    physical: Option<PhysicalKeyCode>,
+    key_base: Option<char>,
+) -> Option<PrimaryShiftAction> {
+    if let Some(code) = physical
+        && let Some(action) = match code {
+            PhysicalKeyCode::KeyX => Some(PrimaryShiftAction::Strikethrough),
+            PhysicalKeyCode::KeyH => Some(PrimaryShiftAction::Highlight),
+            PhysicalKeyCode::KeyK => Some(PrimaryShiftAction::InsertLink),
+            PhysicalKeyCode::Digit7 | PhysicalKeyCode::Numpad7 => {
+                Some(PrimaryShiftAction::OrderedList)
+            }
+            PhysicalKeyCode::Digit8 | PhysicalKeyCode::Numpad8 => {
+                Some(PrimaryShiftAction::UnorderedList)
+            }
+            PhysicalKeyCode::Digit9 | PhysicalKeyCode::Numpad9 => {
+                Some(PrimaryShiftAction::TaskList)
+            }
+            PhysicalKeyCode::Period => Some(PrimaryShiftAction::Blockquote),
+            _ => None,
+        }
+    {
+        return Some(action);
+    }
+    key_base.and_then(match_shift_char).or_else(|| {
+        let ch = match &event.key {
+            Key::Command(c) => *c,
+            Key::Text(s) if s.chars().count() == 1 => s.chars().next()?,
+            _ => return None,
+        };
+        match_shift_char(ch)
+    })
 }
 
 #[cfg(test)]

@@ -48,8 +48,39 @@ pub(super) fn row_height(
     policy: ProjectionPolicy,
     sheet: &DocumentStyleSheet,
     source_font: TextStyle,
+    media_info: Option<(&crate::rich_islands::MediaIslandStore, &str)>,
 ) -> Option<f32> {
     let (kind, span) = doc.syntax().top_level_spans_from(index).next()?;
+    if policy.is_rendered()
+        && let Some((store, doc_path)) = media_info
+        && crate::rich_islands::slice_may_contain_media(doc.text(), &span)
+    {
+        let embeds = crate::rich_islands::detect_in_range(doc, policy, index..index + 1);
+        if !embeds.is_empty() {
+            let mut total = 0.0_f32;
+            for embed in &embeds {
+                let known = store
+                    .known_size(doc_path, &embed.destination)
+                    .or(embed.intrinsic_hint);
+                let (_, h) = crate::rich_islands::resolve_image_layout_box(
+                    known,
+                    embed.size_spec,
+                    avail_width,
+                    None,
+                );
+                let caption_h =
+                    if !embed.alt.trim().is_empty() && embed.alt.trim() != embed.destination {
+                        22.0
+                    } else {
+                        0.0
+                    };
+                total += h + 8.0 + caption_h;
+            }
+            if total > 0.0 {
+                return Some(total + sheet.paragraph.margin_bottom);
+            }
+        }
+    }
     Some(estimate(
         doc,
         kind,

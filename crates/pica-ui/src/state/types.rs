@@ -11,6 +11,7 @@ use pica_editor::{PaneId, ProjectionPolicy, SessionError};
 use pica_workbench::WorkspacePane;
 use pica_workspace::{DocumentId, WorkspaceError, WorkspacePath, WorkspaceSession};
 
+use super::block_layout::VirtualHeightTable;
 use crate::commands::Palette;
 use crate::find::FindPanel;
 use crate::search_host::SearchHost;
@@ -190,82 +191,6 @@ pub(crate) struct CaretAffinityState {
     /// Horizontal offset (points) from leaf left edge to trailing edge for
     /// non-space (`wrap_anywhere`) soft-wrap carets.
     pub upstream_right_dx: f32,
-}
-
-/// Layout environment stamp scoping measured virtual row heights so width,
-/// block count, theme, or projection changes automatically drop stale entries.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct HeightEnvStamp {
-    pub block_count: usize,
-    pub width_bucket: i32,
-    pub theme_epoch: u64,
-    pub policy: ProjectionPolicy,
-}
-
-/// Per-`(document, pane)` table of actual laid-out virtual block heights fed back from
-/// `El::on_layout_any` with zero `view()` rebuilds, matching OpenCode Rune's
-/// `HeightTable` feedback loop while keeping split panes of the same document isolated (#549).
-#[derive(Default)]
-pub(crate) struct VirtualHeightTable {
-    pub(super) docs: std::collections::HashMap<
-        (DocumentId, PaneId),
-        (HeightEnvStamp, std::collections::HashMap<usize, f32>),
-    >,
-}
-
-impl VirtualHeightTable {
-    /// Records the measured logical height `height` for `block_index` of `(doc, pane)`
-    /// under `stamp`. Resets the pane's entries if `stamp` changed.
-    pub(crate) fn record(
-        &mut self,
-        doc: DocumentId,
-        pane: PaneId,
-        stamp: HeightEnvStamp,
-        index: usize,
-        height: f32,
-    ) {
-        if !height.is_finite() || height <= 0.0 {
-            return;
-        }
-        let entry = self
-            .docs
-            .entry((doc, pane))
-            .or_insert_with(|| (stamp, std::collections::HashMap::new()));
-        if entry.0 != stamp {
-            entry.0 = stamp;
-            entry.1.clear();
-        }
-        entry.1.insert(index, height);
-    }
-
-    /// Returns the measured height for `(doc, pane, stamp, index)`, if already recorded.
-    #[must_use]
-    pub(crate) fn get(
-        &self,
-        doc: DocumentId,
-        pane: PaneId,
-        stamp: HeightEnvStamp,
-        index: usize,
-    ) -> Option<f32> {
-        let (stored_stamp, heights) = self.docs.get(&(doc, pane))?;
-        (*stored_stamp == stamp).then(|| heights.get(&index).copied())?
-    }
-
-    /// Drops cached heights for all panes of `doc` (e.g. when the document closes).
-    pub(crate) fn remove_doc(&mut self, doc: DocumentId) {
-        self.docs.retain(|&(d, _), _| d != doc);
-    }
-
-    /// Number of measured block heights currently stored across all panes of `doc`.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) fn measured_count(&self, doc: DocumentId) -> usize {
-        self.docs
-            .iter()
-            .filter(|&(&(d, _), _)| d == doc)
-            .map(|(_, (_, h))| h.len())
-            .sum()
-    }
 }
 
 /// Active tab inside the right-side collapsible inspector rail (`Outline | Comments | Plugins`).
