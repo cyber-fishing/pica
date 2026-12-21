@@ -77,8 +77,36 @@ pub(crate) fn drain_live_workspace_effects(
     tx: &mut Tx,
 ) -> bool {
     let changes = state.workspace.mcp_mut().take_agent_changes();
+    let merge_conflicts = state.workspace.mcp_mut().take_merge_conflicts();
     let reveal = state.workspace.mcp_mut().take_reveal();
     let mut changed = false;
+
+    if !merge_conflicts.is_empty() {
+        changed = true;
+        state
+            .app
+            .inline_review
+            .record_conflicts(&mut state.workspace, &merge_conflicts);
+        for window in state.windows.values_mut() {
+            window.snapshot_cache.borrow_mut().clear();
+        }
+        let count = merge_conflicts.len();
+        let now_clock = tx.clock();
+        state.with_window_mut(window_key, |window| {
+            window.sub.toasts.push(
+                Some("agent-cow-conflicts".to_owned()),
+                ToastItem {
+                    severity: ToastSeverity::Warning,
+                    title: crate::i18n::tr_fmt!("review.conflicts_badge", count => count),
+                    description: None,
+                    action: None,
+                    duration_secs: None,
+                },
+                now_clock,
+                Some(tx),
+            );
+        });
+    }
 
     if !changes.is_empty() {
         changed = true;

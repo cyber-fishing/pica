@@ -56,6 +56,16 @@ impl WorkbenchState {
             .and_then(|w| w.pane.tabs().active())
     }
 
+    /// Returns the single unified pending Agent review count for status bar badges
+    /// (inline hunks + multi-agent merge conflicts + active CoW branches + staged proposals).
+    #[must_use]
+    pub(crate) fn unified_review_pending_count(&self, window: &WindowState) -> usize {
+        window.sub.review.pending_count()
+            + self.app.inline_review.total_count()
+            + self.app.inline_review.total_conflicts()
+            + self.workspace.mcp().cow_branch_count()
+    }
+
     /// Invokes a statically discovered external plugin command inside `window_key`.
     ///
     /// Opens `DecisionCard` + `SettleGuard` if high-risk permissions require

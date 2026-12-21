@@ -9,7 +9,8 @@ use pica_workspace::DocumentId;
 use rune::Tx;
 
 use super::inline_review::{
-    inline_review_keep_all, inline_review_keep_file, inline_review_keep_hunks,
+    inline_review_discard_cow_branches, inline_review_keep_all, inline_review_keep_file,
+    inline_review_keep_hunks, inline_review_merge_cow_branches, inline_review_resolve_conflict,
     inline_review_revert_all, inline_review_revert_file, inline_review_revert_hunks,
 };
 use super::{
@@ -453,12 +454,103 @@ pub(super) fn cli_ui_changes_list(state: &WorkbenchState, window_key: &str) -> C
         .iter()
         .map(|(_, path, count)| serde_json::json!({ "path": path.as_str(), "count": count }))
         .collect();
+    let conflicts: Vec<_> = state
+        .app
+        .inline_review
+        .all_conflict_snapshots(&state.workspace)
+        .into_iter()
+        .map(|c| {
+            serde_json::json!({
+                "id": c.id,
+                "path": c.path.as_str(),
+                "start": c.range.start.get(),
+                "end": c.range.end.get(),
+                "ours": c.ours_text,
+                "variants": c.variants.iter().map(|v| serde_json::json!({
+                    "branch_id": v.branch_id,
+                    "client": v.client,
+                    "text": v.text,
+                })).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    let cow_branches = state.workspace.mcp().cow_summaries();
     Ok(serde_json::json!({
         "total_hunks": summary.total_hunks,
+        "total_conflicts": summary.total_conflicts,
+        "cow_branch_count": cow_branches.len(),
         "total_files": summary.total_files,
         "clients": summary.clients,
         "files": files,
         "hunks": hunks,
+        "conflicts": conflicts,
+        "cow_branches": cow_branches,
+    }))
+}
+
+pub(super) fn cli_ui_conflict_resolve(
+    state: &mut WorkbenchState,
+    args: &serde_json::Value,
+) -> CliResult {
+    let id = args
+        .get("id")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| {
+            cli_err(
+                "invalid_argument",
+                "ui_conflict_resolve requires integer `id`",
+            )
+        })?;
+    let choice = match opt_str(args, "choice").unwrap_or("keep_ours") {
+        "keep_ours" | "ours" => pica_mcp::MergeChoice::KeepOurs,
+        "keep_both" | "both" => pica_mcp::MergeChoice::KeepBoth,
+        "take_variant" | "variant" => {
+            let branch_id = args
+                .get("branch_id")
+                .and_then(serde_json::Value::as_u64)
+                .ok_or_else(|| {
+                    cli_err(
+                        "invalid_argument",
+                        "take_variant requires integer `branch_id`",
+                    )
+                })?;
+            pica_mcp::MergeChoice::TakeVariant { branch_id }
+        }
+        other => {
+            return Err(cli_err(
+                "invalid_argument",
+                format!("unknown conflict choice `{other}`"),
+            ));
+        }
+    };
+    let resolved = inline_review_resolve_conflict(state, id, choice)
+        .map_err(|err| cli_err("conflict_resolve_failed", err))?;
+    Ok(serde_json::json!({
+        "resolved": resolved,
+        "remaining_conflicts": state.app.inline_review.total_conflicts(),
+    }))
+}
+
+pub(super) fn cli_ui_cow_merge(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    tx: &mut Tx,
+) -> CliResult {
+    let report = inline_review_merge_cow_branches(state, window_key, tx)
+        .map_err(|err| cli_err("cow_merge_failed", err))?;
+    Ok(serde_json::json!({
+        "merged": true,
+        "report": report,
+        "inline_hunks": state.app.inline_review.total_count(),
+        "inline_conflicts": state.app.inline_review.total_conflicts(),
+    }))
+}
+
+pub(super) fn cli_ui_cow_discard(state: &mut WorkbenchState) -> CliResult {
+    let discarded = inline_review_discard_cow_branches(state);
+    Ok(serde_json::json!({
+        "discarded": discarded,
+        "remaining_branches": state.workspace.mcp().cow_branch_count(),
     }))
 }
 

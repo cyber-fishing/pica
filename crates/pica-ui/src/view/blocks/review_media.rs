@@ -8,11 +8,10 @@ use super::{
 };
 
 /// Resolves the single canonical top-level block index that owns an inline
-/// Agent review card, skipping leading `BlankLines` so multi-block edits never
-/// duplicate cards across headings, blank separators, and following paragraphs.
-pub(in crate::view) fn hunk_anchor_block(
+/// Agent review hunk or merge conflict, skipping leading `BlankLines`.
+pub(in crate::view) fn range_anchor_block(
     doc: &pica_editor::DocumentSession,
-    hunk: &crate::agent_inline_review::InlineHunkSnapshot,
+    range: &Range<BufferOffset>,
 ) -> usize {
     let syntax = doc.syntax();
     let count = syntax.top_level_count();
@@ -20,17 +19,24 @@ pub(in crate::view) fn hunk_anchor_block(
         return 0;
     }
     let mut idx = syntax
-        .top_level_index_at(hunk.range.start)
+        .top_level_index_at(range.start)
         .unwrap_or_else(|| count.saturating_sub(1));
     while idx + 1 < count
         && syntax.top_level_kind(idx) == Some(pica_markdown::SyntaxKind::BlankLines)
         && syntax
             .top_level_range(idx)
-            .is_some_and(|r| r.end < hunk.range.end)
+            .is_some_and(|r| r.end < range.end)
     {
         idx += 1;
     }
     idx
+}
+
+pub(in crate::view) fn hunk_anchor_block(
+    doc: &pica_editor::DocumentSession,
+    hunk: &crate::agent_inline_review::InlineHunkSnapshot,
+) -> usize {
+    range_anchor_block(doc, &hunk.range)
 }
 
 pub(in crate::view) fn clamp_diff_preview(raw: &str, max_chars: usize) -> String {
@@ -229,14 +235,13 @@ pub(in crate::view) fn wrap_block_with_inline_review(
         .key(format!("{key_prefix}agent-hunk-card-{first_id}"))
         .w_full()
         .gap(8.0)
-        .px(12.0)
-        .py(9.0)
-        .radius(8.0)
-        .fill(theme.sunken.alpha(if theme.dark { 0.58 } else { 0.65 }))
-        .border(
-            1.0,
+        .px(10.0)
+        .py(8.0)
+        .fill(theme.sunken.alpha(if theme.dark { 0.42 } else { 0.52 }))
+        .border_sides(
+            [1.0, 0.0, 1.0, 0.0],
             if is_active {
-                theme.ink.alpha(if theme.dark { 0.22 } else { 0.16 })
+                theme.accent.alpha(if theme.dark { 0.45 } else { 0.35 })
             } else {
                 theme.rule.alpha(0.55)
             },

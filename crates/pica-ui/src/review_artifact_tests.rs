@@ -655,8 +655,20 @@ fn bilingual_theme_and_narrow_layout_audit_zero_violations() {
         rt.click_settle(STATUS_AGENT_LOCK_KEY);
         settle_math_and_layout(&mut rt);
 
-        assert!(rt.has_key("agent-inline-review-bar") && rt.has_key("agent-collision-banner"));
+        assert!(
+            rt.has_key("agent-inline-review-bar")
+                && rt.has_key("agent-inline-accept-proposals")
+                && rt.has_key("agent-collision-banner")
+        );
         audit_runtime(&rt).assert_clean(&format!("{label}-inline-collision-locked"));
+        // Unified review: while inline hunks exist, OpenReview stays inside the live editor.
+        run_effect(&mut rt, CommandEffect::OpenReview);
+        assert_eq!(rt.main_win().sub.active_surface, ActiveSurface::Document);
+        // Once inline hunks are kept and only legacy proposals remain, OpenReview opens the queue.
+        rt.update(|s, _| {
+            let _ = crate::workbench_host::inline_review_keep_all(s);
+        });
+        settle_math_and_layout(&mut rt);
         run_effect(&mut rt, CommandEffect::OpenReview);
         assert!(rt.has_key(REVIEW_PAGE_KEY));
         audit_runtime(&rt).assert_clean(&format!("{label}-review-queue"));

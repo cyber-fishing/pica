@@ -181,6 +181,89 @@ pub(crate) fn inline_review_revert_all(state: &mut WorkbenchState) -> Result<usi
     apply_inline_review(state, InlineReviewScope::All, false)
 }
 
+/// Resolves one in-editor multi-agent CoW merge conflict (`KeepOurs`, `TakeVariant`,
+/// or `KeepBoth`) directly inside the live document.
+pub(crate) fn inline_review_resolve_conflict(
+    state: &mut WorkbenchState,
+    conflict_id: u64,
+    choice: pica_mcp::MergeChoice,
+) -> Result<bool, String> {
+    let ts = state.next_timestamp();
+    let doc =
+        state
+            .app
+            .inline_review
+            .resolve_conflict(&mut state.workspace, conflict_id, choice, ts)?;
+    if let Some(doc_id) = doc {
+        sync_windows_after_inline_review(state, &[doc_id]);
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+
+/// Merges all active Agent Copy-on-Write branches into the live editor's
+/// unified inline review layer via 3-way/N-branch merge.
+pub(crate) fn inline_review_merge_cow_branches(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    tx: &mut Tx,
+) -> Result<pica_mcp::CowMergeReport, String> {
+    let report = state
+        .workspace
+        .mcp_mut()
+        .cow_merge_branches(None)
+        .map_err(|err| err.message)?;
+    super::save_effects::drain_live_workspace_effects(state, window_key, tx);
+    Ok(report)
+}
+
+/// Discards all active Agent Copy-on-Write branches without touching live buffers or disk.
+pub(crate) fn inline_review_discard_cow_branches(state: &mut WorkbenchState) -> usize {
+    let discarded = state.workspace.mcp_mut().cow_discard_branches(None);
+    discarded.len()
+}
+
+/// Accepts or rejects every pending structural proposal directly from the unified
+/// in-editor review bar so users never have to hunt across a second review screen.
+pub(crate) fn inline_review_decide_all_proposals(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    accept: bool,
+    tx: &mut Tx,
+) -> usize {
+    let manifests = state.workspace.mcp_mut().review_manifests();
+    let mut handled = 0usize;
+    for manifest in manifests {
+        let ok = if accept {
+            state
+                .workspace
+                .mcp_mut()
+                .accept_proposal(manifest.id, &manifest.plan_hash)
+                .is_ok()
+        } else {
+            state
+                .workspace
+                .mcp_mut()
+                .reject_proposal(manifest.id)
+                .is_ok()
+        };
+        if ok {
+            handled += 1;
+        }
+    }
+    super::save_effects::drain_live_workspace_effects(state, window_key, tx);
+    if state.workspace.mcp().proposals().next().is_none() {
+        let ev = if accept {
+            G5Event::ApproveProposal
+        } else {
+            G5Event::RejectProposal
+        };
+        let _ = state.app.step_g5(ev, "user");
+    }
+    handled
+}
+
 /// Jumps to the next (`forward = true`) or previous pending inline Agent hunk,
 /// opening its document tab when navigating across multiple edited files.
 pub(crate) fn inline_review_navigate(

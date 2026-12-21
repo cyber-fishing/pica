@@ -10,8 +10,9 @@ use super::cli_proposals::{
     cli_ui_proposal_show,
 };
 use super::cli_ui::{
-    cli_ui_audit, cli_ui_changes_apply, cli_ui_changes_list, cli_ui_close_tab, cli_ui_focus,
-    cli_ui_open, cli_ui_projection, cli_ui_reload_settings, cli_ui_save,
+    cli_ui_audit, cli_ui_changes_apply, cli_ui_changes_list, cli_ui_close_tab,
+    cli_ui_conflict_resolve, cli_ui_cow_discard, cli_ui_cow_merge, cli_ui_focus, cli_ui_open,
+    cli_ui_projection, cli_ui_reload_settings, cli_ui_save,
 };
 use super::save_effects::canonical_path_lossy;
 use super::{CliResult, active_doc_projection, active_surface_slug, cli_err};
@@ -187,6 +188,9 @@ pub(crate) fn handle_cli_command_tracked(
         "ui_reload_settings" => (cli_ui_reload_settings(state, &args, tx), true),
         "ui_changes_keep" => (cli_ui_changes_apply(state, &args, true), true),
         "ui_changes_revert" => (cli_ui_changes_apply(state, &args, false), true),
+        "ui_conflict_resolve" => (cli_ui_conflict_resolve(state, &args), true),
+        "ui_cow_merge" => (cli_ui_cow_merge(state, window_key, tx), true),
+        "ui_cow_discard" => (cli_ui_cow_discard(state), true),
         "ui_proposal_list" => (cli_ui_proposal_list(state), false),
         "ui_proposal_show" => (cli_ui_proposal_show(state, &args), false),
         "ui_proposal_accept" => (cli_ui_proposal_accept(state, window_key, &args, tx), true),

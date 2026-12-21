@@ -533,6 +533,7 @@ struct BlockRenderCtx<'a> {
     agent_ranges: &'a [Range<BufferOffset>],
     comment_highlights: &'a [crate::sidecar_host::CommentHighlight],
     inline_hunks: &'a [crate::agent_inline_review::InlineHunkSnapshot],
+    inline_conflicts: &'a [crate::agent_inline_review::InlineConflictSnapshot],
     glossary: &'a std::rc::Rc<pica_markdown::GlossaryIndex>,
     math_block_numbers: &'a std::collections::BTreeMap<usize, String>,
     compiled_custom_syntax: &'a pica_markdown::CompiledSyntaxRules,
@@ -564,6 +565,7 @@ struct SharedDocMeta {
     agent_ranges: Vec<Range<BufferOffset>>,
     comment_highlights: Vec<crate::sidecar_host::CommentHighlight>,
     inline_hunks: Vec<crate::agent_inline_review::InlineHunkSnapshot>,
+    inline_conflicts: Vec<crate::agent_inline_review::InlineConflictSnapshot>,
     glossary: std::rc::Rc<pica_markdown::GlossaryIndex>,
     glossary_sig: u64,
     math_block_numbers: std::rc::Rc<std::collections::BTreeMap<usize, String>>,
@@ -636,6 +638,10 @@ impl SharedDocMeta {
             .window
             .search_highlights(id, pane_slot, pane, document.revision());
         let inline_hunks = host.app.inline_review.snapshots_for_doc(id, document);
+        let inline_conflicts = host
+            .app
+            .inline_review
+            .conflict_snapshots_for_doc(id, document);
         let inline_review_gen = host.app.inline_review.generation();
         let ws_glossary = &state.window.sub.workspace_glossary;
         let ws_custom_rules = if state.window.syntax_studio.is_open() {
@@ -893,6 +899,7 @@ impl SharedDocMeta {
             agent_ranges,
             comment_highlights,
             inline_hunks,
+            inline_conflicts,
             glossary,
             glossary_sig,
             math_block_numbers,
@@ -1025,6 +1032,7 @@ impl<'a> BlockRenderCtx<'a> {
             agent_ranges: &shared.agent_ranges,
             comment_highlights: &shared.comment_highlights,
             inline_hunks: &shared.inline_hunks,
+            inline_conflicts: &shared.inline_conflicts,
             glossary: &shared.glossary,
             math_block_numbers: &shared.math_block_numbers,
             compiled_custom_syntax: &shared.compiled_custom_syntax,

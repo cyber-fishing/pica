@@ -413,3 +413,153 @@ fn collision_alert_respects_real_time_window_boundaries_scopes_and_active_inline
     );
     assert!(passive_expired.is_none());
 }
+
+#[test]
+fn unified_cow_merge_and_in_place_conflict_resolution_render_inside_live_editor() {
+    use crate::commands::CommandEffect;
+    use crate::state::MAIN_WINDOW_KEY;
+    use crate::test_support::TestWorkbench;
+    use crate::workbench_host::{
+        ActiveSurface, dispatch_command_effect, handle_cli_command, inline_review_resolve_conflict,
+    };
+
+    let initial = "# Plan\n\n## Shared\n\nBase body.\n\n## Notes\n\nBase notes.\n";
+    let mut rt = TestWorkbench::new()
+        .with_file("plan.md", initial)
+        .enable_all_plugins()
+        .open_markdown("plan.md")
+        .live()
+        .boot_strict((1200.0, 800.0), false);
+    let ws = rt.state.workspace.root().to_path_buf();
+    let mut r0 = 0u64;
+    rt.update(|s, tx| {
+        r0 = handle_cli_command(
+            s,
+            MAIN_WINDOW_KEY,
+            Some(ws.as_path()),
+            "doc_read",
+            json!({"path": "plan.md"}),
+            Some("claude"),
+            None,
+            tx,
+        )
+        .unwrap()["revision"]
+            .as_u64()
+            .unwrap();
+    });
+
+    // Two Agents edit the same document concurrently via CoW branches.
+    rt.update(|s, tx| {
+        let r1 = handle_cli_command(
+            s,
+            MAIN_WINDOW_KEY,
+            Some(ws.as_path()),
+            "doc_edit_section",
+            json!({
+                "path": "plan.md",
+                "expected_revision": r0,
+                "section_slug": "shared",
+                "mode": "replace",
+                "markdown": "## Shared\n\nClaude shared.",
+                "cow": true
+            }),
+            Some("Claude Code"),
+            None,
+            tx,
+        )
+        .unwrap();
+        assert_eq!(r1["status"], "cow_staged");
+
+        let r2 = handle_cli_command(
+            s,
+            MAIN_WINDOW_KEY,
+            Some(ws.as_path()),
+            "doc_edit_section",
+            json!({
+                "path": "plan.md",
+                "expected_revision": r0,
+                "section_slug": "shared",
+                "mode": "replace",
+                "markdown": "## Shared\n\nCodex shared.",
+                "cow": true
+            }),
+            Some("Codex"),
+            None,
+            tx,
+        )
+        .unwrap();
+        assert_eq!(r2["status"], "cow_staged");
+    });
+    rt.settle();
+
+    // Unified top review bar shows CoW merge/discard controls right inside the editor.
+    assert!(rt.has_key("agent-inline-review-bar"));
+    assert!(rt.has_key("agent-cow-merge-all"));
+    assert!(rt.has_key("agent-cow-discard-all"));
+    assert_eq!(
+        rt.state.unified_review_pending_count(rt.main_win()),
+        2,
+        "status bar count must include active CoW branches"
+    );
+
+    // Triggering `OpenReview` keeps the user inside the live editor (no split panel).
+    rt.update(|s, tx| {
+        dispatch_command_effect(s, MAIN_WINDOW_KEY, CommandEffect::OpenReview, tx);
+    });
+    rt.settle();
+    assert_eq!(rt.main_win().sub.active_surface, ActiveSurface::Document);
+
+    // Merge both CoW branches via unified UI RPC -> surfaces 1 in-place conflict card.
+    let mut merge_out = serde_json::Value::Null;
+    rt.update(|s, tx| {
+        merge_out = handle_cli_command(
+            s,
+            MAIN_WINDOW_KEY,
+            Some(ws.as_path()),
+            "ui_cow_merge",
+            json!({}),
+            Some("user"),
+            None,
+            tx,
+        )
+        .unwrap();
+    });
+    rt.settle();
+    assert_eq!(merge_out["inline_conflicts"], 1);
+    assert!(rt.has_key("agent-conflict-card-1"));
+    assert!(rt.has_key("agent-conflict-keep-ours-1"));
+    assert!(rt.has_key("agent-conflict-keep-both-1"));
+
+    // Resolve the conflict by taking Codex's variant (branch 2) right in place.
+    rt.update(|s, _| {
+        assert!(
+            inline_review_resolve_conflict(
+                s,
+                1,
+                pica_mcp::MergeChoice::TakeVariant { branch_id: 2 }
+            )
+            .unwrap()
+        );
+    });
+    rt.settle();
+    assert!(!rt.has_key("agent-conflict-card-1"));
+    let mut doc_text = String::new();
+    rt.update(|s, tx| {
+        doc_text = handle_cli_command(
+            s,
+            MAIN_WINDOW_KEY,
+            Some(ws.as_path()),
+            "doc_read",
+            json!({"path": "plan.md"}),
+            Some("human"),
+            None,
+            tx,
+        )
+        .unwrap()["text"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+    });
+    assert!(doc_text.contains("Codex shared."), "got: {doc_text}");
+    assert!(!doc_text.contains("<<<<<<<"));
+}

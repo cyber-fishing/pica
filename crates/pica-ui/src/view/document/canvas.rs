@@ -637,7 +637,7 @@ fn document_view_inner(
         .grow(1.0)
         .min_h(0.0)
         .fill(theme.paper);
-    if is_focused_pane && !host.app.inline_review.is_empty() {
+    if is_focused_pane && should_show_unified_review_bar(host) {
         doc_col = doc_col.child(build_inline_review_bar(host, window_key, id, theme));
     }
     if is_focused_pane && let Some(doc_path) = host.workspace.document_path(id) {

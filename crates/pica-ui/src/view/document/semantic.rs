@@ -130,6 +130,13 @@ pub(super) fn memoized_block_row(
             } else {
                 h.range.start < block_range.end && h.range.end > block_range.start
             }
+        })
+        || shared.inline_conflicts.iter().any(|c| {
+            if c.range.is_empty() {
+                c.range.start >= block_range.start && c.range.start <= block_range.end
+            } else {
+                c.range.start < block_range.end && c.range.end > block_range.start
+            }
         });
     // Only blocks whose callbacks or overlays capture absolute buffer
     // offsets depend on `block_range.start`; ordinary paragraphs, headings,

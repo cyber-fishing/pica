@@ -4,8 +4,8 @@
 use super::super::{chrome_tabs::*, document::*, launcher::*, leaves::*, *};
 #[allow(unused_imports)]
 use super::{
-    BlockControl, DisplayChange, containers::*, leaf_islands::*, math_wrappers::*, review_media::*,
-    semantic::*, table_code::*,
+    BlockControl, DisplayChange, containers::*, cow_conflicts::*, leaf_islands::*,
+    math_wrappers::*, review_media::*, semantic::*, table_code::*,
 };
 
 #[allow(clippy::too_many_arguments)]
@@ -278,6 +278,20 @@ pub(super) fn finalize_block_wrapper(
             is_active,
             ctx.policy.is_read_only(),
             inline_diff_mode,
+            theme,
+        );
+    }
+    let block_conflicts: Vec<&crate::agent_inline_review::InlineConflictSnapshot> = ctx
+        .inline_conflicts
+        .iter()
+        .filter(|c| range_anchor_block(ctx.document, &c.range) == block.index)
+        .collect();
+    if !block_conflicts.is_empty() {
+        block_element = wrap_block_with_merge_conflicts(
+            ctx.key_prefix,
+            block_element,
+            &block_conflicts,
+            ctx.policy.is_read_only(),
             theme,
         );
     }

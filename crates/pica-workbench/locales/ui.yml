@@ -1204,6 +1204,36 @@ review:
   inline_after_label:
     en: "After"
     zh-CN: "修改后"
+  cow_branches_badge:
+    en: "%{count} CoW branch(es)"
+    zh-CN: "%{count} 个 CoW 副本"
+  cow_merge_all:
+    en: "Merge"
+    zh-CN: "合并审阅"
+  cow_discard_all:
+    en: "Discard"
+    zh-CN: "丢弃副本"
+  conflicts_badge:
+    en: "%{count} conflict(s)"
+    zh-CN: "%{count} 处冲突"
+  conflict_header:
+    en: "Merge conflict"
+    zh-CN: "并发合并冲突"
+  conflict_ours:
+    en: "Current text"
+    zh-CN: "当前正文"
+  conflict_keep_ours:
+    en: "Keep current"
+    zh-CN: "保留当前"
+  conflict_take_agent:
+    en: "Use %{client}"
+    zh-CN: "采用 %{client}"
+  conflict_keep_both:
+    en: "Keep both"
+    zh-CN: "同时保留"
+  proposals_inline_badge:
+    en: "%{count} staged action(s)"
+    zh-CN: "%{count} 项待确认变更"
   empty:
     en: "No Agent changes are waiting for review."
     zh-CN: "没有等待审阅的 Agent 更改。"

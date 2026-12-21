@@ -192,6 +192,7 @@ pub(super) fn cli_mcp_command_tracked(
     };
     let caller = client.unwrap_or("pica-cli");
     let before_proposals = state.workspace.mcp().proposals().count();
+    let before_cow = state.workspace.mcp().cow_branch_count();
     let outcome =
         state
             .workspace
@@ -199,23 +200,27 @@ pub(super) fn cli_mcp_command_tracked(
             .execute_command(caller, command, args, effective_override);
     let ui_mutated = drain_live_workspace_effects(state, window_key, tx);
     let after_proposals = state.workspace.mcp().proposals().count();
+    let after_cow = state.workspace.mcp().cow_branch_count();
     let proposals_changed = after_proposals != before_proposals;
+    let cow_changed = after_cow != before_cow || command.starts_with("cow_");
     if after_proposals > before_proposals {
         let _ = state
             .app
             .step_g5(G5Event::AgentQueueProposal, &format!("agent:{caller}"));
     }
-    if proposals_changed {
+    if proposals_changed || cow_changed {
         state.publish_host_event(
             "review_updated",
             serde_json::json!({
                 "pending_proposals": after_proposals,
                 "inline_changes": state.app.inline_review.total_count(),
+                "inline_conflicts": state.app.inline_review.total_conflicts(),
+                "cow_branches": after_cow,
             }),
         );
     }
     (
         outcome.map_err(|failure| (failure.code.as_str().to_owned(), failure.message)),
-        ui_mutated || proposals_changed,
+        ui_mutated || proposals_changed || cow_changed,
     )
 }

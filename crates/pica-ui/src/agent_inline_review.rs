@@ -62,6 +62,8 @@ pub(crate) struct InlineReviewSummary {
     pub total_hunks: usize,
     pub total_files: usize,
     pub active_doc_hunks: usize,
+    pub total_conflicts: usize,
+    pub active_doc_conflicts: usize,
     pub clients: Vec<String>,
     pub files: Vec<(DocumentId, WorkspacePath, usize)>,
 }
@@ -197,6 +199,7 @@ pub(crate) struct InlineReviewStore {
     active_hunk_id: Option<u64>,
     view_mode: InlineDiffViewMode,
     hunks: Vec<InlineChangeHunk>,
+    conflicts: conflicts::InlineConflictStore,
     /// Documents that had at least one `in_memory_only` Agent edit kept or pending
     /// and should be persisted when the user confirms Keep / Keep All.
     docs_pending_save: HashSet<DocumentId>,
@@ -243,6 +246,74 @@ impl InlineReviewStore {
     #[must_use]
     pub(crate) fn total_count(&self) -> usize {
         self.hunks.len()
+    }
+
+    /// Total number of unresolved multi-agent merge conflicts across all files.
+    #[must_use]
+    pub(crate) fn total_conflicts(&self) -> usize {
+        self.conflicts.total_count()
+    }
+
+    /// Whether there are any pending inline hunks OR unresolved merge conflicts.
+    #[must_use]
+    pub(crate) fn has_any_pending(&self) -> bool {
+        !self.hunks.is_empty() || !self.conflicts.is_empty()
+    }
+
+    /// Records structured multi-agent CoW merge conflicts directly into tracked
+    /// live ranges for unified in-editor resolution.
+    pub(crate) fn record_conflicts(
+        &mut self,
+        workspace: &mut WorkspaceSession,
+        conflicts: &[pica_mcp::PendingMergeConflict],
+    ) {
+        if self.conflicts.record_conflicts(workspace, conflicts) {
+            self.generation = self.generation.saturating_add(1);
+        }
+    }
+
+    /// Resolves one in-editor merge conflict with `choice`.
+    pub(crate) fn resolve_conflict(
+        &mut self,
+        workspace: &mut WorkspaceSession,
+        conflict_id: u64,
+        choice: pica_mcp::MergeChoice,
+        ts: Timestamp,
+    ) -> Result<Option<DocumentId>, String> {
+        let doc = self.conflicts.resolve(workspace, conflict_id, choice, ts)?;
+        if let Some(doc_id) = doc {
+            self.docs_pending_save.insert(doc_id);
+            self.generation = self.generation.saturating_add(1);
+        }
+        Ok(doc)
+    }
+
+    /// Snapshots pending multi-agent merge conflicts for `doc_id`.
+    #[must_use]
+    pub(crate) fn conflict_snapshots_for_doc(
+        &self,
+        doc_id: DocumentId,
+        document: &DocumentSession,
+    ) -> Vec<InlineConflictSnapshot> {
+        self.conflicts.snapshots_for_doc(doc_id, document)
+    }
+
+    /// Snapshots every pending merge conflict across the workspace.
+    #[must_use]
+    pub(crate) fn all_conflict_snapshots(
+        &self,
+        workspace: &WorkspaceSession,
+    ) -> Vec<InlineConflictSnapshot> {
+        self.conflicts.all_snapshots(workspace)
+    }
+
+    /// First pending conflict location for unified `OpenReview` navigation.
+    #[must_use]
+    pub(crate) fn first_conflict_location(
+        &self,
+        workspace: &WorkspaceSession,
+    ) -> Option<(DocumentId, WorkspacePath, BufferOffset)> {
+        self.conflicts.first_location(workspace)
     }
 
     /// Currently focused/navigated hunk ID, if any.
@@ -412,7 +483,8 @@ impl InlineReviewStore {
         self.hunks = remaining;
         self.docs_pending_save.remove(&doc_id);
         self.docs_had_user_draft.remove(&doc_id);
-        if self.hunks.len() != before {
+        let cleared_conflicts = self.conflicts.clear_document(workspace, doc_id);
+        if self.hunks.len() != before || cleared_conflicts {
             self.generation = self.generation.saturating_add(1);
             if self.active_hunk_id.is_none() {
                 self.active_hunk_id = self.hunks.first().map(|h| h.id);
@@ -527,6 +599,8 @@ impl InlineReviewStore {
             total_hunks,
             total_files: files.len(),
             active_doc_hunks,
+            total_conflicts: self.conflicts.total_count(),
+            active_doc_conflicts: active_doc.map_or(0, |id| self.conflicts.count_for_doc(id)),
             clients,
             files,
         }
@@ -550,6 +624,7 @@ impl InlineReviewStore {
 }
 
 mod collision;
+mod conflicts;
 mod resolution;
 
 #[cfg(test)]
@@ -558,6 +633,7 @@ pub(crate) use collision::{
     ActiveCollisionAlert, CollisionUiState, PASSIVE_COLLISION_DISPLAY_TTL_MS, current_epoch_ms,
     evaluate_collision_alert_at,
 };
+pub(crate) use conflicts::InlineConflictSnapshot;
 
 #[cfg(test)]
 #[path = "agent_inline_review_tests.rs"]

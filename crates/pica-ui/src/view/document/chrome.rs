@@ -5,6 +5,16 @@ use super::super::{blocks::*, chrome_tabs::*, launcher::*, leaves::*, *};
 #[allow(unused_imports)]
 use super::{canvas::*, popovers::*, semantic::*, virtualized::*};
 
+/// Returns `true` when the active document pane should display the single
+/// unified in-editor Agent Review Bar (covering merged inline hunks, multi-agent
+/// merge conflicts, open CoW branches, and staged structural proposals).
+#[must_use]
+pub(in crate::view) fn should_show_unified_review_bar(host: &WorkbenchState) -> bool {
+    host.app.inline_review.has_any_pending()
+        || host.workspace.mcp().cow_branch_count() > 0
+        || host.workspace.mcp().proposals().next().is_some()
+}
+
 pub(in crate::view) fn build_inline_review_bar(
     host: &WorkbenchState,
     window_key: &str,
@@ -15,6 +25,8 @@ pub(in crate::view) fn build_inline_review_bar(
         .app
         .inline_review
         .summary(&host.workspace, Some(active_doc));
+    let cow_branches = host.workspace.mcp().cow_branch_count();
+    let pending_proposals = host.workspace.mcp().proposals().count();
     let normalized_clients: Vec<String> = summary
         .clients
         .iter()
@@ -31,10 +43,18 @@ pub(in crate::view) fn build_inline_review_bar(
             normalized_clients.len() - 1
         )
     };
-    let summary_text = if summary.total_files <= 1 {
-        crate::i18n::tr_fmt!("review.inline_summary_one_file", client => client_label, count => summary.total_hunks)
+    let summary_text = if summary.total_hunks > 0 {
+        if summary.total_files <= 1 {
+            crate::i18n::tr_fmt!("review.inline_summary_one_file", client => client_label, count => summary.total_hunks)
+        } else {
+            crate::i18n::tr_fmt!("review.inline_summary_multi_file", client => client_label, files => summary.total_files, count => summary.total_hunks)
+        }
+    } else if summary.total_conflicts > 0 {
+        crate::i18n::tr_fmt!("review.conflicts_badge", count => summary.total_conflicts)
+    } else if cow_branches > 0 {
+        crate::i18n::tr_fmt!("review.cow_branches_badge", count => cow_branches)
     } else {
-        crate::i18n::tr_fmt!("review.inline_summary_multi_file", client => client_label, files => summary.total_files, count => summary.total_hunks)
+        crate::i18n::tr_fmt!("review.proposals_inline_badge", count => pending_proposals)
     };
 
     let mut left = row()
@@ -76,6 +96,29 @@ pub(in crate::view) fn build_inline_review_bar(
             }
             pica_workbench::review_engine::RiskLevel::Normal => {}
         }
+    }
+    if summary.total_conflicts > 0 && summary.total_hunks > 0 {
+        left = left.child(crate::ui_kit::status_badge(
+            crate::i18n::tr_fmt!("review.conflicts_badge", count => summary.total_conflicts),
+            crate::ui_kit::Tone::Warning,
+            theme,
+        ));
+    }
+    if cow_branches > 0 && summary.total_hunks > 0 {
+        left = left.child(crate::ui_kit::status_badge(
+            crate::i18n::tr_fmt!("review.cow_branches_badge", count => cow_branches),
+            crate::ui_kit::Tone::Accent,
+            theme,
+        ));
+    }
+    if pending_proposals > 0
+        && (summary.total_hunks > 0 || cow_branches > 0 || summary.total_conflicts > 0)
+    {
+        left = left.child(crate::ui_kit::status_badge(
+            crate::i18n::tr_fmt!("review.proposals_inline_badge", count => pending_proposals),
+            crate::ui_kit::Tone::Subtle,
+            theme,
+        ));
     }
     if summary.total_files > 1 && summary.active_doc_hunks > 0 {
         let this_file =
@@ -186,6 +229,29 @@ pub(in crate::view) fn build_inline_review_bar(
             .fill(theme.hover),
         );
 
+    if summary.total_conflicts > 0 && summary.total_hunks > 0 {
+        left = left.child(crate::ui_kit::status_badge(
+            crate::i18n::tr_fmt!("review.conflicts_badge", count => summary.total_conflicts),
+            crate::ui_kit::Tone::Warning,
+            theme,
+        ));
+    }
+    if cow_branches > 0 && summary.total_hunks > 0 {
+        left = left.child(crate::ui_kit::status_badge(
+            crate::i18n::tr_fmt!("review.cow_branches_badge", count => cow_branches),
+            crate::ui_kit::Tone::Accent,
+            theme,
+        ));
+    }
+    if pending_proposals > 0
+        && (summary.total_hunks > 0 || cow_branches > 0 || summary.total_conflicts > 0)
+    {
+        left = left.child(crate::ui_kit::status_badge(
+            crate::i18n::tr_fmt!("review.proposals_inline_badge", count => pending_proposals),
+            crate::ui_kit::Tone::Subtle,
+            theme,
+        ));
+    }
     if summary.total_files > 1 && summary.active_doc_hunks > 0 {
         actions = actions.child(
             crate::ui_kit::action_chip_tx(
@@ -203,36 +269,45 @@ pub(in crate::view) fn build_inline_review_bar(
         );
     }
 
-    actions = actions
-        .child(
-            crate::ui_kit::action_chip_tx(
-                "agent-inline-revert-all",
-                crate::i18n::tr("review.inline_revert_all"),
-                crate::ui_kit::Tone::Danger,
-                false,
-                false,
-                theme,
-                move |s: &mut WorkbenchState, _tx| {
-                    let _ = crate::workbench_host::inline_review_revert_all(s);
-                },
+    actions = append_unified_cow_and_proposal_actions(
+        actions,
+        &wk,
+        cow_branches,
+        pending_proposals,
+        theme,
+    );
+    if summary.total_hunks > 0 {
+        actions = actions
+            .child(
+                crate::ui_kit::action_chip_tx(
+                    "agent-inline-revert-all",
+                    crate::i18n::tr("review.inline_revert_all"),
+                    crate::ui_kit::Tone::Danger,
+                    false,
+                    false,
+                    theme,
+                    |s: &mut WorkbenchState, _| {
+                        let _ = crate::workbench_host::inline_review_revert_all(s);
+                    },
+                )
+                .preserve_focus_on_press(true),
             )
-            .preserve_focus_on_press(true),
-        )
-        .child(
-            crate::ui_kit::action_chip_tx(
-                "agent-inline-keep-all",
-                crate::i18n::tr("review.inline_keep_all"),
-                crate::ui_kit::Tone::Primary,
-                true,
-                false,
-                theme,
-                move |s: &mut WorkbenchState, _tx| {
-                    crate::workbench_host::inline_review_keep_all(s);
-                },
-            )
-            .h(22.0)
-            .preserve_focus_on_press(true),
-        );
+            .child(
+                crate::ui_kit::action_chip_tx(
+                    "agent-inline-keep-all",
+                    crate::i18n::tr("review.inline_keep_all"),
+                    crate::ui_kit::Tone::Primary,
+                    true,
+                    false,
+                    theme,
+                    |s: &mut WorkbenchState, _| {
+                        crate::workbench_host::inline_review_keep_all(s);
+                    },
+                )
+                .h(22.0)
+                .preserve_focus_on_press(true),
+            );
+    }
 
     row()
         .key("agent-inline-review-bar")

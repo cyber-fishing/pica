@@ -840,7 +840,7 @@ pub(crate) fn status_bar_section(
             .map(|_| save_state.clone()),
         plugins,
         problem_count: window.sub.problems.badge_count(),
-        review_pending_count: window.sub.review.pending_count(),
+        review_pending_count: state.unified_review_pending_count(window),
         agent_read_only,
         feishu_status,
         target,

@@ -14,7 +14,7 @@ use crate::dock::PaneTab;
 use crate::folders::FolderViewMode;
 use crate::ipc_mcp_host::map_write_mode;
 use crate::menus::MenuCommand;
-use crate::state::WorkbenchState;
+use crate::state::{WindowHost as _, WorkbenchState};
 use crate::status_chrome::StatusAction;
 use crate::workbench_host::{
     ActiveSurface, PendingDirtyAction, SidebarTab, create_quick_blank_note_in_workspace,
@@ -235,13 +235,50 @@ pub(crate) fn dispatch_command_effect(
             });
         }
         CommandEffect::OpenReview if state.is_workspace_session(window_key) => {
-            open_singleton_surface(
-                state,
-                window_key,
-                ActiveSurface::Review,
-                PaneTab::Review,
-                false,
-            );
+            // Unified review presentation: when inline hunks, merge conflicts, or
+            // active CoW branches exist, jump directly into the live editor's
+            // unified review surface instead of splitting into a second panel.
+            if state.app.inline_review.total_count() > 0 {
+                let _ = crate::workbench_host::inline_review_navigate(state, window_key, true, tx);
+            } else if let Some((_, path, offset)) = state
+                .app
+                .inline_review
+                .first_conflict_location(&state.workspace)
+            {
+                let _ = crate::workbench_host::open_workspace_path_for_reveal(
+                    state,
+                    window_key,
+                    path.as_str(),
+                    tx,
+                    move |s, k, _| {
+                        let _ = s.route(k, |w| {
+                            w.select_buffer_range(offset..offset, false);
+                        });
+                    },
+                );
+            } else if let Some(first_path) = state
+                .workspace
+                .mcp()
+                .cow_summaries()
+                .into_iter()
+                .find_map(|b| b.paths.into_iter().next())
+            {
+                let _ = crate::workbench_host::open_workspace_path_for_reveal(
+                    state,
+                    window_key,
+                    &first_path,
+                    tx,
+                    |_, _, _| {},
+                );
+            } else {
+                open_singleton_surface(
+                    state,
+                    window_key,
+                    ActiveSurface::Review,
+                    PaneTab::Review,
+                    false,
+                );
+            }
         }
         CommandEffect::OpenArtifacts if state.is_workspace_session(window_key) => {
             open_singleton_surface(
