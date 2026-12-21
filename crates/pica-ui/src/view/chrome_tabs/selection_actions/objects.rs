@@ -10,7 +10,7 @@ use rune_kit::Menu;
 use super::{chip, tools};
 use crate::i18n::{tr, tr_fmt};
 use crate::rich_islands::media::{ExtractedCstEmbed, ImageSizeSpec};
-use crate::rich_islands::table::table_element_key;
+use crate::rich_islands::table::table_element_key_with_stable;
 use crate::state::{WinKey, WindowHost, WindowView, WorkbenchRead, WorkbenchState};
 use crate::theme::WorkbenchTheme;
 use crate::view::{commit_image_width_resize, document::make_table_callbacks};
@@ -180,7 +180,16 @@ pub(super) fn table(
             })),
         );
     }
-    let menu_key = format!("{}-actions", table_element_key(doc.syntax(), range.start));
+    let block_idx = doc.syntax().top_level_index_at(range.start).unwrap_or(0);
+    let stable_id = state
+        .window
+        .virtual_height_table
+        .borrow()
+        .stable_id(target.id, block_idx);
+    let menu_key = format!(
+        "{}-actions",
+        table_element_key_with_stable(doc.syntax(), range.start, Some(stable_id))
+    );
     let open = state.window.sub.table_menu.is_open_for(&range);
     let toggle = callbacks.on_toggle_menu;
     let trigger = chip(format!("{menu_key}-button"), tr("inspector.more"), theme)

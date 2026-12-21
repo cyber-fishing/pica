@@ -20,6 +20,7 @@ pub(super) struct LandedRaster {
 
 pub(super) struct MathInner {
     pub(super) cache: RenderCache<MathKey, Arc<MathRaster>>,
+    pub(super) last_ready: HashMap<String, (u64, Arc<MathRaster>)>,
     /// LIFO newest-first queue for currently visible formulas.
     pub(super) visible_queue: VecDeque<MathKey>,
     /// FIFO queue for predictive near-viewport formulas.
@@ -179,6 +180,7 @@ impl MathInner {
         self.prefetch_queue.clear();
         self.warmup_queue.clear();
         self.visible_pending.clear();
+        self.last_ready.clear();
     }
 }
 

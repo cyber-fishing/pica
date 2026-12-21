@@ -281,6 +281,23 @@ impl TableModel {
         &self.key
     }
 
+    /// Upgrades this table's element key to use `VirtualHeightTable`'s monotonic
+    /// `stable_id` so even structural `Enter`/`Backspace` edits above the table
+    /// never unmount and remount its Rune subtree.
+    #[must_use]
+    pub(crate) fn with_stable_block_id(
+        mut self,
+        stable_id: u64,
+        syntax: &SyntaxTree,
+        key_prefix: &str,
+    ) -> Self {
+        self.key = format!(
+            "{key_prefix}{}",
+            table_element_key_with_stable(syntax, self.range.start, Some(stable_id))
+        );
+        self
+    }
+
     /// Pane key prefix (`""` or `"pane-N-"`) extracted from this table's key (#549).
     #[must_use]
     pub(crate) fn pane_prefix(&self) -> &str {
@@ -291,12 +308,23 @@ impl TableModel {
 }
 
 pub(crate) fn table_element_key(syntax: &SyntaxTree, start: BufferOffset) -> String {
+    table_element_key_with_stable(syntax, start, None)
+}
+
+pub(crate) fn table_element_key_with_stable(
+    syntax: &SyntaxTree,
+    start: BufferOffset,
+    stable_block_id: Option<u64>,
+) -> String {
     let block_index = syntax.top_level_index_at(start).unwrap_or(0);
     let block_start = syntax
         .top_level_range(block_index)
         .map_or(0, |r| r.start.get());
     let rel = start.get().saturating_sub(block_start);
-    format!("rich-table-r-b{block_index}-{rel}")
+    match stable_block_id {
+        Some(sid) => format!("rich-table-r-s{sid}-{rel}"),
+        None => format!("rich-table-r-b{block_index}-{rel}"),
+    }
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]

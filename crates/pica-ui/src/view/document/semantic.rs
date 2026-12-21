@@ -371,16 +371,9 @@ pub(in crate::view) fn semantic_document(
             caret_in_block,
             || format!("{key_prefix}mblk-{}-s{stable_id}", document_key(id)),
             |is_memoized| {
-                if is_memoized {
+                let inner = if is_memoized {
                     let mut dummy_caret = false;
-                    let inner =
-                        render_semantic_block(&ctx, block, cur_prev, &mut dummy_caret, None);
-                    let wrapper = col().w_full().motion(rune::Spring::NONE).child(inner);
-                    if is_blank_block {
-                        wrapper.no_scroll_anchor()
-                    } else {
-                        wrapper
-                    }
+                    render_semantic_block(&ctx, block, cur_prev, &mut dummy_caret, None)
                 } else {
                     render_semantic_block(
                         &ctx,
@@ -393,6 +386,12 @@ pub(in crate::view) fn semantic_document(
                             None
                         },
                     )
+                };
+                let wrapper = col().w_full().motion(rune::Spring::NONE).child(inner);
+                if is_blank_block {
+                    wrapper.no_scroll_anchor()
+                } else {
+                    wrapper
                 }
             },
         );

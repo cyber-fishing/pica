@@ -70,14 +70,22 @@ pub(super) fn render_math_block_leaf(
             ctx.key_prefix, block.index, leaf.index
         )
     });
+    let stable_id = ctx
+        .state
+        .window
+        .virtual_height_table
+        .borrow()
+        .stable_id(ctx.id, block.index);
     let capture_key = format!(
         "{}math-capture-b{}-{}",
         ctx.key_prefix, block.index, leaf.index
     );
+    let slot_key = format!("{}math-s{stable_id}-l{}", ctx.key_prefix, leaf.index);
     let export_cap_key = capture_key.clone();
     let export_name = format!("formula-{}.png", block.index + 1);
-    let math_inner = block_math_element_styled_numbered(
+    let math_inner = crate::rich_islands::math::block_math_element_styled_slot(
         &ctx.host.app.islands.math,
+        Some(&slot_key),
         body_owned.as_str(),
         theme,
         &ctx.sheet,
@@ -146,9 +154,15 @@ pub(super) fn render_mermaid_leaf(
     let doc_id = ctx.id;
     let pane_id = ctx.pane_id;
     let diagram_offset = leaf.content_range.start.get();
+    let stable_id = ctx
+        .state
+        .window
+        .virtual_height_table
+        .borrow()
+        .stable_id(doc_id, block.index);
     let zoom_key =
         crate::rich_islands::MermaidZoomMap::diagram_key(doc_id, pane_id, diagram_offset);
-    let elem_key = format!("{}mermaid-b{}-l{}", ctx.key_prefix, block.index, leaf.index);
+    let elem_key = format!("{}mermaid-s{stable_id}-l{}", ctx.key_prefix, leaf.index);
     let zoom_lens = ctx.wk.lens(|w| &mut w.sub.mermaid_zoom);
     let current_zoom = ctx.state.window.sub.mermaid_zoom.get(&zoom_key);
     let blk_idx = block.index;
@@ -211,6 +225,12 @@ pub(super) fn try_render_table_leaf(
         *caret_rendered = true;
     }
     let proj_runs = leaf.to_editor_runs();
+    let stable_id = ctx
+        .state
+        .window
+        .virtual_height_table
+        .borrow()
+        .stable_id(ctx.id, block.index);
     let model = TableModel::from_table(
         ctx.document.text(),
         ctx.document.syntax(),
@@ -218,7 +238,8 @@ pub(super) fn try_render_table_leaf(
         &proj_runs,
         ctx.document.revision(),
         ctx.key_prefix,
-    );
+    )
+    .with_stable_block_id(stable_id, ctx.document.syntax(), ctx.key_prefix);
     let mut callbacks = make_table_callbacks(ctx.wk, ctx.id, ctx.pane_id, ctx.document.revision());
     callbacks.inspector_trigger = object_inspector_visible(ctx.state.window);
     let table_math = ctx

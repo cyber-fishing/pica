@@ -51,6 +51,7 @@ impl MathStore {
             shared: Arc::new(MathShared {
                 inner: Mutex::new(MathInner {
                     cache: RenderCache::with_cost_limit(CACHE_CAPACITY, MAX_CACHE_BYTES),
+                    last_ready: HashMap::new(),
                     visible_queue: VecDeque::new(),
                     prefetch_queue: VecDeque::new(),
                     warmup_queue: VecDeque::new(),
@@ -188,6 +189,36 @@ impl MathStore {
         };
         self.spawn_workers(to_spawn);
         Slot::Pending
+    }
+
+    /// Stale-while-revalidate lookup keyed by a stable block `slot_key`: while
+    /// a newly edited/rescaled formula rasterizes in the background, preserves
+    /// the slot's last ready raster from the same theme epoch instead of flashing
+    /// a gray pending placeholder.
+    #[must_use]
+    pub(crate) fn lookup_for_slot(&self, slot_key: &str, key: &MathKey) -> Slot<Arc<MathRaster>> {
+        let slot = self.lookup(key);
+        let mut inner = lock(&self.shared.inner);
+        let epoch = inner.epoch;
+        match &slot {
+            Slot::Ready(raster) => {
+                if inner.last_ready.len() >= CACHE_CAPACITY
+                    && !inner.last_ready.contains_key(slot_key)
+                {
+                    inner.last_ready.clear();
+                }
+                inner
+                    .last_ready
+                    .insert(slot_key.to_owned(), (epoch, Arc::clone(raster)));
+                slot
+            }
+            Slot::Pending => inner
+                .last_ready
+                .get(slot_key)
+                .filter(|(e, _)| *e == epoch)
+                .map_or(Slot::Pending, |(_, r)| Slot::Ready(Arc::clone(r))),
+            Slot::Failed(_) => slot,
+        }
     }
 
     /// Synchronous `<1ms` fast-path lookup used exclusively for the single formula

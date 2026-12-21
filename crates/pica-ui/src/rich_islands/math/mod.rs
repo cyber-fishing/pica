@@ -89,7 +89,8 @@ pub(crate) use self::view_block::{block_math_element, block_math_element_styled}
 #[allow(unused_imports)]
 pub(crate) use self::view_block::{
     block_math_element_styled_immediate, block_math_element_styled_numbered,
-    block_math_preview_immediate, extract_latex_tag, strip_latex_tag,
+    block_math_element_styled_slot, block_math_preview_immediate, extract_latex_tag,
+    strip_latex_tag,
 };
 #[cfg(test)]
 #[allow(unused_imports)]

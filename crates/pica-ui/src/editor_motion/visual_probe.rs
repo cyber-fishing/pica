@@ -52,8 +52,16 @@ pub(super) fn try_probe_live_table_band<S: WindowHost>(
     if cols == 0 {
         return false;
     }
-    let table_key =
-        crate::rich_islands::table::table_element_key(document.syntax(), table.range().start);
+    let stable_id = view
+        .window
+        .virtual_height_table
+        .borrow()
+        .stable_id(prep.fence.document, block_idx);
+    let table_key = crate::rich_islands::table::table_element_key_with_stable(
+        document.syntax(),
+        table.range().start,
+        Some(stable_id),
+    );
     let cell_keys: Vec<(usize, String)> = (0..cols)
         .map(|col| (col, format!("{table_key}-r{target_row}-c{col}")))
         .collect();

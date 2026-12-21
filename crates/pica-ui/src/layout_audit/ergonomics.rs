@@ -629,7 +629,7 @@ fn typing_above_and_inside_rich_islands_never_causes_key_churn_or_skeleton_flash
             .filter_map(|e| e.key)
             .filter(|k| {
                 k.starts_with("rich-table-")
-                    || k.starts_with("mermaid-b")
+                    || k.starts_with("mermaid-s")
                     || k.starts_with("rich-media-")
                     || k.starts_with("inline-math-")
             })
@@ -670,7 +670,7 @@ fn typing_above_and_inside_rich_islands_never_causes_key_churn_or_skeleton_flash
     let before_type = snapshot_island_keys(&rt);
     assert!(
         before_type.iter().any(|k| k.starts_with("rich-table-"))
-            && before_type.iter().any(|k| k.starts_with("mermaid-b")),
+            && before_type.iter().any(|k| k.starts_with("mermaid-s")),
         "baseline must mount both table and Mermaid islands: {before_type:?}"
     );
     rt.ime_frame(rune::Ime::Preedit("ceshi".into(), Some((5, 5)), Vec::new()));
@@ -710,6 +710,57 @@ fn typing_above_and_inside_rich_islands_never_causes_key_churn_or_skeleton_flash
         !has_mermaid_loading_flash,
         "Mermaid live preview flashed back to a loading skeleton on keystroke"
     );
+    // 3. Structural double-Enter in the MIDDLE of a paragraph above Table & Mermaid in a
+    //    >64-block virtualized document must preserve surviving island keys (`stable_id`)!
+    rt.place_caret_at("，后面跟着");
+    settle_math_and_layout(&mut rt);
+    let before_split = snapshot_island_keys(&rt);
+    rt.press_key(rune::Key::Enter);
+    rt.press_key(rune::Key::Enter);
+    rt.frame(crate::test_support::FRAME_DT);
+    assert_frame_calm("structural-double-enter-above-islands", &before_split, &rt);
+
+    // 4. Typing inside a Rust code block must keep syntax highlight spans populated on the
+    //    keystroke frame (stale-while-revalidate, zero flash-to-white).
+    #[cfg(feature = "syntax-highlighting")]
+    {
+        use pica_buffer::TextSource as _;
+        settle_math_and_layout(&mut rt);
+        rt.place_caret_at("v + 0.1");
+        settle_math_and_layout(&mut rt);
+        rt.ime_frame(rune::Ime::Commit(" ".into()));
+        let doc_id = rt.active_doc();
+        let doc = rt.state.workspace.document(doc_id).unwrap();
+        let rust_blk = (0..doc.syntax().top_level_count())
+            .find(|&idx| {
+                doc.syntax()
+                    .top_level_range(idx)
+                    .is_some_and(|r| doc.text().slice(r).contains("fn step"))
+            })
+            .expect("rust code block");
+        let rust_range = doc.syntax().top_level_range(rust_blk).unwrap();
+        let raw_body = doc.text().slice(rust_range).to_string();
+        let body_inner = raw_body
+            .trim_start_matches("```rust\n")
+            .trim_end_matches("```")
+            .trim_end();
+        let src = crate::rich_islands::highlight::CodeSource::from_plain(
+            body_inner,
+            pica_buffer::BufferOffset::ZERO,
+        )
+        .unwrap();
+        let slot = rt
+            .state
+            .app
+            .islands
+            .highlight
+            .lookup_for_owner_in_block(doc_id, rust_blk, &src, "rust", doc.revision())
+            .map(|(_, s)| s);
+        assert!(
+            matches!(slot, Some(crate::rich_islands::highlight::HighlightSlot::Ready(ref spans)) if !spans.is_empty()),
+            "code highlight must preserve stale-while-revalidate spans on active keystroke, got {slot:?}"
+        );
+    }
 }
 
 #[test]
@@ -825,7 +876,7 @@ fn clicking_deep_math_or_mermaid_preserves_scroll_position_in_standard_and_virtu
         let is_mermaid_root = |e: &rune::ElementInfo| {
             let k = key_of(e);
             !e.exiting
-                && k.starts_with("mermaid-b")
+                && k.starts_with("mermaid-s")
                 && !k.ends_with("-capture")
                 && !k.ends_with("-header")
                 && !k.ends_with("-export-png")

@@ -33,8 +33,7 @@ use crate::rich_islands::frontmatter::{
 };
 use crate::rich_islands::highlight::{CodeSource, HighlightSlot, code_body_range_in};
 use crate::rich_islands::math::{
-    block_math_element_styled_numbered, inline_math_box_sized_mode, inline_math_image_sized_mode,
-    inline_math_spans,
+    inline_math_box_sized_mode, inline_math_image_sized_mode, inline_math_spans,
 };
 use crate::rich_islands::media::{
     MediaCallbacks, handle_media_key, leaf_media_embeds, media_island_view_scoped,

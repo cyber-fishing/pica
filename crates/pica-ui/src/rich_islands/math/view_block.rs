@@ -149,6 +149,34 @@ pub(crate) fn block_math_element_styled_numbered(
 ) -> El {
     block_math_element_impl(
         store,
+        None,
+        source,
+        theme,
+        sheet,
+        scale,
+        eq_label,
+        eq_key,
+        avail_width,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+#[must_use]
+pub(crate) fn block_math_element_styled_slot(
+    store: &MathStore,
+    slot_key: Option<&str>,
+    source: &str,
+    theme: WorkbenchTheme,
+    sheet: &crate::layout_engine::DocumentStyleSheet,
+    scale: f32,
+    eq_label: Option<&str>,
+    eq_key: Option<String>,
+    avail_width: Option<f32>,
+) -> El {
+    block_math_element_impl(
+        store,
+        slot_key,
         source,
         theme,
         sheet,
@@ -176,6 +204,7 @@ pub(crate) fn block_math_element_styled_immediate(
 ) -> El {
     block_math_element_impl(
         store,
+        None,
         source,
         theme,
         sheet,
@@ -438,6 +467,7 @@ pub(super) fn block_math_floating_preview_from_slot(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn block_math_element_impl(
     store: &MathStore,
+    slot_key: Option<&str>,
     source: &str,
     theme: WorkbenchTheme,
     sheet: &crate::layout_engine::DocumentStyleSheet,
@@ -511,6 +541,8 @@ pub(super) fn block_math_element_impl(
     };
     let slot = if immediate {
         store.lookup_immediate(&key)
+    } else if let Some(sk) = slot_key {
+        store.lookup_for_slot(sk, &key)
     } else {
         store.lookup(&key)
     };
@@ -533,6 +565,7 @@ pub(super) fn block_math_element_impl(
             let draw_w = (raster.width * fit_ratio).max(1.0);
             let draw_h = (raster.height * fit_ratio).max(1.0);
             let mut box_el = row()
+                .motion(rune::Spring::NONE)
                 .role("img")
                 .label(match eq_label {
                     Some(tag) => format!("Math formula {tag}: {trimmed}"),
@@ -551,6 +584,7 @@ pub(super) fn block_math_element_impl(
             }
             box_el.child(build_numbered_row(
                 el().key("math-raster-px")
+                    .motion(rune::Spring::NONE)
                     .w(draw_w)
                     .h(draw_h)
                     .shrink_by(0.0)
