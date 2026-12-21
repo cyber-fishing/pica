@@ -838,12 +838,7 @@ mod tests {
         let mut ledger = crate::revision::RevisionLedger::default();
         let mut cache = crate::cache::DocumentCache::default();
         let export = pica_export::BundledEnvironment::installed();
-        let mut gate = DocGate {
-            workspace: &mut workspace,
-            ledger: &mut ledger,
-            cache: &mut cache,
-            export: &export,
-        };
+        let mut gate = DocGate::new(&mut workspace, &mut ledger, &mut cache, &export);
         let error = ProposalReview::capture(&mut gate, &action).unwrap_err();
         assert_eq!(error.code, ErrorCode::ReviewUnavailable);
         assert_eq!(error.code.as_str(), "REVIEW_UNAVAILABLE");

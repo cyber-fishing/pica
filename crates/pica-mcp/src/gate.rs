@@ -6,12 +6,13 @@
 //! opened and reconciled with the file on disk, and the client's revision is
 //! a server-wide token (see [`crate::revision`]).
 
-use pica_buffer::TextEdit;
+use pica_buffer::{BufferMetadata, Rope, TextEdit};
 use pica_editor::DocumentSession;
 use pica_markdown::DiagnosticSet;
 use pica_workspace::{DiskState, DocumentId, WorkspacePath, WorkspaceSession};
 
 use crate::cache::DocumentCache;
+use crate::cow::CowBaseHistory;
 use pica_export::ExportEnvironment;
 
 use crate::error::{ErrorCode, ToolFailure};
@@ -25,6 +26,51 @@ pub(crate) struct DocGate<'a> {
     pub(crate) cache: &'a mut DocumentCache,
     /// The bundled export runtime `doc_export` runs on.
     pub(crate) export: &'a dyn ExportEnvironment,
+    /// Optional read-only CoW base history for automatic concurrent multi-agent 3-way merge.
+    pub(crate) cow_history: Option<&'a CowBaseHistory>,
+    /// Temporary historical snapshot session resolved during `open_expecting` when
+    /// a concurrent Agent addresses an older recorded pre-Agent revision in `InlineReview`.
+    cow_snapshot: Option<(DocumentId, DocumentSession)>,
+}
+
+impl<'a> DocGate<'a> {
+    /// Builds a document gate without CoW historical fallback.
+    pub(crate) fn new(
+        workspace: &'a mut WorkspaceSession,
+        ledger: &'a mut RevisionLedger,
+        cache: &'a mut DocumentCache,
+        export: &'a dyn ExportEnvironment,
+    ) -> Self {
+        Self {
+            workspace,
+            ledger,
+            cache,
+            export,
+            cow_history: None,
+            cow_snapshot: None,
+        }
+    }
+
+    /// Enables automatic concurrent CoW fallback against `history`.
+    pub(crate) fn with_cow_history(mut self, history: Option<&'a CowBaseHistory>) -> Self {
+        self.cow_history = history;
+        self
+    }
+
+    /// Looks up a previously recorded pre-Agent base snapshot for `(path, revision)`.
+    pub(crate) fn cow_base_snapshot(
+        &self,
+        path: &WorkspacePath,
+        revision: RevisionToken,
+    ) -> Option<&str> {
+        self.cow_history?.get(path, revision)
+    }
+
+    /// Clears and reports whether the preceding `prepare` resolved against a
+    /// historical CoW base snapshot rather than the live head.
+    pub(crate) fn take_used_cow_snapshot(&mut self) -> bool {
+        self.cow_snapshot.take().is_some()
+    }
 }
 
 /// A document that passed the gate.
@@ -102,10 +148,22 @@ impl DocGate<'_> {
         expected: RevisionToken,
     ) -> Result<Opened, ToolFailure> {
         let opened = self.open(input)?;
-        if opened.revision != expected {
-            return Err(revision_conflict(opened.revision));
+        if opened.revision == expected {
+            self.cow_snapshot = None;
+            return Ok(opened);
         }
-        Ok(opened)
+        if let Some(base_text) = self.cow_base_snapshot(&opened.path, expected) {
+            let dialect = self.workspace.config().dialect;
+            let snapshot_doc =
+                DocumentSession::new(Rope::from(base_text), BufferMetadata::default(), dialect);
+            self.cow_snapshot = Some((opened.id, snapshot_doc));
+            return Ok(Opened {
+                path: opened.path,
+                id: opened.id,
+                revision: expected,
+            });
+        }
+        Err(revision_conflict(opened.revision))
     }
 
     /// The session behind an id the gate returned.
@@ -114,6 +172,11 @@ impl DocGate<'_> {
     ///
     /// Returns [`ErrorCode::Internal`] if the document is gone.
     pub(crate) fn session(&self, id: DocumentId) -> Result<&DocumentSession, ToolFailure> {
+        if let Some((snap_id, ref doc)) = self.cow_snapshot
+            && snap_id == id
+        {
+            return Ok(doc);
+        }
         self.workspace.document(id).ok_or_else(missing_document)
     }
 

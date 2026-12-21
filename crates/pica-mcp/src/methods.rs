@@ -14,11 +14,10 @@ use crate::activity::{AgentTouch, ConcurrentAgentWarning, workspace_touch};
 use crate::clock;
 use crate::command_docs::command_doc;
 use crate::error::{ErrorCode, ToolFailure};
-use crate::gate::DocGate;
-use crate::identity::{ProposalOwner, resolve_client_identity};
+use crate::identity::resolve_client_identity;
 use crate::proposal::ProposalId;
 use crate::server::{McpServer, WriteMode};
-use crate::tools::{self, ToolContext, ToolKind};
+use crate::tools::ToolKind;
 
 /// Maximum operations permitted in one `execute_batch` call.
 const MAX_BATCH_OPERATIONS: usize = 64;
@@ -86,17 +85,18 @@ impl McpServer {
         dry_run_override: bool,
         mut deferred_touches: Option<&mut Vec<AgentTouch>>,
     ) -> Result<Value, ToolFailure> {
-        let tool = self
+        let (tool_index, tool_kind) = self
             .tools
             .iter()
-            .find(|tool| tool.name() == name && (self.live || !tool.live_only()))
+            .enumerate()
+            .find(|(_, tool)| tool.name() == name && (self.live || !tool.live_only()))
+            .map(|(idx, tool)| (idx, tool.kind()))
             .ok_or_else(|| {
                 ToolFailure::new(
                     ErrorCode::InvalidArgument,
                     format!("unknown or unavailable command: {name}"),
                 )
             })?;
-        let tool_kind = tool.kind();
         let effective_mode = mode_override.unwrap_or(self.config.mode);
         let effective_client = Self::resolve_effective_client(client);
         let is_dry_run = dry_run_override
@@ -108,30 +108,13 @@ impl McpServer {
         let arg_path = extract_arg_path(&arguments);
         let arg_targets = extract_arg_targets(&arguments);
 
-        let mut agent_changes = Vec::new();
-        let mut context = ToolContext {
-            gate: DocGate {
-                workspace: &mut self.workspace,
-                ledger: &mut self.ledger,
-                cache: &mut self.cache,
-                export: &*self.export,
-            },
-            mode: effective_mode,
-            client: &effective_client,
-            owner: ProposalOwner {
-                session: None,
-                principal: Some(effective_client.clone()),
-            },
-            proposals: &mut self.proposals,
-            agent_changes: &mut agent_changes,
-            max_payload_bytes: self.config.max_payload_bytes,
-            editor_context: &self.editor_context,
-            pending_reveal: &mut self.pending_reveal,
-            dry_run: dry_run_override,
-        };
-        let res = tools::run(&**tool, &mut context, arguments);
-        self.record_agent_changes(agent_changes);
-        self.tidy();
+        let res = self.run_tool_in_context(
+            tool_index,
+            effective_mode,
+            &effective_client,
+            arguments,
+            dry_run_override,
+        );
         let mut value = match res {
             Ok(value) => value,
             Err(crate::error::ToolError::Failed(failure)) => return Err(failure),

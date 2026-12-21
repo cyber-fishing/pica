@@ -4,16 +4,20 @@
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+use crate::cow::CowSessionStore;
 use crate::error::{ErrorCode, ToolError, ToolFailure};
 use crate::gate::DocGate;
 use crate::identity::ProposalOwner;
 use crate::policy;
 use crate::proposal::ProposalStore;
+use crate::revision::RevisionToken;
 use crate::server::WriteMode;
+use pica_workspace::WorkspacePath;
 
 /// The most text one `doc_read` page returns.
 pub(crate) const MAX_READ_BYTES: usize = 1 << 20;
 
+mod cow_ops;
 mod doc_apply_edits;
 mod doc_apply_lint_fixes;
 mod doc_apply_quickfix;
@@ -62,6 +66,10 @@ pub(crate) struct ToolContext<'a> {
     pub(crate) client: &'a str,
     pub(crate) owner: ProposalOwner,
     pub(crate) proposals: &'a mut ProposalStore,
+    /// Copy-on-Write multi-agent branch store.
+    pub(crate) cow: &'a mut CowSessionStore,
+    /// Pre-Agent canonical snapshots recorded during this call for concurrent 3-way merge.
+    pub(crate) new_base_snapshots: &'a mut Vec<(WorkspacePath, RevisionToken, String)>,
     /// Range-only records of transactions this call actually committed.
     pub(crate) agent_changes: &'a mut Vec<crate::AgentChange>,
     /// The most text one call may carry.
@@ -73,6 +81,8 @@ pub(crate) struct ToolContext<'a> {
     /// When `true`, write tools validate and return exact preview diffs without
     /// mutating disk, live buffers, or the proposal queue.
     pub(crate) dry_run: bool,
+    /// When `true`, write tools stage into the caller's isolated CoW branch.
+    pub(crate) cow_requested: bool,
 }
 
 /// One control-plane semantic command.
@@ -119,6 +129,11 @@ pub(crate) fn registry() -> Vec<Box<dyn Tool>> {
         Box::new(editor::EditorGetContext),
         Box::new(editor::EditorReveal),
         Box::new(proposal_get::ProposalGet),
+        Box::new(cow_ops::CowBegin),
+        Box::new(cow_ops::CowStatus),
+        Box::new(cow_ops::CowRead),
+        Box::new(cow_ops::CowMerge),
+        Box::new(cow_ops::CowDiscard),
     ]
 }
 
@@ -132,23 +147,34 @@ pub(crate) fn run(
     mut args: Value,
 ) -> Result<Value, ToolError> {
     let mut dry_run = ctx.dry_run;
+    let mut cow_requested = ctx.cow_requested;
     if tool.kind() != ToolKind::Read
         && let Some(obj) = args.as_object_mut()
-        && let Some(flag) = obj.remove("dry_run")
     {
-        let requested = flag
-            .as_bool()
-            .ok_or_else(|| ToolError::InvalidParams("dry_run must be a boolean".to_owned()))?;
-        dry_run = dry_run || requested;
+        if let Some(flag) = obj.remove("dry_run") {
+            let requested = flag
+                .as_bool()
+                .ok_or_else(|| ToolError::InvalidParams("dry_run must be a boolean".to_owned()))?;
+            dry_run = dry_run || requested;
+        }
+        if let Some(flag) = obj.remove("cow") {
+            let requested = flag
+                .as_bool()
+                .ok_or_else(|| ToolError::InvalidParams("cow must be a boolean".to_owned()))?;
+            cow_requested = cow_requested || requested;
+        }
     }
     if tool.kind() == ToolKind::Write && ctx.mode == WriteMode::ReadOnly && !dry_run {
         return Err(policy::write_forbidden().into());
     }
     validate_payload(&args, ctx.max_payload_bytes)?;
     let previous_dry_run = ctx.dry_run;
+    let previous_cow = ctx.cow_requested;
     ctx.dry_run = dry_run;
+    ctx.cow_requested = cow_requested;
     let outcome = tool.call(ctx, args);
     ctx.dry_run = previous_dry_run;
+    ctx.cow_requested = previous_cow;
     outcome
 }
 
@@ -229,6 +255,8 @@ mod tests {
             "editor_get_context" => json!({}),
             "editor_reveal" => json!({"path": "a.md"}),
             "proposal_get" => json!({ "proposal_id": 0 }),
+            "cow_begin" | "cow_status" | "cow_merge" | "cow_discard" => json!({}),
+            "cow_read" => json!({ "path": "a.md" }),
             other => panic!("no valid arguments for tool {other}; add them to valid_args"),
         }
     }
@@ -244,6 +272,7 @@ mod tests {
         ledger: RevisionLedger,
         cache: DocumentCache,
         proposals: ProposalStore,
+        cow: CowSessionStore,
     }
 
     impl Parts {
@@ -252,6 +281,7 @@ mod tests {
                 ledger: RevisionLedger::default(),
                 cache: DocumentCache::default(),
                 proposals: ProposalStore::new(8),
+                cow: CowSessionStore::default(),
             }
         }
     }
@@ -263,22 +293,21 @@ mod tests {
         parts: &mut Parts,
     ) -> Result<Value, ToolError> {
         let export = pica_export::BundledEnvironment::installed();
+        let mut snapshots = Vec::new();
         let mut ctx = ToolContext {
-            gate: DocGate {
-                workspace,
-                ledger: &mut parts.ledger,
-                cache: &mut parts.cache,
-                export: &export,
-            },
+            gate: DocGate::new(workspace, &mut parts.ledger, &mut parts.cache, &export),
             mode,
             client: "test",
             owner: ProposalOwner::default(),
             proposals: &mut parts.proposals,
+            cow: &mut parts.cow,
+            new_base_snapshots: &mut snapshots,
             agent_changes: &mut Vec::new(),
             max_payload_bytes: 1 << 20,
             editor_context: &None,
             pending_reveal: &mut None,
             dry_run: false,
+            cow_requested: false,
         };
         run(tool, &mut ctx, valid_args(tool.name()))
     }

@@ -8,7 +8,11 @@ use pica_workspace::WorkspaceSession;
 use serde_json::Value;
 
 use crate::cache::DocumentCache;
-use crate::error::McpError;
+use crate::cow::{
+    CowBaseHistory, CowBranchId, CowBranchSummary, CowMergeReport, CowSessionStore,
+    PendingMergeConflict,
+};
+use crate::error::{ErrorCode, McpError, ToolFailure};
 use crate::gate::DocGate;
 use crate::history::DecisionActor;
 use crate::preview::{PreviewStatus, ProposalManifest, ProposalPreviewPage};
@@ -108,6 +112,10 @@ pub struct McpServer {
     pub(crate) editor_context: Option<Value>,
     pub(crate) pending_reveal: Option<crate::live::RevealRequest>,
     pub(crate) proposals: ProposalStore,
+    /// Copy-on-Write multi-agent session branches and pending merge conflicts.
+    pub(crate) cow: CowSessionStore,
+    /// Bounded pre-Agent canonical snapshot history for automatic concurrent 3-way merge.
+    pub(crate) cow_history: CowBaseHistory,
     /// Actual Agent commits waiting for the desktop foreground to announce.
     pub(crate) agent_changes: Vec<crate::AgentChange>,
     pub(crate) ledger: RevisionLedger,
@@ -128,6 +136,8 @@ impl McpServer {
             editor_context: None,
             pending_reveal: None,
             proposals: ProposalStore::new(config.max_pending_proposals),
+            cow: CowSessionStore::default(),
+            cow_history: CowBaseHistory::default(),
             agent_changes: Vec::new(),
             ledger: RevisionLedger::default(),
             cache: DocumentCache::default(),
@@ -182,6 +192,117 @@ impl McpServer {
     /// Headless servers do not retain these UI-only records.
     pub fn take_agent_changes(&mut self) -> Vec<crate::AgentChange> {
         std::mem::take(&mut self.agent_changes)
+    }
+
+    /// Takes multi-agent CoW merge conflicts generated since the previous
+    /// desktop broadcast so they render in the unified editor review surface.
+    pub fn take_merge_conflicts(&mut self) -> Vec<PendingMergeConflict> {
+        self.cow.take_pending_conflicts()
+    }
+
+    /// Number of currently active Agent Copy-on-Write branches.
+    #[must_use]
+    pub fn cow_branch_count(&self) -> usize {
+        self.cow.branch_count()
+    }
+
+    /// Compact summaries of all active Agent Copy-on-Write branches.
+    #[must_use]
+    pub fn cow_summaries(&self) -> Vec<CowBranchSummary> {
+        self.cow.summaries()
+    }
+
+    /// Merges selected (or all) open CoW branches into the live workspace using
+    /// 3-way/N-branch merge, emitting attributed changes and structured conflicts
+    /// for the unified editor inline review surface.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ToolFailure`] if a target document fails validation or I/O.
+    pub fn cow_merge_branches(
+        &mut self,
+        branch_ids: Option<&[CowBranchId]>,
+    ) -> Result<CowMergeReport, ToolFailure> {
+        if self.config.mode == WriteMode::ReadOnly {
+            return Err(ToolFailure::new(
+                ErrorCode::WriteForbidden,
+                "the server runs in read_only mode; writes are disabled",
+            ));
+        }
+        let persist_to_disk = self.config.mode == WriteMode::AutoApply;
+        let mut agent_changes = Vec::new();
+        let mut new_snapshots = Vec::new();
+        let mut gate = DocGate::new(
+            &mut self.workspace,
+            &mut self.ledger,
+            &mut self.cache,
+            &*self.export,
+        )
+        .with_cow_history(Some(&self.cow_history));
+        let report = self.cow.merge_branches(
+            &mut gate,
+            branch_ids,
+            &mut agent_changes,
+            &mut new_snapshots,
+            persist_to_disk,
+        )?;
+        for (path, rev, text) in new_snapshots {
+            self.cow_history.record(&path, rev, text);
+        }
+        self.record_agent_changes(agent_changes);
+        self.tidy();
+        Ok(report)
+    }
+
+    /// Discards one CoW branch (or all branches when `branch_id` is `None`).
+    pub fn cow_discard_branches(&mut self, branch_id: Option<CowBranchId>) -> Vec<u64> {
+        self.cow.discard(branch_id)
+    }
+
+    /// Runs a registered tool inside a freshly constructed [`crate::tools::ToolContext`],
+    /// recording resulting CoW base snapshots and live Agent changes.
+    pub(crate) fn run_tool_in_context(
+        &mut self,
+        tool_index: usize,
+        effective_mode: WriteMode,
+        effective_client: &str,
+        arguments: Value,
+        dry_run_override: bool,
+    ) -> Result<Value, crate::error::ToolError> {
+        let mut agent_changes = Vec::new();
+        let mut new_base_snapshots = Vec::new();
+        let cow_hist = (effective_mode == WriteMode::InlineReview).then_some(&self.cow_history);
+        let mut context = crate::tools::ToolContext {
+            gate: DocGate::new(
+                &mut self.workspace,
+                &mut self.ledger,
+                &mut self.cache,
+                &*self.export,
+            )
+            .with_cow_history(cow_hist),
+            mode: effective_mode,
+            client: effective_client,
+            owner: crate::identity::ProposalOwner {
+                session: None,
+                principal: Some(effective_client.to_owned()),
+            },
+            proposals: &mut self.proposals,
+            cow: &mut self.cow,
+            new_base_snapshots: &mut new_base_snapshots,
+            agent_changes: &mut agent_changes,
+            max_payload_bytes: self.config.max_payload_bytes,
+            editor_context: &self.editor_context,
+            pending_reveal: &mut self.pending_reveal,
+            dry_run: dry_run_override,
+            cow_requested: false,
+        };
+        let res = crate::tools::run(&*self.tools[tool_index], &mut context, arguments);
+        for (path, rev, text) in new_base_snapshots {
+            self.cow_history.record(&path, rev, text);
+        }
+        self.record_agent_changes(agent_changes);
+        self.tidy();
+        res
     }
 
     /// Returns recently tracked agent touches for this workspace across active
@@ -309,12 +430,12 @@ impl McpServer {
         id: ProposalId,
         expected_plan_hash: &str,
     ) -> Result<ProposalOutcome, McpError> {
-        let mut gate = DocGate {
-            workspace: &mut self.workspace,
-            ledger: &mut self.ledger,
-            cache: &mut self.cache,
-            export: &*self.export,
-        };
+        let mut gate = DocGate::new(
+            &mut self.workspace,
+            &mut self.ledger,
+            &mut self.cache,
+            &*self.export,
+        );
         let mut changes = Vec::new();
         let result = self.proposals.accept(
             &mut gate,

@@ -199,6 +199,41 @@ pub(crate) fn command_doc(name: &str) -> CommandDoc {
             supports_dry_run: false,
             supports_block_ref: false,
         },
+        "cow_begin" => CommandDoc {
+            summary: "Open or reuse an isolated Copy-on-Write branch for multi-agent concurrent editing without mutating live buffers or disk.",
+            args: "{ label?: string, new_branch?: bool }",
+            example: r#"{"label":"refine-intro"}"#,
+            supports_dry_run: false,
+            supports_block_ref: false,
+        },
+        "cow_status" => CommandDoc {
+            summary: "List active Agent Copy-on-Write branches and preview 3-way merge conflicts without mutating documents.",
+            args: "{}",
+            example: r#"{}"#,
+            supports_dry_run: false,
+            supports_block_ref: false,
+        },
+        "cow_read" => CommandDoc {
+            summary: "Read a document from the calling Agent's active Copy-on-Write replica (or live head if untouched).",
+            args: "{ path: string, branch_id?: int }",
+            example: r#"{"path":"guide.md"}"#,
+            supports_dry_run: false,
+            supports_block_ref: false,
+        },
+        "cow_merge" => CommandDoc {
+            summary: "3-way / N-branch merge Copy-on-Write branches into the unified inline review layer (auto-merges non-overlapping edits and surfaces structured conflicts).",
+            args: "{ branch_id?: int, branch_ids?: [int], dry_run?: bool }",
+            example: r#"{}"#,
+            supports_dry_run: true,
+            supports_block_ref: false,
+        },
+        "cow_discard" => CommandDoc {
+            summary: "Discard one or all Copy-on-Write branches with zero mutation to live buffers or disk.",
+            args: "{ branch_id?: int }",
+            example: r#"{"branch_id":1}"#,
+            supports_dry_run: false,
+            supports_block_ref: false,
+        },
         _ => CommandDoc {
             summary: "Pica control-plane command.",
             args: "{ ... }",
@@ -207,4 +242,41 @@ pub(crate) fn command_doc(name: &str) -> CommandDoc {
             supports_block_ref: false,
         },
     }
+}
+
+/// Returns a complete, live-registry-derived capability catalog as JSON for
+/// `pica op capabilities` and `pica --skill` contract verification.
+#[must_use]
+pub fn command_catalog_json() -> serde_json::Value {
+    let tools = crate::tools::registry();
+    let entries: Vec<serde_json::Value> = tools
+        .iter()
+        .map(|tool| {
+            let name = tool.name();
+            let doc = command_doc(name);
+            let kind = match tool.kind() {
+                crate::tools::ToolKind::Read => "read",
+                crate::tools::ToolKind::Write => "write",
+                crate::tools::ToolKind::ArtifactWrite => "artifact_write",
+            };
+            serde_json::json!({
+                "name": name,
+                "kind": kind,
+                "live_only": tool.live_only(),
+                "summary": doc.summary,
+                "args": doc.args,
+                "example": doc.example,
+                "supports_dry_run": doc.supports_dry_run,
+                "supports_cow": kind == "write" && !name.starts_with("cow_"),
+                "supports_block_ref": doc.supports_block_ref,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "cow_merge": true,
+        "unified_inline_review": true,
+        "command_count": entries.len(),
+        "commands": entries,
+    })
 }

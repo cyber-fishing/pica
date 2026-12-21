@@ -30,6 +30,7 @@ pub(crate) fn submit(
 ) -> Result<Value, ToolError> {
     if ctx.dry_run {
         let action = prepare(&mut ctx.gate)?;
+        let _ = ctx.gate.take_used_cow_snapshot();
         let review = ProposalReview::capture(&mut ctx.gate, &action)?;
         let synthetic = PendingAgentProposal {
             id: ProposalId::new(0),
@@ -49,12 +50,73 @@ pub(crate) fn submit(
         }
         return Ok(preview);
     }
+    if ctx.mode == WriteMode::ReadOnly {
+        return Err(write_forbidden().into());
+    }
+
+    // Explicit Copy-on-Write branch staging (`cow: true` or active `cow_begin` branch):
+    // fork & mutate only the Agent's private replica; never touch live buffers or disk.
+    let active_cow_branch = if ctx.cow_requested {
+        Some(ctx.cow.begin_branch(ctx.client, None, false))
+    } else {
+        ctx.cow.active_branch_for(ctx.client)
+    };
+    if let Some(branch_id) = active_cow_branch {
+        let action = prepare(&mut ctx.gate)?;
+        let used_snapshot = ctx.gate.take_used_cow_snapshot();
+        return stage_action_in_cow(ctx, branch_id, action, used_snapshot);
+    }
+
     match ctx.mode {
         WriteMode::ReadOnly => Err(write_forbidden().into()),
         WriteMode::InlineReview => {
             let action = prepare(&mut ctx.gate)?;
+            let used_snapshot = ctx.gate.take_used_cow_snapshot();
             match &action {
-                ProposalAction::Edits { .. } => {
+                ProposalAction::Edits {
+                    path,
+                    base_revision,
+                    edits,
+                } => {
+                    if used_snapshot
+                        && let Some((rev, merged)) = ctx.cow.auto_merge_concurrent_edits(
+                            &mut ctx.gate,
+                            ctx.client,
+                            path,
+                            *base_revision,
+                            edits,
+                            ctx.agent_changes,
+                            ctx.new_base_snapshots,
+                            false,
+                        )?
+                    {
+                        return Ok(json!({
+                            "status": if merged.clean {
+                                "cow_auto_merged"
+                            } else {
+                                "cow_merged_with_conflicts"
+                            },
+                            "path": path.as_str(),
+                            "revision": rev.get(),
+                            "merged_from_revision": base_revision.get(),
+                            "saved": false,
+                            "inline_review": true,
+                            "auto_merged_hunks": merged.hunks.len(),
+                            "conflicts": merged.conflicts,
+                            "clean": merged.clean,
+                        }));
+                    }
+                    // Record pre-Agent canonical text before committing so concurrent
+                    // Agents that read `base_revision` can auto-merge via 3-way merge.
+                    if let Ok(opened) = ctx.gate.open(path.as_str())
+                        && let Ok(doc) = ctx.gate.session(opened.id)
+                    {
+                        ctx.new_base_snapshots.push((
+                            path.clone(),
+                            *base_revision,
+                            doc.text().to_string(),
+                        ));
+                    }
                     let outcome =
                         apply_inner(&mut ctx.gate, ctx.client, &action, ctx.agent_changes, false)?;
                     let mut val = outcome.to_value();
@@ -80,6 +142,7 @@ pub(crate) fn submit(
         }
         WriteMode::ReviewRequired => {
             let action = prepare(&mut ctx.gate)?;
+            let _ = ctx.gate.take_used_cow_snapshot();
             let review = ProposalReview::capture(&mut ctx.gate, &action)?;
             let id = ctx
                 .proposals
@@ -88,8 +151,93 @@ pub(crate) fn submit(
         }
         WriteMode::AutoApply => {
             let action = prepare(&mut ctx.gate)?;
+            let _ = ctx.gate.take_used_cow_snapshot();
             let outcome = apply(&mut ctx.gate, ctx.client, &action, ctx.agent_changes)?;
             Ok(outcome.to_value())
+        }
+    }
+}
+
+/// Stages a validated [`ProposalAction`] into an Agent's isolated CoW branch
+/// without modifying the canonical buffer or on-disk files.
+fn stage_action_in_cow(
+    ctx: &mut ToolContext<'_>,
+    branch_id: crate::cow::CowBranchId,
+    action: ProposalAction,
+    used_snapshot: bool,
+) -> Result<Value, ToolError> {
+    match action {
+        ProposalAction::Edits {
+            path,
+            base_revision,
+            edits,
+        } => {
+            let base_text = if used_snapshot {
+                ctx.gate
+                    .cow_base_snapshot(&path, base_revision)
+                    .map(str::to_owned)
+                    .ok_or_else(|| {
+                        ToolFailure::new(
+                            ErrorCode::RevisionConflict,
+                            "CoW base snapshot is no longer available",
+                        )
+                    })?
+            } else {
+                let opened = ctx.gate.open(path.as_str())?;
+                ctx.gate.session(opened.id)?.text().to_string()
+            };
+            let (edit_count, cow_bytes) =
+                ctx.cow
+                    .stage_edits(branch_id, path.clone(), base_revision, &base_text, &edits)?;
+            Ok(json!({
+                "status": "cow_staged",
+                "cow": true,
+                "branch_id": branch_id.get(),
+                "client": ctx.client,
+                "path": path.as_str(),
+                "base_revision": base_revision.get(),
+                "edit_count": edit_count,
+                "cow_bytes": cow_bytes,
+                "saved": false,
+                "applied": false,
+            }))
+        }
+        ProposalAction::Create { path, content } => {
+            ctx.gate.check_new_target(&path)?;
+            ctx.cow.stage_create(branch_id, path.clone(), content)?;
+            Ok(json!({
+                "status": "cow_staged",
+                "cow": true,
+                "branch_id": branch_id.get(),
+                "client": ctx.client,
+                "path": path.as_str(),
+                "kind": "create",
+                "saved": false,
+                "applied": false,
+            }))
+        }
+        ProposalAction::Rename { from, to, .. } => {
+            ctx.gate.check_existing_source(&from)?;
+            ctx.gate.check_new_target(&to)?;
+            ctx.cow.stage_rename(branch_id, from.clone(), to.clone())?;
+            Ok(json!({
+                "status": "cow_staged",
+                "cow": true,
+                "branch_id": branch_id.get(),
+                "client": ctx.client,
+                "from": from.as_str(),
+                "to": to.as_str(),
+                "kind": "rename",
+                "saved": false,
+                "applied": false,
+            }))
+        }
+        ProposalAction::Export(_) => {
+            let review = ProposalReview::capture(&mut ctx.gate, &action)?;
+            let id = ctx
+                .proposals
+                .add(ctx.client, ctx.owner.clone(), action, review)?;
+            Ok(json!({ "status": "pending_review", "proposal_id": id.get() }))
         }
     }
 }

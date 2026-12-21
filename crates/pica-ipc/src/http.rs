@@ -101,13 +101,13 @@ pub fn required_scope_for_command(command: &str) -> TokenScope {
             | "proposal_list"
             | "proposal_get"
             | "pica_guide"
-    ) || command.starts_with("read_")
+    ) || matches!(command, "cow_status" | "cow_read")
+        || command.starts_with("read_")
         || command.starts_with("get_")
         || command.starts_with("list_")
     {
         return TokenScope::ReadOnly;
     }
-
     if matches!(
         command,
         "daemon_stop"

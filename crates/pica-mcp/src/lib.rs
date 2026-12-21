@@ -19,11 +19,14 @@ mod cache;
 mod clock;
 mod command_docs;
 mod convert;
+mod cow;
+mod cow_types;
 mod error;
 mod gate;
 mod history;
 mod identity;
 mod live;
+mod merge;
 mod methods;
 mod policy;
 mod preview;
@@ -39,6 +42,11 @@ pub use activity::{
     AgentActivityTracker, AgentChange, AgentEditRange, AgentTouch, ConcurrentAgentWarning,
     DEFAULT_COLLISION_WINDOW_MS,
 };
+pub use command_docs::command_catalog_json;
+pub use cow::{
+    CowBaseHistory, CowBranch, CowBranchId, CowBranchSummary, CowDocumentReplica, CowMergeReport,
+    CowMergedFileReport, CowSessionStore, PendingMergeConflict,
+};
 pub use error::{ErrorCode, McpError, ToolFailure};
 pub use history::{DecisionActor, ProposalState, ReviewDecision};
 pub use identity::{
@@ -46,6 +54,11 @@ pub use identity::{
     resolve_client_identity, resolve_client_identity_with,
 };
 pub use live::{ExportApprovalJob, ExportApprovalResult, RevealRequest};
+pub use merge::{
+    AgentBranchInput, ConflictVariant, MergeChoice, MergeConflict, MergedHunk, MultiMergeResult,
+    ThreeWayOutcome, apply_conflict_resolution, multi_branch_merge, resolve_conflict_text,
+    three_way_merge,
+};
 pub use methods::BatchOperation;
 pub use preview::{PreviewHunk, PreviewStatus, ProposalManifest, ProposalPreviewPage};
 pub use proposal::{

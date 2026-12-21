@@ -74,12 +74,12 @@ impl McpServer {
         let root = self.workspace.root().to_owned();
         let environment = self.export.clone();
         let job = ExportJob::capture(
-            &mut DocGate {
-                workspace: &mut self.workspace,
-                ledger: &mut self.ledger,
-                cache: &mut self.cache,
-                export: &*self.export,
-            },
+            &mut DocGate::new(
+                &mut self.workspace,
+                &mut self.ledger,
+                &mut self.cache,
+                &*self.export,
+            ),
             action.clone(),
         )?;
         Ok(Some(ExportApprovalJob {
@@ -116,12 +116,12 @@ impl McpServer {
             .into());
         }
         let result = self.proposals.accept_with(
-            &mut DocGate {
-                workspace: &mut self.workspace,
-                ledger: &mut self.ledger,
-                cache: &mut self.cache,
-                export: &*self.export,
-            },
+            &mut DocGate::new(
+                &mut self.workspace,
+                &mut self.ledger,
+                &mut self.cache,
+                &*self.export,
+            ),
             id,
             &expected_plan_hash,
             DecisionActor::Human,
