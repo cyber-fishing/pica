@@ -221,19 +221,38 @@ pub(super) fn detect_and_build_docked_preview(
 }
 
 /// Composes `scroll_pane` with an optional docked rich-block preview panel
-/// (side-by-side when `side_w > 0.0`, top/bottom split on narrow panes).
-pub(super) fn compose_with_docked_preview(scroll_pane: El, preview: Option<(El, f32)>) -> El {
-    let Some((preview_pane, side_w)) = preview else {
-        return scroll_pane;
+/// inside a permanent keyed host so opening, closing, or switching between
+/// right and bottom docking NEVER changes `document-scroll`'s Rune tree path
+/// or resets its scroll offset back to the top of the document.
+pub(super) fn compose_with_docked_preview(
+    key_prefix: &str,
+    scroll_pane: El,
+    preview: Option<(El, f32)>,
+) -> El {
+    let (right_preview, bottom_preview) = match preview {
+        Some((pane, side_w)) if side_w > 0.0 => (Some(pane), None),
+        Some((pane, _)) => (None, Some(pane)),
+        None => (None, None),
     };
-    let container = if side_w > 0.0 { row() } else { col() };
-    container
+    col()
+        .key(format!("{key_prefix}document-preview-host"))
+        .motion(rune::Spring::NONE)
         .w_full()
         .grow(1.0)
         .min_w(0.0)
         .min_h(0.0)
-        .child(scroll_pane)
-        .child(preview_pane)
+        .child(
+            row()
+                .key(format!("{key_prefix}document-preview-row"))
+                .motion(rune::Spring::NONE)
+                .w_full()
+                .grow(1.0)
+                .min_w(0.0)
+                .min_h(0.0)
+                .child(scroll_pane)
+                .children(right_preview),
+        )
+        .children(bottom_preview)
 }
 
 /// Returns `(docked_preview_el, consumed_right_width)` when the focused Live
@@ -398,6 +417,7 @@ fn build_docked_rich_preview(
                 s.route(k, |w| {
                     w.select_buffer_range(exit_offset..exit_offset, false);
                 });
+                tx.instant();
                 tx.focus(s.active_editor_key(k), false);
             }))
             .child(

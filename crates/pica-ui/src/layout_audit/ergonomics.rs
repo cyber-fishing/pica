@@ -711,3 +711,181 @@ fn typing_above_and_inside_rich_islands_never_causes_key_churn_or_skeleton_flash
         "Mermaid live preview flashed back to a loading skeleton on keystroke"
     );
 }
+
+#[test]
+fn clicking_deep_math_or_mermaid_preserves_scroll_position_in_standard_and_virtual_docs() {
+    for (virtualized, filler_before, filler_after, vw, max_line_w, font_size) in [
+        (false, 18usize, 6usize, 1280.0_f32, 688.0_f32, 16.0_f32),
+        (true, 45usize, 30usize, 1280.0_f32, 688.0_f32, 16.0_f32),
+        (true, 45usize, 30usize, 1080.0_f32, 960.0_f32, 20.0_f32),
+    ] {
+        let mut md = String::from("# 第 4 讲 蒙特卡洛学习\n\n## 内容提要\n\n");
+        for i in 0..filler_before {
+            md.push_str(&format!(
+                "{}. 第 {i} 段正文内容，用于在公式与 Mermaid 块之前拉开足够高的滚动距离，确保用户滚动到页面深处再点击块。\n\n",
+                i + 1
+            ));
+        }
+        md.push_str(concat!(
+            "$$\n",
+            "\\begin{array}{l}\n",
+            "\\textbf{算法：探索性起步蒙特卡洛控制（MC ES）} \\\\\n",
+            "Q(S_t, A_t) \\leftarrow \\text{average}(\\text{Returns}(S_t, A_t)) \\\\\n",
+            "\\pi(S_t) \\leftarrow \\arg\\max_a Q(S_t, a)\n",
+            "\\end{array}\n",
+            "$$\n\n",
+            "下面用 Mermaid 回溯图进一步展示单轨迹采样的完整路径：\n\n",
+            "```mermaid\n",
+            "flowchart TD\n",
+            "    MS0((\"状态 S_t\")) --> MA0[\"动作 A_t\"]\n",
+            "    MA0 -->|\"奖励 R_t\"| MS1((\"状态 S_{t+1}\"))\n",
+            "```\n\n",
+            "收尾过渡段，用于退出 Mermaid 预览后保持滚动位置稳定。\n\n",
+        ));
+        for i in 0..filler_after {
+            md.push_str(&format!("尾部段落 {i}，保持下方有足够滚动余量。\n\n"));
+        }
+
+        let mut rt = boot_audit(&[("mc.md", &md)], "mc.md", (vw, 760.0), true);
+        rt.with_tx(|s, _| {
+            let w = s.windows.get_mut(crate::state::MAIN_WINDOW_KEY).unwrap();
+            w.sub.sidebar_collapsed = true;
+            w.outline_inspector_open = false;
+            w.settings_panel.update_typography(|t| {
+                t.max_line_width = max_line_w;
+                t.font_size = font_size;
+            });
+            assert!(w.settings_panel.save());
+        });
+        settle_math_and_layout(&mut rt);
+
+        // Scroll deep down in <half-viewport steps so we never jump past the math block.
+        for _ in 0..36 {
+            if rt.elements().iter().any(|e| {
+                !e.exiting
+                    && key_of(e).starts_with("math-capture-b")
+                    && e.visible[3] >= (e.rect[3] * 0.6).min(80.0)
+                    && e.visible[3] > 20.0
+            }) {
+                break;
+            }
+            rt.scroll_wheel("document-scroll", 2, -160.0);
+            settle_math_and_layout(&mut rt);
+        }
+        let math_key = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && key_of(e).starts_with("math-capture-b") && e.visible[3] > 20.0)
+            .and_then(|e| e.key)
+            .expect("deep math block must scroll into view");
+        let scroll_before_math = rt.main_win().editor_scroll_y.get();
+        assert!(
+            scroll_before_math > 400.0,
+            "virtualized={virtualized}: expected deep scroll position (>400pt), got {scroll_before_math:.1}pt"
+        );
+
+        // Click the math block -> right preview mounts, left editor MUST NOT jump back to top!
+        rt.click_frame(&math_key);
+        settle_math_and_layout(&mut rt);
+        super::audit_runtime(&rt).assert_clean(&format!("deep-math-click-virtual={virtualized}"));
+        assert!(
+            rt.has_key_prefix("math-live-preview-b"),
+            "virtualized={virtualized}: clicking deep math block must mount docked live preview"
+        );
+        let scroll_after_math = rt.main_win().editor_scroll_y.get();
+        assert!(
+            scroll_after_math > 300.0,
+            "virtualized={virtualized}: clicking deep math block reset scroll_y from \
+             {scroll_before_math:.1}pt back to {scroll_after_math:.1}pt (jumped to top of page!)"
+        );
+        let raw_math_visible = rt.elements().iter().any(|e| {
+            !e.exiting
+                && key_of(e).starts_with("leaf-")
+                && e.text.as_deref().is_some_and(|t| t.contains("MC ES"))
+                && e.visible[3] > 10.0
+        });
+        assert!(
+            raw_math_visible,
+            "virtualized={virtualized}: revealed raw LaTeX source must remain visible in left pane \
+             (scroll_y={scroll_after_math:.1}pt)"
+        );
+
+        // Clicking Done closes preview and MUST ALSO preserve deep scroll position!
+        rt.click_frame("rich-preview-done");
+        settle_math_and_layout(&mut rt);
+        assert!(!rt.has_key_prefix("math-live-preview-b"));
+        let scroll_after_done = rt.main_win().editor_scroll_y.get();
+        assert!(
+            scroll_after_done > 300.0,
+            "virtualized={virtualized}: closing math preview reset scroll_y from \
+             {scroll_after_math:.1}pt back to {scroll_after_done:.1}pt"
+        );
+
+        // Now scroll slightly if needed so the Mermaid block center is genuinely onscreen.
+        let is_mermaid_root = |e: &rune::ElementInfo| {
+            let k = key_of(e);
+            !e.exiting
+                && k.starts_with("mermaid-b")
+                && !k.ends_with("-capture")
+                && !k.ends_with("-header")
+                && !k.ends_with("-export-png")
+                && !k.ends_with("-canvas")
+        };
+        for _ in 0..16 {
+            if rt.elements().iter().any(|e| {
+                is_mermaid_root(e)
+                    && e.visible[3] >= (e.rect[3] * 0.65).min(120.0)
+                    && e.visible[3] > 30.0
+            }) {
+                break;
+            }
+            rt.scroll_wheel("document-scroll", 2, -160.0);
+            settle_math_and_layout(&mut rt);
+        }
+        let mermaid_key = rt
+            .elements()
+            .into_iter()
+            .find(|e| is_mermaid_root(e) && e.visible[3] > 30.0)
+            .and_then(|e| e.key)
+            .expect("deep Mermaid block must be visible");
+        let scroll_before_mermaid = rt.main_win().editor_scroll_y.get();
+        rt.click_frame(&mermaid_key);
+        settle_math_and_layout(&mut rt);
+        super::audit_runtime(&rt)
+            .assert_clean(&format!("deep-mermaid-click-virtual={virtualized}"));
+        assert!(
+            rt.has_key_prefix("mermaid-live-preview-b"),
+            "virtualized={virtualized}: clicking deep Mermaid block must mount docked live preview"
+        );
+        let scroll_after_mermaid = rt.main_win().editor_scroll_y.get();
+        assert!(
+            scroll_after_mermaid > 300.0,
+            "virtualized={virtualized}: clicking deep Mermaid block reset scroll_y from \
+             {scroll_before_mermaid:.1}pt back to {scroll_after_mermaid:.1}pt"
+        );
+        let raw_mermaid_visible = rt.elements().iter().any(|e| {
+            !e.exiting
+                && key_of(e).starts_with("leaf-")
+                && e.text
+                    .as_deref()
+                    .is_some_and(|t| t.contains("flowchart TD"))
+                && e.visible[3] > 10.0
+        });
+        assert!(
+            raw_mermaid_visible,
+            "virtualized={virtualized}: revealed raw Mermaid source must remain visible in left pane \
+             (scroll_y={scroll_after_mermaid:.1}pt)"
+        );
+
+        // Closing Mermaid preview must also keep deep scroll position intact.
+        rt.click_frame("rich-preview-done");
+        settle_math_and_layout(&mut rt);
+        assert!(!rt.has_key_prefix("mermaid-live-preview-b"));
+        let scroll_after_mermaid_done = rt.main_win().editor_scroll_y.get();
+        assert!(
+            scroll_after_mermaid_done > 300.0,
+            "virtualized={virtualized}: closing Mermaid preview reset scroll_y from \
+             {scroll_after_mermaid:.1}pt back to {scroll_after_mermaid_done:.1}pt"
+        );
+    }
+}

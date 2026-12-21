@@ -31,6 +31,8 @@ pub(super) fn focus_block_offset(
             w.select_buffer_range(at..at, false);
         }
     });
+    tx.instant();
+    crate::input::reveal_caret(tx);
     tx.focus(state.active_editor_key(&k), false);
 }
 

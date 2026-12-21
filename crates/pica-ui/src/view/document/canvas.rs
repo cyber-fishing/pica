@@ -665,6 +665,7 @@ fn document_view_inner(
         .min_w(0.0)
         .min_h(0.0);
     doc_col.child(super::rich_preview::compose_with_docked_preview(
+        &key_prefix,
         scroll_pane_el,
         docked_preview,
     ))
