@@ -34,7 +34,7 @@ use pica_settings::{
 };
 use rune::{Color, TextStyle};
 
-use crate::theme::{WorkbenchTheme, resolve_color_spec};
+use crate::theme::{WorkbenchTheme, mix_surface, resolve_color_spec};
 
 /// Resolved layout-safe styling for one user-defined custom inline syntax rule.
 #[derive(Clone, Debug)]
@@ -57,7 +57,7 @@ impl ResolvedCustomInlineStyle {
             .background
             .as_deref()
             .and_then(|s| resolve_color_spec(s, theme))
-            .map(|c| c.alpha(if theme.dark { 0.24 } else { 0.18 }));
+            .map(|c| mix_surface(theme.paper, c, if theme.dark { 0.14 } else { 0.16 }));
         let radius = rule.border_radius.unwrap_or(4.0).clamp(0.0, 12.0);
         let font_scale = rule.font_scale.unwrap_or(1.0).clamp(0.75, 1.35);
         let icon_prefix = rule
@@ -138,15 +138,14 @@ impl ResolvedCustomBlockBox {
             .as_deref()
             .and_then(|s| resolve_color_spec(s, theme));
         let background = match base_tint {
-            Some(c) => c.alpha(if theme.dark { 0.14 } else { 0.08 }),
+            Some(c) => mix_surface(theme.paper, c, if theme.dark { 0.08 } else { 0.09 }),
             None => theme.sunken,
         };
         let border_color = rule
             .border_color
             .as_deref()
             .and_then(|s| resolve_color_spec(s, theme))
-            .map(|c| c.alpha(if theme.dark { 0.36 } else { 0.28 }))
-            .or(Some(theme.rule));
+            .map(|c| mix_surface(theme.paper, c, if theme.dark { 0.24 } else { 0.28 }));
         let accent_bar_color = rule
             .accent_bar_color
             .as_deref()
@@ -1122,7 +1121,7 @@ fn resolve_inline(
         .background
         .as_deref()
         .and_then(|s| resolve_color_spec(s, theme))
-        .map(|c| c.alpha(if theme.dark { 0.18 } else { 0.12 }))
+        .map(|c| mix_surface(theme.paper, c, if theme.dark { 0.10 } else { 0.12 }))
         .or(defaults.background);
     let font_scale = ov
         .font_scale
@@ -1183,7 +1182,7 @@ fn resolve_block(
         .background
         .as_deref()
         .and_then(|s| resolve_color_spec(s, theme))
-        .map(|c| c.alpha(if theme.dark { 0.16 } else { 0.10 }))
+        .map(|c| mix_surface(theme.paper, c, if theme.dark { 0.08 } else { 0.10 }))
         .or(defaults.background);
     let accent_color = ov
         .accent_color

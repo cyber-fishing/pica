@@ -1,10 +1,7 @@
 //! Shared Rune UI primitives, overlay shells, and cross-panel utilities for `pica-ui`.
 //!
-//! Static containers (`card`, `sunken_card`, `status_badge`, `action_chip`) stay
-//! strictly opaque/tonal with zero persistent `.backdrop_blur(...)` (honoring `#500`),
-//! while floating overlays (`modal_shell`, `spotlight_modal`) route through
-//! [`crate::theme::frosted_surface`] (`SystemMaterial::Popover`). Every interactive
-//! control preserves accessible roles, labels, keyboard focus rings, and stable keys.
+//! All containers and overlays stay strictly opaque/tonal with zero glassmorphism,
+//! zero `backdrop_blur`, and calibrated dark/light semantic surfaces (#500, #583).
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -18,7 +15,7 @@ use rune_kit::{Button, ButtonVariant, Dialog, Kit};
 
 use crate::i18n;
 use crate::status_chrome::ToastSeverity;
-use crate::theme::{WorkbenchTheme, focus_color, frosted_surface};
+use crate::theme::{CalloutFamily, WorkbenchTheme, focus_color, frosted_surface, mix_surface};
 
 /// Semantic tonal family shared across badges, chips, banners, and status indicators.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,13 +53,16 @@ pub(crate) struct PanelNotice<A = ()> {
     pub action: Option<A>,
 }
 
-fn tone_colors(tone: Tone, active: bool, theme: WorkbenchTheme) -> (Color, Color, Color) {
+pub(crate) fn tone_colors(
+    tone: Tone,
+    active: bool,
+    theme: WorkbenchTheme,
+) -> (Color, Color, Color) {
     let (soft, hover) = if theme.dark {
-        (0.16, 0.24)
+        (0.08, 0.13)
     } else {
-        (0.10, 0.16)
+        (0.09, 0.15)
     };
-    let pair = |c: Color| (c.alpha(soft), c.alpha(hover), c);
     match tone {
         Tone::Neutral if active => (theme.raised, theme.raised, theme.ink),
         Tone::Neutral => (Color::TRANSPARENT, theme.hover, theme.muted),
@@ -71,15 +71,25 @@ fn tone_colors(tone: Tone, active: bool, theme: WorkbenchTheme) -> (Color, Color
             theme.hover,
             if active { theme.ink } else { theme.muted },
         ),
-        Tone::Accent => pair(theme.accent),
+        Tone::Accent => (
+            mix_surface(theme.paper, theme.accent, soft),
+            mix_surface(theme.paper, theme.accent, hover),
+            theme.accent,
+        ),
         Tone::Primary => (
             theme.accent,
-            theme.accent.alpha(0.88),
+            mix_surface(theme.accent, theme.paper, 0.10),
             theme.kit().c.text_contrast,
         ),
-        Tone::Success => pair(theme.saved),
-        Tone::Warning => pair(theme.warning),
-        Tone::Danger => pair(theme.error),
+        Tone::Success => (theme.sunken, theme.hover, theme.saved),
+        Tone::Warning => {
+            let (ink, fill) = theme.callout_colors(CalloutFamily::Warning);
+            (fill, mix_surface(theme.paper, theme.warning, hover), ink)
+        }
+        Tone::Danger => {
+            let (ink, fill) = theme.callout_colors(CalloutFamily::Danger);
+            (fill, mix_surface(theme.paper, theme.error, hover), ink)
+        }
     }
 }
 
@@ -240,18 +250,14 @@ pub(crate) fn icon_button_tx<S: 'static>(
         )
 }
 
-fn subtle_fill(
-    tone: Tone,
-    ink: Color,
-    alpha_dark: f32,
-    alpha_light: f32,
-    theme: WorkbenchTheme,
-) -> Color {
+fn subtle_fill(tone: Tone, ink: Color, theme: WorkbenchTheme) -> Color {
     match tone {
         Tone::Neutral => Color::TRANSPARENT,
-        Tone::Subtle => theme.sunken,
+        Tone::Subtle | Tone::Success => theme.sunken,
         Tone::Primary => theme.accent,
-        _ => ink.alpha(if theme.dark { alpha_dark } else { alpha_light }),
+        Tone::Warning => theme.callout_colors(CalloutFamily::Warning).1,
+        Tone::Danger => theme.callout_colors(CalloutFamily::Danger).1,
+        Tone::Accent => mix_surface(theme.paper, ink, if theme.dark { 0.08 } else { 0.09 }),
     }
 }
 
@@ -265,7 +271,7 @@ pub(crate) fn status_badge(label: impl Into<String>, tone: Tone, theme: Workbenc
         .py(1.5)
         .radius(3.0)
         .center()
-        .fill(subtle_fill(tone, ink, 0.12, 0.08, theme))
+        .fill(subtle_fill(tone, ink, theme))
         .child(text(label.into()).font(theme.micro).color(ink))
 }
 
@@ -281,7 +287,8 @@ pub(crate) fn stat_pill(label: String, value: String, theme: WorkbenchTheme) -> 
         .child(text(value).font(theme.mono_sm).color(theme.ink))
 }
 
-/// Open full-width editorial alert strip with a restrained left hairline.
+/// Open full-width editorial alert strip; reserves a 2px left hairline strictly
+/// for `Warning` and `Danger` alerts (#583).
 #[must_use]
 pub(crate) fn notice_banner(
     key: &'static str,
@@ -289,28 +296,24 @@ pub(crate) fn notice_banner(
     tone: Tone,
     theme: WorkbenchTheme,
 ) -> El {
-    let (_, _, ink) = tone_colors(tone, true, theme);
-    let fill = if matches!(tone, Tone::Neutral | Tone::Subtle) {
+    let (fill, _, ink) = tone_colors(tone, true, theme);
+    let bg = if matches!(tone, Tone::Neutral) {
         theme.sunken
     } else {
-        ink.alpha(if theme.dark { 0.09 } else { 0.06 })
+        fill
     };
-    col()
-        .key(key)
-        .w_full()
-        .min_w(0.0)
-        .px(10.0)
-        .py(7.0)
-        .fill(fill)
-        .border_sides([0.0, 0.0, 0.0, 2.0], ink.alpha(0.60))
-        .child(
-            text(message.into())
-                .font(theme.detail)
-                .color(ink)
-                .w_full()
-                .min_w(0.0)
-                .wrap_anywhere(),
-        )
+    let mut box_el = col().key(key).w_full().min_w(0.0).px(10.0).py(7.0).fill(bg);
+    if matches!(tone, Tone::Warning | Tone::Danger) {
+        box_el = box_el.border_sides([0.0, 0.0, 0.0, 2.0], ink.alpha(0.65));
+    }
+    box_el.child(
+        text(message.into())
+            .font(theme.detail)
+            .color(ink)
+            .w_full()
+            .min_w(0.0)
+            .wrap_anywhere(),
+    )
 }
 
 /// Section header row with a compact label and optional right-aligned trailing element.
@@ -339,7 +342,7 @@ pub(crate) fn section_header(
     header
 }
 
-/// Centered empty / zero-match guidance block with accessible status semantics.
+/// Left-aligned empty / zero-match guidance block with accessible status semantics.
 #[must_use]
 pub(crate) fn empty_state(
     key: impl Into<String>,
@@ -360,7 +363,7 @@ pub(crate) fn empty_state(
         .px(16.0)
         .py(24.0)
         .gap(4.0)
-        .items_center()
+        .items_start()
         .child(
             text(heading_str)
                 .font(theme.ui)
@@ -509,11 +512,11 @@ pub(crate) fn mount_dialog<S: 'static>(
     dlg.build(kit, overlays);
 }
 
-/// Derives a `rune-kit::Kit` whose primary dialog surface uses Pica's calm frosted tint.
+/// Derives a `rune-kit::Kit` whose primary dialog surface uses Pica's opaque raised surface.
 #[must_use]
 pub(crate) fn frosted_dialog_kit(theme: WorkbenchTheme) -> Kit {
     let mut kit = theme.kit();
-    kit.c.layer_01 = theme.raised.alpha(if theme.dark { 0.88 } else { 0.92 });
+    kit.c.layer_01 = theme.raised;
     kit
 }
 

@@ -306,12 +306,12 @@ impl WorkbenchTheme {
                 selection: accent.alpha(0.30),
                 find_match: oklch(0.68, 0.105, 78.0).alpha(0.28),
                 find_active: oklch(0.74, 0.125, 62.0).alpha(0.50),
-                agent_highlight: oklch(0.72, 0.088, 222.0).alpha(0.18),
+                agent_highlight: accent.alpha(0.16),
                 preedit: oklch(0.765, 0.046, 248.0),
                 error: oklch(0.72, 0.115, 24.0),
                 warning: oklch(0.77, 0.102, 76.0),
-                info: oklch(0.73, 0.095, 246.0),
-                saved: oklch(0.72, 0.088, 222.0),
+                info: accent,
+                saved: oklch(0.785, 0.010, 255.0),
                 syntax,
                 title,
                 heading_md,
@@ -345,12 +345,12 @@ impl WorkbenchTheme {
                 selection: accent.alpha(0.24),
                 find_match: oklch(0.84, 0.13, 86.0).alpha(0.42),
                 find_active: oklch(0.76, 0.15, 62.0).alpha(0.60),
-                agent_highlight: oklch(0.47, 0.11, 224.0).alpha(0.13),
+                agent_highlight: accent.alpha(0.12),
                 preedit: oklch(0.415, 0.056, 250.0),
                 error: oklch(0.48, 0.135, 24.0),
                 warning: oklch(0.52, 0.13, 68.0),
-                info: oklch(0.47, 0.13, 250.0),
-                saved: oklch(0.47, 0.11, 224.0),
+                info: accent,
+                saved: oklch(0.420, 0.012, 255.0),
                 syntax,
                 title,
                 heading_md,
@@ -459,16 +459,10 @@ impl WorkbenchTheme {
     /// avoiding 3D glass highlights or glowing gradients.
     #[must_use]
     pub(crate) fn switch_colors(self, checked: bool, disabled: bool) -> (Color, Color) {
-        let mix = |a: Color, b: Color, t: f32| Color {
-            r: a.r * (1.0 - t) + b.r * t,
-            g: a.g * (1.0 - t) + b.g * t,
-            b: a.b * (1.0 - t) + b.b * t,
-            a: 1.0,
-        };
         let (track, thumb) = if checked {
             if self.dark {
                 // Deepen dark accent slightly so the pill reads calm and matte with zero glow.
-                let matte_on = mix(self.accent, oklch(0.16, 0.006, 255.0), 0.54);
+                let matte_on = mix_surface(self.accent, oklch(0.16, 0.006, 255.0), 0.54);
                 (matte_on, oklch(0.965, 0.003, 255.0))
             } else {
                 (self.accent, oklch(0.995, 0.001, 255.0))
@@ -517,7 +511,7 @@ impl WorkbenchTheme {
                 hover: oklch(1.000, 0.000, 255.0),
                 label: oklch(0.205, 0.010, 255.0),
                 close_icon: oklch(0.420, 0.009, 255.0),
-                shadow: Some((1.0, 3.0, Color::BLACK.alpha(0.08))),
+                shadow: None,
             }
         } else {
             TabChromeColors {
@@ -629,9 +623,9 @@ impl WorkbenchTheme {
                 inset: false,
             }]
         };
-        kit.elevation.raised = sh(1.0, 3.0, 0.0, shadow_alpha);
-        kit.elevation.floating = sh(6.0, 18.0, -2.0, shadow_alpha * 1.6);
-        kit.elevation.overlay = sh(12.0, 28.0, -4.0, shadow_alpha * 2.0);
+        kit.elevation.raised = Vec::new();
+        kit.elevation.floating = sh(6.0, 18.0, -2.0, shadow_alpha * 1.4);
+        kit.elevation.overlay = sh(10.0, 24.0, -4.0, shadow_alpha * 1.6);
         kit.metrics.badge = Some(BadgeMetrics {
             radius: 3.0,
             border_width: 0.0,
@@ -694,24 +688,32 @@ impl WorkbenchTheme {
     }
 }
 
-/// Applies Rune's native popover material, elevated tonal surface, crisp
-/// hairline border, and soft Gaussian shadow to floating overlays (command
-/// palette, quick open, popovers, dialogs) without attaching a GPU
-/// `backdrop_blur` copy-src slab that downgrades Metal `framebufferOnly`.
+/// Composites `tint` onto opaque `base` (`a = 1.0`) to prevent dark alpha blowups.
+#[must_use]
+pub(crate) fn mix_surface(base: Color, tint: Color, weight: f32) -> Color {
+    let t = weight.clamp(0.0, 1.0);
+    Color {
+        r: base.r * (1.0 - t) + tint.r * t,
+        g: base.g * (1.0 - t) + tint.g * t,
+        b: base.b * (1.0 - t) + tint.b * t,
+        a: 1.0,
+    }
+}
+
+/// Applies an opaque elevated surface, 1px hairline border, and restrained shadow
+/// to floating overlays with zero glassmorphism (#583).
 #[must_use]
 pub(crate) fn frosted_surface(element: El, theme: WorkbenchTheme, radius: f32) -> El {
-    let tint = theme.raised.alpha(if theme.dark { 0.96 } else { 0.98 });
     element
-        .system_material(rune::SystemMaterial::Popover)
-        .fill(tint)
+        .fill(theme.raised)
         .radius(radius)
-        .border(1.0, theme.rule.alpha(0.85))
+        .border(1.0, theme.rule)
         .box_shadow(Shadow {
             x: 0.0,
-            y: 12.0,
-            blur: 28.0,
+            y: 10.0,
+            blur: 22.0,
             spread: -4.0,
-            color: Color::BLACK.alpha(if theme.dark { 0.42 } else { 0.16 }),
+            color: Color::BLACK.alpha(if theme.dark { 0.34 } else { 0.12 }),
             inset: false,
         })
 }
