@@ -15,16 +15,22 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
-use std::path::{Component, Path, PathBuf};
+#[cfg(unix)]
+use std::path::Component;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
 
+#[cfg(unix)]
 use pica_settings::{
-    ACTION_MANIFEST_FILE, ActionManifest, EXTERNAL_PLUGIN_MANIFEST_FILE, ExternalPluginSource,
-    GuardTrigger, PACK_MANIFEST_FILE, PackError, PackSource, ProfileGuardConfig, ProfileGuardError,
-    Settings, SettingsStore, ThemeSetting, check_profile_guard, default_user_config_dir,
-    default_user_data_dir, discover_external_plugins, discover_pack_manifests, user_config_path,
-    user_data_dir, user_dictionary_path, validate_action_argv, write_atomic,
+    ACTION_MANIFEST_FILE, EXTERNAL_PLUGIN_MANIFEST_FILE, ExternalPluginSource, GuardTrigger,
+    PACK_MANIFEST_FILE, PackSource, ProfileGuardConfig, ProfileGuardError, check_profile_guard,
+    discover_external_plugins, discover_pack_manifests,
+};
+use pica_settings::{
+    ActionManifest, PackError, Settings, SettingsStore, ThemeSetting, default_user_config_dir,
+    default_user_data_dir, user_config_path, user_data_dir, user_dictionary_path,
+    validate_action_argv, write_atomic,
 };
 
 static PROCESS_STATE_LOCK: Mutex<()> = Mutex::new(());
@@ -339,6 +345,7 @@ fn fuzz_layer0_action_argv_shell_and_env_bypasses() {
 /// Independent ground-truth path oracle: anchors relative paths against CWD,
 /// resolves every symlink component before applying `..`, and normalizes any
 /// non-existent tail.
+#[cfg(unix)]
 fn oracle_resolve_real_path(path: &Path) -> PathBuf {
     let anchored = if path.is_relative() {
         std::env::current_dir().expect("cwd").join(path)
