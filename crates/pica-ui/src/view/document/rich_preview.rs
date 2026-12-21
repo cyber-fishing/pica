@@ -9,73 +9,21 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use pica_buffer::{BufferOffset, TextSource as _};
+use pica_buffer::BufferOffset;
 use pica_editor::ProjectionPolicy;
-use pica_markdown::{RedNode, SyntaxKind};
 use pica_workspace::DocumentId;
 use rune::{El, ScrollSpec, col, row, text};
 
 use crate::i18n::{SIMPLIFIED_CHINESE, current_locale};
 use crate::layout_engine::DocumentStyleSheet;
 use crate::rich_islands::math::block_math_preview_immediate;
-use crate::rich_islands::mermaid::is_mermaid_language;
 use crate::state::{WinKey, WindowHost as _, WindowView, WorkbenchState};
 use crate::theme::WorkbenchTheme;
 
-fn range_touches_reveal(range: &Range<BufferOffset>, reveal: &[Range<BufferOffset>]) -> bool {
-    reveal
-        .iter()
-        .any(|r| r.start <= range.end && r.end >= range.start)
-}
-
-/// Dock placement computed for an active rich block preview.
-#[derive(Clone, Copy, Debug)]
-enum PreviewDock {
-    Right { width: f32 },
-    Bottom { height: f32 },
-}
-
-/// Computes non-squeezing dock geometry for the active rich-block preview:
-/// - Reserves a font-scaled minimum editing width (`560..=660pt`) for the
-///   document editor so clicking into Mermaid/Math never crushes active code
-///   or prose lines.
-/// - For portrait/compact Mermaid diagrams (e.g. `flowchart TD`), hugs the
-///   diagram's intrinsic width instead of stealing 42%+ as empty dark void.
-/// - For wide landscape Mermaid diagrams (`flowchart LR`, Gantt, etc.) or
-///   narrow viewports where side-by-side would starve the editor, docks cleanly
-///   at the bottom so BOTH the code and diagram keep full horizontal width.
-fn resolve_preview_dock(
-    main_w: f32,
-    viewport_h: f32,
-    font_size: f32,
-    intrinsic_mermaid: Option<[f32; 2]>,
-    is_math: bool,
-) -> PreviewDock {
-    let min_editor_w = (font_size * 34.0 + 32.0).clamp(560.0, 660.0);
-    let max_side_w = (main_w * 0.40).clamp(300.0, 460.0).floor();
-    let bottom_h = (viewport_h * 0.36).clamp(180.0, 320.0).floor();
-
-    let desired_side_w = if is_math {
-        (main_w * 0.38).clamp(300.0, max_side_w).floor()
-    } else if let Some([diag_w, diag_h]) = intrinsic_mermaid {
-        let is_wide_landscape = diag_w > diag_h * 1.45 && diag_w > max_side_w - 32.0;
-        if is_wide_landscape {
-            return PreviewDock::Bottom { height: bottom_h };
-        }
-        (diag_w + 80.0).clamp(260.0, max_side_w).floor()
-    } else {
-        (main_w * 0.36).clamp(280.0, max_side_w).floor()
-    };
-
-    let min_side_w = if is_math { 300.0 } else { 260.0 };
-    let available_side = (main_w - min_editor_w).floor();
-    if available_side >= min_side_w {
-        let width = desired_side_w.min(available_side).min(max_side_w);
-        PreviewDock::Right { width }
-    } else {
-        PreviewDock::Bottom { height: bottom_h }
-    }
-}
+use super::rich_preview_dock::{
+    ActiveRichEdit, PreviewDock, RichPreviewDockOverride, detect_active_rich_edit,
+    resolve_preview_dock,
+};
 
 /// Returns the horizontal width (pt) consumed on the right by an active
 /// side-by-side rich preview for `document`, or `0.0` when inactive or docked
@@ -148,25 +96,12 @@ pub(in crate::view) fn active_docked_preview_side_width(
         applied.typography.font_size,
         intrinsic_mermaid,
         is_math,
+        state.window.sub.rich_preview_dock_override,
+        state.window.sub.rich_preview_side_width,
     ) {
-        PreviewDock::Right { width } => width,
+        PreviewDock::Right { width, .. } => width,
         PreviewDock::Bottom { .. } => 0.0,
     }
-}
-
-enum ActiveRichEdit {
-    Math {
-        block_index: usize,
-        exit_offset: BufferOffset,
-        body: String,
-        eq_label: Option<String>,
-    },
-    Mermaid {
-        block_index: usize,
-        node_start: usize,
-        exit_offset: BufferOffset,
-        source: String,
-    },
 }
 
 /// Detects an active block-math (`$$ ... $$`) or Mermaid (```` ```mermaid ````)
@@ -326,13 +261,15 @@ fn build_docked_rich_preview(
         applied.typography.font_size,
         intrinsic_mermaid,
         is_math,
+        state.window.sub.rich_preview_dock_override,
+        state.window.sub.rich_preview_side_width,
     );
     let pane_w = match dock {
-        PreviewDock::Right { width } => width,
+        PreviewDock::Right { width, .. } => width,
         PreviewDock::Bottom { .. } => main_w.max(240.0),
     };
     let inner_w = match dock {
-        PreviewDock::Right { .. } => (pane_w - 24.0).clamp(180.0, 560.0),
+        PreviewDock::Right { .. } => (pane_w - 30.0).clamp(180.0, 560.0),
         PreviewDock::Bottom { .. } => (pane_w - 32.0).clamp(200.0, 960.0),
     };
     let zh = current_locale() == SIMPLIFIED_CHINESE;
@@ -407,6 +344,48 @@ fn build_docked_rich_preview(
         }
     };
 
+    let dock_toggle_btn = match dock {
+        PreviewDock::Right { .. } => Some((
+            RichPreviewDockOverride::Bottom,
+            if zh { "下移" } else { "Bottom" },
+        )),
+        PreviewDock::Bottom {
+            can_dock_right: true,
+            ..
+        } => Some((
+            RichPreviewDockOverride::Right,
+            if zh { "右移" } else { "Right" },
+        )),
+        PreviewDock::Bottom {
+            can_dock_right: false,
+            ..
+        } => None,
+    }
+    .map(|(target_dock, label)| {
+        crate::ui_kit::button_base(
+            format!("{key_prefix}rich-preview-toggle-dock"),
+            label,
+            theme,
+        )
+        .h(22.0)
+        .px(8.0)
+        .radius(4.0)
+        .items_center()
+        .on_press(wk.on_tx(move |s, k, tx| {
+            s.with_window_mut(k, |w| {
+                w.sub.rich_preview_dock_override = Some(target_dock);
+            });
+            tx.instant();
+            tx.focus(s.active_editor_key(k), false);
+        }))
+        .child(
+            text(label)
+                .font(theme.caption)
+                .color(theme.muted)
+                .a11y_hidden(),
+        )
+    });
+
     let done_btn =
         crate::ui_kit::button_base(format!("{key_prefix}rich-preview-done"), done_label, theme)
             .h(22.0)
@@ -438,7 +417,13 @@ fn build_docked_rich_preview(
         .gap(8.0)
         .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.55))
         .child(text(heading).font(theme.mono_xs).color(theme.muted))
-        .child(done_btn);
+        .child(
+            row()
+                .items_center()
+                .gap(4.0)
+                .children(dock_toggle_btn)
+                .child(done_btn),
+        );
 
     let scroll_body = col()
         .key(format!("{key_prefix}rich-preview-scroll"))
@@ -452,219 +437,85 @@ fn build_docked_rich_preview(
         .items_center()
         .child(body_el);
 
-    let mut panel = col()
-        .key(root_key)
-        .role("complementary")
-        .label(heading)
-        .fill(theme.paper)
-        .shrink_by(0.0)
-        .motion(rune::Spring::NONE)
+    let content_col = col()
+        .w_full()
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .min_h(0.0)
         .child(header)
         .child(scroll_body);
 
     match dock {
-        PreviewDock::Right { width } => {
-            panel = panel
+        PreviewDock::Right {
+            width,
+            min_w,
+            max_w,
+            default_w,
+        } => {
+            if (state.window.sub.rich_preview_width_live.get() - width).abs() > 0.5 {
+                state.window.sub.rich_preview_width_live.set(width);
+            }
+            let k_read = wk.clone();
+            let k_live = wk.clone();
+            let k_commit = wk.clone();
+            let resize_handle = crate::ui_kit::resize_handle::<WorkbenchState>(
+                "rich-preview-resize-handle",
+                "Resize live preview",
+                min_w,
+                max_w,
+                default_w,
+                -1.0,
+                theme,
+                move |s| s.with_window(&k_read, |w| w.sub.rich_preview_width_live.get()),
+                move |s, next| {
+                    s.with_window_mut(&k_live, |w| {
+                        if (w.sub.rich_preview_width_live.get() - next).abs() > 0.01 {
+                            w.sub.rich_preview_width_live.set(next);
+                        }
+                    });
+                },
+                move |s, final_w| {
+                    s.with_window_mut(&k_commit, |w| {
+                        w.sub.rich_preview_side_width = if (final_w - default_w).abs() < 0.5 {
+                            None
+                        } else {
+                            Some(final_w)
+                        };
+                        w.sub.rich_preview_width_live.set(final_w);
+                    });
+                },
+            );
+            let panel = row()
+                .key(root_key)
+                .role("complementary")
+                .label(heading)
+                .fill(theme.paper)
                 .w(width)
+                .live_width(&state.window.sub.rich_preview_width_live)
                 .h_full()
                 .min_h(0.0)
-                .border_sides([0.0, 0.0, 0.0, 1.0], theme.rule);
+                .shrink_by(0.0)
+                .motion(rune::Spring::NONE)
+                .border_sides([0.0, 0.0, 0.0, 1.0], theme.rule)
+                .child(resize_handle)
+                .child(content_col);
             Some((panel, width))
         }
-        PreviewDock::Bottom { height } => {
-            panel = panel
+        PreviewDock::Bottom { height, .. } => {
+            let panel = col()
+                .key(root_key)
+                .role("complementary")
+                .label(heading)
+                .fill(theme.paper)
                 .w_full()
                 .min_w(0.0)
                 .h(height)
-                .border_sides([1.0, 0.0, 0.0, 0.0], theme.rule);
+                .shrink_by(0.0)
+                .motion(rune::Spring::NONE)
+                .border_sides([1.0, 0.0, 0.0, 0.0], theme.rule)
+                .child(content_col);
             Some((panel, 0.0))
         }
     }
-}
-
-fn detect_active_rich_edit(
-    document: &pica_editor::DocumentSession,
-    reveal: &[Range<BufferOffset>],
-    caret_buffer: BufferOffset,
-    math_enabled: bool,
-    mermaid_enabled: bool,
-    math_numbers: &BTreeMap<usize, String>,
-) -> Option<ActiveRichEdit> {
-    let syntax = document.syntax();
-    let count = syntax.top_level_count();
-    if count == 0 {
-        return None;
-    }
-    let probe = reveal.first().map_or(caret_buffer, |r| r.start);
-    let idx = syntax
-        .top_level_index_at(probe)
-        .unwrap_or_else(|| count.saturating_sub(1));
-    let candidates = [Some(idx), idx.checked_sub(1)];
-    for block_index in candidates.into_iter().flatten() {
-        let Some(block_node) = syntax.top_level_block(block_index) else {
-            continue;
-        };
-        let block_range = block_node.range();
-        if !range_touches_reveal(&block_range, reveal) {
-            continue;
-        }
-        if let Some(found) = find_active_rich_node(
-            document,
-            block_index,
-            &block_node,
-            reveal,
-            math_enabled,
-            mermaid_enabled,
-            math_numbers,
-        ) {
-            return Some(found);
-        }
-    }
-    None
-}
-
-fn find_active_rich_node(
-    document: &pica_editor::DocumentSession,
-    block_index: usize,
-    root: &RedNode,
-    reveal: &[Range<BufferOffset>],
-    math_enabled: bool,
-    mermaid_enabled: bool,
-    math_numbers: &BTreeMap<usize, String>,
-) -> Option<ActiveRichEdit> {
-    let mut stack = vec![root.clone()];
-    while let Some(node) = stack.pop() {
-        let range = node.range();
-        if !range_touches_reveal(&range, reveal) {
-            continue;
-        }
-        match node.kind() {
-            SyntaxKind::MathBlock if math_enabled => {
-                let raw = document.text().slice(range.clone()).to_string();
-                let body = strip_math_block_delimiters(&raw);
-                if body.is_empty() {
-                    return None;
-                }
-                let eq_label = math_numbers
-                    .get(&range.start.get())
-                    .or_else(|| math_numbers.get(&root.range().start.get()))
-                    .cloned();
-                let exit_offset = compute_exit_offset(document, &root.range());
-                return Some(ActiveRichEdit::Math {
-                    block_index,
-                    exit_offset,
-                    body,
-                    eq_label,
-                });
-            }
-            SyntaxKind::FencedCodeBlock if mermaid_enabled => {
-                let raw = document.text().slice(range.clone()).to_string();
-                let (lang, body) = parse_fenced_block_lang_and_body(&raw);
-                if is_mermaid_language(&lang) {
-                    let exit_offset = compute_exit_offset(document, &root.range());
-                    return Some(ActiveRichEdit::Mermaid {
-                        block_index,
-                        node_start: range.start.get(),
-                        exit_offset,
-                        source: body,
-                    });
-                }
-                return None;
-            }
-            SyntaxKind::FencedCodeBlock
-            | SyntaxKind::IndentedCodeBlock
-            | SyntaxKind::HtmlBlock
-            | SyntaxKind::Frontmatter
-            | SyntaxKind::Table => {}
-            _ => {
-                let children: Vec<_> = node.child_nodes().collect();
-                stack.extend(children.into_iter().rev());
-            }
-        }
-    }
-    None
-}
-
-fn compute_exit_offset(
-    document: &pica_editor::DocumentSession,
-    block_range: &Range<BufferOffset>,
-) -> BufferOffset {
-    let doc_end = document.text().end();
-    if block_range.end < doc_end {
-        let tail = document.text().slice(block_range.end..doc_end);
-        let skip = tail
-            .as_bytes()
-            .iter()
-            .take_while(|&&b| b == b'\r' || b == b'\n')
-            .count();
-        let target = block_range.end.get().saturating_add(skip.max(1));
-        return BufferOffset::new(target.min(doc_end.get()));
-    }
-    if block_range.start.get() > 0 {
-        let head = document.text().slice(BufferOffset::ZERO..block_range.start);
-        let trimmed = head.trim_end_matches(['\r', '\n']);
-        return BufferOffset::new(trimmed.len());
-    }
-    BufferOffset::ZERO
-}
-
-fn strip_container_prefix(line: &str) -> &str {
-    let mut s = line;
-    loop {
-        let trimmed = s.trim_start_matches([' ', '\t']);
-        if let Some(rest) = trimmed.strip_prefix('>') {
-            s = rest.strip_prefix(' ').unwrap_or(rest);
-        } else {
-            return s;
-        }
-    }
-}
-
-fn strip_math_block_delimiters(raw: &str) -> String {
-    let cleaned: String = raw
-        .lines()
-        .map(strip_container_prefix)
-        .collect::<Vec<_>>()
-        .join("\n");
-    let trimmed = cleaned.trim();
-    let inner = trimmed
-        .strip_prefix("$$")
-        .and_then(|s| s.strip_suffix("$$"))
-        .or_else(|| {
-            trimmed
-                .strip_prefix("\\[")
-                .and_then(|s| s.strip_suffix("\\]"))
-        })
-        .unwrap_or(trimmed);
-    inner.trim().to_owned()
-}
-
-fn parse_fenced_block_lang_and_body(raw: &str) -> (String, String) {
-    let lines: Vec<&str> = raw.lines().map(strip_container_prefix).collect();
-    let Some(first) = lines.first().map(|l| l.trim()) else {
-        return (String::new(), String::new());
-    };
-    let fence_char = if first.starts_with('`') {
-        '`'
-    } else if first.starts_with('~') {
-        '~'
-    } else {
-        return (String::new(), String::new());
-    };
-    let fence_len = first.bytes().take_while(|&b| b == fence_char as u8).count();
-    let info = first[fence_len..].trim();
-    let lang = info.split_whitespace().next().unwrap_or("").to_owned();
-    let mut end = lines.len();
-    if end > 1 {
-        let last = lines[end - 1].trim();
-        if last.len() >= fence_len && last.bytes().all(|b| b == fence_char as u8) {
-            end -= 1;
-        }
-    }
-    let body = if end > 1 {
-        lines[1..end].join("\n")
-    } else {
-        String::new()
-    };
-    (lang, body)
 }

@@ -56,6 +56,7 @@ use crate::spell_host::SpellHost;
 use crate::status_chrome::{FeishuSyncBadge, NotificationCenterHost, TaskCenterHost, ToastHost};
 use crate::sync_panel::SyncPanelState;
 use crate::usage_stats::{DocWordStatsCache, WorkspaceStatsHost};
+use crate::view::RichPreviewDockOverride;
 
 /// Off-thread workspace glossary and custom syntax reload payload.
 pub(crate) type GlossaryLoadOutcome = (
@@ -177,6 +178,12 @@ pub(crate) struct WindowSubsystems {
     pub(crate) projection_menu: Option<(DocumentId, Option<PaneSlotId>)>,
     /// Per-diagram Mermaid zoom/pan state map.
     pub(crate) mermaid_zoom: MermaidZoomMap,
+    /// Optional explicit user dock placement override for the active rich-block live preview.
+    pub(crate) rich_preview_dock_override: Option<RichPreviewDockOverride>,
+    /// Optional user-resized width (pt) for right-docked rich-block live previews (`None` = auto).
+    pub(crate) rich_preview_side_width: Option<f32>,
+    /// Live Taffy width handle for zero-rebuild dragging of the right-docked rich preview.
+    pub(crate) rich_preview_width_live: rune::Live<f32>,
     /// Currently open top-level menu in the cross-platform in-window menubar.
     pub(crate) open_menu: Option<String>,
     /// Currently open nested submenu inside the cross-platform in-window menubar.

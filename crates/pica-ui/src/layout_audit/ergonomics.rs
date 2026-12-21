@@ -940,3 +940,114 @@ fn clicking_deep_math_or_mermaid_preserves_scroll_position_in_standard_and_virtu
         );
     }
 }
+
+#[test]
+fn rich_preview_dock_toggle_and_resize_preserve_scroll_and_editor_floor() {
+    let mut md = String::from("# Rich Preview Controls\n\n");
+    for i in 0..24 {
+        md.push_str(&format!(
+            "Paragraph {i}: spacer text to keep the math block deep in the document scroll.\n\n"
+        ));
+    }
+    md.push_str("$$\nQ(s, a) = r + \\gamma \\max_{a'} Q(s', a')\n$$\n\nTail paragraph.\n");
+
+    let mut rt = boot_audit(&[("preview.md", &md)], "preview.md", (1280.0, 760.0), true);
+    rt.with_tx(|s, _| {
+        let w = s.windows.get_mut(crate::state::MAIN_WINDOW_KEY).unwrap();
+        w.sub.sidebar_collapsed = true;
+        w.outline_inspector_open = false;
+    });
+    settle_math_and_layout(&mut rt);
+
+    // Scroll deep to the math block and click it.
+    for _ in 0..24 {
+        if rt
+            .elements()
+            .iter()
+            .any(|e| !e.exiting && key_of(e).starts_with("math-capture-b") && e.visible[3] > 20.0)
+        {
+            break;
+        }
+        rt.scroll_wheel("document-scroll", 2, -160.0);
+        settle_math_and_layout(&mut rt);
+    }
+    let math_key = rt
+        .elements()
+        .into_iter()
+        .find(|e| !e.exiting && key_of(e).starts_with("math-capture-b") && e.visible[3] > 20.0)
+        .and_then(|e| e.key)
+        .expect("deep math block visible");
+    rt.click_frame(&math_key);
+    settle_math_and_layout(&mut rt);
+
+    let preview_key = rt
+        .keys_with_prefix("math-live-preview-b")
+        .into_iter()
+        .next()
+        .expect("math live preview mounted");
+    let scroll_right = rt.main_win().editor_scroll_y.get();
+    let pr_right = rt.element_rect(&preview_key);
+    let sr_right = rt.element_rect("document-scroll");
+    assert!(
+        pr_right[0] >= sr_right[0] + sr_right[2] - 2.0,
+        "1280pt math preview should default to right dock: preview={pr_right:?} scroll={sr_right:?}"
+    );
+    assert!(
+        rt.has_key("rich-preview-resize-handle"),
+        "right-docked preview must mount draggable resize handle"
+    );
+
+    // Drag the resize handle right by 80pt to narrow the preview, staying within ergonomic bounds.
+    let hr = rt.element_rect("rich-preview-resize-handle");
+    let hx = hr[0] + hr[2] * 0.5;
+    let hy = hr[1] + hr[3] * 0.5;
+    rt.pointer_move(hx, hy);
+    rt.pointer_down(hx, hy);
+    rt.frame(crate::test_support::FRAME_DT);
+    for step in 1..=10 {
+        rt.pointer_move(hx + (step as f32) * 8.0, hy);
+        rt.frame(crate::test_support::FRAME_DT);
+    }
+    rt.pointer_up(hx + 80.0, hy);
+    settle_math_and_layout(&mut rt);
+    let pr_resized = rt.element_rect(&preview_key);
+    assert!(
+        pr_resized[2] < pr_right[2] - 40.0,
+        "dragging resize handle right must narrow right preview: before={:.1}pt after={:.1}pt",
+        pr_right[2],
+        pr_resized[2]
+    );
+    super::audit_runtime(&rt).assert_clean("rich-preview-resized");
+
+    // 1-click toggle from Right -> Bottom must keep deep scroll intact and unmount resize handle.
+    rt.click_frame("rich-preview-toggle-dock");
+    settle_math_and_layout(&mut rt);
+    super::audit_runtime(&rt).assert_clean("rich-preview-toggled-bottom");
+    let pr_bottom = rt.element_rect(&preview_key);
+    let sr_bottom = rt.element_rect("document-scroll");
+    assert!(
+        pr_bottom[1] >= sr_bottom[1] + sr_bottom[3] - 2.0,
+        "toggling dock must move preview to bottom: preview={pr_bottom:?} scroll={sr_bottom:?}"
+    );
+    assert!(
+        !rt.has_key("rich-preview-resize-handle"),
+        "bottom-docked preview should not mount side resize handle"
+    );
+    let scroll_bottom = rt.main_win().editor_scroll_y.get();
+    assert!(
+        (scroll_bottom - scroll_right).abs() < 80.0 && scroll_bottom > 300.0,
+        "toggling Right->Bottom must preserve deep scroll: before={scroll_right:.1}pt after={scroll_bottom:.1}pt"
+    );
+
+    // 1-click toggle back Bottom -> Right must restore user-resized width and preserve scroll.
+    rt.click_frame("rich-preview-toggle-dock");
+    settle_math_and_layout(&mut rt);
+    super::audit_runtime(&rt).assert_clean("rich-preview-toggled-right");
+    let pr_restored = rt.element_rect(&preview_key);
+    assert!(
+        (pr_restored[2] - pr_resized[2]).abs() <= 2.0,
+        "toggling back to Right must preserve user-resized width: expected {:.1}pt got {:.1}pt",
+        pr_resized[2],
+        pr_restored[2]
+    );
+}
