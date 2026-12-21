@@ -392,10 +392,10 @@ fn quoted_node_breaks_survive_layout_without_rewriting_other_escapes() {
     let prepared = native::flowchart_breaks(src);
     assert!(prepared.contains(r#"say \"hello\" \\next"#));
     let style = DiagramStyle::neutral(false).min_scale(1.);
-    let model = try_prepare_drawing(&prepared, &style, Hover::Off, style.text).unwrap();
+    let model = try_prepare_drawing(&prepared, &style, Hover::Neighbours, style.text).unwrap();
     assert!(model.labels().any(|(_, s)| s == "第一行\n第二行"));
     let svg = model.to_svg_bare();
-    assert!(native::prepare(&svg, style).is_some());
+    assert!(native::prepare(Arc::from(prepared.as_ref()), &svg, style, style.text).is_some());
     let other = r#"sequenceDiagram
 A->>B: "\n""#;
     assert_eq!(native::flowchart_breaks(other), other);
@@ -405,8 +405,8 @@ A->>B: "\n""#;
 fn unsupported_scene_uses_bounded_bitmap() {
     let style = DiagramStyle::neutral(false);
     let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="90" height="60"><g><rect width="15" height="12"/></g></svg>"#;
-    assert!(native::prepare(svg, style).is_none());
-    let fallback = rasterize_mermaid_svg(svg, style).unwrap();
+    assert!(native::prepare(Arc::from(""), svg, style, style.text).is_none());
+    let fallback = native::rasterize_mermaid_svg(Arc::from(""), svg, style, style.text).unwrap();
     assert!(matches!(fallback.artwork, native::Artwork::Raster(_)));
     assert_eq!(fallback.cost_bytes, 180 * 120 * 4);
 }
@@ -439,4 +439,51 @@ fn eight_distinct_plugin_architecture_diagrams_stay_cached_across_panes() {
     }
     assert!(store.is_settled());
     assert_eq!(store.resident_bytes(), bytes);
+}
+
+#[test]
+fn hovering_mermaid_node_and_edge_lights_up_native_rune_hover_groups() {
+    const SRC: &str = "flowchart LR\n  A[Start] -->|go| B[Finish]\n";
+    struct State {
+        store: MermaidStore,
+    }
+    fn view(s: &State, _: &mut Cx<State>) -> El {
+        let theme = WorkbenchTheme::new(false);
+        col()
+            .w_full()
+            .child(s.store.render_card("hover-card", SRC, theme, 640.0))
+    }
+
+    let store = MermaidStore::new();
+    let theme = WorkbenchTheme::new(false);
+    let _ = store.render_card("hover-card", SRC, theme, 640.0);
+    settle_store(&store);
+
+    let mut rt = Runtime::new(State { store }, view, (720.0, 480.0), Env::new(false, 1.0));
+    rt.frame(0.0);
+
+    let find = |rt: &Runtime<State>, key: &str| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("expected native rune-mermaid hover group `{key}`"))
+    };
+    let node_a = find(&rt, "hover:n:A");
+    let r = node_a.rect;
+    assert!(r[2] > 10.0 && r[3] > 10.0, "node A hover rect: {r:?}");
+    rt.pointer_move(r[0] + r[2] * 0.5, r[1] + r[3] * 0.5);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        find(&rt, "hover:n:A").hover,
+        1.0,
+        "hovering node A must light up native rune-mermaid Hover::Neighbours group"
+    );
+    assert_eq!(find(&rt, "hover:n:B").hover, 0.0);
+
+    // Leaving the diagram turns hover back off.
+    rt.pointer_move(2.0, 470.0);
+    for _ in 0..16 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(find(&rt, "hover:n:A").hover, 0.0);
 }

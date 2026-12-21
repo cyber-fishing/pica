@@ -3,10 +3,17 @@
 //! Only handle the subset emitted by Rune. Keep the raster fallback for other output
 //! and cap the number of elements a single diagram can add to the document view.
 
-use resvg::usvg::roxmltree::{Document, Node};
-use rune::{Color, El, LineCap, Shape, Span, TextStyle, canvas, el, text};
+use std::sync::Arc;
 
-use super::{DiagramStyle, MermaidDiagram};
+use resvg::tiny_skia::{Pixmap, Transform};
+use resvg::usvg;
+use resvg::usvg::roxmltree::{Document, Node};
+use rune::{Color, El, LineCap, Pixels, Shape, Span, TextStyle, canvas, el, text};
+use rune_mermaid::{Hover, try_prepare_drawing};
+
+use super::super::async_store::unpremultiply_rgba;
+use super::super::svg_raster::svg_parse_options;
+use super::{DiagramStyle, MAX_RASTER_PIXELS, MAX_RASTER_SIDE, MermaidDiagram, RASTER_SCALE};
 
 const MAX_LABELS: usize = 256;
 const MAX_PATHS: usize = 2048;
@@ -34,8 +41,32 @@ struct Label {
 }
 
 impl MermaidDiagram {
+    /// Renders the live native `rune-mermaid` interactive diagram on the UI
+    /// thread (reusing `rune-mermaid`'s built-in thread-local LRU scene cache)
+    /// so `Hover::Neighbours` node/edge/neighbor highlighting works natively.
+    /// Falls back to the off-thread prepared scene or raster if live preparation
+    /// ever returns an error.
     pub(super) fn drawing(&self, w: f32, h: f32) -> El {
         let frame = el().size(w, h);
+        if let Ok(model) =
+            try_prepare_drawing(&self.source, &self.style, Hover::Neighbours, self.accent)
+        {
+            let drawing = model.draw(|_| Vec::new());
+            let [width, height] = drawing.size;
+            if width > 0.0 && height > 0.0 {
+                let scale = (w / width).min(h / height);
+                let layer = if (scale - 1.0).abs() < 1e-4 {
+                    el().absolute(0., 0.).size(width, height).child(drawing.el)
+                } else {
+                    el().absolute(0., 0.)
+                        .size(width, height)
+                        .origin(0., 0.)
+                        .scale(scale)
+                        .child(drawing.el)
+                };
+                return frame.child(layer);
+            }
+        }
         match &self.artwork {
             Artwork::Raster(pixels) => frame.pixels(pixels),
             Artwork::Native(scene) => {
@@ -166,7 +197,12 @@ fn line(
     })
 }
 
-pub(super) fn prepare(svg: &str, style: DiagramStyle) -> Option<MermaidDiagram> {
+pub(super) fn prepare(
+    source: Arc<str>,
+    svg: &str,
+    style: DiagramStyle,
+    accent: Color,
+) -> Option<MermaidDiagram> {
     if svg.len() > MAX_SVG_BYTES {
         return None;
     }
@@ -233,6 +269,9 @@ pub(super) fn prepare(svg: &str, style: DiagramStyle) -> Option<MermaidDiagram> 
             .map(|l| l.content.capacity() + l.spans.capacity() * size_of::<Span>())
             .sum::<usize>();
     Some(MermaidDiagram {
+        source,
+        style,
+        accent,
         artwork: Artwork::Native(Scene {
             shape,
             offset,
@@ -277,4 +316,50 @@ pub(super) fn flowchart_breaks(source: &str) -> std::borrow::Cow<'_, str> {
         out.push(ch);
     }
     out.into()
+}
+
+pub(super) fn rasterize_mermaid_svg(
+    source: Arc<str>,
+    svg: &str,
+    style: DiagramStyle,
+    accent: Color,
+) -> Result<MermaidDiagram, String> {
+    let opt = svg_parse_options();
+    let tree =
+        usvg::Tree::from_str(svg, &opt).map_err(|err| format!("parse Mermaid SVG: {err}"))?;
+    let logical_w = tree.size().width().max(1.0);
+    let logical_h = tree.size().height().max(1.0);
+
+    let max_side_scale = (MAX_RASTER_SIDE as f32) / logical_w.max(logical_h);
+    let area = (logical_w * logical_h).max(1.0);
+    let area_scale = ((MAX_RASTER_PIXELS as f32) / area).sqrt();
+    let scale = RASTER_SCALE.min(max_side_scale).min(area_scale).max(0.25);
+
+    let px_w = ((logical_w * scale).ceil() as u32).clamp(1, MAX_RASTER_SIDE);
+    let px_h = ((logical_h * scale).ceil() as u32).clamp(1, MAX_RASTER_SIDE);
+    if u64::from(px_w) * u64::from(px_h) > MAX_RASTER_PIXELS {
+        return Err(format!("Mermaid raster {px_w}x{px_h} exceeds pixel budget"));
+    }
+
+    let mut pixmap =
+        Pixmap::new(px_w, px_h).ok_or_else(|| format!("allocate {px_w}x{px_h} Mermaid pixmap"))?;
+    let sx = px_w as f32 / logical_w;
+    let sy = px_h as f32 / logical_h;
+    resvg::render(&tree, Transform::from_scale(sx, sy), &mut pixmap.as_mut());
+
+    let src = pixmap.take();
+    let cost_bytes = src.len();
+    let straight = unpremultiply_rgba(src);
+
+    let pixels = Pixels::from_rgba(px_w, px_h, straight);
+    Ok(MermaidDiagram {
+        source,
+        style,
+        accent,
+        artwork: Artwork::Raster(pixels),
+        size: [logical_w, logical_h],
+        surface: style.surface,
+        surface_border: style.surface_border,
+        cost_bytes,
+    })
 }

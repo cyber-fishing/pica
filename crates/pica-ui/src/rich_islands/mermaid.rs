@@ -18,9 +18,7 @@ use std::sync::{Arc, Mutex};
 use pica_editor::PaneId;
 use pica_workbench::render_queue::{RenderCache, Slot};
 use pica_workspace::DocumentId;
-use resvg::tiny_skia::{Pixmap, Transform};
-use resvg::usvg;
-use rune::{Color, Cursor, El, Pixels, Tx, Waker, col, el, row, spacer, task, text};
+use rune::{Color, Cursor, El, Tx, Waker, col, el, row, spacer, task, text};
 use rune_kit::zoom_pan::ZOOM_STEP;
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, Canvas, ControlSize, IconButton, IconButtonVariant,
@@ -30,10 +28,9 @@ use rune_mermaid::{DiagramStyle, Hover, MermaidError, try_prepare_drawing};
 
 use super::async_store::{
     DeferredQueue, WakerSlot, island_error_shell, island_placeholder_shell, island_warning_badge,
-    lock, shrink_capacity_target, unpremultiply_rgba,
+    lock, shrink_capacity_target,
 };
 use super::budget::{BudgetAccount, CacheKind, RichIslandMemoryBudget};
-use super::svg_raster::svg_parse_options;
 use crate::i18n::tr;
 use crate::theme::WorkbenchTheme;
 
@@ -122,6 +119,9 @@ pub(crate) enum MermaidStatus {
 }
 
 struct MermaidDiagram {
+    source: Arc<str>,
+    style: DiagramStyle,
+    accent: Color,
     artwork: native::Artwork,
     size: [f32; 2],
     surface: Color,
@@ -978,58 +978,20 @@ enum LookupResult {
 fn render_diagram_off_thread(job: &RenderJob) -> MermaidSlot {
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let source = native::flowchart_breaks(&job.key.source);
-        let model = try_prepare_drawing(&source, &job.style, Hover::Off, job.accent)
+        let model = try_prepare_drawing(&source, &job.style, Hover::Neighbours, job.accent)
             .map_err(|err| err.to_string())?;
         let svg = model.to_svg_bare();
-        if let Some(diagram) = native::prepare(&svg, job.style) {
+        let norm: Arc<str> = Arc::from(source.as_ref());
+        if let Some(diagram) = native::prepare(Arc::clone(&norm), &svg, job.style, job.accent) {
             return Ok(diagram);
         }
-        rasterize_mermaid_svg(&svg, job.style)
+        native::rasterize_mermaid_svg(norm, &svg, job.style, job.accent)
     }));
     match outcome {
         Ok(Ok(diagram)) => Slot::Ready(Arc::new(diagram)),
         Ok(Err(message)) => Slot::Failed(Arc::from(message)),
         Err(_) => Slot::Failed(Arc::from(MermaidError::InternalError.to_string())),
     }
-}
-
-fn rasterize_mermaid_svg(svg: &str, style: DiagramStyle) -> Result<MermaidDiagram, String> {
-    let opt = svg_parse_options();
-    let tree =
-        usvg::Tree::from_str(svg, &opt).map_err(|err| format!("parse Mermaid SVG: {err}"))?;
-    let logical_w = tree.size().width().max(1.0);
-    let logical_h = tree.size().height().max(1.0);
-
-    let max_side_scale = (MAX_RASTER_SIDE as f32) / logical_w.max(logical_h);
-    let area = (logical_w * logical_h).max(1.0);
-    let area_scale = ((MAX_RASTER_PIXELS as f32) / area).sqrt();
-    let scale = RASTER_SCALE.min(max_side_scale).min(area_scale).max(0.25);
-
-    let px_w = ((logical_w * scale).ceil() as u32).clamp(1, MAX_RASTER_SIDE);
-    let px_h = ((logical_h * scale).ceil() as u32).clamp(1, MAX_RASTER_SIDE);
-    if u64::from(px_w) * u64::from(px_h) > MAX_RASTER_PIXELS {
-        return Err(format!("Mermaid raster {px_w}x{px_h} exceeds pixel budget"));
-    }
-
-    let mut pixmap =
-        Pixmap::new(px_w, px_h).ok_or_else(|| format!("allocate {px_w}x{px_h} Mermaid pixmap"))?;
-    let sx = px_w as f32 / logical_w;
-    let sy = px_h as f32 / logical_h;
-    resvg::render(&tree, Transform::from_scale(sx, sy), &mut pixmap.as_mut());
-
-    // Unpremultiply tiny-skia premultiplied RGBA8 into straight RGBA8 expected by `rune::Pixels`.
-    let src = pixmap.take();
-    let cost_bytes = src.len();
-    let straight = unpremultiply_rgba(src);
-
-    let pixels = Pixels::from_rgba(px_w, px_h, straight);
-    Ok(MermaidDiagram {
-        artwork: native::Artwork::Raster(pixels),
-        size: [logical_w, logical_h],
-        surface: style.surface,
-        surface_border: style.surface_border,
-        cost_bytes,
-    })
 }
 
 fn sanitize_viewport_width(max_width: f32) -> f32 {

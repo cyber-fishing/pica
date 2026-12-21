@@ -659,8 +659,8 @@ impl WorkbenchTheme {
         style.surface = self.paper;
         style.surface_border = self.rule;
         style.node_fill = self.raised;
-        style.node_border = self.accent.alpha(if self.dark { 0.42 } else { 0.36 });
-        style.line = self.ink.alpha(0.55);
+        style.node_border = self.ink.alpha(if self.dark { 0.22 } else { 0.20 });
+        style.line = self.ink.alpha(0.48);
         style.cluster_fill = self.sunken;
         style.font = TextStyle::new(13.0, 420.0).lh(18.0);
         style.max_width = max_width.max(160.0);
