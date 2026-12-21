@@ -75,10 +75,18 @@ pub(super) fn build_cell<S: 'static>(
 
     let col_tint = match preview_op {
         Some(TableOp::DeleteColumn { column }) if *column == col_idx => {
-            Some(theme.error.alpha(if theme.dark { 0.26 } else { 0.18 }))
+            Some(crate::theme::mix_surface(
+                theme.paper,
+                theme.error,
+                if theme.dark { 0.12 } else { 0.15 },
+            ))
         }
         Some(TableOp::SetAlignment { column, .. }) if *column == col_idx => {
-            Some(theme.accent.alpha(if theme.dark { 0.20 } else { 0.14 }))
+            Some(crate::theme::mix_surface(
+                theme.paper,
+                theme.accent,
+                if theme.dark { 0.11 } else { 0.13 },
+            ))
         }
         _ => inactive_sel.map(|_| theme.selection.alpha(if theme.dark { 0.32 } else { 0.24 })),
     };

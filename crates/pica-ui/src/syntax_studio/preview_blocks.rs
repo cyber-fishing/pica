@@ -157,7 +157,7 @@ pub(super) fn build_callout_preview(sheet: &DocumentStyleSheet, theme: Workbench
         .min_w(0.0)
         .px(cb.padding_x)
         .py(cb.padding_y)
-        .radius(cb.radius)
+        .radius(if cb.border_left > 0.0 { 0.0 } else { cb.radius })
         .fill(cb.background.unwrap_or(default_bg))
         .gap(4.0);
     if cb.border_left > 0.0 {

@@ -14,7 +14,7 @@ use super::text_stats::{WorkspaceStats, format_bytes, format_grouped};
 use crate::i18n::{tr, tr_fmt};
 use crate::settings::{PanelLens, SettingsPanel};
 use crate::theme::WorkbenchTheme;
-use crate::ui_kit::{button_base, section_header, sunken_card};
+use crate::ui_kit::{button_base, section_header};
 
 pub(super) fn maintenance<S: 'static>(
     w: &WorkspaceStats,
@@ -32,17 +32,18 @@ pub(super) fn maintenance<S: 'static>(
         .key("stats-maintenance-section")
         .w_full()
         .min_w(0.0)
-        .gap(12.0)
+        .pt(12.0)
+        .gap(14.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], theme.rule.alpha(0.55))
         .child(
             button_base("stats-maintenance", tr("stats.maintenance"), theme)
                 .expanded(expanded)
                 .w_full()
                 .items_center()
                 .justify_between()
-                .px(14.0)
-                .h(44.0)
-                .radius(9.0)
-                .fill(theme.canvas)
+                .px(4.0)
+                .h(34.0)
+                .radius(5.0)
                 .on_press(move |host: &mut S, tx: &mut rune::Tx| {
                     let panel = toggle(host);
                     panel.show_media_first = false;
@@ -117,9 +118,8 @@ fn stat_tile(
 ) -> El {
     col()
         .key(key)
-        .grow(1.0)
-        .min_w(90.0)
-        .py(4.0)
+        .shrink_by(0.0)
+        .py(2.0)
         .gap(2.0)
         .child(
             text(title)
@@ -176,12 +176,12 @@ fn media_vault_card<S: 'static>(
     } else {
         tr_fmt!("media_vault.summary", total => vault.total_assets, referenced => vault.referenced_assets, orphans => vault.orphan_assets)
     };
-    let mut vault_card = sunken_card(theme)
+    let mut vault_card = col()
         .key("stats-media-vault-card")
-        .px(14.0)
-        .py(12.0)
-        .gap(10.0)
-        .radius(8.0)
+        .w_full()
+        .min_w(0.0)
+        .pt(8.0)
+        .gap(12.0)
         .child(
             row()
                 .w_full()
@@ -208,7 +208,7 @@ fn media_vault_card<S: 'static>(
                 .child(text(summary).font(theme.detail).color(theme.muted)),
         );
     if vault.total_assets > 0 {
-        let mut kinds = row().w_full().min_w(0.0).gap(8.0).flex_wrap();
+        let mut kinds = row().w_full().min_w(0.0).gap(24.0).flex_wrap();
         for (key, label, stats) in [
             (
                 "stats-vault-images",
@@ -342,11 +342,12 @@ fn empty_dirs_card<S: 'static>(
 ) -> El {
     let count = plan.empty_dirs.len();
     if count == 0 && !running {
-        return sunken_card(theme)
+        return col()
             .key("stats-empty-dirs-card")
-            .px(14.0)
-            .py(12.0)
-            .radius(8.0)
+            .w_full()
+            .min_w(0.0)
+            .pt(12.0)
+            .border_sides([1.0, 0.0, 0.0, 0.0], theme.rule.alpha(0.55))
             .child(section_header(
                 tr("workspace_clean.title"),
                 Some(
@@ -372,12 +373,13 @@ fn empty_dirs_card<S: 'static>(
         tr("workspace_clean.button")
     };
 
-    sunken_card(theme)
+    col()
         .key("stats-empty-dirs-card")
-        .px(14.0)
-        .py(12.0)
+        .w_full()
+        .min_w(0.0)
+        .pt(12.0)
         .gap(10.0)
-        .radius(8.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], theme.rule.alpha(0.55))
         .child(section_header(
             tr("workspace_clean.title"),
             Some(text(count_badge).font(theme.detail).color(theme.accent)),

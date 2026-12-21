@@ -494,9 +494,8 @@ pub(crate) fn render_markdown_snippet<S: 'static>(
                     .min_w(0.0)
                     .px(10.0)
                     .py(7.0)
-                    .radius(6.0)
+                    .radius(sheet.code_block.radius)
                     .fill(sheet.code_block.background.unwrap_or(theme.sunken))
-                    .border(1.0, theme.rule.alpha(0.6))
                     .child(
                         text(code_text.trim_end_matches(['\r', '\n']).to_owned())
                             .w_full()
@@ -961,36 +960,47 @@ pub(crate) fn render_custom_block_card_rich<S: 'static>(
     let block_idx = matched.start_block_index;
     let edit_offset = BufferOffset::new(matched.byte_range.start);
 
-    let mut card = col()
-        .key(key)
-        .w_full()
-        .min_w(0.0)
-        .radius(box_style.border_radius)
-        .fill(box_style.background);
+    let use_columns = !is_collapsed
+        && !matched.body.trim().is_empty()
+        && box_style.columns > 1
+        && matched.column_slices.len() > 1
+        && avail_width >= 460.0;
+    let bare_cols = use_columns && matched.effective_rule.background.is_none();
+    let radius = if box_style.accent_bar_color.is_none() && !use_columns {
+        box_style.border_radius
+    } else {
+        0.0
+    };
+    let fill = if bare_cols {
+        Color::TRANSPARENT
+    } else {
+        box_style.background
+    };
+    let mut card = col().key(key).w_full().min_w(0.0).radius(radius).fill(fill);
     if let Some(max_w) = box_style.max_width {
         card = card.max_w(max_w.min(avail_width.max(220.0)));
     }
-    if let Some(border_color) = box_style.border_color {
-        card = card.border(1.0, border_color);
-    }
-    if let Some(bar_color) = box_style.accent_bar_color {
-        card = card.border_sides([0.0, 0.0, 0.0, 3.5], bar_color);
-    }
-
-    // Optional crisp top accent bar.
-    if box_style.top_bar {
-        let top_color = box_style
-            .accent_bar_color
-            .or(box_style.border_color)
-            .unwrap_or(theme.accent);
-        card = card.child(el().w_full().h(3.0).fill(top_color));
+    if !use_columns {
+        if let Some(border_color) = box_style.border_color {
+            card = card.border(1.0, border_color);
+        }
+        if let Some(bar_color) = box_style.accent_bar_color {
+            card = card.border_sides([0.0, 0.0, 0.0, 2.0], bar_color);
+        }
+        if box_style.top_bar {
+            let top_color = box_style
+                .accent_bar_color
+                .or(box_style.border_color)
+                .unwrap_or(theme.rule);
+            card = card.child(el().w_full().h(1.5).fill(top_color));
+        }
     }
 
     let mut inner = col()
         .w_full()
         .min_w(0.0)
-        .px(box_style.padding_x)
-        .py(box_style.padding_y)
+        .px(if bare_cols { 0.0 } else { box_style.padding_x })
+        .py(if bare_cols { 4.0 } else { box_style.padding_y })
         .gap(8.0);
 
     let has_header = box_style.collapsible || !matched.title.trim().is_empty();
@@ -1000,8 +1010,7 @@ pub(crate) fn render_custom_block_card_rich<S: 'static>(
         } else {
             matched.title.clone()
         };
-        let badge_text = matched.effective_rule.fence_type.to_ascii_uppercase();
-        let accent = box_style.accent_bar_color.unwrap_or(theme.accent);
+        let accent = box_style.accent_bar_color.unwrap_or(theme.muted);
 
         let mut header_left = if box_style.collapsible {
             button_base(
@@ -1028,17 +1037,8 @@ pub(crate) fn render_custom_block_card_rich<S: 'static>(
                     .color(accent),
             );
         }
-        header_left = header_left
-            .child(
-                row()
-                    .shrink_by(0.0)
-                    .px(6.0)
-                    .py(1.5)
-                    .radius(4.0)
-                    .fill(accent.alpha(if theme.dark { 0.22 } else { 0.14 }))
-                    .child(text(badge_text).font(theme.mono_xs).color(accent)),
-            )
-            .child(col().grow(1.0).min_w(0.0).child(render_custom_inline_text(
+        header_left =
+            header_left.child(col().grow(1.0).min_w(0.0).child(render_custom_inline_text(
                 &title_str,
                 compiled,
                 box_style.header_font,
@@ -1076,37 +1076,34 @@ pub(crate) fn render_custom_block_card_rich<S: 'static>(
     }
 
     if !is_collapsed && !matched.body.trim().is_empty() {
-        let use_columns =
-            box_style.columns > 1 && matched.column_slices.len() > 1 && avail_width >= 460.0;
         if use_columns {
             let mut cols_row = row()
                 .key(format!("custom-syntax-card-cols-{block_idx}"))
                 .w_full()
                 .min_w(0.0)
                 .items_start()
-                .gap(12.0);
+                .gap(16.0);
             for (col_idx, slice) in matched.column_slices.iter().enumerate() {
-                cols_row = cols_row.child(
-                    col()
-                        .key(format!("custom-syntax-card-col-{block_idx}-{col_idx}"))
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .px(8.0)
-                        .py(6.0)
-                        .radius(6.0)
-                        .fill(theme.paper.alpha(if theme.dark { 0.45 } else { 0.65 }))
-                        .border(1.0, theme.rule.alpha(0.6))
-                        .child(render_markdown_snippet::<S>(
-                            slice,
-                            Some(compiled),
-                            box_style.body_font,
-                            theme.ink,
-                            theme,
-                            sheet,
-                            math,
-                            on_follow_link.clone(),
-                        )),
-                );
+                let mut col_el = col()
+                    .key(format!("custom-syntax-card-col-{block_idx}-{col_idx}"))
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .py(2.0);
+                if col_idx > 0 {
+                    col_el = col_el
+                        .pl(16.0)
+                        .border_sides([0.0, 0.0, 0.0, 1.0], theme.rule);
+                }
+                cols_row = cols_row.child(col_el.child(render_markdown_snippet::<S>(
+                    slice,
+                    Some(compiled),
+                    box_style.body_font,
+                    theme.ink,
+                    theme,
+                    sheet,
+                    math,
+                    on_follow_link.clone(),
+                )));
             }
             inner = inner.child(cols_row);
         } else {

@@ -401,9 +401,7 @@ fn custom_syntax_preview_card<S: 'static>(
             .min_w(0.0)
             .px(12.0)
             .py(10.0)
-            .radius(7.0)
-            .fill(theme.canvas.alpha(if theme.dark { 0.45 } else { 0.65 }))
-            .border(1.0, theme.rule.alpha(0.55));
+            .fill(theme.sunken);
         if selected_inline_id.is_some() {
             prose_box = prose_box.outline(1.5, 2.0, theme.accent.alpha(0.75));
         }
@@ -504,12 +502,9 @@ fn custom_syntax_preview_card<S: 'static>(
         .key("syntax-studio-custom-preview")
         .w_full()
         .min_w(0.0)
-        .px(18.0)
-        .py(16.0)
+        .pt(16.0)
         .gap(10.0)
-        .radius(10.0)
-        .fill(theme.paper)
-        .border(1.0, theme.rule.alpha(0.75))
+        .border_sides([1.0, 0.0, 0.0, 0.0], theme.rule)
         .child(
             row()
                 .w_full()

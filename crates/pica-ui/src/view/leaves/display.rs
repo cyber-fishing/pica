@@ -517,7 +517,7 @@ pub(in crate::view) fn leaf_display(
                 if let Some(mapped) = map_buf_range(&buf_range, &content) {
                     let color = match sd.kind {
                         pica_workbench::SpellDiagKind::Spelling => theme.error.alpha(0.86),
-                        pica_workbench::SpellDiagKind::Grammar => theme.info.alpha(0.86),
+                        pica_workbench::SpellDiagKind::Grammar => theme.accent.alpha(0.75),
                     };
                     text_decorations
                         .push(rune::TextDecoration::underline(mapped).wavy().color(color));

@@ -1169,23 +1169,15 @@ fn error_fallback_card(
             .wrap_anywhere(),
     )
     .child(
-        col()
-            .w_full()
-            .px(8.0)
-            .py(6.0)
-            .fill(theme.paper)
-            .border(1.0, theme.rule)
-            .radius(4.0)
-            .child(
-                text(if source.is_empty() {
-                    "(empty mermaid block)"
-                } else {
-                    source
-                })
-                .font(theme.source)
-                .color(theme.muted)
-                .wrap_anywhere(),
-            ),
+        text(if source.is_empty() {
+            "(empty mermaid block)"
+        } else {
+            source
+        })
+        .w_full()
+        .font(theme.source)
+        .color(theme.muted)
+        .wrap_anywhere(),
     )
 }
 

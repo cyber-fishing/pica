@@ -118,33 +118,16 @@ pub(crate) fn view<S: 'static>(
 
     if let Some(err) = &studio.error_message {
         root = root.child(
-            col()
-                .w_full()
-                .min_w(0.0)
+            notice_banner(STUDIO_STATUS_KEY, err.clone(), Tone::Danger, theme)
                 .px(14.0)
-                .py(6.0)
-                .fill(theme.raised)
-                .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.65))
-                .child(
-                    notice_banner(STUDIO_STATUS_KEY, err.clone(), Tone::Danger, theme)
-                        .role("alert"),
-                ),
+                .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule)
+                .role("alert"),
         );
     } else if let Some(msg) = &studio.status_message {
         root = root.child(
-            col()
-                .w_full()
-                .min_w(0.0)
+            notice_banner(STUDIO_STATUS_KEY, msg.clone(), Tone::Success, theme)
                 .px(14.0)
-                .py(6.0)
-                .fill(theme.raised)
-                .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.65))
-                .child(notice_banner(
-                    STUDIO_STATUS_KEY,
-                    msg.clone(),
-                    Tone::Success,
-                    theme,
-                )),
+                .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule),
         );
     }
 
@@ -381,6 +364,7 @@ fn unsaved_guard_banner<S: 'static>(
     let d_discard = Rc::clone(dispatch);
     let l_cancel = Rc::clone(lens);
 
+    let (_, warn_bg) = theme.callout_colors(crate::theme::CalloutFamily::Warning);
     row()
         .key(STUDIO_GUARD_KEY)
         .role("alert")
@@ -392,7 +376,7 @@ fn unsaved_guard_banner<S: 'static>(
         .gap(8.0)
         .px(14.0)
         .py(8.0)
-        .fill(theme.warning.alpha(if theme.dark { 0.16 } else { 0.12 }))
+        .fill(warn_bg)
         .border_sides([0.0, 0.0, 1.0, 0.0], theme.warning.alpha(0.45))
         .child(
             text(prompt)

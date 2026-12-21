@@ -57,10 +57,6 @@ const SVG_RASTER_TARGET_PT: f32 = 1024.0;
 const SWIPE_AXIS_LOCK: f32 = 12.0;
 const SWIPE_DISTANCE: f32 = 64.0;
 const SWIPE_AXIS_RATIO: f32 = 1.4;
-const AUDIO_WAVEFORM_BARS: [f32; 24] = [
-    0.26, 0.45, 0.72, 0.56, 0.88, 0.64, 0.38, 0.92, 0.76, 0.48, 0.62, 0.96, 0.80, 0.52, 0.68, 0.86,
-    0.42, 0.74, 0.90, 0.58, 0.44, 0.66, 0.36, 0.28,
-];
 
 static ICON_PLAY: Icon = Icon {
     name: "pica-media-play",

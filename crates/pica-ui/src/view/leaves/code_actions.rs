@@ -240,7 +240,7 @@ pub(super) fn wrap_button(
     .items_center()
     .radius(4.0)
     .fill(if ov.code_wrap {
-        theme.accent.alpha(if theme.dark { 0.22 } else { 0.14 })
+        crate::theme::mix_surface(theme.sunken, theme.accent, 0.14)
     } else {
         Color::TRANSPARENT
     })
@@ -294,7 +294,7 @@ pub(super) fn copy_button(
     .items_center()
     .radius(4.0)
     .fill(if is_copied {
-        theme.accent.alpha(if theme.dark { 0.22 } else { 0.14 })
+        crate::theme::mix_surface(theme.sunken, theme.accent, 0.14)
     } else {
         Color::TRANSPARENT
     })
@@ -353,7 +353,7 @@ pub(super) fn fold_button(
     .items_center()
     .radius(4.0)
     .fill(if ov.folded {
-        theme.accent.alpha(if theme.dark { 0.22 } else { 0.14 })
+        crate::theme::mix_surface(theme.sunken, theme.accent, 0.14)
     } else {
         Color::TRANSPARENT
     })

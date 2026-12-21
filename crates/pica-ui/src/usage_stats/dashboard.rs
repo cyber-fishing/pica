@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use rune::{El, TextStyle, col, el, icon, row, text};
-use rune_kit::{Spinner, glyphs};
+use rune_kit::Spinner;
 
 use super::host::{DailyChartBar, UsageInsightsSnapshot};
 use super::media_vault::maintenance;
@@ -13,7 +13,7 @@ use super::text_stats::{
 };
 use crate::i18n::{tr, tr_fmt};
 use crate::settings::{PanelLens, SettingsPanel};
-use crate::theme::WorkbenchTheme;
+use crate::theme::{WorkbenchTheme, mix_surface};
 use crate::ui_kit::button_base;
 
 pub(crate) fn statistics_section_view<S: 'static>(
@@ -46,17 +46,19 @@ pub(crate) fn statistics_section_view<S: 'static>(
                 .child(
                     button_base("stats-scope", tr("stats.details"), theme)
                         .expanded(panel.stats_scope)
-                        .h(30.0)
+                        .h(28.0)
                         .px(8.0)
-                        .radius(6.0)
+                        .radius(5.0)
                         .items_center()
-                        .gap(6.0)
                         .on_press(move |host: &mut S, _: &mut rune::Tx| {
                             let p = scope_lens(host);
                             p.stats_scope = !p.stats_scope;
                         })
-                        .child(icon(&glyphs::INFO, 15.0).color(theme.muted))
-                        .child(text(tr("stats.details")).font(theme.ui).color(theme.muted)),
+                        .child(
+                            text(tr("stats.details"))
+                                .font(theme.detail)
+                                .color(theme.muted),
+                        ),
                 ),
         );
     if panel.stats_scope {
@@ -93,16 +95,15 @@ pub(crate) fn statistics_section_view<S: 'static>(
                 .key("stats-active-doc-card")
                 .w_full()
                 .min_w(0.0)
-                .pb(if short { 12.0 } else { 18.0 })
+                .pb(if short { 12.0 } else { 20.0 })
                 .gap(if short { 10.0 } else { 14.0 })
                 .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.55))
                 .child(
                     row()
                         .w_full()
                         .min_w(0.0)
-                        .items_center()
-                        .gap(9.0)
-                        .child(icon(&glyphs::FILE_TEXT, 18.0).color(theme.accent))
+                        .items_baseline()
+                        .gap(10.0)
                         .child(
                             text(name.clone())
                                 .min_w(0.0)
@@ -114,40 +115,41 @@ pub(crate) fn statistics_section_view<S: 'static>(
                         .child(
                             text(tr("stats.active_doc_title"))
                                 .shrink_by(0.0)
-                                .font(theme.detail)
+                                .font(theme.caption)
                                 .color(theme.muted),
                         ),
                 )
                 .child(
-                    // Wrap related pairs together. A long count or duration must stay intact.
-                    metrics()
+                    // Asymmetric editorial focal hierarchy (#583 Rule 5): prominent primary
+                    // word count paired with quiet secondary figures instead of an equal 4-col grid.
+                    row()
+                        .w_full()
+                        .min_w(0.0)
+                        .flex_wrap()
+                        .items_end()
+                        .gap(28.0)
+                        .child(primary_metric(
+                            "stats.doc_words",
+                            format_grouped(doc.words as u64),
+                            theme,
+                        ))
                         .child(
                             row()
-                                .grow(1.0)
-                                .shrink_by(0.0)
-                                .gap(14.0)
-                                .child(metric(
-                                    "stats.doc_words",
-                                    format_grouped(doc.words as u64),
-                                    theme,
-                                ))
-                                .child(metric(
+                                .min_w(0.0)
+                                .flex_wrap()
+                                .items_center()
+                                .gap(20.0)
+                                .child(secondary_metric(
                                     "stats.doc_chars",
                                     format_grouped(doc.chars_no_ws as u64),
                                     theme,
-                                )),
-                        )
-                        .child(
-                            row()
-                                .grow(1.0)
-                                .shrink_by(0.0)
-                                .gap(14.0)
-                                .child(metric(
+                                ))
+                                .child(secondary_metric(
                                     "stats.doc_lines",
                                     format_grouped(doc.lines as u64),
                                     theme,
                                 ))
-                                .child(metric(
+                                .child(secondary_metric(
                                     "stats.doc_reading",
                                     format_duration_human(doc.reading_seconds),
                                     theme,
@@ -180,20 +182,26 @@ fn note(message: String, theme: WorkbenchTheme) -> El {
         .wrap_anywhere()
 }
 
-fn metrics() -> El {
-    row().w_full().min_w(0.0).gap(14.0).flex_wrap()
-}
-
-fn metric(label: &'static str, value: String, theme: WorkbenchTheme) -> El {
+fn primary_metric(label: &'static str, value: String, theme: WorkbenchTheme) -> El {
     col()
-        .grow(1.0)
         .shrink_by(0.0)
-        .min_w(80.0)
-        .gap(3.0)
-        .child(text(tr(label)).font(theme.ui).color(theme.muted))
+        .gap(2.0)
+        .child(text(tr(label)).font(theme.caption).color(theme.muted))
         .child(
             text(value)
-                .font(TextStyle::new(22.0, 600.0).lh(30.0))
+                .font(TextStyle::new(30.0, 620.0).lh(36.0))
+                .color(theme.ink),
+        )
+}
+
+fn secondary_metric(label: &'static str, value: String, theme: WorkbenchTheme) -> El {
+    col()
+        .shrink_by(0.0)
+        .gap(2.0)
+        .child(text(tr(label)).font(theme.caption).color(theme.muted))
+        .child(
+            text(value)
+                .font(TextStyle::new(16.0, 560.0).lh(22.0))
                 .color(theme.ink),
         )
 }
@@ -288,7 +296,7 @@ fn workspace<S: 'static>(
     }
     // Files can still be counted even when none of their content was readable.
     let unknown = w.markdown_files > 0 && w.skipped_notes == w.markdown_files;
-    let mut words = metric(
+    let mut words = primary_metric(
         "stats.kpi_words_title",
         if unknown {
             "—".into()
@@ -314,21 +322,33 @@ fn workspace<S: 'static>(
         files => format_grouped(w.total_files as u64),
         size => format_bytes(w.total_bytes)
     );
-    let counts = metrics()
-        .child(
-            metric(
-                "stats.kpi_lines_title",
-                format_grouped(w.markdown_files as u64),
-                theme,
-            )
-            .key("stats-kpi-lines")
-            .help(lines),
-        )
+    let counts = row()
+        .w_full()
+        .min_w(0.0)
+        .flex_wrap()
+        .items_end()
+        .gap(28.0)
         .child(words.key("stats-kpi-words"))
         .child(
-            metric("stats.kpi_size_title", format_bytes(w.total_bytes), theme)
-                .key("stats-kpi-size")
-                .help(disk_total),
+            row()
+                .min_w(0.0)
+                .flex_wrap()
+                .items_center()
+                .gap(20.0)
+                .child(
+                    secondary_metric(
+                        "stats.kpi_lines_title",
+                        format_grouped(w.markdown_files as u64),
+                        theme,
+                    )
+                    .key("stats-kpi-lines")
+                    .help(lines),
+                )
+                .child(
+                    secondary_metric("stats.kpi_size_title", format_bytes(w.total_bytes), theme)
+                        .key("stats-kpi-size")
+                        .help(disk_total),
+                ),
         );
     section.child(counts).child(storage(w, theme))
 }
@@ -353,11 +373,15 @@ fn storage(ws: &WorkspaceStats, theme: WorkbenchTheme) -> El {
         ("stats-media-pdfs", "stats.media_pdfs", ws.pdfs),
     ];
     let populated = media_types.iter().filter(|(_, _, b)| b.count > 0).count();
+    // Single-accent + 3 opaque monochrome slate steps (#583 Rule 4): never misuse warning amber for neutral files.
+    let slate_high = mix_surface(theme.paper, theme.ink, if theme.dark { 0.44 } else { 0.46 });
+    let slate_mid = mix_surface(theme.paper, theme.ink, if theme.dark { 0.26 } else { 0.28 });
+    let slate_low = mix_surface(theme.paper, theme.ink, if theme.dark { 0.14 } else { 0.15 });
     for (name, bytes, color) in [
         ("stats.storage_markdown", ws.markdown_bytes, theme.accent),
-        ("stats.storage_media", ws.media_bytes(), theme.saved),
-        ("stats.storage_other", ws.other_bytes, theme.warning),
-        ("stats.storage_git", ws.git_bytes, theme.muted),
+        ("stats.storage_media", ws.media_bytes(), slate_high),
+        ("stats.storage_other", ws.other_bytes, slate_mid),
+        ("stats.storage_git", ws.git_bytes, slate_low),
     ] {
         if bytes == 0 {
             continue;
@@ -517,11 +541,15 @@ fn activity<S: 'static>(
                     .child(
                         el().w(26.0)
                             .h((n as f32 / max as f32 * 64.0).max(2.0))
-                            .radius(5.0)
+                            .radius(4.0)
                             .fill(if d.is_today {
                                 theme.accent
                             } else {
-                                theme.accent.alpha(0.36)
+                                mix_surface(
+                                    theme.paper,
+                                    theme.muted,
+                                    if theme.dark { 0.34 } else { 0.32 },
+                                )
                             }),
                     );
             }

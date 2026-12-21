@@ -69,7 +69,11 @@ pub(super) fn build_row<S: 'static>(
     let is_last_row = row_idx + 1 == model.rows();
 
     let row_fill = if delete_row_hit {
-        theme.error.alpha(if theme.dark { 0.24 } else { 0.16 })
+        crate::theme::mix_surface(
+            theme.paper,
+            theme.error,
+            if theme.dark { 0.12 } else { 0.14 },
+        )
     } else if is_header {
         // A sticky header must mask the moving text behind it. Composite
         // the subtle tint now instead of leaving the row translucent.
@@ -329,12 +333,12 @@ pub(super) fn resolve_cell_inline_widgets<S: 'static>(
                     )
                 }
                 _ => {
-                    let chip_text = format!("🖼 {img_label}");
+                    let chip_text = img_label.clone();
                     let est_w = (chip_text
                         .chars()
                         .map(|c| if (c as u32) >= 0x1100 { 12.0 } else { 7.0 })
                         .sum::<f32>()
-                        + 16.0)
+                        + 14.0)
                         .clamp(48.0, 180.0);
                     let chip_h = (font.line_px()).max(20.0);
                     let chip = row()
@@ -347,7 +351,6 @@ pub(super) fn resolve_cell_inline_widgets<S: 'static>(
                         .items_center()
                         .radius(4.0)
                         .fill(theme.sunken)
-                        .border(1.0, theme.rule.alpha(0.8))
                         .child(
                             text(chip_text)
                                 .font(theme.caption)

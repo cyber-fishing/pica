@@ -19,7 +19,7 @@ use super::{
 use crate::i18n::tr;
 use crate::style_customizer::{SyntaxStyleTarget, preset_label};
 use crate::theme::{WorkbenchTheme, focus_color};
-use crate::ui_kit::{Tone, action_chip_tx, status_badge};
+use crate::ui_kit::{Tone, action_chip_tx};
 
 /// Renders the Syntax Library column (presets + built-in styles + custom rules + `+` bar).
 pub(crate) fn library_column<S: 'static>(
@@ -356,47 +356,36 @@ fn custom_rule_row<S: 'static>(
     let kind_slug = if entry.is_inline { "inline" } else { "block" };
     let row_key = format!("syntax-studio-rule-{kind_slug}-{}", entry.id);
 
-    let (prov_label, prov_tone) = match entry.provenance {
-        RuleProvenance::Global => (tr("syntax_studio.provenance_global"), Tone::Subtle),
-        RuleProvenance::Workspace => (tr("syntax_studio.provenance_workspace"), Tone::Accent),
-        RuleProvenance::WorkspaceOverride => (
-            tr("syntax_studio.provenance_workspace_override"),
-            Tone::Warning,
-        ),
+    let prov_label = match entry.provenance {
+        RuleProvenance::Global => tr("syntax_studio.provenance_global"),
+        RuleProvenance::Workspace => tr("syntax_studio.provenance_workspace"),
+        RuleProvenance::WorkspaceOverride => tr("syntax_studio.provenance_workspace_override"),
     };
 
     let l_sel = Rc::clone(lens);
     let sel_id = entry.id.clone();
     let is_inline = entry.is_inline;
 
-    let mut meta_row = row()
-        .w_full()
-        .min_w(0.0)
-        .flex_wrap()
-        .items_center()
-        .gap(4.0)
-        .child(
-            text(entry.summary.clone())
-                .font(theme.mono_xs)
-                .color(theme.accent)
-                .truncate()
-                .min_w(0.0)
-                .shrink(),
-        )
-        .child(status_badge(prov_label, prov_tone, theme));
+    let mut meta_parts = vec![entry.summary.clone(), prov_label];
     if !entry.enabled {
-        meta_row = meta_row.child(status_badge(
-            tr("syntax_studio.rule_disabled_badge"),
-            Tone::Neutral,
-            theme,
-        ));
+        meta_parts.push(tr("syntax_studio.rule_disabled_badge"));
     }
+    let meta_text = meta_parts.join(" · ");
+    let mut meta_row = row().w_full().min_w(0.0).items_center().gap(6.0).child(
+        text(meta_text)
+            .font(theme.mono_xs)
+            .color(theme.muted)
+            .truncate()
+            .min_w(0.0)
+            .shrink(),
+    );
     if entry.has_error {
-        meta_row = meta_row.child(status_badge(
-            tr("syntax_studio.rule_error_badge"),
-            Tone::Danger,
-            theme,
-        ));
+        meta_row = meta_row.child(
+            text(tr("syntax_studio.rule_error_badge"))
+                .shrink_by(0.0)
+                .font(theme.micro)
+                .color(theme.error),
+        );
     }
 
     let select_btn = col()
@@ -407,7 +396,7 @@ fn custom_rule_row<S: 'static>(
         .focusable(true)
         .grow(1.0)
         .min_w(0.0)
-        .gap(3.0)
+        .gap(2.0)
         .cursor(Cursor::Pointer)
         .focus_ring(1.5, 1.0, focus_color(theme))
         .on_press(move |host: &mut S, _tx: &mut rune::Tx| {
@@ -434,7 +423,13 @@ fn custom_rule_row<S: 'static>(
                 } else {
                     theme.detail
                 })
-                .color(if selected { theme.ink } else { theme.muted })
+                .color(if entry.has_error {
+                    theme.error
+                } else if selected {
+                    theme.ink
+                } else {
+                    theme.muted
+                })
                 .w_full()
                 .min_w(0.0)
                 .truncate()
@@ -446,34 +441,29 @@ fn custom_rule_row<S: 'static>(
         .key(format!("syntax-studio-rule-card-{kind_slug}-{}", entry.id))
         .w_full()
         .min_w(0.0)
-        .items_start()
+        .items_center()
         .gap(4.0)
         .px(8.0)
         .py(6.0)
-        .radius(6.0)
+        .radius(5.0)
         .fill(if selected {
             theme.active_tab
         } else {
-            theme.paper.alpha(if theme.dark { 0.35 } else { 0.6 })
+            rune::Color::TRANSPARENT
         })
-        .border(
-            1.0,
-            if entry.has_error {
-                theme.error.alpha(0.75)
-            } else if selected {
-                theme.accent.alpha(0.55)
-            } else {
-                theme.rule.alpha(0.5)
-            },
-        )
+        .hover(if selected {
+            theme.active_tab
+        } else {
+            theme.hover
+        })
         .child(select_btn);
 
     if editable_in_scope {
         let (l_tog, d_tog, tog_id) = (Rc::clone(lens), Rc::clone(dispatch), entry.id.clone());
         let (l_del, d_del, del_id) = (Rc::clone(lens), Rc::clone(dispatch), entry.id.clone());
-        let glyph = if entry.enabled { "●" } else { "○" };
+        let glyph = if entry.enabled { "✓" } else { "—" };
         let tog_color = if entry.enabled {
-            theme.accent
+            theme.ink
         } else {
             theme.muted
         };

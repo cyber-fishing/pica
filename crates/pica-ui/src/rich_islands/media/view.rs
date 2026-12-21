@@ -385,9 +385,8 @@ pub(crate) fn media_island_view_scoped<S: 'static>(
                 .busy(true)
                 .w(width)
                 .h(height)
-                .radius(7.0)
-                .fill(theme.sunken.alpha(if theme.dark { 0.50 } else { 0.62 }))
-                .border(1.0, theme.rule.alpha(if theme.dark { 0.45 } else { 0.60 }))
+                .radius(6.0)
+                .fill(theme.sunken)
                 .center()
                 .child(skeleton_inner);
             let mut figure = col()
@@ -520,9 +519,8 @@ pub(super) fn media_player_card<S: 'static>(
         .focusable(true)
         .focus_ring(1.5, 1.0, focus_color(theme))
         .w_full()
-        .fill(theme.raised)
-        .border(1.0, theme.rule)
-        .radius(8.0)
+        .fill(theme.sunken)
+        .radius(6.0)
         .on_key(move |s: &mut S, event: &KeyEvent, tx: &mut Tx| {
             on_key(s, doc_key.clone(), dest_key.clone(), event, tx)
         });

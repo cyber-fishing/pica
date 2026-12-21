@@ -1,14 +1,14 @@
 use std::rc::Rc;
 
 use pica_media::{Container, format_clock};
-use rune::{Cursor, El, SurfaceFit, Tx, col, el, icon, row, spacer, text};
+use rune::{Cursor, El, SurfaceFit, Tx, col, el, row, spacer, text};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit,
     Slider, glyphs,
 };
 
 use crate::i18n::{tr, tr_fmt};
-use crate::theme::{WorkbenchTheme, frosted_surface};
+use crate::theme::WorkbenchTheme;
 
 use super::loading::secs_to_duration;
 use super::state::ResourceTabState;
@@ -17,9 +17,8 @@ use super::types::{
 };
 use super::view::{ActionCallback, StateLens, loading_body};
 use super::{
-    AUDIO_WAVEFORM_BARS, ICON_AUDIO_WAVE, ICON_EXTERNAL, ICON_PAUSE, ICON_PLAY, ICON_RETRY,
-    ICON_VOLUME_MUTE, ICON_VOLUME_ON, MEDIA_MUTE_KEY, MEDIA_PLAY_KEY, MEDIA_PROGRESS_KEY,
-    MEDIA_VOLUME_KEY, RETRY_KEY,
+    ICON_EXTERNAL, ICON_PAUSE, ICON_PLAY, ICON_RETRY, ICON_VOLUME_MUTE, ICON_VOLUME_ON,
+    MEDIA_MUTE_KEY, MEDIA_PLAY_KEY, MEDIA_PROGRESS_KEY, MEDIA_VOLUME_KEY, RETRY_KEY,
 };
 
 pub(super) fn media_body<S: 'static>(
@@ -45,10 +44,9 @@ pub(super) fn media_body<S: 'static>(
             .max_w(max_w)
             .grow(1.0)
             .min_h(220.0)
-            .radius(10.0)
+            .radius(6.0)
             .fill(theme.sunken)
-            .border(1.0, theme.rule)
-            .clip_rounded(10.0);
+            .clip_rounded(6.0);
         if let Some(player) = &state.player {
             frame = frame.child(
                 el().key(format!("{kp}resource-video-surface"))
@@ -69,7 +67,7 @@ pub(super) fn media_body<S: 'static>(
         }
         frame
     } else {
-        audio_header_card(kp, state, &snap, theme, kit)
+        audio_header_section(kp, state, &snap, theme, kit)
     };
 
     col()
@@ -95,7 +93,7 @@ pub(super) fn media_body<S: 'static>(
         ))
 }
 
-fn audio_header_card(
+fn audio_header_section(
     kp: &str,
     state: &ResourceTabState,
     snap: &MediaSnapshot,
@@ -113,85 +111,38 @@ fn audio_header_card(
             Badge::new(tr("media.corrupt")).variant(BadgeVariant::Danger)
         }
     };
-    let progress = snap
-        .duration_secs
-        .filter(|d| d.is_finite() && *d > 0.0)
-        .map_or(0.0, |d| (snap.position_secs / d).clamp(0.0, 1.0) as f32);
 
-    let mut waveform = row()
-        .key(format!("{kp}resource-audio-waveform"))
-        .w_full()
-        .h(44.0)
-        .gap(4.0)
-        .items_center()
-        .justify_center()
-        .a11y_hidden();
-    let total_bars = AUDIO_WAVEFORM_BARS.len() as f32;
-    for (idx, amp) in AUDIO_WAVEFORM_BARS.iter().enumerate() {
-        let lit = (idx as f32 / total_bars) <= progress && progress > 0.0;
-        let color = if lit {
-            theme.accent
-        } else {
-            theme.muted.alpha(if theme.dark { 0.30 } else { 0.24 })
-        };
-        waveform = waveform.child(
-            el().key(format!("{kp}wave-bar-{idx}"))
-                .w(4.0)
-                .h((amp * 36.0).max(6.0))
-                .radius(2.0)
-                .fill(color),
-        );
-    }
-
-    col()
+    row()
         .key(format!("{kp}resource-audio-card"))
         .w_full()
         .max_w(560.0)
-        .px(24.0)
-        .py(20.0)
-        .gap(16.0)
-        .radius(12.0)
-        .fill(theme.paper)
-        .border(1.0, theme.rule)
+        .pb(12.0)
+        .items_center()
+        .gap(12.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule)
         .child(
-            row()
-                .w_full()
-                .items_center()
-                .gap(14.0)
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(4.0)
                 .child(
-                    row()
-                        .size(48.0, 48.0)
-                        .radius(10.0)
-                        .center()
-                        .fill(theme.accent.alpha(if theme.dark { 0.18 } else { 0.11 }))
-                        .a11y_hidden()
-                        .child(icon(&ICON_AUDIO_WAVE, 24.0).color(theme.accent)),
+                    text(state.path.file_name())
+                        .font(theme.heading_md)
+                        .color(theme.ink)
+                        .truncate(),
                 )
                 .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(4.0)
-                        .child(
-                            text(state.path.file_name())
-                                .font(theme.ui)
-                                .color(theme.ink)
-                                .truncate(),
-                        )
-                        .child(
-                            text(audio_subtitle(state))
-                                .font(theme.detail)
-                                .color(theme.muted)
-                                .truncate(),
-                        ),
-                )
-                .child(
-                    status_badge
-                        .build(kit)
-                        .key(format!("{kp}resource-audio-status")),
+                    text(audio_subtitle(state))
+                        .font(theme.detail)
+                        .color(theme.muted)
+                        .truncate(),
                 ),
         )
-        .child(waveform)
+        .child(
+            status_badge
+                .build(kit)
+                .key(format!("{kp}resource-audio-status")),
+        )
 }
 
 fn media_controls_bar<S: 'static>(
@@ -284,12 +235,8 @@ fn media_controls_bar<S: 'static>(
         .label(player_label.to_owned())
         .w_full()
         .max_w(max_width)
-        .px(16.0)
-        .py(12.0)
+        .py(8.0)
         .gap(10.0)
-        .radius(10.0)
-        .fill(theme.paper)
-        .border(1.0, theme.rule)
         .child(
             row()
                 .w_full()
@@ -373,27 +320,19 @@ pub(super) fn failure_card<S: 'static>(
                 .key(format!("{kp}resource-card-open")),
         );
 
-    let mut card = col()
+    let mut notice = col()
         .key(format!("{kp}resource-status-card"))
         .w_full()
-        .max_w(480.0)
-        .px(28.0)
-        .py(24.0)
-        .gap(12.0)
-        .items_center()
-        .child(
-            row()
-                .size(44.0, 44.0)
-                .radius(10.0)
-                .center()
-                .fill(theme.warning.alpha(if theme.dark { 0.16 } else { 0.12 }))
-                .a11y_hidden()
-                .child(icon(&glyphs::WARNING, 22.0).color(theme.warning)),
-        )
+        .max_w(520.0)
+        .pl(18.0)
+        .py(8.0)
+        .gap(10.0)
+        .items_start()
+        .border_sides([0.0, 0.0, 0.0, 2.0], theme.warning.alpha(0.65))
         .child(
             text(state.path.file_name())
                 .key(format!("{kp}resource-status-filename"))
-                .font(theme.ui)
+                .font(theme.heading_md)
                 .color(theme.ink),
         )
         .child(
@@ -405,7 +344,7 @@ pub(super) fn failure_card<S: 'static>(
         );
 
     if let Some(detail) = failure.detail() {
-        card = card.child(
+        notice = notice.child(
             text(detail)
                 .key(format!("{kp}resource-status-detail"))
                 .font(theme.detail)
@@ -413,18 +352,19 @@ pub(super) fn failure_card<S: 'static>(
                 .wrap_anywhere(),
         );
     }
-    card = card.child(actions);
+    notice = notice.child(actions);
 
     col()
         .key(format!("{kp}resource-status-body"))
         .grow(1.0)
         .w_full()
         .min_h(0.0)
-        .px(24.0)
-        .py(24.0)
-        .center()
+        .px(32.0)
+        .py(32.0)
+        .items_center()
+        .justify_center()
         .fill(theme.canvas)
-        .child(frosted_surface(card, theme, 12.0))
+        .child(notice)
 }
 
 pub(super) fn viewer_a11y_label(state: &ResourceTabState) -> String {

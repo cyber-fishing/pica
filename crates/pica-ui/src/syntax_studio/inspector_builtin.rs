@@ -57,12 +57,15 @@ pub(super) fn builtin_inspector<S: 'static>(
     }
 
     if target == SyntaxStyleTarget::Paragraph {
-        stack = stack.child(notice_banner(
-            "syntax-studio-typography-pointer",
-            tr("syntax_studio.typography_stays_in_settings"),
-            Tone::Subtle,
-            theme,
-        ));
+        stack = stack.child(
+            text(tr("syntax_studio.typography_stays_in_settings"))
+                .key("syntax-studio-typography-pointer")
+                .font(theme.detail)
+                .color(theme.muted)
+                .w_full()
+                .min_w(0.0)
+                .wrap_anywhere(),
+        );
     }
 
     let weight_labels = [
