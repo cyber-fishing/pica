@@ -23,10 +23,13 @@ from pathlib import Path
 import re
 import sys
 
-# Monotonic ratchets: all three interaction/async hygiene guards now enforced at 0.
+# Monotonic ratchets: all interaction, async, and #583 visual hygiene guards enforced at 0.
 MAX_BARE_DOCUMENT_SCROLL = 0
 MAX_INCOMPLETE_ON_DRAG = 0
 MAX_IGNORED_SPAWN = 0
+MAX_BACKDROP_BLUR = 0
+MAX_POPOVER_VIBRANCY = 0
+MAX_AI_SPARKLE_ICON = 0
 
 TEST_ONLY_DIRS = frozenset({"tests", "benches", "examples", "layout_audit"})
 TEST_ONLY_FILES = frozenset(
@@ -42,6 +45,10 @@ TEST_ONLY_FILES = frozenset(
 BARE_DOC_SCROLL_RE = re.compile(r'scroll_to_[a-z_]+\(\s*"document-scroll"')
 IGNORED_SPAWN_RE = re.compile(r"\blet\s+_\s*=\s*(?:[A-Za-z0-9_]+::)*spawn\s*\(")
 ON_DRAG_CLOSURE_RE = re.compile(r"\.on_drag\(\s*(?:move\s*)?\|")
+BACKDROP_BLUR_RE = re.compile(r"\.backdrop_blur\s*\(")
+POPOVER_VIBRANCY_RE = re.compile(r"\bSystemMaterial::Popover\b")
+AI_SPARKLE_ICON_RE = re.compile(r"\bglyphs::SPARKLE\b")
+LINE_COMMENT_RE = re.compile(r"//[^\n]*")
 
 
 @dataclass(frozen=True)
@@ -143,6 +150,23 @@ def scan_source(rel_path: str, raw_text: str) -> list[Finding]:
                 )
             )
 
+    code_only = LINE_COMMENT_RE.sub("", text)
+    for rule, pattern in (
+        ("backdrop-blur", BACKDROP_BLUR_RE),
+        ("popover-vibrancy", POPOVER_VIBRANCY_RE),
+        ("ai-sparkle-icon", AI_SPARKLE_ICON_RE),
+    ):
+        for m in pattern.finditer(code_only):
+            ln = line_number_at(code_only, m.start())
+            findings.append(
+                Finding(
+                    rule=rule,
+                    rel_path=rel_path,
+                    line=ln,
+                    snippet=lines[ln - 1].strip() if ln <= len(lines) else "",
+                )
+            )
+
     return findings
 
 
@@ -165,12 +189,18 @@ def check_repo(
     max_bare_scroll: int = MAX_BARE_DOCUMENT_SCROLL,
     max_incomplete_drag: int = MAX_INCOMPLETE_ON_DRAG,
     max_ignored_spawn: int = MAX_IGNORED_SPAWN,
+    max_backdrop_blur: int = MAX_BACKDROP_BLUR,
+    max_popover_vibrancy: int = MAX_POPOVER_VIBRANCY,
+    max_ai_sparkle_icon: int = MAX_AI_SPARKLE_ICON,
 ) -> tuple[bool, list[str]]:
     findings = scan_ui_crate(repo_root)
     by_rule: dict[str, list[Finding]] = {
         "bare-document-scroll": [],
         "incomplete-on-drag": [],
         "ignored-spawn": [],
+        "backdrop-blur": [],
+        "popover-vibrancy": [],
+        "ai-sparkle-icon": [],
     }
     for f in findings:
         by_rule[f.rule].append(f)
@@ -190,6 +220,21 @@ def check_repo(
             max_ignored_spawn,
             "#551",
             "Route background tasks through generation-fenced `TaskSlot` / `ProgressTaskSlot` in `crates/pica-ui/src/async_slot.rs` (or explicitly handle spawn failure) instead of `let _ = ...spawn(...)`.",
+        ),
+        "backdrop-blur": (
+            max_backdrop_blur,
+            "#500/#583",
+            "Keep every surface strictly opaque/tonal with zero `.backdrop_blur(...)` glassmorphism.",
+        ),
+        "popover-vibrancy": (
+            max_popover_vibrancy,
+            "#583/#588",
+            "Use opaque `theme.raised` + 1px `theme.rule` in `frosted_surface` instead of `SystemMaterial::Popover`.",
+        ),
+        "ai-sparkle-icon": (
+            max_ai_sparkle_icon,
+            "#583/#588",
+            "Use semantic editorial icons (`ICON_PENCIL`, `FILE_TEXT`) instead of decorative `glyphs::SPARKLE`.",
         ),
     }
 
@@ -216,7 +261,10 @@ def check_repo(
             "ok    ui-invariant guards "
             f"(bare-document-scroll={len(by_rule['bare-document-scroll'])}/{max_bare_scroll}, "
             f"incomplete-on-drag={len(by_rule['incomplete-on-drag'])}/{max_incomplete_drag}, "
-            f"ignored-spawn={len(by_rule['ignored-spawn'])}/{max_ignored_spawn})"
+            f"ignored-spawn={len(by_rule['ignored-spawn'])}/{max_ignored_spawn}, "
+            f"backdrop-blur={len(by_rule['backdrop-blur'])}/{max_backdrop_blur}, "
+            f"popover-vibrancy={len(by_rule['popover-vibrancy'])}/{max_popover_vibrancy}, "
+            f"ai-sparkle-icon={len(by_rule['ai-sparkle-icon'])}/{max_ai_sparkle_icon})"
         )
     return ok, messages
 

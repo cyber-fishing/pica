@@ -404,7 +404,17 @@ fn audit_active_code_block_ergonomics(
 fn audit_design_system_invariants(live: &[&ElementInfo], report: &mut LayoutAuditReport) {
     for el in live {
         let k = key_of(el);
-        // E4a. Outline H1-H6 indicators and hover heading tags must stay borderless.
+        // E4a. Zero backdrop_blur anywhere in the live element tree (#500, #583 Rule 2).
+        if el.backdrop_blur > 0.0 {
+            report.push(
+                "backdrop_blur_prohibited",
+                format!(
+                    "element '{k}' uses backdrop_blur={:.1} (#583 Rule 2 violation)",
+                    el.backdrop_blur
+                ),
+            );
+        }
+        // E4b. Outline H1-H6 indicators and hover heading tags must stay borderless.
         if (k.starts_with("outline-level-") || k.contains("heading-level-"))
             && el.border_color.is_some()
         {
@@ -413,15 +423,37 @@ fn audit_design_system_invariants(live: &[&ElementInfo], report: &mut LayoutAudi
                 format!("heading indicator '{k}' paints a bordered pill (#583 Rule 2 violation)"),
             );
         }
-        // E4b. Location bar Gallery button must remain a flat borderless ghost control.
-        if (k == "location-open-gallery" || k.ends_with("-location-open-gallery"))
+        // E4c. Location bar & sidebar Gallery buttons must remain flat borderless controls.
+        if (k == "location-open-gallery"
+            || k.ends_with("-location-open-gallery")
+            || k == "files-sidebar-gallery")
             && el.border_color.is_some()
         {
             report.push(
                 "location_gallery_bordered",
                 format!(
-                    "location button '{k}' paints a redundant 4-sided border (#583 Rule 1 violation)"
+                    "gallery button '{k}' paints a redundant 4-sided border (#583 Rule 1 violation)"
                 ),
+            );
+        }
+        // E4d. Fake decorative audio waveform is permanently banned (#583 Rule 2).
+        if k.ends_with("resource-audio-waveform") {
+            report.push(
+                "fake_audio_waveform_mounted",
+                format!("decorative fake audio waveform '{k}' must not exist (#583 Rule 2)"),
+            );
+        }
+        // E4e. Cleaned chips and custom-syntax list rows must stay borderless (#583 Rule 1/2).
+        if (k.starts_with("syntax-studio-rule-card-")
+            || k.starts_with("settings-spell-dict-chip-")
+            || k.starts_with("settings-ai-prompt-chip-")
+            || k.starts_with("settings-font-sans-")
+            || k.starts_with("settings-font-mono-"))
+            && el.border_color.is_some()
+        {
+            report.push(
+                "cleaned_chip_or_row_bordered",
+                format!("cleaned control '{k}' regressed to a 4-sided border (#583 Rule 1/2)"),
             );
         }
     }
@@ -1050,4 +1082,232 @@ fn rich_preview_dock_toggle_and_resize_preserve_scroll_and_editor_floor() {
         pr_resized[2],
         pr_restored[2]
     );
+}
+
+#[test]
+fn design_system_tokens_and_tones_honor_583_prohibitions() {
+    use pica_settings::AccentPalette;
+    use rune::Color;
+
+    use crate::theme::{CalloutFamily, WorkbenchTheme};
+    use crate::ui_kit::{Tone, tone_colors};
+
+    let to_srgb = |x: f32| {
+        let c = x.clamp(0.0, 1.0);
+        if c <= 0.003_130_8 {
+            12.92 * c
+        } else {
+            1.055 * c.powf(1.0 / 2.4) - 0.055
+        }
+    };
+    let srgb_spread = |c: Color| {
+        let (r, g, b) = (to_srgb(c.r), to_srgb(c.g), to_srgb(c.b));
+        r.max(g).max(b) - r.min(g).min(b)
+    };
+    let lum = |c: Color| 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+
+    let palettes = [
+        AccentPalette::Indigo,
+        AccentPalette::Amber,
+        AccentPalette::Coral,
+        AccentPalette::Violet,
+        AccentPalette::Cyan,
+        AccentPalette::Graphite,
+    ];
+    for palette in palettes {
+        let light = WorkbenchTheme::with_accent(false, palette);
+        let dark = WorkbenchTheme::with_accent(true, palette);
+
+        for theme in [light, dark] {
+            // Rule 4: single accent convergence — info derives from accent, saved stays neutral monochrome.
+            assert_eq!(
+                theme.info, theme.accent,
+                "theme.info must converge to single theme.accent ({palette:?}, dark={})",
+                theme.dark
+            );
+            assert!(
+                srgb_spread(theme.saved) < 0.04,
+                "theme.saved must stay neutral monochrome ({palette:?}, dark={})",
+                theme.dark
+            );
+
+            // Rule 1: zero drop shadow on static raised surfaces and active/inactive tabs.
+            assert!(
+                theme.kit().elevation.raised.is_empty(),
+                "kit.elevation.raised must stay shadow-free (dark={})",
+                theme.dark
+            );
+            assert!(theme.tab_chrome(true).shadow.is_none());
+            assert!(theme.tab_chrome(false).shadow.is_none());
+
+            // Rule 4: semantic tone fills must be strictly opaque (no dark linear-light alpha glow).
+            for tone in [
+                Tone::Accent,
+                Tone::Primary,
+                Tone::Success,
+                Tone::Warning,
+                Tone::Danger,
+            ] {
+                let (fill, hover, _ink) = tone_colors(tone, true, theme);
+                assert!(
+                    fill.a >= 0.999,
+                    "tone_colors({tone:?}) resting fill must be opaque (a={:.2}, dark={})",
+                    fill.a,
+                    theme.dark
+                );
+                if tone != Tone::Success {
+                    assert!(
+                        hover.a >= 0.999,
+                        "tone_colors({tone:?}) hover fill must be opaque (a={:.2}, dark={})",
+                        hover.a,
+                        theme.dark
+                    );
+                }
+            }
+            assert_eq!(
+                tone_colors(Tone::Warning, true, theme).0,
+                theme.callout_colors(CalloutFamily::Warning).1
+            );
+            assert_eq!(
+                tone_colors(Tone::Danger, true, theme).0,
+                theme.callout_colors(CalloutFamily::Danger).1
+            );
+        }
+
+        // Dark semantic fills must always stay strictly darker than light semantic fills.
+        for tone in [Tone::Accent, Tone::Warning, Tone::Danger] {
+            let dark_bg = tone_colors(tone, true, dark).0;
+            let light_bg = tone_colors(tone, true, light).0;
+            assert!(
+                lum(dark_bg) < lum(light_bg),
+                "dark {tone:?} surface must stay darker than light surface"
+            );
+        }
+    }
+}
+
+#[test]
+fn ergonomics_matrix_across_viewports_fonts_and_margins() {
+    let md = concat!(
+        "# Matrix Ergonomics\n\n",
+        "Prose paragraph verifying responsive reading column collapse under varied viewports, font sizes, and margins.\n\n",
+        "$$\n\\pi^*(s) = \\arg\\max_a \\sum_{s', r} p(s', r \\mid s, a)\\,[r + \\gamma V^*(s')]\n$$\n\n",
+        "```mermaid\n",
+        "flowchart TD\n",
+        "    S0((\"状态 S_t\")) --> A0[\"动作 A_t\"]\n",
+        "    A0 -->|\"奖励 R_t\"| S1((\"状态 S_{t+1}\"))\n",
+        "```\n\n",
+        "```mermaid\n",
+        "flowchart LR\n",
+        "    In[\"Input\"] --> Parse[\"Parse\"] --> Layout[\"Layout\"] --> Paint[\"Paint\"] --> Present[\"Present\"]\n",
+        "```\n"
+    );
+
+    let matrix = [
+        (
+            "desktop-default",
+            1280.0_f32,
+            760.0_f32,
+            16.0_f32,
+            48.0_f32,
+            688.0_f32,
+            false,
+            false,
+        ),
+        (
+            "repro-large-font",
+            1080.0,
+            760.0,
+            20.0,
+            96.0,
+            960.0,
+            false,
+            false,
+        ),
+        (
+            "compact-sidebar",
+            1024.0,
+            720.0,
+            18.0,
+            80.0,
+            820.0,
+            true,
+            false,
+        ),
+        (
+            "wide-both-rails",
+            1440.0,
+            860.0,
+            16.0,
+            72.0,
+            760.0,
+            true,
+            true,
+        ),
+        (
+            "narrow-bottom-dock",
+            920.0,
+            700.0,
+            14.0,
+            64.0,
+            688.0,
+            false,
+            false,
+        ),
+        (
+            "large-font-inspector",
+            1160.0,
+            740.0,
+            22.0,
+            112.0,
+            920.0,
+            false,
+            true,
+        ),
+    ];
+
+    for (label, vw, vh, font_size, page_margin, max_line_w, sidebar_open, inspector_open) in matrix
+    {
+        let mut rt = boot_audit(&[("matrix.md", md)], "matrix.md", (vw, vh), true);
+        rt.with_tx(|s, _| {
+            let w = s.windows.get_mut(crate::state::MAIN_WINDOW_KEY).unwrap();
+            w.sub.sidebar_collapsed = !sidebar_open;
+            w.outline_inspector_open = inspector_open;
+            w.settings_panel.update_typography(|t| {
+                t.font_size = font_size;
+                t.page_margin = page_margin;
+                t.max_line_width = max_line_w;
+            });
+            assert!(w.settings_panel.save());
+        });
+        settle_math_and_layout(&mut rt);
+        super::audit_runtime(&rt).assert_clean(&format!("matrix-resting-{label}"));
+
+        // Active display math preview.
+        rt.place_caret_at("\\pi^*(s)");
+        settle_math_and_layout(&mut rt);
+        assert!(
+            rt.has_key_prefix("math-live-preview-b"),
+            "{label}: expected math live preview"
+        );
+        super::audit_runtime(&rt).assert_clean(&format!("matrix-math-{label}"));
+
+        // Active portrait Mermaid preview.
+        rt.place_caret_at("状态 S_t");
+        settle_math_and_layout(&mut rt);
+        assert!(
+            rt.has_key_prefix("mermaid-live-preview-b"),
+            "{label}: expected portrait Mermaid live preview"
+        );
+        super::audit_runtime(&rt).assert_clean(&format!("matrix-mermaid-td-{label}"));
+
+        // Active wide landscape Mermaid preview.
+        rt.place_caret_at("Parse");
+        settle_math_and_layout(&mut rt);
+        assert!(
+            rt.has_key_prefix("mermaid-live-preview-b"),
+            "{label}: expected landscape Mermaid live preview"
+        );
+        super::audit_runtime(&rt).assert_clean(&format!("matrix-mermaid-lr-{label}"));
+    }
 }

@@ -73,6 +73,20 @@ class CheckUiInvariantsTests(unittest.TestCase):
             )
             self.assertTrue(ok2)
 
+    def test_detects_583_prohibitions_and_ignores_comments(self):
+        src = (
+            "// zero .backdrop_blur(12.0), no SystemMaterial::Popover, no glyphs::SPARKLE\n"
+            "fn bad(e: El) -> El {\n"
+            "    let _ = &glyphs::SPARKLE;\n"
+            "    e.backdrop_blur(8.0).system_material(SystemMaterial::Popover)\n"
+            "}\n"
+        )
+        findings = guard.scan_source("crates/pica-ui/src/bad_ui.rs", src)
+        self.assertEqual(
+            [f.rule for f in findings],
+            ["backdrop-blur", "popover-vibrancy", "ai-sparkle-icon"],
+        )
+
     def test_actual_repo_passes_current_ratchet(self):
         repo_root = Path(__file__).resolve().parents[1]
         ok, msgs = guard.check_repo(repo_root)

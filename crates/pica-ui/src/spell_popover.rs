@@ -1,5 +1,5 @@
 //! Anchored Spell & Grammar QuickFix popover UI built with `ui_kit` and
-//! `frosted_surface` (`SystemMaterial::Popover`, zero `.backdrop_blur(...)`).
+//! `frosted_surface` (opaque elevated surface, zero glassmorphism).
 
 use pica_workbench::SpellDiagKind;
 use rune::{El, Spring, SpringPair, Transition, Tx, col, el, row, text};
