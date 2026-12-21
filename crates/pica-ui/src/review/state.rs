@@ -359,6 +359,9 @@ impl ReviewState {
                 pica_mcp::DEFAULT_COLLISION_WINDOW_MS,
                 Some(crate::agent_inline_review::PASSIVE_COLLISION_DISPLAY_TTL_MS),
             )?;
+            if !alert.summary.has_peer_write {
+                return None;
+            }
             let dismissed = self
                 .dismissed_collisions
                 .get(&norm)

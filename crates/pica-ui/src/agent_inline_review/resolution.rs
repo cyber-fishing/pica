@@ -15,6 +15,7 @@ impl InlineReviewStore {
             doc.untrack(hunk.track);
         }
         if self.active_hunk_id == Some(id) {
+            self.nav_cursor_visited = false;
             self.active_hunk_id = self
                 .hunks
                 .iter()
@@ -42,6 +43,7 @@ impl InlineReviewStore {
                 }
                 if self.active_hunk_id == Some(hunk.id) {
                     self.active_hunk_id = None;
+                    self.nav_cursor_visited = false;
                 }
                 removed += 1;
             } else {
@@ -70,6 +72,7 @@ impl InlineReviewStore {
             }
         }
         self.active_hunk_id = None;
+        self.nav_cursor_visited = false;
         for doc_id in touched_docs {
             self.flush_saved_if_resolved(workspace, doc_id);
         }
@@ -104,6 +107,7 @@ impl InlineReviewStore {
         }
         doc.untrack(hunk.track);
         if self.active_hunk_id == Some(id) {
+            self.nav_cursor_visited = false;
             self.active_hunk_id = self
                 .hunks
                 .iter()
@@ -144,6 +148,7 @@ impl InlineReviewStore {
             if hunk.document == doc_id {
                 if self.active_hunk_id == Some(hunk.id) {
                     self.active_hunk_id = None;
+                    self.nav_cursor_visited = false;
                 }
                 target_hunks.push(hunk);
             } else {
@@ -193,48 +198,125 @@ impl InlineReviewStore {
         Ok(total)
     }
 
+    fn collect_nav_entries(
+        &self,
+        workspace: &WorkspaceSession,
+        active_doc: Option<DocumentId>,
+    ) -> Vec<ReviewNavDestination> {
+        let conflicts = self.all_conflict_snapshots(workspace);
+        let mut all: Vec<ReviewNavDestination> = self
+            .all_snapshots(workspace)
+            .into_iter()
+            .filter(|h| {
+                // Avoid stopping twice on the same conflicting span when an active
+                // multi-agent merge conflict already owns that range.
+                !conflicts.iter().any(|c| {
+                    c.document == h.document
+                        && h.range.start <= c.range.end
+                        && h.range.end >= c.range.start
+                })
+            })
+            .map(|h| ReviewNavDestination {
+                target: ReviewNavTarget::Hunk(h.id),
+                document: h.document,
+                path: h.path,
+                range: h.range,
+            })
+            .collect();
+        all.extend(conflicts.into_iter().map(|c| ReviewNavDestination {
+            target: ReviewNavTarget::Conflict(c.id),
+            document: c.document,
+            path: c.path,
+            range: c.range,
+        }));
+        all.sort_by(|a, b| {
+            let a_cur = active_doc.is_some_and(|cur| a.document != cur);
+            let b_cur = active_doc.is_some_and(|cur| b.document != cur);
+            let kind_id = |t: ReviewNavTarget| match t {
+                ReviewNavTarget::Conflict(id) => (0u8, id),
+                ReviewNavTarget::Hunk(id) => (1u8, id),
+            };
+            a_cur
+                .cmp(&b_cur)
+                .then_with(|| a.path.as_str().cmp(b.path.as_str()))
+                .then_with(|| a.range.start.cmp(&b.range.start))
+                .then_with(|| kind_id(a.target).cmp(&kind_id(b.target)))
+        });
+        all
+    }
+
+    fn active_nav_target(&self) -> Option<ReviewNavTarget> {
+        if let Some(cid) = self.active_conflict_id {
+            Some(ReviewNavTarget::Conflict(cid))
+        } else {
+            self.active_hunk_id.map(ReviewNavTarget::Hunk)
+        }
+    }
+
+    /// Returns `(current_1based_or_0, total)` for displaying navigation progress
+    /// beside the review bar's `↑` / `↓` controls.
+    #[must_use]
+    pub(crate) fn nav_position(
+        &self,
+        workspace: &WorkspaceSession,
+        active_doc: Option<DocumentId>,
+    ) -> Option<(usize, usize)> {
+        let all = self.collect_nav_entries(workspace, active_doc);
+        if all.is_empty() {
+            return None;
+        }
+        let current = if self.nav_cursor_visited {
+            self.active_nav_target()
+                .and_then(|cur| all.iter().position(|entry| entry.target == cur))
+                .map_or(0, |idx| idx + 1)
+        } else {
+            0
+        };
+        Some((current, all.len()))
+    }
+
     /// Advances (`forward = true`) or rewinds (`forward = false`) across all pending
-    /// hunks across open documents, returning `(hunk_id, document, path, offset)` to reveal.
+    /// inline hunks AND multi-agent merge conflicts across open documents.
     pub(crate) fn navigate(
         &mut self,
         workspace: &WorkspaceSession,
         active_doc: Option<DocumentId>,
         forward: bool,
-    ) -> Option<(u64, DocumentId, WorkspacePath, BufferOffset)> {
-        let mut all = self.all_snapshots(workspace);
+    ) -> Option<ReviewNavDestination> {
+        let all = self.collect_nav_entries(workspace, active_doc);
         if all.is_empty() {
             self.active_hunk_id = None;
+            self.active_conflict_id = None;
+            self.nav_cursor_visited = false;
             return None;
         }
-        // Keep current document's hunks grouped first so cycling stays local before jumping files.
-        if let Some(cur_doc) = active_doc {
-            all.sort_by(|a, b| {
-                let a_cur = a.document != cur_doc;
-                let b_cur = b.document != cur_doc;
-                a_cur
-                    .cmp(&b_cur)
-                    .then_with(|| a.path.as_str().cmp(b.path.as_str()))
-                    .then_with(|| a.range.start.cmp(&b.range.start))
-                    .then_with(|| a.id.cmp(&b.id))
-            });
-        }
-        let next_idx = match self
-            .active_hunk_id
-            .and_then(|cur| all.iter().position(|h| h.id == cur))
-        {
-            Some(idx) if forward => (idx + 1) % all.len(),
-            Some(idx) => (idx + all.len() - 1) % all.len(),
-            None => 0,
+        let next_idx = if !self.nav_cursor_visited {
+            if forward { 0 } else { all.len() - 1 }
+        } else {
+            match self
+                .active_nav_target()
+                .and_then(|cur| all.iter().position(|entry| entry.target == cur))
+            {
+                Some(idx) if forward => (idx + 1) % all.len(),
+                Some(idx) => (idx + all.len() - 1) % all.len(),
+                None if forward => 0,
+                None => all.len() - 1,
+            }
         };
-        let target = &all[next_idx];
-        self.active_hunk_id = Some(target.id);
+        let target = all[next_idx].clone();
+        match target.target {
+            ReviewNavTarget::Hunk(id) => {
+                self.active_hunk_id = Some(id);
+                self.active_conflict_id = None;
+            }
+            ReviewNavTarget::Conflict(id) => {
+                self.active_conflict_id = Some(id);
+                self.active_hunk_id = None;
+            }
+        }
+        self.nav_cursor_visited = true;
         self.generation = self.generation.saturating_add(1);
-        Some((
-            target.id,
-            target.document,
-            target.path.clone(),
-            target.range.start,
-        ))
+        Some(target)
     }
 
     /// Resolves the currently active hunk inside `active_doc` (falling back to the
@@ -255,6 +337,50 @@ impl InlineReviewStore {
             .and_then(|aid| snaps.iter().find(|s| s.id == aid))
             .unwrap_or(&snaps[0]);
         Some((target.id, target.range.clone()))
+    }
+
+    /// Maps each pending inline hunk in `hunks` to its exact word/CJK-level
+    /// newly inserted/replaced byte ranges inside the live buffer.
+    ///
+    /// Returns an empty list in [`InlineDiffViewMode::Clean`] so final-draft
+    /// preview shows completely unhighlighted prose.
+    #[must_use]
+    pub(crate) fn inserted_buffer_ranges(
+        &self,
+        hunks: &[InlineHunkSnapshot],
+    ) -> Vec<Range<BufferOffset>> {
+        if matches!(self.view_mode, InlineDiffViewMode::Clean) {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for hunk in hunks {
+            if hunk.range.is_empty() {
+                continue;
+            }
+            if hunk.before_text.is_empty() {
+                out.push(hunk.range.clone());
+                continue;
+            }
+            let ops = diff_editorial_tokens(&hunk.before_text, &hunk.after_text);
+            let mut cursor = 0usize;
+            for op in ops {
+                match op {
+                    DiffOp::Equal(s) => cursor += s.len(),
+                    DiffOp::Delete(_) => {}
+                    DiffOp::Insert(s) => {
+                        let start = BufferOffset::new(hunk.range.start.get() + cursor);
+                        cursor += s.len();
+                        let end = BufferOffset::new(
+                            (hunk.range.start.get() + cursor).min(hunk.range.end.get()),
+                        );
+                        if start < end {
+                            out.push(start..end);
+                        }
+                    }
+                }
+            }
+        }
+        out
     }
 
     fn flush_saved_if_resolved(&mut self, workspace: &mut WorkspaceSession, doc_id: DocumentId) {

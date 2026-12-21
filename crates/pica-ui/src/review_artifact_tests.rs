@@ -178,7 +178,8 @@ fn named_agent_attribution_inline_review_task_center_and_collision_banner() {
     assert!(!hist.is_empty() && task_actor_label(&hist[0].actor).contains("Claude Code"));
     assert!(!rt.has_key("agent-collision-banner"));
 
-    // Second distinct agent ("codex") edits the same doc -> collision alert banner!
+    // Second distinct agent ("codex") edits a disjoint span on the same doc ->
+    // CoW/inline review merges cleanly with ZERO noisy collision banner!
     edit_doc(
         &mut rt,
         "CLAUDE.md",
@@ -190,16 +191,12 @@ fn named_agent_attribution_inline_review_task_center_and_collision_banner() {
     .unwrap();
     settle_math_and_layout(&mut rt);
 
-    assert!(rt.has_key("agent-collision-banner"));
-    assert!(
-        all_texts(&rt)
-            .iter()
-            .any(|t| t.contains("Claude Code") && t.contains("CLAUDE.md"))
-    );
+    assert!(!rt.has_key("agent-collision-banner"));
+    assert!(has_text(&rt, "Claude Code +1 edited this document"));
 
     let _zh = enter_locale(&mut rt, Language::SimplifiedChinese);
     assert!(has_text(&rt, "编辑了此文档"));
-    assert!(has_text(&rt, "碰撞提醒"));
+    assert!(!rt.has_key("agent-collision-banner"));
 }
 
 #[test]
@@ -658,7 +655,7 @@ fn bilingual_theme_and_narrow_layout_audit_zero_violations() {
         assert!(
             rt.has_key("agent-inline-review-bar")
                 && rt.has_key("agent-inline-accept-proposals")
-                && rt.has_key("agent-collision-banner")
+                && !rt.has_key("agent-collision-banner")
         );
         audit_runtime(&rt).assert_clean(&format!("{label}-inline-collision-locked"));
         // Unified review: while inline hunks exist, OpenReview stays inside the live editor.
@@ -686,16 +683,19 @@ fn bilingual_theme_and_narrow_layout_audit_zero_violations() {
 }
 
 #[test]
-fn collision_banner_auto_expires_on_redraw_and_supports_manual_dismiss() {
+fn concurrent_reads_and_disjoint_cow_edits_never_raise_collision_banner_or_toast() {
     let mut rt = TestWorkbench::new()
-        .with_file("notes/example.md", "# Example\n\nBody text.\n")
+        .with_file(
+            "notes/example.md",
+            "# Example\n\n## Alpha\n\nAlpha body.\n\n## Beta\n\nBeta body.\n",
+        )
         .enable_all_plugins()
         .open_markdown("notes/example.md")
         .live()
         .boot_strict((1200.0, 800.0), false);
     let _en = enter_locale(&mut rt, Language::English);
 
-    // Two distinct agents read the same document (no active inline review hunks).
+    // 1. Two distinct agents read the same document -> ZERO collision banner and ZERO toast!
     let read1 = rt
         .state
         .workspace
@@ -707,7 +707,7 @@ fn collision_banner_auto_expires_on_redraw_and_supports_manual_dismiss() {
             None,
         )
         .unwrap();
-    assert!(read1.is_object());
+    let rev0 = read1["revision"].as_u64().unwrap();
     let read2 = rt
         .state
         .workspace
@@ -722,74 +722,69 @@ fn collision_banner_auto_expires_on_redraw_and_supports_manual_dismiss() {
     assert!(read2.is_object());
     settle_math_and_layout(&mut rt);
 
-    // Banner appears + unified Bottom-Right warning toast is surfaced.
-    assert!(rt.has_key("agent-collision-banner"));
-    assert!(rt.has_key("agent-collision-dismiss"));
+    assert!(!rt.has_key("agent-collision-banner"));
     assert!(
-        rt.main_win()
+        rt.main_win().sub.toasts.latest().is_none(),
+        "concurrent doc_read must never raise a collision toast"
+    );
+
+    // 2. Two agents edit disjoint sections concurrently from the SAME base revision `rev0`:
+    //    CoW 3-way auto-merge succeeds cleanly -> ZERO collision banner, ZERO `concurrent_agents`,
+    //    unified inline review bar attributes both agents cleanly!
+    let e1 = rt
+        .state
+        .workspace
+        .mcp_mut()
+        .execute_command(
+            "claude-code",
+            "doc_edit_section",
+            json!({
+                "path": "notes/example.md",
+                "expected_revision": rev0,
+                "section_slug": "alpha",
+                "mode": "replace",
+                "markdown": "## Alpha\n\nAlpha by Claude."
+            }),
+            Some(pica_mcp::WriteMode::InlineReview),
+        )
+        .unwrap();
+    assert!(e1.get("concurrent_agents").is_none());
+    let e2 = rt
+        .state
+        .workspace
+        .mcp_mut()
+        .execute_command(
+            "codex",
+            "doc_edit_section",
+            json!({
+                "path": "notes/example.md",
+                "expected_revision": rev0,
+                "section_slug": "beta",
+                "mode": "replace",
+                "markdown": "## Beta\n\nBeta by Codex."
+            }),
+            Some(pica_mcp::WriteMode::InlineReview),
+        )
+        .unwrap();
+    assert_eq!(e2["status"], "cow_auto_merged");
+    assert!(
+        e2.get("concurrent_agents").is_none(),
+        "clean CoW 3-way auto-merge must not attach concurrent_agents collision warnings"
+    );
+    rt.update(|s, tx| {
+        crate::workbench_host::drain_live_workspace_effects(s, MAIN_WINDOW_KEY, tx);
+    });
+    settle_math_and_layout(&mut rt);
+
+    assert!(!rt.has_key("agent-collision-banner"));
+    assert!(rt.has_key("agent-inline-review-bar"));
+    assert_eq!(rt.state.app.inline_review.total_conflicts(), 0);
+    assert!(
+        !rt.main_win()
             .sub
             .toasts
             .latest()
-            .is_some_and(|t| t.title.contains("notes/example.md")),
-        "expected unified Bottom-Right toast for collision alert"
-    );
-
-    // Advancing wall-clock time past the passive display TTL + polling removes the banner
-    // on redraw without needing a new agent command or app restart (#535).
-    let latest_ts = rt
-        .state
-        .workspace
-        .mcp()
-        .recent_agent_touches()
-        .iter()
-        .map(|t| t.timestamp_ms)
-        .max()
-        .unwrap();
-    rt.main_win_mut().sub.collision_ui.clock_override_ms =
-        Some(latest_ts + crate::agent_inline_review::PASSIVE_COLLISION_DISPLAY_TTL_MS + 1);
-    rt.frame(0.2);
-    rt.frame(0.05);
-    assert!(
-        !rt.has_key("agent-collision-banner"),
-        "collision banner must disappear after expiry without user or agent action"
-    );
-
-    // Reset clock and trigger an active multi-agent inline-review collision:
-    // persists past passive TTL, and clicking the dismiss button hides it immediately!
-    rt.main_win_mut().sub.collision_ui.clock_override_ms = None;
-    edit_doc(
-        &mut rt,
-        "notes/example.md",
-        "claude-code",
-        Some("inline-review"),
-        (11, 21),
-        "Updated A.",
-    )
-    .unwrap();
-    edit_doc(
-        &mut rt,
-        "notes/example.md",
-        "codex",
-        Some("inline-review"),
-        (0, 9),
-        "# Title B",
-    )
-    .unwrap();
-    settle_math_and_layout(&mut rt);
-    assert!(rt.has_key("agent-collision-banner"));
-
-    rt.main_win_mut().sub.collision_ui.clock_override_ms =
-        Some(crate::agent_inline_review::current_epoch_ms() + 600_000);
-    rt.frame(0.2);
-    rt.frame(0.05);
-    assert!(
-        rt.has_key("agent-collision-banner"),
-        "active multi-agent inline review collision must persist until resolved or dismissed"
-    );
-
-    rt.click_settle("agent-collision-dismiss");
-    assert!(
-        !rt.has_key("agent-collision-banner"),
-        "clicking dismiss must immediately remove the collision banner"
+            .is_some_and(|t| t.title.contains("collision") || t.title.contains("碰撞")),
+        "clean multi-agent auto-merge must never raise a collision toast"
     );
 }

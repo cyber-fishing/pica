@@ -620,8 +620,7 @@ pub(crate) fn mount_overlays(
     let has_banner = window
         .active_document_id()
         .is_some_and(|id| window.sub.autosave.is_conflicted(id))
-        || !state.app.inline_review.is_empty()
-        || window.sub.collision_ui.active_doc_has_banner;
+        || state.app.inline_review.has_any_pending();
     let toast_top_offset = crate::window::titlebar_band_height(cx.chrome_insets()) + 10.0;
     let top_pill = window
         .sub

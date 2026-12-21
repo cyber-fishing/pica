@@ -1,21 +1,20 @@
-//! Real-time multi-agent collision evaluation, expiration, dismissal, and unified
-//! alert notification synchronization (#535).
+//! Real-time multi-agent collision evaluation and G5 conflict state tracking.
+//!
+//! With Copy-on-Write branches and 3-way Markdown auto-merge enabled, passive
+//! reads and disjoint multi-agent edits never surface noisy collision banners
+//! or warning toasts inside the live document editor. Only real unresolved
+//! merge conflicts transition G5 into `CollisionAlertActive` (and render in the
+//! unified in-editor conflict cards).
 
-use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use pica_mcp::{AgentTouch, DEFAULT_COLLISION_WINDOW_MS};
+use pica_mcp::AgentTouch;
 use pica_workbench::review_engine::{
     AgentAttribution, CollisionAlertSummary, detect_workspace_collisions, normalize_workspace_path,
 };
-use rune::Tx;
 
-use crate::i18n::{SIMPLIFIED_CHINESE, current_locale};
-use crate::status_chrome::{ToastHost, ToastItem, ToastSeverity};
-
-/// Passive touch-only collision alerts auto-dismiss from the document surface after
-/// this duration (while active multi-agent inline-review collisions persist until
-/// resolved or manually dismissed).
+/// Passive touch-only collision alerts auto-dismiss from legacy proposal views
+/// after this duration.
 pub(crate) const PASSIVE_COLLISION_DISPLAY_TTL_MS: u64 = 15_000;
 
 /// Evaluated collision alert with deterministic expiry and occurrence identity.
@@ -28,118 +27,33 @@ pub(crate) struct ActiveCollisionAlert {
     pub fingerprint: String,
     /// Wall-clock epoch timestamp (ms) when this alert naturally expires (`None` while held
     /// open by unresolved multi-agent inline-review hunks).
+    #[cfg(test)]
     pub expires_at_ms: Option<u64>,
 }
 
-/// Per-window UI state for multi-agent collision dismissal, toast deduplication, and
-/// expiration wake tracking.
+/// Per-window tracker synchronizing unresolved multi-agent merge conflict
+/// transitions with the G5 runtime state graph (no passive banner/toast spam).
 #[derive(Clone, Debug, Default)]
 pub(crate) struct CollisionUiState {
-    dismissed: HashMap<String, String>,
-    announced: HashMap<String, String>,
-    pub(crate) active_doc_has_banner: bool,
-    #[cfg(test)]
-    pub(crate) clock_override_ms: Option<u64>,
+    /// Whether unresolved multi-agent CoW merge conflicts were active on the last poll.
+    pub(crate) had_active_conflicts: bool,
 }
 
 impl CollisionUiState {
-    /// Current wall-clock epoch milliseconds (overridable in deterministic UI tests).
-    #[must_use]
-    pub(crate) fn now_ms(&self) -> u64 {
-        #[cfg(test)]
-        if let Some(ms) = self.clock_override_ms {
-            return ms;
-        }
-        current_epoch_ms()
-    }
-
-    /// Manually dismisses the current collision alert occurrence for `doc_path`.
-    pub(crate) fn dismiss(&mut self, doc_path: &str, fingerprint: String) {
-        let norm = normalize_workspace_path(doc_path);
-        self.dismissed.insert(norm, fingerprint);
-        self.active_doc_has_banner = false;
-    }
-
-    /// Returns `true` when `fingerprint` for `doc_path` was manually dismissed.
-    #[must_use]
-    pub(crate) fn is_dismissed(&self, doc_path: &str, fingerprint: &str) -> bool {
-        let norm = normalize_workspace_path(doc_path);
-        self.dismissed
-            .get(&norm)
-            .is_some_and(|saved| saved == fingerprint)
-    }
-
-    /// Polls the active document's collision state:
-    /// - surfaces each newly detected collision in the unified Bottom-Right alert stack,
-    /// - schedules `tx.wake_at(...)` for the exact remaining expiry duration so the banner
-    ///   disappears automatically without manual interaction or restart,
-    /// - returns `true` when banner visibility changed (triggering a redraw).
-    pub(crate) fn poll_active_doc(
+    /// Synchronizes `has_conflicts` with `G5` transition events.
+    pub(crate) fn sync_conflicts(
         &mut self,
-        doc_path: Option<&str>,
-        recent_touches: &[AgentTouch],
-        inline_clients: &[String],
-        toasts: &mut ToastHost,
-        now_secs: f64,
-        tx: &mut Tx,
-    ) -> bool {
-        let now_ms = self.now_ms();
-        let active = doc_path.and_then(|path| {
-            let alert = evaluate_collision_alert_at(
-                path,
-                recent_touches,
-                inline_clients,
-                now_ms,
-                DEFAULT_COLLISION_WINDOW_MS,
-                Some(PASSIVE_COLLISION_DISPLAY_TTL_MS),
-            )?;
-            (!self.is_dismissed(path, &alert.fingerprint)).then_some((path, alert))
-        });
-
-        let had_banner = self.active_doc_has_banner;
-        let has_banner = active.is_some();
-        self.active_doc_has_banner = has_banner;
-        let mut changed = had_banner != has_banner;
-
-        if let Some((path, alert)) = active {
-            let norm = normalize_workspace_path(path);
-            let already_announced = self
-                .announced
-                .get(&norm)
-                .is_some_and(|saved| saved == &alert.fingerprint);
-            if !already_announced {
-                self.announced
-                    .insert(norm.clone(), alert.fingerprint.clone());
-                let title = if current_locale() == SIMPLIFIED_CHINESE {
-                    alert.summary.banner_zh.clone()
-                } else {
-                    alert.summary.banner_en.clone()
-                };
-                let severity = if alert.summary.has_peer_write {
-                    ToastSeverity::Error
-                } else {
-                    ToastSeverity::Warning
-                };
-                toasts.push(
-                    Some(format!("agent-collision:{norm}")),
-                    ToastItem {
-                        severity,
-                        title,
-                        description: None,
-                        action: None,
-                        duration_secs: None,
-                    },
-                    now_secs,
-                    Some(tx),
-                );
-                changed = true;
-            }
-            if let Some(exp_ms) = alert.expires_at_ms {
-                let remaining_ms = exp_ms.saturating_sub(now_ms).max(50);
-                tx.wake_at(now_secs + (remaining_ms as f64 / 1_000.0));
-            }
+        has_conflicts: bool,
+    ) -> Option<pica_workbench::state_graph::g5_runtime::G5Event> {
+        let prev = self.had_active_conflicts;
+        self.had_active_conflicts = has_conflicts;
+        if !prev && has_conflicts {
+            Some(pica_workbench::state_graph::g5_runtime::G5Event::MultiAgentCollision)
+        } else if prev && !has_conflicts {
+            Some(pica_workbench::state_graph::g5_runtime::G5Event::DismissOrExpire5m)
+        } else {
+            None
         }
-        changed
     }
 }
 
@@ -254,7 +168,7 @@ pub(crate) fn evaluate_collision_alert_at(
     // 3. Compute exact expiry: active multi-agent inline reviews stay open until resolved
     //    or manually dismissed; otherwise expire once the newest peer ages out of `window_ms`
     //    (and for passive touch-only alerts, also honor the shorter UI display TTL).
-    let expires_at_ms = if has_active_inline_collision {
+    let _expires_at_ms = if has_active_inline_collision {
         None
     } else {
         let peer_max_ts = matching
@@ -292,6 +206,7 @@ pub(crate) fn evaluate_collision_alert_at(
     Some(ActiveCollisionAlert {
         summary,
         fingerprint,
-        expires_at_ms,
+        #[cfg(test)]
+        expires_at_ms: _expires_at_ms,
     })
 }

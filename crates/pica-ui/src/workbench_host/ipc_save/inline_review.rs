@@ -264,8 +264,70 @@ pub(crate) fn inline_review_decide_all_proposals(
     handled
 }
 
-/// Jumps to the next (`forward = true`) or previous pending inline Agent hunk,
-/// opening its document tab when navigating across multiple edited files.
+fn block_anchor_first_hunk_id(
+    state: &WorkbenchState,
+    doc_id: DocumentId,
+    target: crate::agent_inline_review::ReviewNavTarget,
+    range: &std::ops::Range<pica_buffer::BufferOffset>,
+) -> Option<u64> {
+    let crate::agent_inline_review::ReviewNavTarget::Hunk(_) = target else {
+        return None;
+    };
+    let doc = state.workspace.document(doc_id)?;
+    let anchor = crate::view::range_anchor_block(doc, range);
+    state
+        .app
+        .inline_review
+        .snapshots_for_doc(doc_id, doc)
+        .into_iter()
+        .find(|h| crate::view::range_anchor_block(doc, &h.range) == anchor)
+        .map(|h| h.id)
+}
+
+fn reveal_review_destination(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    dest: crate::agent_inline_review::ReviewNavDestination,
+    tx: &mut Tx,
+) {
+    let clock = tx.clock();
+    let offset = dest.range.start;
+    let editable = state
+        .route(window_key, |w| {
+            w.select_buffer_range(offset..offset, false);
+            let is_ro = w
+                .active_document()
+                .and_then(|id| {
+                    let pid = w.window.active_pane_id(id)?;
+                    w.workspace
+                        .document(id)?
+                        .pane(pid)
+                        .map(|p| p.projection().is_read_only())
+                })
+                .unwrap_or(false);
+            if !is_ro {
+                w.window.editor_focused = true;
+                w.touch_caret(clock);
+            }
+            !is_ro
+        })
+        .unwrap_or(false);
+    if editable {
+        tx.focus(state.active_editor_key(window_key), false);
+    }
+    let first_hunk_id = block_anchor_first_hunk_id(state, dest.document, dest.target, &dest.range);
+    crate::view::scroll_to_review_target(
+        state,
+        window_key,
+        Some((dest.target, dest.range)),
+        first_hunk_id,
+        tx,
+    );
+}
+
+/// Jumps to the next (`forward = true`) or previous pending inline Agent hunk
+/// or multi-agent merge conflict, opening its document tab when navigating
+/// across multiple edited files and reliably centering the changed block.
 pub(crate) fn inline_review_navigate(
     state: &mut WorkbenchState,
     window_key: &str,
@@ -273,24 +335,29 @@ pub(crate) fn inline_review_navigate(
     tx: &mut Tx,
 ) -> bool {
     let active_doc = state.active_doc_id(window_key);
-    let Some((hunk_id, _, path, offset)) =
-        state
-            .app
-            .inline_review
-            .navigate(&state.workspace, active_doc, forward)
+    let Some(dest) = state
+        .app
+        .inline_review
+        .navigate(&state.workspace, active_doc, forward)
     else {
         return false;
     };
+    let already_showing = state.with_window(window_key, |w| {
+        w.sub.active_surface == crate::workbench_host::ActiveSurface::Document
+            && w.active_document_id() == Some(dest.document)
+    }) == Some(true);
+    if already_showing {
+        reveal_review_destination(state, window_key, dest, tx);
+        return true;
+    }
+    let path = dest.path.clone();
     open_workspace_path_for_reveal(
         state,
         window_key,
         path.as_str(),
         tx,
         move |state, window_key, tx| {
-            state.route(window_key, |w| {
-                w.select_buffer_range(offset..offset, false);
-            });
-            crate::view::scroll_to_hunk_center(state, window_key, Some(hunk_id), tx);
+            reveal_review_destination(state, window_key, dest, tx);
         },
     )
     .is_ok()
@@ -329,6 +396,14 @@ pub(crate) fn inline_review_set_mode_and_center(
                 w.select_buffer_range(range.start..range.start, false);
             }
         });
-        crate::view::scroll_to_hunk_center(state, window_key, Some(hunk_id), tx);
+        let target = crate::agent_inline_review::ReviewNavTarget::Hunk(hunk_id);
+        let first_hunk_id = block_anchor_first_hunk_id(state, doc_id, target, &range);
+        crate::view::scroll_to_review_target(
+            state,
+            window_key,
+            Some((target, range)),
+            first_hunk_id,
+            tx,
+        );
     }
 }

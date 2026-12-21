@@ -123,8 +123,19 @@ impl McpServer {
             }
         };
 
-        // Track document/section/block activity and surface multi-agent overlaps.
-        if let Some(doc_path) = self.canonical_doc_path(extract_result_path(&value).or(arg_path)) {
+        // Track document/section/block activity and surface raw non-CoW overlaps.
+        // CoW-isolated staging, clean 3-way auto-merges, and live InlineReview edits
+        // (backed by CoW base-snapshot merge) resolve multi-agent concurrency without
+        // collisions, so they must not emit noisy collision warnings.
+        let cow_clean = (matches!(
+            value.get("status").and_then(Value::as_str),
+            Some("cow_staged" | "cow_auto_merged" | "merged")
+        ) || value.get("inline_review").and_then(Value::as_bool) == Some(true))
+            && value.get("clean").and_then(Value::as_bool) != Some(false);
+        if !cow_clean
+            && let Some(doc_path) =
+                self.canonical_doc_path(extract_result_path(&value).or(arg_path))
+        {
             let targets = resolve_touch_targets(&value, arg_targets);
             let now_ms = clock::now_millis();
             let mut all_warnings: Vec<ConcurrentAgentWarning> = Vec::new();

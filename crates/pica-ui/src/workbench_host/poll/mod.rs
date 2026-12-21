@@ -344,44 +344,13 @@ pub(crate) fn poll_all(
     changed |= poll_tray_actions(state, window_key, tx);
     changed |= poll_staged_opens(state, window_key, now, tx);
     changed |= poll_session_restore_and_flush(state, window_key, now, now_inst, tx);
-    let active_collision_ctx = state.windows.get(window_key).and_then(|w| {
-        let doc_id = w.active_document_id()?;
-        let path = state.workspace.document_path(doc_id)?.as_str().to_owned();
-        let clients = state.app.inline_review.clients_for_doc(doc_id);
-        Some((path, clients))
-    });
-    let recent_touches = if active_collision_ctx.is_some() {
-        state.workspace.mcp().recent_agent_touches()
-    } else {
-        Vec::new()
-    };
-    let collision_transition = if let Some(w) = state.windows.get_mut(window_key) {
-        let (path_ref, clients_slice) = match active_collision_ctx.as_ref() {
-            Some((p, c)) => (Some(p.as_str()), c.as_slice()),
-            None => (None, &[][..]),
-        };
-        let sub = &mut *w.sub;
-        let had_banner = sub.collision_ui.active_doc_has_banner;
-        changed |= sub.collision_ui.poll_active_doc(
-            path_ref,
-            &recent_touches,
-            clients_slice,
-            &mut sub.toasts,
-            now,
-            tx,
-        );
-        let has_banner = sub.collision_ui.active_doc_has_banner;
-        if !had_banner && has_banner {
-            Some(pica_workbench::state_graph::g5_runtime::G5Event::MultiAgentCollision)
-        } else if had_banner && !has_banner {
-            Some(pica_workbench::state_graph::g5_runtime::G5Event::DismissOrExpire5m)
-        } else {
-            None
-        }
-    } else {
-        None
-    };
+    let has_merge_conflicts = state.app.inline_review.total_conflicts() > 0;
+    let collision_transition = state
+        .windows
+        .get_mut(window_key)
+        .and_then(|w| w.sub.collision_ui.sync_conflicts(has_merge_conflicts));
     if let Some(ev) = collision_transition {
+        changed = true;
         let _ = state.app.step_g5(ev, "host");
     }
     let reduced_motion = state

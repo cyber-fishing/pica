@@ -9,7 +9,7 @@ use super::{
 
 /// Resolves the single canonical top-level block index that owns an inline
 /// Agent review hunk or merge conflict, skipping leading `BlankLines`.
-pub(in crate::view) fn range_anchor_block(
+pub(crate) fn range_anchor_block(
     doc: &pica_editor::DocumentSession,
     range: &Range<BufferOffset>,
 ) -> usize {
@@ -40,10 +40,14 @@ pub(in crate::view) fn hunk_anchor_block(
 }
 
 pub(in crate::view) fn clamp_diff_preview(raw: &str, max_chars: usize) -> String {
+    clamp_diff_lines(raw, 10, max_chars)
+}
+
+fn clamp_diff_lines(raw: &str, max_lines: usize, max_chars: usize) -> String {
     let mut out = String::new();
     let mut truncated = false;
     for (line_idx, line) in raw.trim().lines().enumerate() {
-        if line_idx >= 4 || out.chars().count() >= max_chars {
+        if line_idx >= max_lines || out.chars().count() >= max_chars {
             truncated = true;
             break;
         }
@@ -64,82 +68,241 @@ pub(in crate::view) fn clamp_diff_preview(raw: &str, max_chars: usize) -> String
     out
 }
 
+/// Strips leading Markdown block markers (`# `, `- `, `> `) for cleaner editorial
+/// pre-edit previews while keeping inline prose intact.
+fn strip_block_prefix_noise(raw: &str) -> String {
+    raw.lines()
+        .map(|line| {
+            let trimmed = line.trim_start();
+            if let Some(rest) = trimmed
+                .strip_prefix("###### ")
+                .or_else(|| trimmed.strip_prefix("##### "))
+                .or_else(|| trimmed.strip_prefix("#### "))
+                .or_else(|| trimmed.strip_prefix("### "))
+                .or_else(|| trimmed.strip_prefix("## "))
+                .or_else(|| trimmed.strip_prefix("# "))
+            {
+                rest
+            } else {
+                line
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 pub(super) fn collect_clamped_hunk_ops(
     hunks: &[&crate::agent_inline_review::InlineHunkSnapshot],
+    max_lines: usize,
     max_chars: usize,
 ) -> Vec<crate::agent_inline_review::DiffOp> {
     let mut before_all = String::new();
     let mut after_all = String::new();
     for h in hunks {
         if !before_all.is_empty() && !h.before_text.is_empty() {
-            before_all.push(' ');
+            before_all.push('\n');
         }
         before_all.push_str(h.before_text.trim());
         if !after_all.is_empty() && !h.after_text.is_empty() {
-            after_all.push(' ');
+            after_all.push('\n');
         }
         after_all.push_str(h.after_text.trim());
     }
-    let before_clamped = clamp_diff_preview(&before_all, max_chars);
-    let after_clamped = clamp_diff_preview(&after_all, max_chars);
+    let before_clean = strip_block_prefix_noise(&before_all);
+    let after_clean = strip_block_prefix_noise(&after_all);
+    let before_clamped = clamp_diff_lines(&before_clean, max_lines, max_chars);
+    let after_clamped = clamp_diff_lines(&after_clean, max_lines, max_chars);
     crate::agent_inline_review::diff_editorial_tokens(&before_clamped, &after_clamped)
 }
 
-pub(in crate::view) fn build_editorial_unified_diff(
+fn diff_char_counts(ops: &[crate::agent_inline_review::DiffOp]) -> (usize, usize) {
+    let (mut adds, mut dels) = (0usize, 0usize);
+    for op in ops {
+        match op {
+            crate::agent_inline_review::DiffOp::Equal(_) => {}
+            crate::agent_inline_review::DiffOp::Insert(s) => {
+                adds += s.chars().filter(|c| !c.is_whitespace()).count();
+            }
+            crate::agent_inline_review::DiffOp::Delete(s) => {
+                dels += s.chars().filter(|c| !c.is_whitespace()).count();
+            }
+        }
+    }
+    (adds, dels)
+}
+
+/// Renders the `Before` side of a hunk with soft terracotta strikethrough on
+/// deleted/replaced spans (no pill badges, no nested box border).
+fn render_before_prose_el(
+    ops: &[crate::agent_inline_review::DiffOp],
+    style: crate::diff_ui::EditorialDiffStyle,
+    sparse_only: bool,
+) -> Option<El> {
+    let mut body = String::new();
+    let mut spans = Vec::new();
+    let mut strikes = Vec::new();
+    let mut highlights = Vec::new();
+
+    if sparse_only {
+        for op in ops {
+            if let crate::agent_inline_review::DiffOp::Delete(s) = op {
+                let piece = s.trim();
+                if piece.is_empty() {
+                    continue;
+                }
+                if !body.is_empty() {
+                    let sep_start = body.len();
+                    body.push_str("  ·  ");
+                    spans.push(Span::new(sep_start, body.len()).color(style.equal_color));
+                }
+                let start = body.len();
+                body.push_str(piece);
+                let end = body.len();
+                spans.push(Span::new(start, end).color(style.del_color));
+                strikes.push((start, end, Some(style.del_strike_color)));
+                highlights.push((start..end, style.del_bg));
+            }
+        }
+        if body.is_empty() {
+            return None;
+        }
+    } else {
+        for op in ops {
+            match op {
+                crate::agent_inline_review::DiffOp::Equal(s) => {
+                    let start = body.len();
+                    body.push_str(s);
+                    spans.push(Span::new(start, body.len()).color(style.equal_color));
+                }
+                crate::agent_inline_review::DiffOp::Delete(s) => {
+                    let start = body.len();
+                    body.push_str(s);
+                    let end = body.len();
+                    if end > start {
+                        spans.push(Span::new(start, end).color(style.del_color));
+                        strikes.push((start, end, Some(style.del_strike_color)));
+                        highlights.push((start..end, style.del_bg));
+                    }
+                }
+                crate::agent_inline_review::DiffOp::Insert(_) => {}
+            }
+        }
+        if body.is_empty() {
+            body.push_str(style.empty_placeholder);
+        }
+    }
+
+    let mut t = text(body)
+        .w_full()
+        .min_w(0.0)
+        .font(style.inline_font)
+        .color(style.equal_color)
+        .wrap_anywhere()
+        .spans(spans)
+        .strikes(strikes);
+    for (range, bg) in highlights {
+        t = t.text_highlight(rune::TextHighlight::new(range, bg));
+    }
+    Some(t)
+}
+
+/// Builds a quiet open-editorial deleted-text strip directly above the live
+/// block (zero nested card, zero background fill, zero duplicate new text).
+/// Returns `None` for pure insertions so nothing extra clutters the document.
+fn build_open_deleted_strip(
     key_prefix: &str,
     first_id: u64,
-    hunks: &[&crate::agent_inline_review::InlineHunkSnapshot],
+    ops: &[crate::agent_inline_review::DiffOp],
     theme: WorkbenchTheme,
 ) -> Option<El> {
-    let ops = collect_clamped_hunk_ops(hunks, 260);
-    if ops.is_empty() {
+    let mut total_before = 0usize;
+    let mut del_chars = 0usize;
+    for op in ops {
+        match op {
+            crate::agent_inline_review::DiffOp::Equal(s) => total_before += s.chars().count(),
+            crate::agent_inline_review::DiffOp::Delete(s) => {
+                let n = s.chars().count();
+                total_before += n;
+                del_chars += n;
+            }
+            crate::agent_inline_review::DiffOp::Insert(_) => {}
+        }
+    }
+    if del_chars == 0 {
         return None;
     }
+    let sparse_only = total_before > 36 && del_chars.saturating_mul(2) < total_before;
     let style = crate::diff_ui::EditorialDiffStyle::inline_review(theme);
+    let body = render_before_prose_el(ops, style, sparse_only)?;
     Some(
-        col()
+        row()
             .key(format!("{key_prefix}agent-hunk-diff-{first_id}"))
             .w_full()
             .min_w(0.0)
-            .px(10.0)
-            .py(8.0)
-            .radius(6.0)
-            .fill(theme.canvas.alpha(if theme.dark { 0.72 } else { 0.88 }))
-            .border(1.0, theme.rule.alpha(0.45))
-            .clip_rounded(6.0)
-            .child(crate::diff_ui::editorial_inline_diff_el(&ops, style)),
+            .items_start()
+            .gap(6.0)
+            .pb(2.0)
+            .child(
+                text("−")
+                    .font(theme.detail.mono())
+                    .color(theme.error.alpha(0.75))
+                    .shrink_by(0.0),
+            )
+            .child(el().grow(1.0).shrink().min_w(0.0).child(body)),
     )
 }
 
-pub(in crate::view) fn build_editorial_split_diff(
+/// Builds a true 1:1 open two-column Split comparison:
+/// - Left column: pre-edit prose with soft terracotta strikethrough on deletions.
+/// - Right column: the real live editable `block_el` directly (with word/CJK-level
+///   insertion highlights painted in place — never duplicated a 3rd time below).
+fn build_open_split_comparison(
     key_prefix: &str,
     first_id: u64,
-    hunks: &[&crate::agent_inline_review::InlineHunkSnapshot],
+    ops: &[crate::agent_inline_review::DiffOp],
+    block_el: El,
     theme: WorkbenchTheme,
-) -> Option<El> {
-    let ops = collect_clamped_hunk_ops(hunks, 240);
-    if ops.is_empty() {
-        return None;
-    }
+) -> El {
     let style = crate::diff_ui::EditorialDiffStyle::inline_review(theme);
-    Some(
-        row()
-            .key(format!("{key_prefix}agent-hunk-split-{first_id}"))
-            .w_full()
-            .min_w(0.0)
-            .radius(6.0)
-            .fill(theme.canvas.alpha(if theme.dark { 0.78 } else { 0.92 }))
-            .border(1.0, theme.rule.alpha(0.48))
-            .clip_rounded(6.0)
-            .items_start()
-            .child(crate::diff_ui::editorial_split_diff_el(
-                &ops,
-                crate::i18n::tr("review.inline_before_label"),
-                crate::i18n::tr("review.inline_after_label"),
-                style,
-                theme,
-            )),
-    )
+    let before_el = render_before_prose_el(ops, style, false)
+        .unwrap_or_else(|| text("—").font(style.split_font).color(theme.muted));
+    let left_col = col()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .pr(14.0)
+        .gap(4.0)
+        .child(
+            text(crate::i18n::tr("review.inline_before_label"))
+                .font(theme.micro)
+                .color(theme.muted)
+                .truncate()
+                .min_w(0.0),
+        )
+        .child(before_el);
+    let right_col = col()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .pl(14.0)
+        .gap(4.0)
+        .border_sides([0.0, 0.0, 0.0, 1.0], theme.rule.alpha(0.42))
+        .child(
+            text(crate::i18n::tr("review.inline_after_label"))
+                .font(theme.micro)
+                .color(theme.muted)
+                .truncate()
+                .min_w(0.0),
+        )
+        .child(block_el);
+    row()
+        .key(format!("{key_prefix}agent-hunk-split-{first_id}"))
+        .w_full()
+        .min_w(0.0)
+        .items_start()
+        .pt(2.0)
+        .child(left_col)
+        .child(right_col)
 }
 
 pub(in crate::view) fn wrap_block_with_inline_review(
@@ -163,23 +326,32 @@ pub(in crate::view) fn wrap_block_with_inline_review(
     };
     let undo_label = crate::i18n::tr("review.inline_undo");
     let keep_label = crate::i18n::tr("review.inline_keep");
+    let ops = match mode {
+        crate::agent_inline_review::InlineDiffViewMode::Clean => Vec::new(),
+        crate::agent_inline_review::InlineDiffViewMode::Inline => {
+            collect_clamped_hunk_ops(hunks, 10, 640)
+        }
+        crate::agent_inline_review::InlineDiffViewMode::Split => {
+            collect_clamped_hunk_ops(hunks, 12, 900)
+        }
+    };
+    let (adds, dels) = diff_char_counts(&ops);
+
+    let mut meta = row().items_center().gap(8.0).child(
+        text(badge_text)
+            .font(theme.caption)
+            .color(if is_active { theme.ink } else { theme.muted }),
+    );
+    for stat in crate::diff_ui::diff_stat_badges(adds, dels, theme) {
+        meta = meta.child(stat);
+    }
 
     let header = row()
         .w_full()
         .items_center()
         .justify_between()
         .gap(8.0)
-        .child(
-            row()
-                .items_center()
-                .gap(6.0)
-                .child(el().size(5.0, 5.0).radius(2.5).fill(if is_active {
-                    theme.accent
-                } else {
-                    theme.muted.alpha(0.45)
-                }))
-                .child(text(badge_text).font(theme.caption).color(theme.muted)),
-        )
+        .child(meta)
         .child(
             row()
                 .items_center()
@@ -215,55 +387,42 @@ pub(in crate::view) fn wrap_block_with_inline_review(
                 ),
         );
 
-    if matches!(mode, crate::agent_inline_review::InlineDiffViewMode::Clean) {
-        return col()
-            .key(format!("{key_prefix}agent-hunk-card-{first_id}"))
-            .w_full()
-            .gap(6.0)
-            .py(4.0)
-            .child(
-                row()
-                    .w_full()
-                    .pb(4.0)
-                    .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.35))
-                    .child(header),
-            )
-            .child(block_el);
-    }
-
-    let mut card = col()
+    let rail_color = if is_active {
+        theme.accent.alpha(if theme.dark { 0.85 } else { 0.78 })
+    } else {
+        theme.rule.alpha(if theme.dark { 0.75 } else { 0.85 })
+    };
+    let mut wrap = col()
         .key(format!("{key_prefix}agent-hunk-card-{first_id}"))
+        .motion(rune::Spring::NONE)
         .w_full()
-        .gap(8.0)
-        .px(10.0)
-        .py(8.0)
-        .fill(theme.sunken.alpha(if theme.dark { 0.42 } else { 0.52 }))
-        .border_sides(
-            [1.0, 0.0, 1.0, 0.0],
-            if is_active {
-                theme.accent.alpha(if theme.dark { 0.45 } else { 0.35 })
-            } else {
-                theme.rule.alpha(0.55)
-            },
-        )
-        .child(header);
+        .min_w(0.0)
+        .pl(12.0)
+        .pt(6.0)
+        .pb(4.0)
+        .gap(6.0)
+        .border_sides([0.0, 0.0, 0.0, 2.0], rail_color)
+        .child(
+            row()
+                .w_full()
+                .pb(4.0)
+                .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.32))
+                .child(header),
+        );
 
     match mode {
         crate::agent_inline_review::InlineDiffViewMode::Inline => {
-            if let Some(diff_el) = build_editorial_unified_diff(key_prefix, first_id, hunks, theme)
+            if let Some(deleted_strip) = build_open_deleted_strip(key_prefix, first_id, &ops, theme)
             {
-                card = card.child(diff_el);
+                wrap = wrap.child(deleted_strip);
             }
+            wrap.child(block_el)
         }
-        crate::agent_inline_review::InlineDiffViewMode::Split => {
-            if let Some(split_el) = build_editorial_split_diff(key_prefix, first_id, hunks, theme) {
-                card = card.child(split_el);
-            }
-        }
-        crate::agent_inline_review::InlineDiffViewMode::Clean => {}
+        crate::agent_inline_review::InlineDiffViewMode::Split => wrap.child(
+            build_open_split_comparison(key_prefix, first_id, &ops, block_el, theme),
+        ),
+        crate::agent_inline_review::InlineDiffViewMode::Clean => wrap.child(block_el),
     }
-
-    card.child(block_el)
 }
 
 pub(in crate::view) fn make_media_callbacks(

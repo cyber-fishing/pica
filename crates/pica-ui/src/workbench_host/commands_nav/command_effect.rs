@@ -14,7 +14,7 @@ use crate::dock::PaneTab;
 use crate::folders::FolderViewMode;
 use crate::ipc_mcp_host::map_write_mode;
 use crate::menus::MenuCommand;
-use crate::state::{WindowHost as _, WorkbenchState};
+use crate::state::WorkbenchState;
 use crate::status_chrome::StatusAction;
 use crate::workbench_host::{
     ActiveSurface, PendingDirtyAction, SidebarTab, create_quick_blank_note_in_workspace,
@@ -238,24 +238,8 @@ pub(crate) fn dispatch_command_effect(
             // Unified review presentation: when inline hunks, merge conflicts, or
             // active CoW branches exist, jump directly into the live editor's
             // unified review surface instead of splitting into a second panel.
-            if state.app.inline_review.total_count() > 0 {
+            if state.app.inline_review.has_any_pending() {
                 let _ = crate::workbench_host::inline_review_navigate(state, window_key, true, tx);
-            } else if let Some((_, path, offset)) = state
-                .app
-                .inline_review
-                .first_conflict_location(&state.workspace)
-            {
-                let _ = crate::workbench_host::open_workspace_path_for_reveal(
-                    state,
-                    window_key,
-                    path.as_str(),
-                    tx,
-                    move |s, k, _| {
-                        let _ = s.route(k, |w| {
-                            w.select_buffer_range(offset..offset, false);
-                        });
-                    },
-                );
             } else if let Some(first_path) = state
                 .workspace
                 .mcp()

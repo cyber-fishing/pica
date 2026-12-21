@@ -21,12 +21,11 @@ pub(super) use self::math_wrappers::{
     wrap_containers,
 };
 pub(super) use self::presentation::{BlockControl, DisplayChange, write_presentation};
-pub(crate) use self::review_media::commit_image_width_resize;
 #[allow(unused_imports)]
 pub(super) use self::review_media::{
-    build_editorial_split_diff, build_editorial_unified_diff, clamp_diff_preview,
-    hunk_anchor_block, make_media_callbacks, range_anchor_block, wrap_block_with_inline_review,
+    clamp_diff_preview, hunk_anchor_block, make_media_callbacks, wrap_block_with_inline_review,
 };
+pub(crate) use self::review_media::{commit_image_width_resize, range_anchor_block};
 #[allow(unused_imports)]
 pub(super) use self::semantic::render_semantic_block;
 #[allow(unused_imports)]

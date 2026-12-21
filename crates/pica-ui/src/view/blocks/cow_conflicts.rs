@@ -90,17 +90,22 @@ pub(in crate::view) fn wrap_block_with_merge_conflicts(
             .h(20.0),
         );
 
+        let style = crate::diff_ui::EditorialDiffStyle::inline_review(theme);
         let mut panel = col()
             .key(format!("{key_prefix}agent-conflict-card-{cid}"))
+            .motion(rune::Spring::NONE)
             .w_full()
-            .gap(6.0)
-            .px(10.0)
-            .py(8.0)
-            .fill(theme.warning.alpha(if theme.dark { 0.10 } else { 0.07 }))
-            .border_sides([1.0, 0.0, 1.0, 0.0], theme.warning.alpha(0.36))
+            .min_w(0.0)
+            .gap(8.0)
+            .pl(12.0)
+            .pt(6.0)
+            .pb(6.0)
+            .border_sides([0.0, 0.0, 0.0, 2.0], theme.warning.alpha(0.85))
             .child(
                 row()
                     .w_full()
+                    .pb(4.0)
+                    .border_sides([0.0, 0.0, 1.0, 0.0], theme.warning.alpha(0.32))
                     .items_center()
                     .justify_between()
                     .flex_wrap()
@@ -118,34 +123,33 @@ pub(in crate::view) fn wrap_block_with_merge_conflicts(
                     .gap(2.0)
                     .child(
                         text(crate::i18n::tr("review.conflict_ours"))
-                            .font(theme.caption)
+                            .font(theme.micro)
                             .color(theme.muted),
                     )
                     .child(
-                        text(clamp_diff_preview(&conflict.ours_text, 240))
-                            .font(theme.detail)
+                        text(clamp_diff_preview(&conflict.ours_text, 480))
+                            .font(theme.ui)
                             .color(theme.ink)
                             .wrap_anywhere(),
                     ),
             );
         for variant in &conflict.variants {
+            let ours_clamped = clamp_diff_preview(&conflict.ours_text, 480);
+            let var_clamped = clamp_diff_preview(&variant.text, 480);
+            let ops =
+                crate::agent_inline_review::diff_editorial_tokens(&ours_clamped, &var_clamped);
             panel = panel.child(
                 col()
                     .w_full()
                     .gap(2.0)
-                    .pt(4.0)
-                    .border_sides([1.0, 0.0, 0.0, 0.0], theme.rule.alpha(0.4))
+                    .pt(6.0)
+                    .border_sides([1.0, 0.0, 0.0, 0.0], theme.rule.alpha(0.38))
                     .child(
                         text(variant.client.clone())
                             .font(theme.caption_strong)
                             .color(theme.accent),
                     )
-                    .child(
-                        text(clamp_diff_preview(&variant.text, 240))
-                            .font(theme.detail)
-                            .color(theme.ink)
-                            .wrap_anywhere(),
-                    ),
+                    .child(crate::diff_ui::editorial_inline_diff_el(&ops, style)),
             );
         }
         wrap = wrap.child(panel);

@@ -1783,9 +1783,12 @@ fn virtual_clock_dual_boundaries_enforce_settle_guard_collision_expiry_and_vm_re
         "SettleGuard failed to unlock at 450ms!"
     );
 
-    // 2. G5 multi-agent passive collision banner: stays active at TTL-1ms, expires at TTL+1ms.
+    // 2. G5 multi-agent CoW conflict lifecycle: concurrent reads never raise
+    //    CollisionAlertActive; only real overlapping merge conflicts enter
+    //    CollisionAlertActive, and resolving them exits back cleanly.
     let mut env = LiveMonkeyEnv::boot();
-    env.rt
+    let rev0 = env
+        .rt
         .state
         .workspace
         .mcp_mut()
@@ -1795,7 +1798,9 @@ fn virtual_clock_dual_boundaries_enforce_settle_guard_collision_expiry_and_vm_re
             serde_json::json!({ "path": WALK_DOC }),
             None,
         )
-        .expect("agent A doc_read");
+        .expect("agent A doc_read")["revision"]
+        .as_u64()
+        .expect("revision");
     env.rt
         .state
         .workspace
@@ -1808,32 +1813,82 @@ fn virtual_clock_dual_boundaries_enforce_settle_guard_collision_expiry_and_vm_re
         )
         .expect("agent B doc_read");
     env.rt.settle();
-    let latest_ts = env
+    assert_eq!(
+        build_state_graph_status_json(&env.rt.state, MAIN_WINDOW_KEY)["nodes"]["g5"],
+        "IdleWritable",
+        "passive concurrent reads must not trigger G5 CollisionAlertActive"
+    );
+
+    // Two agents edit the same range from the same base revision via CoW branches ->
+    // merging produces a structured merge conflict -> G5 enters CollisionAlertActive.
+    let _ = env
         .rt
         .state
         .workspace
-        .mcp()
-        .recent_agent_touches()
-        .iter()
-        .map(|t| t.timestamp_ms)
-        .max()
-        .expect("agent touches recorded");
-    let ttl = crate::agent_inline_review::PASSIVE_COLLISION_DISPLAY_TTL_MS;
-    env.rt.main_win_mut().sub.collision_ui.clock_override_ms = Some(latest_ts + ttl - 1);
+        .mcp_mut()
+        .execute_command(
+            "claude-code",
+            "doc_apply_edits",
+            serde_json::json!({
+                "path": WALK_DOC,
+                "expected_revision": rev0,
+                "edits": [{ "range": { "start": 0, "end": 7 }, "replacement": "# Alpha" }],
+                "cow": true
+            }),
+            Some(pica_mcp::WriteMode::InlineReview),
+        )
+        .expect("claude cow edit");
+    let _ = env
+        .rt
+        .state
+        .workspace
+        .mcp_mut()
+        .execute_command(
+            "codex",
+            "doc_apply_edits",
+            serde_json::json!({
+                "path": WALK_DOC,
+                "expected_revision": rev0,
+                "edits": [{ "range": { "start": 0, "end": 7 }, "replacement": "# Beta!" }],
+                "cow": true
+            }),
+            Some(pica_mcp::WriteMode::InlineReview),
+        )
+        .expect("codex cow edit");
+    env.rt.update(|s, tx| {
+        let _ = crate::workbench_host::inline_review_merge_cow_branches(s, MAIN_WINDOW_KEY, tx)
+            .expect("merge cow");
+    });
     env.rt.frame(0.1);
     env.rt.frame(0.05);
     assert_eq!(
         build_state_graph_status_json(&env.rt.state, MAIN_WINDOW_KEY)["nodes"]["g5"],
         "CollisionAlertActive",
-        "G5 collision alert expired prematurely before TTL"
+        "real overlapping CoW merge conflict must enter G5 CollisionAlertActive"
     );
-    env.rt.main_win_mut().sub.collision_ui.clock_override_ms = Some(latest_ts + ttl + 1);
+    let cid = env
+        .rt
+        .state
+        .app
+        .inline_review
+        .all_conflict_snapshots(&env.rt.state.workspace)
+        .first()
+        .expect("conflict snapshot")
+        .id;
+    env.rt.update(|s, _| {
+        let _ = crate::workbench_host::inline_review_resolve_conflict(
+            s,
+            cid,
+            pica_mcp::MergeChoice::KeepOurs,
+        )
+        .expect("resolve conflict");
+    });
     env.rt.frame(0.1);
     env.rt.frame(0.05);
-    assert_eq!(
+    assert_ne!(
         build_state_graph_status_json(&env.rt.state, MAIN_WINDOW_KEY)["nodes"]["g5"],
-        "IdleWritable",
-        "G5 collision alert failed to expire after TTL"
+        "CollisionAlertActive",
+        "resolving merge conflict must exit G5 CollisionAlertActive"
     );
 
     // 3. G6 idle VM reclaim (300s): VM stays alive at 299s, reclaimed at 301s.

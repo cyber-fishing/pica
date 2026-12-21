@@ -563,3 +563,328 @@ fn unified_cow_merge_and_in_place_conflict_resolution_render_inside_live_editor(
     assert!(doc_text.contains("Codex shared."), "got: {doc_text}");
     assert!(!doc_text.contains("<<<<<<<"));
 }
+
+#[test]
+fn review_prev_next_scrolls_and_centers_offscreen_hunks_and_conflicts_even_when_unfocused() {
+    use crate::state::MAIN_WINDOW_KEY;
+    use crate::test_support::TestWorkbench;
+    use crate::workbench_host::handle_cli_command;
+
+    // Build a tall virtualized document (> 64 top-level blocks) with offscreen targets
+    // at middle (block ~45) and near the bottom (block ~90) so scrolling MUST actually move.
+    let mut md = String::from("# Long Review Doc\n\n");
+    for i in 1..=85 {
+        if i == 42 {
+            md.push_str("## Mid Target\n\nOriginal middle paragraph.\n\n## Middle Spacer\n\n");
+        } else if i == 80 {
+            md.push_str(
+                "## Bottom Conflict\n\nOriginal bottom conflict paragraph.\n\n## Tail Spacer\n\n",
+            );
+        } else {
+            md.push_str(&format!(
+                "Spacer paragraph #{i}: keeps review targets strictly offscreen below the initial viewport.\n\n"
+            ));
+        }
+    }
+
+    let mut rt = TestWorkbench::new()
+        .with_file("long.md", &md)
+        .enable_all_plugins()
+        .open_markdown("long.md")
+        .live()
+        .boot_strict((1200.0, 720.0), false);
+    let ws = rt.state.workspace.root().to_path_buf();
+
+    // Explicitly blur the editor (`editor_focused = false`) to reproduce the real-world
+    // case where `EDITOR_CARET` is NOT mounted before clicking `↑` / `↓`.
+    rt.main_win_mut().editor_focused = false;
+    rt.invalidate();
+    rt.settle();
+    assert!(
+        rt.find(crate::view::EDITOR_CARET).is_none(),
+        "precondition: editor starts unfocused with no mounted caret"
+    );
+    assert!(
+        rt.main_win().editor_scroll_y.get() < 5.0,
+        "precondition: viewport starts at top"
+    );
+
+    let mut rev0 = 0u64;
+    rt.update(|s, tx| {
+        rev0 = handle_cli_command(
+            s,
+            MAIN_WINDOW_KEY,
+            Some(ws.as_path()),
+            "doc_read",
+            json!({"path": "long.md"}),
+            Some("claude"),
+            None,
+            tx,
+        )
+        .unwrap()["revision"]
+            .as_u64()
+            .unwrap();
+    });
+
+    // Stage 1 clean middle edit (Claude) + 2 conflicting bottom edits (Claude & Codex) via CoW.
+    rt.update(|s, tx| {
+        handle_cli_command(
+            s,
+            MAIN_WINDOW_KEY,
+            Some(ws.as_path()),
+            "doc_edit_section",
+            json!({
+                "path": "long.md",
+                "expected_revision": rev0,
+                "section_slug": "mid-target",
+                "mode": "replace",
+                "markdown": "## Mid Target\n\nUpdated middle paragraph by Claude.",
+                "cow": true
+            }),
+            Some("Claude Code"),
+            None,
+            tx,
+        )
+        .unwrap();
+        handle_cli_command(
+            s,
+            MAIN_WINDOW_KEY,
+            Some(ws.as_path()),
+            "doc_edit_section",
+            json!({
+                "path": "long.md",
+                "expected_revision": rev0,
+                "section_slug": "bottom-conflict",
+                "mode": "replace",
+                "markdown": "## Bottom Conflict\n\nClaude bottom text.",
+                "cow": true
+            }),
+            Some("Claude Code"),
+            None,
+            tx,
+        )
+        .unwrap();
+        handle_cli_command(
+            s,
+            MAIN_WINDOW_KEY,
+            Some(ws.as_path()),
+            "doc_edit_section",
+            json!({
+                "path": "long.md",
+                "expected_revision": rev0,
+                "section_slug": "bottom-conflict",
+                "mode": "replace",
+                "markdown": "## Bottom Conflict\n\nCodex bottom text.",
+                "cow": true
+            }),
+            Some("Codex"),
+            None,
+            tx,
+        )
+        .unwrap();
+        handle_cli_command(
+            s,
+            MAIN_WINDOW_KEY,
+            Some(ws.as_path()),
+            "ui_cow_merge",
+            json!({}),
+            Some("user"),
+            None,
+            tx,
+        )
+        .unwrap();
+    });
+    // Ensure editor stays unfocused right before clicking `↓`!
+    rt.main_win_mut().editor_focused = false;
+    rt.invalidate();
+    rt.settle();
+    assert!(rt.state.app.inline_review.total_count() >= 1);
+    assert_eq!(rt.state.app.inline_review.total_conflicts(), 1);
+    assert_eq!(
+        rt.element("agent-inline-nav-counter").text.as_deref(),
+        Some("0/2")
+    );
+
+    let scroll_rect = rt.element_rect("document-scroll");
+
+    // Click `↓` #1: MUST jump & scroll down to middle hunk (1/2), even though editor was unfocused!
+    rt.click("agent-inline-next");
+    for _ in 0..120 {
+        if !rt.frame(1.0 / 60.0) {
+            break;
+        }
+    }
+    let y_mid = rt.main_win().editor_scroll_y.get();
+    assert!(
+        y_mid > 400.0,
+        "clicking ↓ while unfocused must scroll viewport down to offscreen middle hunk, got scroll_y={y_mid}"
+    );
+    assert_eq!(
+        rt.element("agent-inline-nav-counter").text.as_deref(),
+        Some("1/2")
+    );
+    let mid_card = rt
+        .elements()
+        .into_iter()
+        .find(|e| {
+            e.key
+                .as_deref()
+                .is_some_and(|k| k.starts_with("agent-hunk-card-"))
+        })
+        .expect("middle hunk card must be mounted in viewport after ↓");
+    assert!(
+        mid_card.rect[1] + mid_card.rect[3] >= scroll_rect[1]
+            && mid_card.rect[1] <= scroll_rect[1] + scroll_rect[3],
+        "middle hunk card must be visible inside document-scroll: card={:?}, vp={scroll_rect:?}",
+        mid_card.rect
+    );
+
+    // Click `↓` #2: MUST jump further down to bottom merge conflict (2/2)!
+    rt.click("agent-inline-next");
+    for _ in 0..120 {
+        if !rt.frame(1.0 / 60.0) {
+            break;
+        }
+    }
+    let y_bot = rt.main_win().editor_scroll_y.get();
+    assert!(
+        y_bot > y_mid + 300.0,
+        "clicking ↓ a second time must scroll further down to offscreen merge conflict: y_mid={y_mid}, y_bot={y_bot}"
+    );
+    assert_eq!(
+        rt.element("agent-inline-nav-counter").text.as_deref(),
+        Some("2/2")
+    );
+    let conflict_rect = rt.element_rect("agent-conflict-card-1");
+    assert!(
+        conflict_rect[1] + conflict_rect[3] >= scroll_rect[1]
+            && conflict_rect[1] <= scroll_rect[1] + scroll_rect[3],
+        "conflict card must be visible inside document-scroll: card={conflict_rect:?}, vp={scroll_rect:?}"
+    );
+
+    // Click `↑`: MUST jump & scroll back up to middle hunk (1/2)!
+    rt.click("agent-inline-prev");
+    for _ in 0..120 {
+        if !rt.frame(1.0 / 60.0) {
+            break;
+        }
+    }
+    let y_back = rt.main_win().editor_scroll_y.get();
+    assert!(
+        (y_back - y_mid).abs() < 150.0,
+        "clicking ↑ must jump back up to middle hunk: y_mid={y_mid}, y_back={y_back}"
+    );
+    assert_eq!(
+        rt.element("agent-inline-nav-counter").text.as_deref(),
+        Some("1/2")
+    );
+}
+
+#[test]
+fn open_editorial_review_highlights_only_inserted_words_and_eliminates_duplicate_rendering() {
+    use crate::state::MAIN_WINDOW_KEY;
+    use crate::test_support::TestWorkbench;
+    use crate::workbench_host::handle_cli_command;
+
+    let initial = "# Editorial Diff\n\n我们支持高精度排版引擎。\n\n第二段末尾。\n";
+    let mut rt = TestWorkbench::new()
+        .with_file("diff.md", initial)
+        .enable_all_plugins()
+        .open_markdown("diff.md")
+        .live()
+        .boot_strict((1200.0, 760.0), false);
+    let ws = rt.state.workspace.root().to_path_buf();
+
+    // 1. Replacement edit on paragraph 1 + pure insertion on paragraph 2.
+    let mut rev = 0u64;
+    rt.update(|s, tx| {
+        rev = handle_cli_command(
+            s,
+            MAIN_WINDOW_KEY,
+            Some(ws.as_path()),
+            "doc_read",
+            json!({"path": "diff.md"}),
+            Some("claude"),
+            None,
+            tx,
+        )
+        .unwrap()["revision"]
+            .as_u64()
+            .unwrap();
+    });
+    let doc_id = rt.state.active_doc_id(MAIN_WINDOW_KEY).unwrap();
+    let p1_old = "我们支持高精度排版引擎。";
+    let p1_new = "我们支持高精度且零抖动排版引擎。";
+    let p1_start = initial.find(p1_old).unwrap();
+    let p2_end = initial.find("第二段末尾。").unwrap() + "第二段末尾。".len();
+    rt.update(|s, tx| {
+        handle_cli_command(
+            s,
+            MAIN_WINDOW_KEY,
+            Some(ws.as_path()),
+            "doc_apply_edits",
+            json!({
+                "path": "diff.md",
+                "expected_revision": rev,
+                "edits": [
+                    { "range": { "start": p1_start, "end": p1_start + p1_old.len() }, "replacement": p1_new },
+                    { "range": { "start": p2_end, "end": p2_end }, "replacement": "新增尾巴" }
+                ]
+            }),
+            Some("Claude Code"),
+            Some("inline-review"),
+            tx,
+        )
+        .unwrap();
+    });
+    rt.settle();
+
+    // Word/CJK-level inserted ranges must pinpoint ONLY "且零抖动" and "新增尾巴",
+    // never highlighting the unchanged prefix "我们支持高精度".
+    let doc = rt.state.workspace.document(doc_id).unwrap();
+    let snaps = rt.state.app.inline_review.snapshots_for_doc(doc_id, doc);
+    let ins_ranges = rt.state.app.inline_review.inserted_buffer_ranges(&snaps);
+    let ins_slices: Vec<String> = ins_ranges
+        .iter()
+        .map(|r| doc.text().slice(r.clone()).into_owned())
+        .collect();
+    assert_eq!(
+        ins_slices,
+        vec!["且零抖动".to_owned(), "新增尾巴".to_owned()]
+    );
+
+    // Pure insertion hunks (zero deletions) must render ZERO `agent-hunk-diff-*` deletion strip!
+    assert!(
+        rt.keys_with_prefix("agent-hunk-diff-").is_empty(),
+        "pure insertions must not mount an empty deleted-text strip"
+    );
+
+    // Clean mode must return zero highlight ranges.
+    rt.click_settle("agent-inline-mode-clean");
+    assert!(
+        rt.state
+            .app
+            .inline_review
+            .inserted_buffer_ranges(&snaps)
+            .is_empty()
+    );
+
+    // Split mode must embed the live editable leaf directly inside the right column of
+    // `agent-hunk-split-*` (1:1 comparison, zero 3rd duplicate copy below).
+    rt.click_settle("agent-inline-mode-split");
+    let splits = rt.keys_with_prefix("agent-hunk-split-");
+    assert_eq!(splits.len(), 2);
+    let split_rect = rt.element_rect(&splits[0]);
+    let live_leaf = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.text.as_deref().is_some_and(|t| t.contains("且零抖动")))
+        .expect("live leaf inside split right column");
+    assert!(
+        live_leaf.rect[0] >= split_rect[0] + split_rect[2] * 0.45
+            && live_leaf.rect[1] >= split_rect[1] - 2.0
+            && live_leaf.rect[1] + live_leaf.rect[3] <= split_rect[1] + split_rect[3] + 2.0,
+        "live edited leaf must sit inside Split right column: leaf={:?}, split={split_rect:?}",
+        live_leaf.rect
+    );
+}

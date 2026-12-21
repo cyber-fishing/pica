@@ -70,22 +70,6 @@ impl InlineConflictStore {
         self.items.iter().filter(|c| c.document == doc_id).count()
     }
 
-    /// Returns the first pending conflict's `(document, path, byte_offset)` for unified navigation.
-    #[must_use]
-    pub(crate) fn first_location(
-        &self,
-        workspace: &WorkspaceSession,
-    ) -> Option<(DocumentId, WorkspacePath, BufferOffset)> {
-        let first = self.items.first()?;
-        let doc = workspace.document(first.document)?;
-        let start = doc.tracked(first.track)?.primary().range().start;
-        let path = workspace
-            .document_path(first.document)
-            .cloned()
-            .unwrap_or_else(|| first.path.clone());
-        Some((first.document, path, start))
-    }
-
     /// Records structured merge conflicts emitted by `McpServer` into tracked
     /// in-editor spans. Returns `true` when at least one conflict was added.
     pub(crate) fn record_conflicts(

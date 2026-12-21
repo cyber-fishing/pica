@@ -144,19 +144,30 @@ pub(crate) fn scroll_to_caret_center_always<S: WindowHost>(
     window_key: &str,
     tx: &mut rune::Tx,
 ) {
-    scroll_to_hunk_center(state, window_key, None, tx);
+    scroll_to_review_target(state, window_key, None, None, tx);
 }
 
-/// Unconditionally centers an inline review change (or the active caret) in the
-/// vertical middle of `"document-scroll"`, ensuring every `↑` / `↓` jump and diff
-/// mode switch places the changed text right in the center of the viewport.
-pub(crate) fn scroll_to_hunk_center<S: WindowHost>(
+/// Unconditionally centers an inline review hunk, multi-agent merge conflict,
+/// or active caret in the vertical middle of `"document-scroll"`.
+///
+/// Layered target resolution guarantees scrolling ALWAYS lands on the modified
+/// location even when:
+/// - the editor was unfocused (`EDITOR_CARET` not previously mounted),
+/// - the pane is in read-only Reading mode,
+/// - the document is virtualized (>64 blocks) with the hunk offscreen,
+/// - multiple hunks share one top-level block, or
+/// - the change lives inside a non-text block (code/math/mermaid/frontmatter).
+pub(crate) fn scroll_to_review_target<S: WindowHost>(
     state: &mut S,
     window_key: &str,
-    hunk_id: Option<u64>,
+    target: Option<(
+        crate::agent_inline_review::ReviewNavTarget,
+        std::ops::Range<pica_buffer::BufferOffset>,
+    )>,
+    block_first_hunk_id: Option<u64>,
     tx: &mut rune::Tx,
 ) {
-    let target = state
+    let resolved = state
         .route(window_key, |w| {
             let prefix = w.window.active_pane_key_prefix();
             let scroll_key = w.window.active_scroll_key();
@@ -164,25 +175,54 @@ pub(crate) fn scroll_to_hunk_center<S: WindowHost>(
             let doc = w.workspace.document(doc_id)?;
             let pane_id = w.window.active_pane_id(doc_id)?;
             let pane = doc.pane(pane_id)?;
-            let leaf_key = if pane.projection().is_read_only() {
-                hunk_id
-                    .map(|id| format!("{prefix}agent-hunk-card-{id}"))
-                    .unwrap_or_else(|| EDITOR_CARET.to_owned())
+            let is_read_only = pane.projection().is_read_only();
+            let block_count = doc.syntax().top_level_count();
+            let anchor_idx = if let Some((_, ref range)) = target {
+                crate::view::blocks::range_anchor_block(doc, range)
             } else {
-                EDITOR_CARET.to_owned()
+                let head = pane
+                    .marked_range()
+                    .map_or(pane.selections().primary().head, |r| r.start);
+                doc.syntax()
+                    .top_level_index_at(head)
+                    .unwrap_or_else(|| block_count.saturating_sub(1))
             };
-            let vrow_key = crate::editor_motion::active_caret_vrow_key(w);
-            Some((scroll_key, vrow_key, leaf_key))
+            let vrow_key = crate::view::virtual_row_key(doc_id, anchor_idx, block_count)
+                .map(|k| format!("{prefix}{k}"));
+            let block_el_key = format!("{prefix}{}", crate::view::block_key(doc_id, anchor_idx));
+            let mut card_keys: Vec<String> = Vec::new();
+            let wants_caret = match target {
+                Some((crate::agent_inline_review::ReviewNavTarget::Conflict(cid), _)) => {
+                    card_keys.push(format!("{prefix}agent-conflict-card-{cid}"));
+                    false
+                }
+                Some((crate::agent_inline_review::ReviewNavTarget::Hunk(hid), _)) => {
+                    if let Some(first_id) = block_first_hunk_id
+                        && first_id != hid
+                    {
+                        card_keys.push(format!("{prefix}agent-hunk-card-{first_id}"));
+                    }
+                    card_keys.push(format!("{prefix}agent-hunk-card-{hid}"));
+                    !is_read_only
+                }
+                None => !is_read_only,
+            };
+            Some((scroll_key, vrow_key, block_el_key, card_keys, wants_caret))
         })
         .flatten();
-    if let Some((scroll_key, vrow_key, leaf_key)) = target {
+    if let Some((scroll_key, vrow_key, block_el_key, card_keys, wants_caret)) = resolved {
         if let Some(vrow) = vrow_key {
-            // Mount the offscreen virtual row instantly first so the second reveal
-            // resolves the exact live `EDITOR_CARET` (or hunk card) across nested
-            // keyed wrappers and glides it cleanly to vertical viewport center.
+            // Mount the offscreen virtual row synchronously first so subsequent
+            // exact reveals resolve live cards / caret inside that row.
             tx.scroll_center_in_instant(scroll_key.clone(), vrow);
         }
-        tx.scroll_center_in(scroll_key, leaf_key);
+        tx.scroll_center_in(scroll_key.clone(), block_el_key);
+        for card_key in card_keys {
+            tx.scroll_center_in(scroll_key.clone(), card_key);
+        }
+        if wants_caret {
+            tx.scroll_center_in(scroll_key, EDITOR_CARET);
+        }
     } else {
         tx.scroll_into_view(EDITOR_CARET);
     }

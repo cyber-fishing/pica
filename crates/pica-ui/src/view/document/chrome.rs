@@ -64,12 +64,6 @@ pub(in crate::view) fn build_inline_review_bar(
         .items_center()
         .gap(8.0)
         .child(
-            el().size(6.0, 6.0)
-                .shrink_by(0.0)
-                .radius(3.0)
-                .fill(theme.accent),
-        )
-        .child(
             text(summary_text)
                 .font(theme.label_sm)
                 .color(theme.ink)
@@ -195,63 +189,58 @@ pub(in crate::view) fn build_inline_review_bar(
         );
     }
 
+    let nav_pos = host
+        .app
+        .inline_review
+        .nav_position(&host.workspace, Some(active_doc));
     let mut actions = row()
         .items_center()
         .flex_wrap()
         .gap(6.0)
-        .child(mode_switcher)
-        .child(
-            crate::ui_kit::icon_button_tx(
-                "agent-inline-prev",
-                "↑",
-                crate::i18n::tr("review.inline_prev"),
-                22.0,
-                theme,
-                wk.on_tx(|s, k, tx| {
-                    crate::workbench_host::inline_review_navigate(s, k, false, tx);
-                }),
+        .child(mode_switcher);
+    if let Some((cur, total)) = nav_pos {
+        let counter_label = if cur > 0 {
+            format!("{cur}/{total}")
+        } else {
+            format!("0/{total}")
+        };
+        actions = actions
+            .child(
+                text(counter_label)
+                    .key("agent-inline-nav-counter")
+                    .font(theme.caption)
+                    .color(theme.muted),
             )
-            .preserve_focus_on_press(true)
-            .fill(theme.hover),
-        )
-        .child(
-            crate::ui_kit::icon_button_tx(
-                "agent-inline-next",
-                "↓",
-                crate::i18n::tr("review.inline_next"),
-                22.0,
-                theme,
-                wk.on_tx(|s, k, tx| {
-                    crate::workbench_host::inline_review_navigate(s, k, true, tx);
-                }),
+            .child(
+                crate::ui_kit::icon_button_tx(
+                    "agent-inline-prev",
+                    "↑",
+                    crate::i18n::tr("review.inline_prev"),
+                    22.0,
+                    theme,
+                    wk.on_tx(|s, k, tx| {
+                        crate::workbench_host::inline_review_navigate(s, k, false, tx);
+                    }),
+                )
+                .preserve_focus_on_press(true)
+                .fill(theme.hover),
             )
-            .preserve_focus_on_press(true)
-            .fill(theme.hover),
-        );
+            .child(
+                crate::ui_kit::icon_button_tx(
+                    "agent-inline-next",
+                    "↓",
+                    crate::i18n::tr("review.inline_next"),
+                    22.0,
+                    theme,
+                    wk.on_tx(|s, k, tx| {
+                        crate::workbench_host::inline_review_navigate(s, k, true, tx);
+                    }),
+                )
+                .preserve_focus_on_press(true)
+                .fill(theme.hover),
+            );
+    }
 
-    if summary.total_conflicts > 0 && summary.total_hunks > 0 {
-        left = left.child(crate::ui_kit::status_badge(
-            crate::i18n::tr_fmt!("review.conflicts_badge", count => summary.total_conflicts),
-            crate::ui_kit::Tone::Warning,
-            theme,
-        ));
-    }
-    if cow_branches > 0 && summary.total_hunks > 0 {
-        left = left.child(crate::ui_kit::status_badge(
-            crate::i18n::tr_fmt!("review.cow_branches_badge", count => cow_branches),
-            crate::ui_kit::Tone::Accent,
-            theme,
-        ));
-    }
-    if pending_proposals > 0
-        && (summary.total_hunks > 0 || cow_branches > 0 || summary.total_conflicts > 0)
-    {
-        left = left.child(crate::ui_kit::status_badge(
-            crate::i18n::tr_fmt!("review.proposals_inline_badge", count => pending_proposals),
-            crate::ui_kit::Tone::Subtle,
-            theme,
-        ));
-    }
     if summary.total_files > 1 && summary.active_doc_hunks > 0 {
         actions = actions.child(
             crate::ui_kit::action_chip_tx(
@@ -322,72 +311,10 @@ pub(in crate::view) fn build_inline_review_bar(
         .items_center()
         .justify_between()
         .gap(8.0)
-        .fill(theme.accent.alpha(if theme.dark { 0.09 } else { 0.06 }))
-        .border_sides([0.0, 0.0, 1.0, 0.0], theme.accent.alpha(0.24))
+        .fill(theme.paper)
+        .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule)
         .child(left)
         .child(actions)
-}
-
-pub(super) fn build_collision_alert_banner(
-    window_key: &str,
-    doc_path: &str,
-    fingerprint: &str,
-    collision: &pica_workbench::review_engine::CollisionAlertSummary,
-    theme: WorkbenchTheme,
-) -> El {
-    let banner = if crate::i18n::current_locale() == crate::i18n::SIMPLIFIED_CHINESE {
-        collision.banner_zh.clone()
-    } else {
-        collision.banner_en.clone()
-    };
-    let tone = if collision.has_peer_write {
-        theme.error
-    } else {
-        theme.warning
-    };
-    let kit = theme.kit();
-    let wk = window_key.to_owned();
-    let path_owned = doc_path.to_owned();
-    let fp_owned = fingerprint.to_owned();
-    let dismiss_label = crate::i18n::tr("status.notice_dismiss");
-    let close_btn = rune_kit::IconButton::new(&rune_kit::glyphs::CLOSE)
-        .variant(rune_kit::IconButtonVariant::Ghost)
-        .control_size(rune_kit::ControlSize::Small)
-        .label(dismiss_label)
-        .on_press(move |s: &mut WorkbenchState| {
-            if let Some(w) = s.windows.get_mut(wk.as_str()) {
-                w.sub.collision_ui.dismiss(&path_owned, fp_owned.clone());
-            }
-        })
-        .build(&kit)
-        .key("agent-collision-dismiss")
-        .shrink_by(0.0);
-    row()
-        .key("agent-collision-banner")
-        .role("status")
-        .w_full()
-        .min_w(0.0)
-        .px(16.0)
-        .py(6.0)
-        .gap(8.0)
-        .items_center()
-        .fill(tone.alpha(if theme.dark { 0.16 } else { 0.10 }))
-        .border_sides([0.0, 0.0, 1.0, 0.0], tone.alpha(0.32))
-        .child(
-            rune::icon(&rune_kit::glyphs::WARNING, 13.0)
-                .shrink_by(0.0)
-                .color(tone)
-                .a11y_hidden(),
-        )
-        .child(
-            text(banner)
-                .grow(1.0)
-                .min_w(0.0)
-                .font(theme.detail)
-                .color(tone)
-                .wrap_anywhere(),
-        )
-        .child(close_btn)
 }
 
 pub(crate) fn projection_control(

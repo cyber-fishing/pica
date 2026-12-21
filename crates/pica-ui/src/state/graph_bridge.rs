@@ -478,11 +478,7 @@ pub(crate) fn observe_g5_node(state: &WorkbenchState, window_key: &str) -> G5Nod
     if state.applied_settings(window_key).mcp.write_mode == pica_settings::McpWriteMode::ReadOnly {
         return G5Node::ReadOnlyLocked;
     }
-    if state
-        .windows
-        .get(window_key)
-        .is_some_and(|w| w.sub.collision_ui.active_doc_has_banner)
-    {
+    if state.app.inline_review.total_conflicts() > 0 {
         return G5Node::CollisionAlertActive;
     }
     if state.app.inline_review.total_count() > 0 {

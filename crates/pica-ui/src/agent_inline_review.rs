@@ -191,12 +191,32 @@ pub(crate) fn diff_editorial_tokens(before: &str, after: &str) -> Vec<DiffOp> {
     ops
 }
 
+/// Unified target address cycled by the editor review bar's `↑` / `↓` controls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum ReviewNavTarget {
+    /// One tracked inline Agent diff hunk (`agent-hunk-card-*`).
+    Hunk(u64),
+    /// One unresolved multi-agent CoW merge conflict (`agent-conflict-card-*`).
+    Conflict(u64),
+}
+
+/// Concrete document location and cycle counter returned by [`InlineReviewStore::navigate`].
+#[derive(Clone, Debug)]
+pub(crate) struct ReviewNavDestination {
+    pub target: ReviewNavTarget,
+    pub document: DocumentId,
+    pub path: WorkspacePath,
+    pub range: Range<BufferOffset>,
+}
+
 /// Process-wide store of active inline Agent changesets across all open documents.
 #[derive(Debug, Default)]
 pub(crate) struct InlineReviewStore {
     next_id: u64,
     generation: u64,
     active_hunk_id: Option<u64>,
+    active_conflict_id: Option<u64>,
+    nav_cursor_visited: bool,
     view_mode: InlineDiffViewMode,
     hunks: Vec<InlineChangeHunk>,
     conflicts: conflicts::InlineConflictStore,
@@ -268,6 +288,7 @@ impl InlineReviewStore {
         conflicts: &[pica_mcp::PendingMergeConflict],
     ) {
         if self.conflicts.record_conflicts(workspace, conflicts) {
+            self.nav_cursor_visited = false;
             self.generation = self.generation.saturating_add(1);
         }
     }
@@ -282,6 +303,10 @@ impl InlineReviewStore {
     ) -> Result<Option<DocumentId>, String> {
         let doc = self.conflicts.resolve(workspace, conflict_id, choice, ts)?;
         if let Some(doc_id) = doc {
+            if self.active_conflict_id == Some(conflict_id) {
+                self.active_conflict_id = None;
+                self.nav_cursor_visited = false;
+            }
             self.docs_pending_save.insert(doc_id);
             self.generation = self.generation.saturating_add(1);
         }
@@ -305,15 +330,6 @@ impl InlineReviewStore {
         workspace: &WorkspaceSession,
     ) -> Vec<InlineConflictSnapshot> {
         self.conflicts.all_snapshots(workspace)
-    }
-
-    /// First pending conflict location for unified `OpenReview` navigation.
-    #[must_use]
-    pub(crate) fn first_conflict_location(
-        &self,
-        workspace: &WorkspaceSession,
-    ) -> Option<(DocumentId, WorkspacePath, BufferOffset)> {
-        self.conflicts.first_location(workspace)
     }
 
     /// Currently focused/navigated hunk ID, if any.
@@ -457,6 +473,7 @@ impl InlineReviewStore {
         }
         self.hunks = kept;
         if recorded_any {
+            self.nav_cursor_visited = false;
             self.generation = self.generation.saturating_add(1);
             if self.active_hunk_id.is_none() {
                 self.active_hunk_id = self.hunks.first().map(|h| h.id);
@@ -604,22 +621,6 @@ impl InlineReviewStore {
             clients,
             files,
         }
-    }
-
-    /// Returns deduplicated normalized agent display names with pending hunks on `doc_id`.
-    #[must_use]
-    pub(crate) fn clients_for_doc(&self, doc_id: DocumentId) -> Vec<String> {
-        let mut out = Vec::new();
-        for hunk in &self.hunks {
-            if hunk.document != doc_id {
-                continue;
-            }
-            let name = AgentAttribution::from_client(&hunk.client).display_name;
-            if !out.contains(&name) {
-                out.push(name);
-            }
-        }
-        out
     }
 }
 

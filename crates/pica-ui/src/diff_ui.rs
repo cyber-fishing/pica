@@ -74,19 +74,19 @@ impl EditorialDiffStyle {
         Self {
             inline_font: TextStyle {
                 weight: 420.0,
-                ..theme.ui.lh(22.0)
+                ..theme.ui.lh(21.0)
             },
             split_font: TextStyle {
                 weight: 420.0,
-                ..theme.ui_strong.lh(21.0)
+                ..theme.ui.lh(21.0)
             },
             equal_color: theme.muted,
-            del_color: theme.error.alpha(0.88),
-            del_strike_color: theme.error.alpha(0.65),
-            del_bg: theme.error.alpha(if theme.dark { 0.14 } else { 0.10 }),
+            del_color: theme.error.alpha(0.86),
+            del_strike_color: theme.error.alpha(0.62),
+            del_bg: theme.error.alpha(if theme.dark { 0.13 } else { 0.09 }),
             ins_color: theme.ink,
-            ins_bg: theme.saved.alpha(if theme.dark { 0.16 } else { 0.12 }),
-            pill_spans: true,
+            ins_bg: theme.saved.alpha(if theme.dark { 0.17 } else { 0.12 }),
+            pill_spans: false,
             empty_placeholder: "—",
             pad_x: 10.0,
             pad_y: 8.0,
