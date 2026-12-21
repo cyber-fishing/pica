@@ -34,13 +34,15 @@ pica-ui = { path = "crates/pica-ui" }
 # Rune host. All Rune crates share one exact pin; `rune` uses `default-features = false`
 # so unused web/devtools/CSD modules stay out of the graph, while `rune-kit` resolves directly
 # to `rune-kit-core` with `default-features = false` (no `studio` bloat, no `rune-markdown`).
-# Upstream `6f3199d2` runs entirely on first-party `rune-gpu`, `rune-wgsl`, `rune-window`,
+# Upstream `5829e585` runs entirely on first-party `rune-gpu`, `rune-wgsl`, `rune-window`,
 # `rune-font`, `rune-text`, `rune-audio` (MIT), and `rune-hunspell` (MIT) — zero MPL-2.0 crates
 # and zero `[patch.crates-io]` overrides required.
-rune = { git = "https://github.com/anomalyco/rune.git", rev = "6f3199d2658d2a831168ba2933b7eed583fd91dc", default-features = false, features = [
+rune = { git = "https://github.com/anomalyco/rune.git", rev = "5829e585e00e5fc57e385350ac45af458e11abe5", default-features = false, features = [
+    "aat",
     "accessibility",
     "animated",
     "audio-decode",
+    "autohint",
     "bmp",
     "cpu-boot",
     "dbus",
@@ -72,6 +74,7 @@ rune = { git = "https://github.com/anomalyco/rune.git", rev = "6f3199d2658d2a831
     "text-edit",
     "text-full",
     "text-selection",
+    "tt-hinting",
     "uber-shaders",
     "virtual-list",
     "webp",
@@ -79,11 +82,11 @@ rune = { git = "https://github.com/anomalyco/rune.git", rev = "6f3199d2658d2a831
     "windows-media",
     "x11",
 ] }
-rune-kit = { package = "rune-kit-core", git = "https://github.com/anomalyco/rune.git", rev = "6f3199d2658d2a831168ba2933b7eed583fd91dc", default-features = false, features = ["serde", "zoom-pan"] }
-procwatch = { git = "https://github.com/anomalyco/rune.git", rev = "6f3199d2658d2a831168ba2933b7eed583fd91dc" }
-rune-mermaid = { git = "https://github.com/anomalyco/rune.git", rev = "6f3199d2658d2a831168ba2933b7eed583fd91dc" }
-rune-highlights = { git = "https://github.com/anomalyco/rune.git", rev = "6f3199d2658d2a831168ba2933b7eed583fd91dc" }
-rune-psychoscript = { git = "https://github.com/anomalyco/rune.git", rev = "6f3199d2658d2a831168ba2933b7eed583fd91dc", features = ["runtime", "compiler", "watch", "serde"] }
+rune-kit = { package = "rune-kit-core", git = "https://github.com/anomalyco/rune.git", rev = "5829e585e00e5fc57e385350ac45af458e11abe5", default-features = false, features = ["extra-widgets", "menu", "serde", "shell-layout", "zoom-pan"] }
+procwatch = { git = "https://github.com/anomalyco/rune.git", rev = "5829e585e00e5fc57e385350ac45af458e11abe5" }
+rune-mermaid = { git = "https://github.com/anomalyco/rune.git", rev = "5829e585e00e5fc57e385350ac45af458e11abe5" }
+rune-highlights = { git = "https://github.com/anomalyco/rune.git", rev = "5829e585e00e5fc57e385350ac45af458e11abe5" }
+rune-psychoscript = { git = "https://github.com/anomalyco/rune.git", rev = "5829e585e00e5fc57e385350ac45af458e11abe5", features = ["runtime", "compiler", "watch", "serde"] }
 aho-corasick = "1.1"
 bitflags = "2"
 clap = { version = "4", features = ["derive"] }
