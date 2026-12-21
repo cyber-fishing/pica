@@ -219,6 +219,10 @@ pub fn paste_content<S: WindowHost>(state: &mut S, content: &ClipboardContent, t
 }
 
 fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> bool {
+    state
+        .window
+        .input_modality
+        .on_key_event(tx.key_modifier_state(), &event.key);
     if !state.editor_accepts_input(tx) {
         return false;
     }
@@ -232,6 +236,7 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
             // Direct punctuation bypasses during active preedit flow into `smart_insert_text`,
             // which observes `marked_range()` to suppress auto-pairing before clearing preedit.
             Key::Text(t) if !has_mod && !t.is_empty() => {
+                state.window.input_modality.on_key_text(t);
                 let handled = state.smart_insert_text(t);
                 if handled {
                     reveal_after_edit(state, tx);
@@ -412,6 +417,7 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
     } else {
         match &event.key {
             Key::Text(text) if !has_shortcut_modifier && !text.is_empty() => {
+                state.window.input_modality.on_key_text(text);
                 state.smart_insert_text(text)
             }
             Key::Enter | Key::Backspace | Key::Delete if has_shortcut_modifier => false,
@@ -480,23 +486,29 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
 /// Reconversion ([`Ime::Select`]) is not yet represented by the workbench API;
 /// it returns `false` without changing the selection or composition.
 fn ime_window(state: &mut WindowViewMut<'_>, event: &Ime, tx: &mut Tx) -> bool {
+    let im = &mut state.window.input_modality;
+    im.sync_modifier_state(tx.key_modifier_state());
     let composing = state.composition_text().is_some();
     if matches!(event, Ime::Disabled) {
         state.window.ime_cancelled_waiting_reset = false;
         state.ime_cancel();
+        state.window.input_modality.request_os_probe();
         return composing;
     }
     if !state.editor_accepts_input(tx) || state.is_read_only() {
         return false;
     }
-
     let handled = match event {
-        Ime::Preedit(text, _, _) => {
+        Ime::Preedit(text, cursor, clauses) => {
             state.window.ime_cancelled_waiting_reset = false;
             if !text.is_empty() {
                 state.window.sub.spell.close_popover();
             }
-            state.ime_preedit(text.clone());
+            state.ime_preedit_with(text.clone(), *cursor, clauses.clone());
+            state.window.caret_activity_at = tx.clock();
+            if !text.is_empty() {
+                reveal_caret(tx);
+            }
             true
         }
         Ime::Commit(text) => {
@@ -510,6 +522,7 @@ fn ime_window(state: &mut WindowViewMut<'_>, event: &Ime, tx: &mut Tx) -> bool {
             }
             state.window.ime_cancelled_waiting_reset = false;
             let changed = state.ime_commit(text.clone());
+            state.window.caret_activity_at = tx.clock();
             // A valid non-empty commit is consumed even if the core rejects
             // it: the state records that failure and it must not fall through
             // and be inserted a second time by another handler.
@@ -517,6 +530,7 @@ fn ime_window(state: &mut WindowViewMut<'_>, event: &Ime, tx: &mut Tx) -> bool {
         }
         Ime::Enabled => {
             state.window.ime_cancelled_waiting_reset = false;
+            state.window.input_modality.request_os_probe();
             true
         }
         Ime::Disabled | Ime::Select(_) => false,

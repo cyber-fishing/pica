@@ -108,39 +108,40 @@ pub struct SyntaxColors {
 }
 
 impl SyntaxColors {
-    /// Builds calm, low-chroma editorial syntax colors for `dark` or light
-    /// surfaces (neutral ink & stone hierarchy, quiet accents, no green cast).
+    /// Builds monochrome-ink + single-slate-accent syntax colors for dark or light surfaces.
     #[must_use]
     pub fn new(dark: bool) -> Self {
         if dark {
+            let accent = oklch(0.760, 0.036, 248.0);
             Self {
-                syntax_delimiter: oklch(0.650, 0.008, 255.0),
+                syntax_delimiter: oklch(0.645, 0.006, 255.0),
                 heading: oklch(0.955, 0.004, 250.0),
-                link: oklch(0.770, 0.058, 252.0),
-                code: oklch(0.865, 0.010, 250.0),
-                comment: oklch(0.660, 0.008, 255.0),
-                keyword: oklch(0.825, 0.040, 268.0),
-                string: oklch(0.820, 0.048, 74.0),
-                number: oklch(0.815, 0.052, 54.0),
-                ty: oklch(0.820, 0.036, 224.0),
-                function: oklch(0.915, 0.016, 252.0),
-                property: oklch(0.855, 0.014, 250.0),
-                operator: oklch(0.750, 0.014, 250.0),
+                link: accent,
+                code: oklch(0.865, 0.008, 250.0),
+                comment: oklch(0.655, 0.006, 255.0),
+                keyword: oklch(0.940, 0.006, 250.0),
+                string: accent,
+                number: accent,
+                ty: oklch(0.840, 0.010, 250.0),
+                function: oklch(0.935, 0.006, 250.0),
+                property: oklch(0.855, 0.008, 250.0),
+                operator: oklch(0.745, 0.008, 255.0),
             }
         } else {
+            let accent = oklch(0.415, 0.046, 250.0);
             Self {
-                syntax_delimiter: oklch(0.500, 0.010, 255.0),
-                heading: oklch(0.170, 0.008, 255.0),
-                link: oklch(0.415, 0.072, 254.0),
-                code: oklch(0.295, 0.012, 255.0),
-                comment: oklch(0.495, 0.009, 255.0),
-                keyword: oklch(0.365, 0.056, 268.0),
-                string: oklch(0.405, 0.060, 68.0),
-                number: oklch(0.415, 0.062, 48.0),
-                ty: oklch(0.380, 0.046, 224.0),
-                function: oklch(0.235, 0.022, 255.0),
-                property: oklch(0.325, 0.016, 255.0),
-                operator: oklch(0.455, 0.014, 250.0),
+                syntax_delimiter: oklch(0.505, 0.006, 255.0),
+                heading: oklch(0.170, 0.006, 255.0),
+                link: accent,
+                code: oklch(0.285, 0.008, 255.0),
+                comment: oklch(0.500, 0.006, 255.0),
+                keyword: oklch(0.215, 0.008, 255.0),
+                string: accent,
+                number: accent,
+                ty: oklch(0.325, 0.012, 250.0),
+                function: oklch(0.195, 0.008, 255.0),
+                property: oklch(0.335, 0.008, 255.0),
+                operator: oklch(0.460, 0.008, 255.0),
             }
         }
     }
@@ -306,7 +307,7 @@ impl WorkbenchTheme {
                 find_match: oklch(0.68, 0.105, 78.0).alpha(0.28),
                 find_active: oklch(0.74, 0.125, 62.0).alpha(0.50),
                 agent_highlight: oklch(0.68, 0.10, 275.0).alpha(0.20),
-                preedit: oklch(0.76, 0.088, 212.0),
+                preedit: oklch(0.765, 0.046, 248.0),
                 error: oklch(0.72, 0.115, 24.0),
                 warning: oklch(0.77, 0.102, 76.0),
                 info: oklch(0.73, 0.095, 246.0),
@@ -345,7 +346,7 @@ impl WorkbenchTheme {
                 find_match: oklch(0.84, 0.13, 86.0).alpha(0.42),
                 find_active: oklch(0.76, 0.15, 62.0).alpha(0.60),
                 agent_highlight: oklch(0.68, 0.11, 275.0).alpha(0.18),
-                preedit: oklch(0.45, 0.10, 215.0),
+                preedit: oklch(0.415, 0.056, 250.0),
                 error: oklch(0.48, 0.135, 24.0),
                 warning: oklch(0.52, 0.13, 68.0),
                 info: oklch(0.47, 0.13, 250.0),
@@ -404,25 +405,22 @@ impl WorkbenchTheme {
         TextStyle::new(size, weight).lh(lh).tracking(tracking)
     }
 
-    /// Restrained semantic accent and whisper-quiet fill for a callout family.
+    /// Restrained callout label ink and opaque perceptually calibrated tonal surface fill.
     #[must_use]
     pub(crate) fn callout_colors(self, family: CalloutFamily) -> (Color, Color) {
-        let accent = if self.dark {
-            match family {
-                CalloutFamily::Info => oklch(0.745, 0.056, 250.0),
-                CalloutFamily::Success => oklch(0.740, 0.050, 224.0),
-                CalloutFamily::Warning => oklch(0.775, 0.066, 76.0),
-                CalloutFamily::Danger => oklch(0.740, 0.076, 24.0),
+        let (fl, fc, fh, bl, bc) = match (self.dark, family) {
+            (true, CalloutFamily::Info | CalloutFamily::Success) => {
+                (0.715, 0.010, 255.0, 0.275, 0.008)
             }
-        } else {
-            match family {
-                CalloutFamily::Info => oklch(0.435, 0.070, 250.0),
-                CalloutFamily::Success => oklch(0.435, 0.062, 224.0),
-                CalloutFamily::Warning => oklch(0.485, 0.080, 68.0),
-                CalloutFamily::Danger => oklch(0.460, 0.090, 24.0),
+            (true, CalloutFamily::Warning) => (0.770, 0.044, 74.0, 0.276, 0.012),
+            (true, CalloutFamily::Danger) => (0.745, 0.052, 24.0, 0.276, 0.013),
+            (false, CalloutFamily::Info | CalloutFamily::Success) => {
+                (0.455, 0.008, 255.0, 0.974, 0.003)
             }
+            (false, CalloutFamily::Warning) => (0.465, 0.052, 68.0, 0.976, 0.007),
+            (false, CalloutFamily::Danger) => (0.455, 0.060, 24.0, 0.976, 0.007),
         };
-        (accent, accent.alpha(if self.dark { 0.070 } else { 0.042 }))
+        (oklch(fl, fc, fh), oklch(bl, bc, fh))
     }
 
     /// Recessed tonal tray surface for the window titlebar and split-pane tab strips.

@@ -1103,6 +1103,7 @@ pub(super) fn audit_card_and_text_containment(
             || k.starts_with("math-live-preview-")
             || k.starts_with("tab-strip")
             || k == crate::view::EDITOR_CARET
+            || k == crate::view::EDITOR_CARET_MODALITY
             || k == "editor-caret-slot"
             || k.contains("scroll-x")
             || k.contains("-popover")
@@ -1243,7 +1244,10 @@ pub(super) fn audit_universal_text_box_containment(
             continue;
         }
         let k = key_of(el);
-        if k == crate::view::EDITOR_CARET || k == "editor-caret-slot" {
+        if k == crate::view::EDITOR_CARET
+            || k == crate::view::EDITOR_CARET_MODALITY
+            || k == "editor-caret-slot"
+        {
             continue;
         }
 

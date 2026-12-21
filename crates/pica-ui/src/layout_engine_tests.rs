@@ -245,7 +245,7 @@ fn calm_default_syntax_palette_preserves_contrast_hierarchy_and_neutral_prose() 
             assert!(lum(theme.strong) < lum(theme.ink));
         }
 
-        // Bold, headings, inline code, and quote bar remain calm near-neutral tones.
+        // Bold, headings, inline code, keywords, and quote bar stay neutral (Issue #583).
         assert!(srgb_spread(theme.strong) < 0.04, "strong must stay neutral");
         assert!(
             srgb_spread(theme.syntax.heading) < 0.04,
@@ -256,9 +256,22 @@ fn calm_default_syntax_palette_preserves_contrast_hierarchy_and_neutral_prose() 
             "inline code must stay neutral"
         );
         assert!(
+            srgb_spread(theme.syntax.keyword) < 0.04,
+            "keyword must stay neutral"
+        );
+        assert!(
             srgb_spread(sheet.quote.accent_color) < 0.04,
             "quote rule must stay neutral"
         );
+        // Single restrained accent shared across links and code literals.
+        assert_eq!(theme.syntax.string, theme.syntax.link);
+        assert_eq!(theme.syntax.number, theme.syntax.link);
+        // Open editorial defaults: no side-accent callout bar, no outer code card border,
+        // and opaque calibrated washes avoiding dark linear-light glare.
+        assert_eq!(sheet.callout.border_left, 0.0);
+        assert_eq!(sheet.code_block.accent_color, Color::TRANSPARENT);
+        assert_eq!(sheet.inline_code.background.map(|c| c.a), Some(1.0));
+        assert_eq!(sheet.highlight.background.map(|c| c.a), Some(1.0));
         assert!(sheet.quote.background.is_none());
         assert!(sheet.math_block.background.is_none());
         assert!(sheet.h1.border_bottom > 0.0);

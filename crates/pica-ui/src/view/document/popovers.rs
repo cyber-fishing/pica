@@ -259,7 +259,7 @@ pub(in crate::view) fn make_table_callbacks(
 
 pub(in crate::view) fn trailing_caret_element(
     key_prefix: &str,
-    preedit: Option<&str>,
+    preedit: Option<crate::input_modality::PreeditDisplay<'_>>,
     caret: CaretDisplay,
     policy: ProjectionPolicy,
     theme: WorkbenchTheme,
@@ -276,18 +276,13 @@ pub(in crate::view) fn trailing_caret_element(
     } else {
         theme.ink
     };
-    let spans = preedit
-        .filter(|text| !text.is_empty())
-        .map(|text| {
-            vec![
-                Span::new(0, text.len())
-                    .color(theme.preedit)
-                    .underline(theme.preedit),
-            ]
-        })
-        .unwrap_or_default();
+    let mut spans = Vec::new();
+    let mut highlights = Vec::new();
+    if let Some(pre) = preedit {
+        pre.push_styled_spans(0, theme, &mut spans, &mut highlights);
+    }
     let has_caret = matches!(caret, CaretDisplay::Visible { .. });
-    let mut el = text(preedit.unwrap_or(""))
+    let mut el = text(preedit.map_or("", |p| p.text))
         .key(format!("{key_prefix}{TRAILING_CARET_KEY}"))
         .no_scroll_anchor()
         .font(font)
@@ -296,15 +291,20 @@ pub(in crate::view) fn trailing_caret_element(
         .min_h(font.line_px())
         .wrap_anywhere()
         .spans(spans);
+    for (range, color) in highlights {
+        el = el.text_highlight(rune::TextHighlight::new(range, color));
+    }
     if let CaretDisplay::Visible {
         blink_on,
         live_fill,
         onscreen,
+        modality,
         ..
     } = caret
     {
-        let (slot, bar) = caret_slot(theme, font, blink_on, &live_fill, onscreen);
-        el = el.inline(0, slot, bar);
+        let (slot, bar) = caret_slot(theme, font, blink_on, &live_fill, onscreen, modality);
+        let at = preedit.map_or(0, crate::input_modality::PreeditDisplay::caret_byte);
+        el = el.inline(at, slot, bar);
     }
     if let Some(line_num) = source_line_number {
         let gutter_color = if has_caret {

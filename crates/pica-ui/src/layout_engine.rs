@@ -435,9 +435,9 @@ impl DocumentStyleSheet {
             },
         );
         let default_code_bg = if theme.dark {
-            theme.ink.alpha(0.065)
+            rune::oklch(0.286, 0.008, 255.0)
         } else {
-            theme.ink.alpha(0.048)
+            rune::oklch(0.956, 0.004, 255.0)
         };
         let inline_code = resolve_inline(
             &styles.inline_code,
@@ -449,7 +449,7 @@ impl DocumentStyleSheet {
                 weight: None,
                 italic: false,
                 underline: false,
-                radius: 3.5,
+                radius: 3.0,
             },
         );
         let link = resolve_inline(
@@ -479,9 +479,9 @@ impl DocumentStyleSheet {
             },
         );
         let default_highlight_bg = if theme.dark {
-            rune::oklcha(0.76, 0.065, 82.0, 0.19)
+            rune::oklch(0.320, 0.026, 84.0)
         } else {
-            rune::oklcha(0.88, 0.068, 86.0, 0.28)
+            rune::oklch(0.958, 0.022, 90.0)
         };
         let highlight = resolve_inline(
             &styles.highlight,
@@ -493,7 +493,7 @@ impl DocumentStyleSheet {
                 weight: None,
                 italic: false,
                 underline: false,
-                radius: 3.0,
+                radius: 2.5,
             },
         );
 
@@ -676,7 +676,7 @@ impl DocumentStyleSheet {
             BlockDefaults {
                 color: theme.ink.alpha(0.76),
                 background: None,
-                accent_color: rune::oklch(if theme.dark { 0.42 } else { 0.76 }, 0.005, 255.0),
+                accent_color: rune::oklch(if theme.dark { 0.40 } else { 0.80 }, 0.005, 255.0),
                 font_scale: 0.98,
                 line_height: base_lh,
                 weight: 400.0,
@@ -687,7 +687,7 @@ impl DocumentStyleSheet {
                 margin_bottom: (base_gap + 4.0).clamp(6.0, 32.0),
                 padding_x: 16.0,
                 padding_y: 2.0,
-                border_left: 2.5,
+                border_left: 1.5,
                 border_bottom: 0.0,
                 radius: 0.0,
             },
@@ -703,7 +703,7 @@ impl DocumentStyleSheet {
             BlockDefaults {
                 color: theme.ink,
                 background: None,
-                accent_color: theme.syntax.link,
+                accent_color: theme.muted,
                 font_scale: 0.98,
                 line_height: base_lh,
                 weight: 400.0,
@@ -712,11 +712,11 @@ impl DocumentStyleSheet {
                 tracking_scale: 1.0,
                 margin_top: (base_gap * 0.6).clamp(2.0, 16.0),
                 margin_bottom: (base_gap + 6.0).clamp(8.0, 32.0),
-                padding_x: 14.0,
-                padding_y: 10.0,
-                border_left: 2.5,
+                padding_x: 16.0,
+                padding_y: 12.0,
+                border_left: 0.0,
                 border_bottom: 0.0,
-                radius: 6.0,
+                radius: 3.0,
             },
         );
 
@@ -730,7 +730,7 @@ impl DocumentStyleSheet {
             BlockDefaults {
                 color: theme.ink,
                 background: Some(theme.sunken),
-                accent_color: theme.rule.alpha(0.45),
+                accent_color: Color::TRANSPARENT,
                 font_scale: 0.875,
                 line_height: 1.62,
                 weight: 400.0,
@@ -743,7 +743,7 @@ impl DocumentStyleSheet {
                 padding_y: 12.0,
                 border_left: 0.0,
                 border_bottom: 0.0,
-                radius: 6.0,
+                radius: 3.0,
             },
         );
 

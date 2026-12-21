@@ -154,15 +154,13 @@ pub(crate) fn footnote_chip_widget<S: 'static>(
         .w(chip_w)
         .h(chip_h)
         .center()
-        .radius(3.5)
-        .fill(theme.ink.alpha(if theme.dark { 0.075 } else { 0.05 }))
-        .hover(theme.ink.alpha(if theme.dark { 0.14 } else { 0.10 }))
-        .border(1.0, theme.rule.alpha(0.75))
+        .radius(2.5)
+        .hover(theme.hover)
         .on_press(move |state: &mut S, tx: &mut Tx| on_open(state, payload.clone(), tx))
         .child(
             text(chip_text)
                 .font(theme.mono_xs)
-                .color(theme.ink.alpha(0.78))
+                .color(theme.muted)
                 .a11y_hidden(),
         );
     (chip_w + 3.0, chip_h, baseline, row().px(1.5).child(pill))

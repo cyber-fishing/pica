@@ -217,6 +217,7 @@ pub(in crate::view) fn leaf_element(
             live_fill,
             onscreen,
             upstream_right_dx,
+            modality,
         } = caret
     {
         let (visual_at, offset_xy) = if let Some(right_dx) = upstream_right_dx
@@ -231,8 +232,9 @@ pub(in crate::view) fn leaf_element(
         } else {
             (at, [0.0, 0.0])
         };
-        let (slot, bar) =
-            caret_slot_with_offset(theme, font, blink_on, &live_fill, onscreen, offset_xy);
+        let (slot, bar) = caret_slot_with_offset(
+            theme, font, blink_on, &live_fill, onscreen, offset_xy, modality,
+        );
         element = element.inline(visual_at, slot, bar);
     }
     for (index, (range, color)) in highlights.into_iter().enumerate() {
@@ -251,8 +253,10 @@ pub(in crate::view) fn leaf_element(
             .w_full()
             .radius(cb.radius)
             .clip_rounded(cb.radius)
-            .fill(cb.background.unwrap_or(theme.sunken))
-            .border(1.0, cb.accent_color);
+            .fill(cb.background.unwrap_or(theme.sunken));
+        if cb.accent_color.a > 0.0 {
+            card = card.border(1.0, cb.accent_color);
+        }
         let lang_label = language
             .as_deref()
             .map(str::trim)
@@ -288,7 +292,7 @@ pub(in crate::view) fn leaf_element(
             .items_center()
             .justify_between()
             .fill(card_bg)
-            .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.4))
+            .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.28))
             .child(lang_widget.min_w(0.0).shrink());
         if content_line_count >= 10 {
             header = header.sticky_top(0.0).stuck_shadow(Shadow {

@@ -144,12 +144,6 @@ pub(super) fn render_callout_title_row(
     let theme = ctx.theme;
     let family = CalloutFamily::from_kind(kind);
     let (accent, _) = theme.callout_colors(family);
-    let badge = match family {
-        CalloutFamily::Info => "ⓘ",
-        CalloutFamily::Success => "✦",
-        CalloutFamily::Warning => "⚠",
-        CalloutFamily::Danger => "×",
-    };
     let title_content = if empty_callout_title {
         let blk_idx = block.index;
         let rel_off = leaf
@@ -163,7 +157,7 @@ pub(super) fn render_callout_title_row(
                 ctx.key_prefix,
                 crate::document::indexed_leaf_key(block.index, leaf.index)
             ))
-            .font(TextStyle::new(theme.body.size, 650.0).lh(theme.body.line_height))
+            .font(TextStyle::new(theme.label_sm.size, 620.0).lh(theme.label_sm.line_height))
             .color(accent)
             .cursor(Cursor::Pointer)
             .on_press(move |s: &mut WorkbenchState, tx: &mut rune::Tx| {
@@ -176,7 +170,6 @@ pub(super) fn render_callout_title_row(
         .w_full()
         .gap(8.0)
         .items_center()
-        .child(text(badge).font(theme.heading_sm).color(accent))
         .child(el().grow(1.0).min_w(0.0).child(title_content));
     if callout_fold.is_some() {
         let control = BlockControl {
@@ -246,15 +239,17 @@ pub(super) fn finalize_block_wrapper(
         let cb = ctx.sheet.callout;
         outer_box = cb;
         let fill = cb.background.unwrap_or(default_fill);
-        block_element = col()
+        let mut card = col()
             .w_full()
             .min_w(0.0)
             .px(cb.padding_x)
             .py(cb.padding_y)
             .radius(cb.radius)
-            .fill(fill)
-            .border_sides([0.0, 0.0, 0.0, cb.border_left.max(2.5)], accent.alpha(0.58))
-            .child(block_element);
+            .fill(fill);
+        if cb.border_left > 0.0 {
+            card = card.border_sides([0.0, 0.0, 0.0, cb.border_left], accent.alpha(0.50));
+        }
+        block_element = card.child(block_element);
     } else if outer.is_quote {
         let qb = ctx.sheet.quote;
         outer_box = qb;

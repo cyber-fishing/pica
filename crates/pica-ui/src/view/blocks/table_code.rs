@@ -128,11 +128,11 @@ pub(in crate::view) fn build_active_table_cell(
         caret_at = fallback_after.or(fallback_before).or(Some(content.len()));
     }
     if let Some(at) = caret_at
-        && let Some(text_pre) = ctx.preedit
-        && !text_pre.is_empty()
+        && let Some(pre) = ctx.preedit
+        && !pre.text.is_empty()
     {
-        let pre_len = text_pre.len();
-        content.insert_str(at, text_pre);
+        let pre_len = pre.text.len();
+        content.insert_str(at, pre.text);
         shift_spans_and_strikes(&mut spans, &mut strikes, at, pre_len);
         shift_highlights(&mut highlights, at, pre_len);
         shift_ranged_items(&mut baseline_offsets, at, pre_len);
@@ -142,11 +142,8 @@ pub(in crate::view) fn build_active_table_cell(
                 *a_at += pre_len;
             }
         }
-        spans.push(
-            Span::new(at, at + pre_len)
-                .color(ctx.theme.preedit)
-                .underline(ctx.theme.preedit),
-        );
+        pre.push_styled_spans(at, ctx.theme, &mut spans, &mut highlights);
+        caret_at = Some(at + pre.caret_byte());
     }
 
     Some(ActiveCellDisplay {

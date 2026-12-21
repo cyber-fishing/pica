@@ -321,7 +321,19 @@ impl WindowViewMut<'_> {
     /// The marked range is the selection active when composition begins.
     /// While it is active Pica's structural commands are frozen. Empty preedit
     /// cancels the composition. Selection changes are also composition boundaries.
+    #[cfg(test)]
     pub fn ime_preedit(&mut self, text: String) {
+        self.ime_preedit_with(text, None, Vec::new());
+    }
+
+    /// Updates ephemeral IME preedit along with its OS-reported cursor range
+    /// and conversion clauses so the visible caret tracks Pinyin typing live.
+    pub fn ime_preedit_with(
+        &mut self,
+        text: String,
+        cursor: Option<(usize, usize)>,
+        clauses: Vec<rune::Clause>,
+    ) {
         if self.ime_write_blocked() {
             let _ = self.window.step_g3(
                 pica_workbench::state_graph::g3_runtime::G3Event::ImePreedit,
@@ -375,10 +387,15 @@ impl WindowViewMut<'_> {
         if let Some(pane) = self.active_pane_mut(id) {
             pane.set_marked_range(Some(range));
         }
+        let clamped_cursor = crate::input_modality::clamp_preedit_cursor(&text, cursor);
+        self.window.input_modality.on_ime_preedit(&text);
+        self.window.caret_blink_visible = true;
         self.window.composition = Some(Composition {
             document: id,
             pane: pane_id,
             text,
+            cursor: clamped_cursor,
+            clauses,
         });
     }
 
@@ -412,7 +429,8 @@ impl WindowViewMut<'_> {
         if self.window.pointer_pressing || self.window.pointer_drag_scroll.is_some() {
             self.window.clear_pointer_gesture();
         }
-        if self.window.composition.is_some() {
+        let was_composing = self.window.composition.is_some();
+        if was_composing {
             let _ = self.window.step_and_apply_g3(
                 pica_workbench::state_graph::g3_runtime::G3Event::ImeCommit,
                 false,
@@ -421,6 +439,9 @@ impl WindowViewMut<'_> {
         } else {
             self.clear_composition_state(false);
         }
+        self.window
+            .input_modality
+            .on_ime_commit(&text, was_composing);
         self.insert_text(&text)
     }
 

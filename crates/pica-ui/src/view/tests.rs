@@ -260,7 +260,7 @@ fn call_leaf_display<'a>(
         None,
         custom,
         None,
-        preedit,
+        preedit.map(crate::input_modality::PreeditDisplay::plain),
         theme,
         sheet,
     )

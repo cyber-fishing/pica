@@ -79,6 +79,8 @@ pub(super) struct Composition {
     pub(super) document: DocumentId,
     pub(super) pane: PaneId,
     pub(super) text: String,
+    pub(super) cursor: Option<(usize, usize)>,
+    pub(super) clauses: Vec<rune::Clause>,
 }
 
 /// Revision-bound document CST metadata (`GlossaryIndex` + display-math numbering)
@@ -301,6 +303,8 @@ pub(crate) struct WindowState {
     /// consecutive `Up`/`Down` presses so key repeats never race or drop.
     pub(crate) visual_motion_queue: crate::editor_motion::VisualMotionQueue,
     pub(super) composition: Option<Composition>,
+    /// Observed keyboard / IME modality (`En` / `中` / `A` / composing) for the caret.
+    pub(crate) input_modality: crate::input_modality::InputModalityTracker,
     /// Set when Pica cancels an active IME composition internally (blur, tab/split switch, Esc)
     /// so a stale `Ime::Commit` flushed later by Rune's `AppComposition` is ignored once.
     pub(crate) ime_cancelled_waiting_reset: bool,
@@ -486,6 +490,7 @@ impl WindowState {
             caret_affinity: None,
             visual_motion_queue: crate::editor_motion::VisualMotionQueue::default(),
             composition: None,
+            input_modality: crate::input_modality::InputModalityTracker::new(),
             ime_cancelled_waiting_reset: false,
             status: None,
             notice: None,
@@ -601,6 +606,12 @@ impl WindowState {
     /// Document currently holding an active IME preedit, if any.
     pub(crate) fn composition_doc(&self) -> Option<DocumentId> {
         self.composition.as_ref().map(|c| c.document)
+    }
+
+    /// Resolved caret input-method modality for this window.
+    #[must_use]
+    pub(crate) fn caret_modality(&self) -> crate::input_modality::InputModality {
+        self.input_modality.modality(self.composition.is_some())
     }
 
     /// Whether a blocking modal, drawer, palette, or settings/studio overlay currently

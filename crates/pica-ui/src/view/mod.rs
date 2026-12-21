@@ -79,58 +79,10 @@ use crate::document::range_touches_reveal;
 
 pub(crate) const EDITOR_KEY: &str = "editor";
 pub(crate) const EDITOR_CARET: &str = "editor-caret";
+pub(crate) const EDITOR_CARET_MODALITY: &str = "editor-caret-modality";
 pub(crate) const SELECTION_MARK: &str = "document-selection-start";
 pub(crate) const TRAILING_CARET_KEY: &str = "document-trailing-caret";
 pub(crate) const VIRTUALIZE_BLOCK_THRESHOLD: usize = 64;
-
-/// Caret mount and blink state for the active editor pane.
-///
-/// While focused (`Visible`), the zero-width inline caret slot stays mounted
-/// continuously and only toggles its bar fill between `theme.accent` and
-/// `Color::TRANSPARENT`, preventing horizontal/vertical glyph jitter on blink
-/// and keeping `.ime_cursor()` + `EDITOR_CARET` layout reads valid throughout.
-#[derive(Clone)]
-pub(crate) enum CaretDisplay {
-    Hidden,
-    Visible {
-        blink_on: bool,
-        live_fill: rune::Live<Color>,
-        onscreen: std::rc::Rc<std::cell::Cell<bool>>,
-        upstream_right_dx: Option<f32>,
-    },
-}
-
-impl CaretDisplay {
-    fn from_window(
-        is_focused_pane: bool,
-        window: &crate::state::WindowState,
-        theme: WorkbenchTheme,
-    ) -> Self {
-        if is_focused_pane && window.editor_focused {
-            let blink_on = window.caret_blink_visible || rune::is_headless();
-            let fill = if blink_on {
-                theme.accent
-            } else {
-                Color::TRANSPARENT
-            };
-            if window.caret_fill.get() != fill {
-                window.caret_fill.set(fill);
-            }
-            let upstream_right_dx = window
-                .caret_affinity
-                .filter(|a| a.affinity == crate::state::CaretAffinity::Upstream)
-                .map(|a| a.upstream_right_dx);
-            Self::Visible {
-                blink_on,
-                live_fill: window.caret_fill.clone(),
-                onscreen: std::rc::Rc::clone(&window.caret_onscreen),
-                upstream_right_dx,
-            }
-        } else {
-            Self::Hidden
-        }
-    }
-}
 
 /// Builds one native window from the shared workspace and its local pane.
 pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
@@ -568,7 +520,7 @@ struct BlockRenderCtx<'a> {
     caret_buffer: BufferOffset,
     caret: CaretDisplay,
     selection_buffer: Range<BufferOffset>,
-    preedit: Option<&'a str>,
+    preedit: Option<crate::input_modality::PreeditDisplay<'a>>,
     find_matches: &'a FindHighlights,
     agent_ranges: &'a [Range<BufferOffset>],
     comment_highlights: &'a [crate::sidecar_host::CommentHighlight],
@@ -1029,7 +981,7 @@ impl<'a> BlockRenderCtx<'a> {
             theme,
         );
         let preedit = if is_focused_pane && !policy.is_read_only() {
-            state.composition_text_for(id, pane_id)
+            state.composition_display_for(id, pane_id)
         } else {
             None
         };

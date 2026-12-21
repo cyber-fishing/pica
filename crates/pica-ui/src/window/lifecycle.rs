@@ -257,10 +257,20 @@ fn launcher_modifiers(s: &mut WorkbenchState, mods: rune::Mods, tx: &mut Tx) {
         } else {
             mods.ctrl
         };
+        w.input_modality
+            .sync_modifier_state(tx.key_modifier_state());
+        w.input_modality.request_os_probe();
     }
 }
 
 fn launcher_focus(s: &mut WorkbenchState, focused: bool, tx: &mut Tx) {
+    if let Some(w) = s.windows.get_mut(WorkbenchState::event_key(tx)) {
+        w.input_modality
+            .sync_modifier_state(tx.key_modifier_state());
+        if focused {
+            w.input_modality.request_os_probe();
+        }
+    }
     if !focused {
         launcher_modifiers(s, rune::Mods::default(), tx);
     }

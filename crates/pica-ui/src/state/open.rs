@@ -110,6 +110,7 @@ pub(super) fn install_waker_on_window(window: &mut WindowState, waker: &rune::Wa
     window.find.install_waker(waker.clone());
     window.search_host.install_waker(waker.clone());
     window.settings_panel.install_waker(waker.clone());
+    window.input_modality.install_waker(waker.clone());
     window.sub.install_waker(waker.clone());
 }
 

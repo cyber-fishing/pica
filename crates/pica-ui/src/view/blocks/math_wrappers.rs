@@ -377,6 +377,7 @@ pub(in crate::view) fn wrap_containers(
             } => {
                 let rel_off = at.get().saturating_sub(block_start.get());
                 let was_checked = *checked;
+                let checked_ink = rune::oklch(if theme.dark { 0.68 } else { 0.36 }, 0.008, 255.0);
                 let checkbox = row()
                     .key(format!(
                         "{key_prefix}task-checkbox-b{block_index}-{rel_off}"
@@ -391,17 +392,17 @@ pub(in crate::view) fn wrap_containers(
                     })
                     .size(16.0, 16.0)
                     .center()
-                    .radius(4.0)
+                    .radius(3.5)
                     .cursor(Cursor::Pointer)
                     .fill(if was_checked {
-                        theme.accent
+                        checked_ink
                     } else {
                         Color::TRANSPARENT
                     })
                     .border(
                         1.5,
                         if was_checked {
-                            theme.accent
+                            checked_ink
                         } else {
                             theme.muted
                         },
@@ -544,21 +545,27 @@ pub(in crate::view) fn wrap_containers(
                     .w_full()
                     .min_w(0.0)
                     .pl(16.0)
-                    .border_sides([0.0, 0.0, 0.0, 2.5], sheet.quote.accent_color)
+                    .border_sides(
+                        [0.0, 0.0, 0.0, sheet.quote.border_left.max(1.5)],
+                        sheet.quote.accent_color,
+                    )
                     .child(out);
             }
             Container::Callout { kind, .. } => {
                 let family = CalloutFamily::from_kind(kind);
-                let (accent, fill) = theme.callout_colors(family);
-                out = col()
+                let (accent, default_fill) = theme.callout_colors(family);
+                let cb = sheet.callout;
+                let mut card = col()
                     .w_full()
                     .min_w(0.0)
-                    .px(14.0)
-                    .py(8.0)
-                    .radius(6.0)
-                    .fill(fill)
-                    .border_sides([0.0, 0.0, 0.0, 2.5], accent.alpha(0.58))
-                    .child(out);
+                    .px(cb.padding_x)
+                    .py(cb.padding_y.min(10.0))
+                    .radius(cb.radius)
+                    .fill(cb.background.unwrap_or(default_fill));
+                if cb.border_left > 0.0 {
+                    card = card.border_sides([0.0, 0.0, 0.0, cb.border_left], accent.alpha(0.50));
+                }
+                out = card.child(out);
             }
         }
     }

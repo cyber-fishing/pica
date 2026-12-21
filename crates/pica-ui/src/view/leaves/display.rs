@@ -47,7 +47,7 @@ pub(in crate::view) fn leaf_display(
     glossary_ctx: Option<(&pica_markdown::GlossaryIndex, DocumentId, usize, &str, &str)>,
     custom_inline_ctx: Option<(&pica_markdown::CompiledSyntaxRules, &[Range<usize>])>,
     inline_annotations: Option<&InlineRichAnnotations>,
-    preedit: Option<&str>,
+    preedit: Option<crate::input_modality::PreeditDisplay<'_>>,
     theme: WorkbenchTheme,
     sheet: &DocumentStyleSheet,
 ) -> LeafDisplay {
@@ -539,13 +539,13 @@ pub(in crate::view) fn leaf_display(
         })
         .collect();
     let preedit_start = caret_at.and_then(|at| {
-        preedit.map(|text| {
-            content.insert_str(at, text);
-            at
+        preedit.map(|pre| {
+            content.insert_str(at, pre.text);
+            (at, pre)
         })
     });
-    if let Some(start) = preedit_start {
-        let len = preedit.map_or(0, str::len);
+    if let Some((start, pre)) = preedit_start {
+        let len = pre.text.len();
         shift_spans_and_strikes(&mut spans, &mut strikes, start, len);
         shift_highlights(&mut highlights, start, len);
         shift_ranged_items(&mut baseline_offsets, start, len);
@@ -563,12 +563,8 @@ pub(in crate::view) fn leaf_display(
                 img_range.end += len;
             }
         }
-        let end = start + len;
-        spans.push(
-            Span::new(start, end)
-                .color(theme.preedit)
-                .underline(theme.preedit),
-        );
+        pre.push_styled_spans(start, theme, &mut spans, &mut highlights);
+        caret_at = Some(start + pre.caret_byte());
     }
     inline_widgets.sort_by_key(|(at, ..)| *at);
     LeafDisplay {

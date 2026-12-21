@@ -5,29 +5,89 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use pica_editor::{LeafKind, RunStyle, TokenClass};
-use rune::{Color, El, InlineAlign, InlineBox, Span, TextStyle, el};
+use rune::{Color, El, InlineAlign, InlineBox, Span, TextStyle, el, text};
 
 use crate::document::{LeafSnapshot, TextRun};
+use crate::input_modality::InputModality;
 use crate::layout_engine::DocumentStyleSheet;
 use crate::theme::WorkbenchTheme;
-use crate::view::EDITOR_CARET;
 use crate::view::inline_html::{baseline_offset_for_style, script_font_size};
+use crate::view::{EDITOR_CARET, EDITOR_CARET_MODALITY};
 
-/// Builds a zero-advance keyed inline slot and an unclipped pinned 2 pt caret bar.
+/// Caret mount, blink, and input-method modality state for the active editor pane.
+#[derive(Clone)]
+pub(crate) enum CaretDisplay {
+    Hidden,
+    Visible {
+        blink_on: bool,
+        live_fill: rune::Live<Color>,
+        onscreen: Rc<Cell<bool>>,
+        upstream_right_dx: Option<f32>,
+        modality: InputModality,
+    },
+}
+
+impl CaretDisplay {
+    pub(crate) fn from_window(
+        is_focused_pane: bool,
+        window: &crate::state::WindowState,
+        theme: WorkbenchTheme,
+    ) -> Self {
+        if is_focused_pane && window.editor_focused {
+            let modality = window.caret_modality();
+            let blink_on = window.caret_blink_visible
+                || modality == InputModality::Composing
+                || rune::is_headless();
+            let fill = if blink_on {
+                modality.caret_color(theme)
+            } else {
+                Color::TRANSPARENT
+            };
+            if window.caret_fill.get() != fill {
+                window.caret_fill.set(fill);
+            }
+            let upstream_right_dx = window
+                .caret_affinity
+                .filter(|a| a.affinity == crate::state::CaretAffinity::Upstream)
+                .map(|a| a.upstream_right_dx);
+            Self::Visible {
+                blink_on,
+                live_fill: window.caret_fill.clone(),
+                onscreen: Rc::clone(&window.caret_onscreen),
+                upstream_right_dx,
+                modality,
+            }
+        } else {
+            Self::Hidden
+        }
+    }
+}
+
+/// Builds a zero-advance keyed inline slot and an unclipped pinned 2 pt caret bar
+/// with an optional borderless input-method modality micro-label (`En` / `中` / `A`).
 ///
 /// The inline box reserves `0.0` horizontal width and `font.size` height centered
-/// on the glyph metrics (`InlineAlign::TextCenter`), so mounting or moving the
-/// caret never shifts glyphs horizontally or expands line height. Blinking drives
-/// `live_fill` (`theme.accent` ↔ `Color::TRANSPARENT`) directly without rebuilding
-/// `view()`, and `on_visible_any` pauses offscreen blink wakeups.
+/// on the glyph metrics (`InlineAlign::TextCenter`), so mounting, moving, or
+/// updating modality never shifts glyphs horizontally or expands line height.
+/// Blinking drives `live_fill` directly without rebuilding `view()`, and
+/// `on_visible_any` pauses offscreen blink wakeups.
 pub(crate) fn caret_slot(
     theme: WorkbenchTheme,
     font: TextStyle,
     blink_on: bool,
     live_fill: &rune::Live<Color>,
     onscreen: Rc<Cell<bool>>,
+    modality: InputModality,
 ) -> (InlineBox, El) {
-    caret_slot_with_offset(theme, font, blink_on, live_fill, onscreen, [0.0, 0.0])
+    caret_slot_with_offset(
+        theme,
+        font,
+        blink_on,
+        live_fill,
+        onscreen,
+        [0.0, 0.0],
+        modality,
+    )
 }
 
 pub(super) fn caret_slot_with_offset(
@@ -37,12 +97,13 @@ pub(super) fn caret_slot_with_offset(
     live_fill: &rune::Live<Color>,
     onscreen: Rc<Cell<bool>>,
     offset_xy: [f32; 2],
+    modality: InputModality,
 ) -> (InlineBox, El) {
     let slot_h = font.size.max(1.0);
     let caret_h = (font.size * 1.2).min(font.line_px()).max(slot_h);
     let top_offset = -((caret_h - slot_h) * 0.5) + offset_xy[1];
     let fill = if blink_on {
-        theme.accent
+        modality.caret_color(theme)
     } else {
         Color::TRANSPARENT
     };
@@ -62,13 +123,53 @@ pub(super) fn caret_slot_with_offset(
         })
         .ime_cursor()
         .a11y_hidden();
-    let wrapper = el()
+    let mut wrapper = el()
         .key("editor-caret-slot")
         .no_scroll_anchor()
         .motion(rune::Spring::NONE)
         .size(0.0, slot_h)
         .child(bar)
         .a11y_hidden();
+    if let Some(tag) = modality.tag_label() {
+        let (label_font, label_color, label_bg, pad_x) = match modality {
+            InputModality::CapsLock => (
+                TextStyle::new(9.0, 680.0).lh(11.0).mono(),
+                theme.paper,
+                theme.strong,
+                3.0,
+            ),
+            InputModality::Chinese => (
+                TextStyle::new(9.5, 580.0).lh(11.0),
+                theme.syntax.link,
+                theme.paper.alpha(0.86),
+                2.0,
+            ),
+            _ => (
+                TextStyle::new(9.0, 500.0).lh(11.0).mono(),
+                theme.muted,
+                theme.paper.alpha(0.82),
+                2.0,
+            ),
+        };
+        let flag = text(tag)
+            .key(EDITOR_CARET_MODALITY)
+            .no_scroll_anchor()
+            .motion(rune::Spring::NONE)
+            .pin(
+                Some(offset_xy[0] + 2.5),
+                Some(top_offset - 11.5),
+                None,
+                None,
+            )
+            .px(pad_x)
+            .py(0.5)
+            .radius(2.0)
+            .fill(label_bg)
+            .font(label_font)
+            .color(label_color)
+            .a11y_hidden();
+        wrapper = wrapper.child(flag);
+    }
     (slot, wrapper)
 }
 
@@ -211,7 +312,7 @@ pub(crate) fn styled_run_span(
         let lk_color = lk.color.unwrap_or(theme.syntax.link);
         span = span.color(lk_color);
         if lk.underline {
-            span = span.underline(lk_color.alpha(0.40));
+            span = span.underline(lk_color.alpha(0.28));
         }
         if let Some(bg) = lk.background {
             span = span.bg(bg, lk.safe_radius(host_lh));
@@ -225,8 +326,8 @@ pub(crate) fn styled_run_span(
             | TokenClass::Delimiter
             | TokenClass::LinkTarget
             | TokenClass::Frontmatter
-            | TokenClass::Html => Some(theme.muted),
-            TokenClass::Math => Some(theme.syntax.ty),
+            | TokenClass::Html
+            | TokenClass::Math => Some(theme.muted),
             TokenClass::Link => Some(theme.syntax.link),
         };
         if let Some(color) = color {

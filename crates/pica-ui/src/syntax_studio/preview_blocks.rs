@@ -128,7 +128,7 @@ pub(super) fn build_rich_paragraph_preview(
     let lk_col = sheet.link.color.unwrap_or(theme.syntax.link);
     let mut link_sp = Span::new(l0, l1).color(lk_col);
     if sheet.link.underline {
-        link_sp = link_sp.underline(lk_col.alpha(0.40));
+        link_sp = link_sp.underline(lk_col.alpha(0.28));
     }
 
     let sk_col = sheet.strikethrough.color.unwrap_or(theme.muted);
@@ -151,44 +151,33 @@ pub(super) fn build_rich_paragraph_preview(
 
 pub(super) fn build_callout_preview(sheet: &DocumentStyleSheet, theme: WorkbenchTheme) -> El {
     let cb = sheet.callout;
-    let p = sheet.paragraph;
     let (accent, default_bg) = theme.callout_colors(CalloutFamily::Info);
-    col()
+    let mut card = col()
         .w_full()
         .min_w(0.0)
         .px(cb.padding_x)
         .py(cb.padding_y)
         .radius(cb.radius)
         .fill(cb.background.unwrap_or(default_bg))
-        .border_sides([0.0, 0.0, 0.0, cb.border_left.max(2.5)], accent.alpha(0.58))
-        .gap(4.0)
-        .child(
-            row()
-                .w_full()
-                .min_w(0.0)
-                .gap(6.0)
-                .items_center()
-                .child(
-                    text("ⓘ")
-                        .font(TextStyle::new(13.0, 650.0).lh(18.0))
-                        .color(accent),
-                )
-                .child(
-                    text("排版安全边界（Callout）")
-                        .font(TextStyle::new(p.font.size, 620.0).lh(p.font.line_px()))
-                        .color(accent)
-                        .truncate()
-                        .min_w(0.0),
-                ),
-        )
-        .child(
-            text("调整任意标题或行内字号倍率时，排版引擎会实时重算最小安全行高，确保整篇文档零重叠。")
-                .w_full()
-                .min_w(0.0)
-                .font(cb.font)
-                .color(cb.color)
-                .wrap_anywhere(),
-        )
+        .gap(4.0);
+    if cb.border_left > 0.0 {
+        card = card.border_sides([0.0, 0.0, 0.0, cb.border_left], accent.alpha(0.50));
+    }
+    card.child(
+        text("排版安全边界（Callout）")
+            .font(TextStyle::new(theme.label_sm.size, 620.0).lh(theme.label_sm.line_height))
+            .color(accent)
+            .truncate()
+            .min_w(0.0),
+    )
+    .child(
+        text("调整任意标题或行内字号倍率时，排版引擎会实时重算最小安全行高，确保整篇文档零重叠。")
+            .w_full()
+            .min_w(0.0)
+            .font(cb.font)
+            .color(cb.color)
+            .wrap_anywhere(),
+    )
 }
 
 pub(super) fn build_table_preview(sheet: &DocumentStyleSheet, theme: WorkbenchTheme) -> El {
@@ -278,14 +267,16 @@ pub(super) fn build_quote_preview(sheet: &DocumentStyleSheet, _theme: WorkbenchT
 
 pub(super) fn build_code_preview(sheet: &DocumentStyleSheet, theme: WorkbenchTheme) -> El {
     let cb = sheet.code_block;
-    col()
+    let mut card = col()
         .w_full()
         .min_w(0.0)
         .radius(cb.radius)
         .clip_rounded(cb.radius)
-        .fill(cb.background.unwrap_or(theme.sunken))
-        .border(1.0, cb.accent_color)
-        .child(
+        .fill(cb.background.unwrap_or(theme.sunken));
+    if cb.accent_color.a > 0.0 {
+        card = card.border(1.0, cb.accent_color);
+    }
+    card.child(
             row()
                 .w_full()
                 .px(cb.padding_x)
@@ -293,7 +284,7 @@ pub(super) fn build_code_preview(sheet: &DocumentStyleSheet, theme: WorkbenchThe
                 .justify_between()
                 .items_center()
                 .fill(theme.ink.alpha(0.02))
-                .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.4))
+                .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.28))
                 .child(
                     text("rust")
                         .font(TextStyle::new(10.5, 520.0).lh(14.0).mono())

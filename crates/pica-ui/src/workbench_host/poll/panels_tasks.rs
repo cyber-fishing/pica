@@ -48,15 +48,23 @@ pub(super) fn poll_caret_blink_and_surface_sync(
         changed = true;
     }
 
+    if ctx.window.input_modality.poll_os_probe() {
+        changed = true;
+    }
+
     // Caret blink cadence via `Live<Color>` so blinking never rebuilds `view()`.
-    let caret_accent =
-        crate::settings_host::theme_for_settings(applied, ctx.window.last_system_dark.get()).accent;
+    let theme =
+        crate::settings_host::theme_for_settings(applied, ctx.window.last_system_dark.get());
+    let modality = ctx.window.caret_modality();
+    let caret_color = modality.caret_color(theme);
+    let composing = modality == crate::input_modality::InputModality::Composing;
     const BLINK_PERIOD: f64 = 0.55;
     const BLINK_IDLE_LIMIT_SECS: f64 = 60.0;
     let elapsed = (now - ctx.window.caret_activity_at).max(0.0);
     if ctx.window.window_focused
         && ctx.window.editor_focused
         && ctx.window.caret_onscreen.get()
+        && !composing
         && !rune::is_headless()
         && ctx.window.sub.active_surface == ActiveSurface::Document
         && active_id.is_some()
@@ -66,7 +74,7 @@ pub(super) fn poll_caret_blink_and_surface_sync(
         let visible = (step as u64).is_multiple_of(2);
         ctx.window.caret_blink_visible = visible;
         let target_color = if visible {
-            caret_accent
+            caret_color
         } else {
             rune::Color::TRANSPARENT
         };
@@ -79,8 +87,8 @@ pub(super) fn poll_caret_blink_and_surface_sync(
         }
     } else {
         ctx.window.caret_blink_visible = true;
-        if ctx.window.caret_fill.get() != caret_accent {
-            ctx.window.caret_fill.set(caret_accent);
+        if ctx.window.caret_fill.get() != caret_color {
+            ctx.window.caret_fill.set(caret_color);
         }
     }
 

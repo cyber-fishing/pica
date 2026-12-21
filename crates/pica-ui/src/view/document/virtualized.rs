@@ -384,7 +384,7 @@ pub(in crate::view) fn virtualized_document(
                         .child(trailing_caret_element(
                             &pfx_build,
                             if is_focused_pane && caret_on_trailing {
-                                active_pid.and_then(|pid| wv.composition_text_for(id, pid))
+                                active_pid.and_then(|pid| wv.composition_display_for(id, pid))
                             } else {
                                 None
                             },

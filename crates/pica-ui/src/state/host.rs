@@ -627,12 +627,20 @@ pub(crate) trait WorkbenchRead {
             .as_ref()
             .map(|value| value.text.as_str())
     }
-    fn composition_text_for(&self, id: DocumentId, pane: PaneId) -> Option<&str> {
+    fn composition_display_for(
+        &self,
+        id: DocumentId,
+        pane: PaneId,
+    ) -> Option<crate::input_modality::PreeditDisplay<'_>> {
         self.window()
             .composition
             .as_ref()
             .filter(|value| value.document == id && value.pane == pane)
-            .map(|value| value.text.as_str())
+            .map(|value| crate::input_modality::PreeditDisplay {
+                text: value.text.as_str(),
+                cursor: value.cursor,
+                clauses: value.clauses.as_slice(),
+            })
     }
     fn status(&self) -> Option<&str> {
         self.window().status.as_deref()

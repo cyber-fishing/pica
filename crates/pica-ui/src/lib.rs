@@ -37,6 +37,9 @@ mod glossary_panel;
 mod i18n;
 mod inbox_panel;
 mod input;
+mod input_modality;
+#[cfg(test)]
+mod input_modality_tests;
 #[cfg(test)]
 mod input_runtime;
 #[cfg(test)]
