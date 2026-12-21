@@ -11,7 +11,7 @@ use pica_settings::TypographySettings;
 use rune::{
     Color, Cursor, El, Key, KeyEvent, Shadow, Spring, TextStyle, Tx, el, oklch, oklcha, row, text,
 };
-use rune_kit::{Kit, Motion, PaletteFocus, PaletteSeed, Radius};
+use rune_kit::{BadgeMetrics, CalloutMetrics, Kit, Motion, PaletteFocus, PaletteSeed, Radius};
 use rune_mermaid::DiagramStyle;
 
 /// Tree-sitter / fenced-code semantic highlight scope.
@@ -306,7 +306,7 @@ impl WorkbenchTheme {
                 selection: accent.alpha(0.30),
                 find_match: oklch(0.68, 0.105, 78.0).alpha(0.28),
                 find_active: oklch(0.74, 0.125, 62.0).alpha(0.50),
-                agent_highlight: oklch(0.68, 0.10, 275.0).alpha(0.20),
+                agent_highlight: oklch(0.72, 0.088, 222.0).alpha(0.18),
                 preedit: oklch(0.765, 0.046, 248.0),
                 error: oklch(0.72, 0.115, 24.0),
                 warning: oklch(0.77, 0.102, 76.0),
@@ -345,7 +345,7 @@ impl WorkbenchTheme {
                 selection: accent.alpha(0.24),
                 find_match: oklch(0.84, 0.13, 86.0).alpha(0.42),
                 find_active: oklch(0.76, 0.15, 62.0).alpha(0.60),
-                agent_highlight: oklch(0.68, 0.11, 275.0).alpha(0.18),
+                agent_highlight: oklch(0.47, 0.11, 224.0).alpha(0.13),
                 preedit: oklch(0.415, 0.056, 250.0),
                 error: oklch(0.48, 0.135, 24.0),
                 warning: oklch(0.52, 0.13, 68.0),
@@ -619,30 +619,29 @@ impl WorkbenchTheme {
             ..Motion::default()
         };
         let shadow_alpha = if self.dark { 0.34 } else { 0.08 };
-        kit.elevation.raised = vec![Shadow {
-            x: 0.0,
-            y: 1.0,
-            blur: 3.0,
-            spread: 0.0,
-            color: Color::BLACK.alpha(shadow_alpha),
-            inset: false,
-        }];
-        kit.elevation.floating = vec![Shadow {
-            x: 0.0,
-            y: 6.0,
-            blur: 18.0,
-            spread: -2.0,
-            color: Color::BLACK.alpha(shadow_alpha * 1.6),
-            inset: false,
-        }];
-        kit.elevation.overlay = vec![Shadow {
-            x: 0.0,
-            y: 12.0,
-            blur: 28.0,
-            spread: -4.0,
-            color: Color::BLACK.alpha(shadow_alpha * 2.0),
-            inset: false,
-        }];
+        let sh = |y, blur, spread, a| {
+            vec![Shadow {
+                x: 0.0,
+                y,
+                blur,
+                spread,
+                color: Color::BLACK.alpha(a),
+                inset: false,
+            }]
+        };
+        kit.elevation.raised = sh(1.0, 3.0, 0.0, shadow_alpha);
+        kit.elevation.floating = sh(6.0, 18.0, -2.0, shadow_alpha * 1.6);
+        kit.elevation.overlay = sh(12.0, 28.0, -4.0, shadow_alpha * 2.0);
+        kit.metrics.badge = Some(BadgeMetrics {
+            radius: 3.0,
+            border_width: 0.0,
+            ..BadgeMetrics::kit(&kit)
+        });
+        kit.metrics.callout = Some(CalloutMetrics {
+            radius: 4.0,
+            border_width: 0.0,
+            ..CalloutMetrics::kit(&kit)
+        });
         kit.roles.link = Some(self.syntax.link);
         kit.roles.code = Some(self.syntax.code);
         kit.roles.error = Some(self.error);

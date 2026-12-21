@@ -479,12 +479,10 @@ fn task_row_view<S: 'static>(
         item = item.border_sides([1.0, 0.0, 0.0, 0.0], theme.rule.alpha(0.28));
     }
     item.child(
-        el().size(18.0, 18.0)
+        el().size(16.0, 16.0)
             .center()
-            .radius(5.0)
             .shrink_by(0.0)
-            .fill(theme.hover)
-            .child(icon(task_kind_icon(task.kind, task.scope), 11.5).color(theme.muted)),
+            .child(icon(task_kind_icon(task.kind, task.scope), 12.0).color(theme.muted)),
     )
     .child(body)
 }

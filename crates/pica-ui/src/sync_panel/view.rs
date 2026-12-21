@@ -1,6 +1,6 @@
 use pica_sync::{BackendConfig, SyncRepoConfig};
 use rune::{Cursor, El, TextStyle, col, icon, row, text};
-use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, ControlSize};
+use rune_kit::{Button, ButtonVariant, ControlSize};
 
 use crate::i18n::{text as tr_text, tr, tr_fmt};
 use crate::setting_item::{self, SettingItemMeta};
@@ -176,8 +176,8 @@ pub(crate) fn settings_card_view<S: 'static>(
                 .min_w(0.0)
                 .px(10.0)
                 .py(7.0)
-                .radius(6.0)
-                .fill(theme.accent.alpha(if theme.dark { 0.14 } else { 0.10 }))
+                .fill(theme.accent.alpha(if theme.dark { 0.09 } else { 0.06 }))
+                .border_sides([0.0, 0.0, 0.0, 2.0], theme.accent.alpha(0.60))
                 .child(
                     text(tr(label_key))
                         .w_full()
@@ -198,8 +198,8 @@ pub(crate) fn settings_card_view<S: 'static>(
                 .min_w(0.0)
                 .px(10.0)
                 .py(7.0)
-                .radius(6.0)
-                .fill(tint.alpha(if theme.dark { 0.14 } else { 0.10 }))
+                .fill(tint.alpha(if theme.dark { 0.09 } else { 0.06 }))
+                .border_sides([0.0, 0.0, 0.0, 2.0], tint.alpha(0.60))
                 .child(
                     text(msg.clone())
                         .w_full()
@@ -238,37 +238,21 @@ fn dashboard_view<S: 'static>(
         BackendConfig::LocalDir { .. } => tr("sync.backend_local"),
     };
 
-    let mut badges = row()
-        .gap(5.0)
-        .items_center()
-        .child(
-            Badge::new(backend_label)
-                .variant(BadgeVariant::Accent)
-                .build(kit),
-        )
-        .child(
-            Badge::new(tr("sync.badge_dedup"))
-                .variant(BadgeVariant::Neutral)
-                .build(kit),
-        );
+    let mut meta_parts = vec![backend_label, tr("sync.badge_dedup")];
     if cfg.encrypted {
-        badges = badges.child(
-            Badge::new(tr("sync.badge_encrypted"))
-                .variant(BadgeVariant::Accent)
-                .build(kit),
-        );
+        meta_parts.push(tr("sync.badge_encrypted"));
     }
+    let badges = text(meta_parts.join(" · "))
+        .font(theme.mono_xs)
+        .color(theme.muted);
 
     let summary_card = col()
         .key("sync-summary-card")
         .w_full()
         .min_w(0.0)
-        .px(10.0)
-        .py(10.0)
-        .gap(6.0)
-        .radius(8.0)
-        .fill(theme.paper)
-        .clip_rounded(8.0)
+        .py(8.0)
+        .gap(4.0)
+        .border_sides([1.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.55))
         .child(badges)
         .child(
             text(cfg.backend.display_target())

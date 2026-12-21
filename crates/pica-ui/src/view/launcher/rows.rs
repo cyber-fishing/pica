@@ -80,7 +80,6 @@ impl LauncherCtx<'_> {
         let theme = self.theme;
         let selected_fill = theme.accent.alpha(if theme.dark { 0.16 } else { 0.10 });
         let selected_hover = theme.accent.alpha(if theme.dark { 0.21 } else { 0.15 });
-        let selected_icon_bg = theme.accent.alpha(if theme.dark { 0.22 } else { 0.14 });
         let row_fill = if is_selected {
             selected_fill
         } else {
@@ -105,7 +104,7 @@ impl LauncherCtx<'_> {
             .gap(gap)
             .items_center()
             .justify_between()
-            .radius(8.0)
+            .radius(6.0)
             .fill(row_fill);
         if let Some(handler) = on_press {
             el_row = el_row
@@ -115,15 +114,9 @@ impl LauncherCtx<'_> {
         }
 
         let icon_badge = row()
-            .size(28.0, 28.0)
+            .size(20.0, 20.0)
             .center()
-            .radius(7.0)
             .shrink_by(0.0)
-            .fill(if is_selected {
-                selected_icon_bg
-            } else {
-                theme.raised
-            })
             .child(rune::icon(icon, icon_size).color(icon_color));
 
         let text_block = if let Some(sub) = subtitle {

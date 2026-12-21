@@ -21,8 +21,7 @@ use pica_workspace::DocumentId;
 use rune::{Color, Cursor, El, Tx, Waker, col, el, row, spacer, task, text};
 use rune_kit::zoom_pan::ZOOM_STEP;
 use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, Canvas, ControlSize, IconButton, IconButtonVariant,
-    ZoomPan, glyphs,
+    Button, ButtonVariant, Canvas, ControlSize, IconButton, IconButtonVariant, ZoomPan, glyphs,
 };
 use rune_mermaid::{DiagramStyle, Hover, MermaidError, try_prepare_drawing};
 
@@ -125,7 +124,6 @@ struct MermaidDiagram {
     artwork: native::Artwork,
     size: [f32; 2],
     surface: Color,
-    surface_border: Color,
     cost_bytes: usize,
 }
 
@@ -706,8 +704,7 @@ impl MermaidStore {
                     .padding(12.0)
                     .items_center()
                     .fill(diagram.surface)
-                    .border(1.0, diagram.surface_border)
-                    .radius(8.0)
+                    .border_sides([1.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.55))
                     .child(diagram.drawing(w, h))
             }
             LookupResult::Failed(message) => {
@@ -757,17 +754,11 @@ impl MermaidStore {
                             row()
                                 .key(format!("{diagram_key}-header"))
                                 .w_full()
-                                .px(10.0)
+                                .px(4.0)
                                 .py(4.0)
-                                .gap(4.0)
+                                .gap(6.0)
                                 .items_center()
-                                .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.5))
-                                .child(
-                                    Badge::new("Mermaid")
-                                        .variant(BadgeVariant::Subtle)
-                                        .mono()
-                                        .build(&kit),
-                                )
+                                .child(text("Mermaid").font(theme.mono_xs).color(theme.muted))
                                 .child(spacer()),
                             diagram_key,
                             &kit,
@@ -781,8 +772,7 @@ impl MermaidStore {
                             .label(diagram_a11y_label(trimmed))
                             .w_full()
                             .fill(diagram.surface)
-                            .border(1.0, diagram.surface_border)
-                            .radius(8.0)
+                            .border_sides([1.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.55))
                             .child(header)
                             .child(body);
                     }
@@ -792,8 +782,7 @@ impl MermaidStore {
                         .label(diagram_a11y_label(trimmed))
                         .w_full()
                         .fill(diagram.surface)
-                        .border(1.0, diagram.surface_border)
-                        .radius(8.0)
+                        .border_sides([1.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.55))
                         .child(capture_body);
                     return attach_edit_press(card, on_edit);
                 }
@@ -835,8 +824,7 @@ impl MermaidStore {
                     .label(diagram_a11y_label(trimmed))
                     .w_full()
                     .fill(diagram.surface)
-                    .border(1.0, diagram.surface_border)
-                    .radius(8.0)
+                    .border_sides([1.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.55))
                     .child(toolbar)
                     .child(el().key(capture_key).w_full().h(viewport_h).child(canvas))
             }
@@ -1049,14 +1037,13 @@ fn attach_edit_press<S: 'static>(
 }
 
 fn loading_placeholder_card(diagram_key: &str, trimmed: &str, theme: WorkbenchTheme) -> El {
-    let kit = theme.kit();
     let label = diagram_a11y_label(trimmed);
     let status = tr("mermaid.rendering");
     island_placeholder_shell(
         Some(diagram_key.to_owned()),
         "status",
         format!("{label}: {status}"),
-        8.0,
+        4.0,
         theme,
     )
     .h(LOADING_PLACEHOLDER_HEIGHT)
@@ -1065,12 +1052,7 @@ fn loading_placeholder_card(diagram_key: &str, trimmed: &str, theme: WorkbenchTh
     .gap(6.0)
     .items_center()
     .justify_center()
-    .child(
-        Badge::new("Mermaid")
-            .variant(BadgeVariant::Subtle)
-            .mono()
-            .build(&kit),
-    )
+    .child(text("Mermaid").font(theme.mono_xs).color(theme.muted))
     .child(text(status).font(theme.detail).color(theme.muted))
 }
 

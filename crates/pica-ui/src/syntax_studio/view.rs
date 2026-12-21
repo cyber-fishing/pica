@@ -262,21 +262,13 @@ fn header_bar<S: 'static>(
 
     if !studio.focused_style && !cfg.has_workspace {
         left = left.child(
-            row()
+            text(tr("syntax_studio.workspace_disabled_reason"))
                 .key(STUDIO_WORKSPACE_DISABLED_KEY)
+                .font(theme.micro)
+                .color(theme.muted)
+                .truncate()
                 .min_w(0.0)
-                .shrink_by(1.0)
-                .px(8.0)
-                .py(2.0)
-                .radius(999.0)
-                .fill(theme.sunken)
-                .child(
-                    text(tr("syntax_studio.workspace_disabled_reason"))
-                        .font(theme.micro)
-                        .color(theme.muted)
-                        .truncate()
-                        .min_w(0.0),
-                ),
+                .shrink_by(1.0),
         );
     }
 

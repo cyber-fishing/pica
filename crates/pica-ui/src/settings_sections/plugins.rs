@@ -259,12 +259,9 @@ fn layer0_packs_subsection<S: 'static>(
         let card = col()
             .key(format!("settings-pack-card-{pack_id}"))
             .w_full()
-            .px(14.0)
-            .py(11.0)
+            .py(10.0)
             .gap(6.0)
-            .radius(8.0)
-            .fill(theme.paper)
-            .border(1.0, theme.rule)
+            .border_sides([1.0, 0.0, 0.0, 0.0], theme.rule.alpha(0.55))
             .child(
                 row()
                     .w_full()
@@ -417,17 +414,19 @@ fn layer1_sandbox_subsection<S: 'static>(
         let mut card = col()
             .key(format!("settings-sandbox-card-{id}"))
             .w_full()
-            .px(14.0)
-            .py(11.0)
+            .pl(if paused_reason.is_some() { 10.0 } else { 0.0 })
+            .py(10.0)
             .gap(6.0)
-            .radius(8.0)
-            .fill(theme.paper)
-            .border(
-                1.0,
+            .border_sides(
                 if paused_reason.is_some() {
-                    theme.error.alpha(0.55)
+                    [0.0, 0.0, 0.0, 2.0]
                 } else {
-                    theme.rule
+                    [1.0, 0.0, 0.0, 0.0]
+                },
+                if paused_reason.is_some() {
+                    theme.error.alpha(0.70)
+                } else {
+                    theme.rule.alpha(0.55)
                 },
             )
             .child(
@@ -495,12 +494,8 @@ fn layer1_sandbox_subsection<S: 'static>(
 fn status_pill(key: String, label: String, color: Color, theme: WorkbenchTheme) -> El {
     row()
         .key(key)
-        .px(7.0)
-        .py(2.0)
-        .radius(999.0)
-        .fill(color.alpha(0.14))
-        .border(1.0, color.alpha(0.4))
-        .child(text(label).font(theme.detail).color(color))
+        .items_center()
+        .child(text(label).font(theme.caption).color(color))
 }
 
 fn feishu_config_card<S: 'static>(

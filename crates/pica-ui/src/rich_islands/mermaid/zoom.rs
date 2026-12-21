@@ -68,17 +68,11 @@ pub(super) fn zoom_toolbar<S: 'static>(
     let bar = row()
         .key(format!("{diagram_key}-zoom-bar"))
         .w_full()
-        .px(10.0)
+        .px(4.0)
         .py(4.0)
-        .gap(4.0)
+        .gap(6.0)
         .items_center()
-        .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule)
-        .child(
-            Badge::new("Mermaid")
-                .variant(BadgeVariant::Subtle)
-                .mono()
-                .build(&kit),
-        )
+        .child(text("Mermaid").font(theme.mono_xs).color(theme.muted))
         .child(spacer())
         .child(
             Button::new(format!("{pct}%"))

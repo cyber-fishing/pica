@@ -2,9 +2,7 @@ use std::borrow::Cow;
 use std::ops::Range;
 
 use pica_editor::ListMarker;
-use rune::{
-    Color, Cursor, El, GrowthSpec, ScrollSpec, Shadow, Spring, Tx, col, el, oklch, row, text,
-};
+use rune::{Color, Cursor, El, GrowthSpec, ScrollSpec, Spring, Tx, col, el, oklch, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
 use crate::i18n::tr;
@@ -161,15 +159,6 @@ fn gallery_card<S: 'static>(
     } else {
         oklch(1.000, 0.000, 255.0)
     };
-    let shadow = Shadow {
-        x: 0.0,
-        y: 1.5,
-        blur: if theme.dark { 8.0 } else { 10.0 },
-        spread: -2.0,
-        color: Color::BLACK.alpha(if theme.dark { 0.22 } else { 0.055 }),
-        inset: false,
-    };
-
     let mut body = col()
         .w_full()
         .grow(1.0)
@@ -177,11 +166,10 @@ fn gallery_card<S: 'static>(
         .px(16.0)
         .py(14.0)
         .gap(8.0)
-        .radius(10.0)
+        .radius(6.0)
         .fill(card_fill)
         .hover_fill(card_hover)
-        .box_shadow(shadow)
-        .clip_rounded(10.0)
+        .clip_rounded(6.0)
         .child(card_header);
 
     if selected {
@@ -189,6 +177,8 @@ fn gallery_card<S: 'static>(
             1.0,
             theme.accent.alpha(if theme.dark { 0.48 } else { 0.42 }),
         );
+    } else {
+        body = body.border(1.0, theme.rule.alpha(if theme.dark { 0.45 } else { 0.55 }));
     }
 
     if let Some(ex) = excerpt

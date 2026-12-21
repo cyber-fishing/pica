@@ -215,8 +215,7 @@ pub(crate) fn frontmatter_card_view<S: 'static>(
         .key(key("card"))
         .w_full()
         .min_w(0.)
-        .radius(8.)
-        .fill(theme.raised)
+        .border_sides([0., 0., 1., 0.], theme.rule.alpha(0.55))
         .child(header);
     if !expanded {
         return root;

@@ -13,7 +13,7 @@ use crate::i18n::tr;
 use crate::settings::{PanelLens, SettingsPanel};
 use crate::syntax_studio::StudioLaunchTarget;
 use crate::theme::{WorkbenchTheme, accent_color, focus_color};
-use crate::ui_kit::{Tone, action_chip, card};
+use crate::ui_kit::{Tone, action_chip};
 
 /// Which color property slot on a syntax target a custom HEX input edits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -483,8 +483,12 @@ pub(crate) fn syntax_studio_typography_link_card<S: 'static>(
     theme: WorkbenchTheme,
     lens: PanelLens<S>,
 ) -> El {
-    card(theme)
+    col()
         .key("settings-typography-syntax-studio-card")
+        .w_full()
+        .min_w(0.0)
+        .pt(16.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], theme.rule.alpha(0.55))
         .child(
             row()
                 .w_full()

@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use pica_workbench::render_queue::Slot;
 use rune::{El, col, el, row, text};
-use rune_kit::{Badge, BadgeVariant};
 
 use crate::rich_islands::async_store::{island_error_shell, island_warning_badge};
 use crate::theme::WorkbenchTheme;
@@ -391,11 +390,7 @@ pub(super) fn block_math_floating_preview_from_slot(
             container
         }
         Slot::Failed(err) => {
-            let kit = theme.kit();
-            let badge = Badge::new("LaTeX")
-                .variant(BadgeVariant::Warning)
-                .mono()
-                .build(&kit);
+            let badge = text("LaTeX").font(theme.mono_xs).color(theme.warning);
             let src_display = if trimmed.is_empty() {
                 "(empty formula)"
             } else {

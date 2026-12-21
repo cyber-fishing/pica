@@ -452,11 +452,11 @@ impl ToastHost {
                     },
                 )
                 .h(22.0)
-                .radius(999.0),
+                .radius(4.0),
             );
         }
 
-        let pill = frosted_surface(pill_row, theme, 999.0).transition(
+        let pill = frosted_surface(pill_row, theme, 8.0).transition(
             Transition::move_edge(Edge::Top)
                 .combined(Transition::opacity())
                 .springs(SpringPair::new(Spring::SNAPPY, Spring::SMOOTH)),

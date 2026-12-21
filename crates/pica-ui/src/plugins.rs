@@ -144,12 +144,11 @@ pub(crate) fn render_plugin_ui_node(node: &PluginUiNode, theme: WorkbenchTheme) 
             if let Some(badge_text) = badge {
                 header = header.child(
                     row()
-                        .px(7.0)
-                        .py(2.0)
-                        .radius(999.0)
-                        .fill(accent.alpha(0.14))
-                        .border(1.0, accent.alpha(0.4))
-                        .child(text(badge_text.clone()).font(theme.detail).color(accent)),
+                        .px(5.0)
+                        .py(1.5)
+                        .radius(3.0)
+                        .fill(accent.alpha(if theme.dark { 0.12 } else { 0.08 }))
+                        .child(text(badge_text.clone()).font(theme.micro).color(accent)),
                 );
             }
             let mut card = col()
@@ -157,9 +156,8 @@ pub(crate) fn render_plugin_ui_node(node: &PluginUiNode, theme: WorkbenchTheme) 
                 .px(12.0)
                 .py(10.0)
                 .gap(6.0)
-                .radius(8.0)
-                .fill(theme.paper)
-                .border(1.0, accent.alpha(0.45))
+                .fill(theme.sunken)
+                .border_sides([0.0, 0.0, 0.0, 2.0], accent.alpha(0.55))
                 .child(header);
             for child in children {
                 card = card.child(render_plugin_ui_node(child, theme));
@@ -194,12 +192,11 @@ pub(crate) fn render_plugin_ui_node(node: &PluginUiNode, theme: WorkbenchTheme) 
         PluginUiNode::Badge { label, tone } => {
             let color = plugin_tone_color(*tone, theme);
             row()
-                .px(7.0)
-                .py(2.0)
-                .radius(999.0)
-                .fill(color.alpha(0.12))
-                .border(1.0, color.alpha(0.35))
-                .child(text(label.clone()).font(theme.detail).color(color))
+                .px(5.0)
+                .py(1.5)
+                .radius(3.0)
+                .fill(color.alpha(if theme.dark { 0.12 } else { 0.08 }))
+                .child(text(label.clone()).font(theme.micro).color(color))
         }
         PluginUiNode::Button { id, label, .. } => row()
             .key(format!("plugin-ui-btn-{id}"))

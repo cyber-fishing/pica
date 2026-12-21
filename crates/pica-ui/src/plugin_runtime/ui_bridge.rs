@@ -131,11 +131,10 @@ fn card_host_node() -> HostNode {
             header = header.child(
                 row()
                     .shrink_by(0.0)
-                    .px(6.0)
-                    .py(2.0)
-                    .radius(999.0)
-                    .fill(accent.alpha(if theme.dark { 0.18 } else { 0.12 }))
-                    .border(1.0, accent.alpha(0.35))
+                    .px(5.0)
+                    .py(1.5)
+                    .radius(3.0)
+                    .fill(accent.alpha(if theme.dark { 0.12 } else { 0.08 }))
                     .child(text(b).font(theme.micro).color(accent)),
             );
         }
@@ -146,9 +145,8 @@ fn card_host_node() -> HostNode {
             .px(10.0)
             .py(9.0)
             .gap(6.0)
-            .radius(8.0)
-            .fill(theme.paper)
-            .border(1.0, accent.alpha(0.35))
+            .fill(theme.sunken)
+            .border_sides([0.0, 0.0, 0.0, 2.0], accent.alpha(0.55))
             .child(header);
 
         for child in std::mem::take(&mut args.children) {
@@ -169,11 +167,10 @@ fn badge_host_node() -> HostNode {
         let color = tone_color(args.string("tone"), theme);
         Ok(row()
             .shrink_by(0.0)
-            .px(7.0)
-            .py(2.0)
-            .radius(999.0)
-            .fill(color.alpha(if theme.dark { 0.18 } else { 0.12 }))
-            .border(1.0, color.alpha(0.35))
+            .px(5.0)
+            .py(1.5)
+            .radius(3.0)
+            .fill(color.alpha(if theme.dark { 0.12 } else { 0.08 }))
             .child(text(label).font(theme.micro).color(color)))
     })
 }

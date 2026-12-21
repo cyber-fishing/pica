@@ -279,7 +279,6 @@ pub(super) fn prepare(
         }),
         size,
         surface: style.surface,
-        surface_border: style.surface_border,
         cost_bytes,
     })
 }
@@ -359,7 +358,6 @@ pub(super) fn rasterize_mermaid_svg(
         artwork: Artwork::Raster(pixels),
         size: [logical_w, logical_h],
         surface: style.surface,
-        surface_border: style.surface_border,
         cost_bytes,
     })
 }

@@ -3,7 +3,7 @@ use std::rc::Rc;
 use pica_workbench::review_engine::{
     AgentAttribution, EffectiveVerdict, RiskLevel, classify_paths,
 };
-use rune::{El, ScrollSpec, Tx, col, row, spacer, text};
+use rune::{Color, El, ScrollSpec, Tx, col, row, spacer, text};
 use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Kit, ScrollBar as _};
 
 use crate::i18n::{tr, tr_fmt};
@@ -331,20 +331,30 @@ fn render_proposal_list<S: 'static>(
                 theme,
             )
             .w_full()
-            .px(12.0)
+            .px(10.0)
             .py(10.0)
-            .radius(8.0)
             .fill(if active {
                 theme.active_tab
             } else {
-                theme.paper
+                Color::TRANSPARENT
             })
             .hover_fill(if active {
                 theme.active_tab
             } else {
                 theme.hover
             })
-            .border(1.0, if active { theme.accent } else { theme.rule })
+            .border_sides(
+                if active {
+                    [0.0, 0.0, 1.0, 2.0]
+                } else {
+                    [0.0, 0.0, 1.0, 0.0]
+                },
+                if active {
+                    theme.accent
+                } else {
+                    theme.rule.alpha(0.45)
+                },
+            )
             .on_press(move |s: &mut S, tx: &mut Tx| cmd(s, ReviewCommand::Select(id), tx))
             .child(card_col),
         );

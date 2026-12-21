@@ -14,7 +14,7 @@ use super::text_stats::{WorkspaceStats, format_bytes, format_grouped};
 use crate::i18n::{tr, tr_fmt};
 use crate::settings::{PanelLens, SettingsPanel};
 use crate::theme::WorkbenchTheme;
-use crate::ui_kit::{button_base, card, section_header, sunken_card};
+use crate::ui_kit::{button_base, section_header, sunken_card};
 
 pub(super) fn maintenance<S: 'static>(
     w: &WorkspaceStats,
@@ -115,14 +115,12 @@ fn stat_tile(
     detail_color: rune::Color,
     theme: WorkbenchTheme,
 ) -> El {
-    card(theme)
+    col()
         .key(key)
         .grow(1.0)
         .min_w(90.0)
-        .px(10.0)
-        .py(8.0)
+        .py(4.0)
         .gap(2.0)
-        .radius(6.0)
         .child(
             text(title)
                 .font(theme.caption)
@@ -267,12 +265,13 @@ fn media_vault_card<S: 'static>(
         } else {
             tr("media_vault.collect_button")
         };
-        let mut collect_box = card(theme)
+        let mut collect_box = col()
             .key("stats-media-collect-card")
-            .radius(6.0)
-            .px(12.0)
-            .py(10.0)
+            .w_full()
+            .min_w(0.0)
+            .pt(10.0)
             .gap(8.0)
+            .border_sides([1.0, 0.0, 0.0, 0.0], theme.rule.alpha(0.55))
             .child(section_header(
                 tr("media_vault.collect_title"),
                 Some(

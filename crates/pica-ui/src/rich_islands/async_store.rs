@@ -7,8 +7,7 @@
 //! Wakes happen exclusively on worker threads after [`DeferredQueue::push`]
 //! returns `true` (and after dropping any enclosing mutex lock).
 
-use rune::{Color, El, col};
-use rune_kit::{Badge, BadgeVariant};
+use rune::{Color, El, col, text};
 
 pub(crate) use crate::async_slot::{WakerSlot, lock_mutex as lock};
 use crate::theme::WorkbenchTheme;
@@ -148,7 +147,7 @@ impl<T> DeferredQueue<T> {
     }
 }
 
-/// Shared sunken card container for async rich-island loading placeholders.
+/// Shared borderless tonal container for async rich-island loading placeholders.
 #[must_use]
 pub(crate) fn island_placeholder_shell(
     key: Option<String>,
@@ -161,8 +160,7 @@ pub(crate) fn island_placeholder_shell(
         .role(role)
         .label(label)
         .w_full()
-        .fill(theme.sunken)
-        .border(1.0, theme.rule)
+        .fill(theme.sunken.alpha(if theme.dark { 0.65 } else { 0.72 }))
         .radius(radius);
     if let Some(k) = key {
         card = card.key(k);
@@ -170,13 +168,13 @@ pub(crate) fn island_placeholder_shell(
     card
 }
 
-/// Shared sunken region card container for async rich-island error fallbacks.
+/// Shared open left-hairline region container for async rich-island error fallbacks.
 #[must_use]
 pub(crate) fn island_error_shell(
     key: Option<String>,
     label: String,
     border_color: Color,
-    radius: f32,
+    _radius: f32,
     pad_x: f32,
     pad_y: f32,
     theme: WorkbenchTheme,
@@ -189,22 +187,17 @@ pub(crate) fn island_error_shell(
         .py(pad_y)
         .gap(6.0)
         .fill(theme.sunken)
-        .border(1.0, border_color)
-        .radius(radius);
+        .border_sides([0.0, 0.0, 0.0, 2.0], border_color.alpha(0.75));
     if let Some(k) = key {
         card = card.key(k);
     }
     card
 }
 
-/// Shared monospace warning badge (`"LaTeX"`, `"Mermaid"`, etc.) for island errors.
+/// Shared monospace warning label (`"LaTeX"`, `"Mermaid"`, etc.) for island errors.
 #[must_use]
 pub(crate) fn island_warning_badge(label: &'static str, theme: WorkbenchTheme) -> El {
-    let kit = theme.kit();
-    Badge::new(label)
-        .variant(BadgeVariant::Warning)
-        .mono()
-        .build(&kit)
+    text(label).font(theme.mono_xs).color(theme.warning)
 }
 
 #[cfg(test)]

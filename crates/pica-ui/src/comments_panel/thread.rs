@@ -89,7 +89,7 @@ pub(super) fn render_thread_card<S: 'static>(
             });
     }
 
-    let mut box_el = card(theme)
+    let mut box_el = col()
         .key(format!("comment-thread-{id}"))
         .role("region")
         .label(format!(
@@ -97,11 +97,17 @@ pub(super) fn render_thread_card<S: 'static>(
             thread.author,
             truncate_quote(&thread.body, 60)
         ))
+        .w_full()
+        .min_w(0.0)
+        .px(8.0)
+        .py(10.0)
+        .gap(8.0)
         .fill(if selected {
-            theme.accent.alpha(0.07)
+            theme.accent.alpha(if theme.dark { 0.09 } else { 0.06 })
         } else {
-            theme.paper
+            rune::Color::TRANSPARENT
         })
+        .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.45))
         .child(meta.key(format!("comment-meta-{id}")))
         .child(quote_box.key(format!("comment-quote-{id}")))
         .child(

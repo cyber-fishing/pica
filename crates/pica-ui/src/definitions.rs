@@ -17,7 +17,7 @@ use rune::{
 use crate::i18n::{tr, tr_fmt};
 use crate::rich_islands::math::{MathStore, inline_math_box_sized};
 use crate::theme::{WorkbenchTheme, frosted_surface};
-use crate::ui_kit::{Tone, action_chip_tx, button_base, icon_button_tx, status_badge, sunken_card};
+use crate::ui_kit::{Tone, action_chip_tx, button_base, icon_button_tx, status_badge};
 
 /// What kind of definition is shown inside the anchored popover.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -282,7 +282,7 @@ pub(crate) fn glossary_block_card<S: 'static>(
                 .min_w(0.0)
                 .items_center()
                 .gap(8.0)
-                .child(status_badge("GLOSSARY", Tone::Accent, theme))
+                .child(text("GLOSSARY").font(theme.mono_xs).color(theme.muted))
                 .child(
                     text(title)
                         .grow(1.0)
@@ -294,52 +294,51 @@ pub(crate) fn glossary_block_card<S: 'static>(
         )
         .child(header_actions);
 
-    let mut card = sunken_card(theme)
+    let mut card = col()
         .key(format!("{key_prefix}glossary-card-{idx}"))
         .role("region")
         .label("Document glossary")
-        .px(14.0)
+        .w_full()
+        .min_w(0.0)
         .py(10.0)
         .gap(8.0)
-        .radius(8.0)
+        .border_sides([1.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.60))
         .child(header);
 
     if expanded {
-        let mut list = col()
-            .w_full()
-            .min_w(0.0)
-            .pt(6.0)
-            .gap(6.0)
-            .border_sides([1.0, 0.0, 0.0, 0.0], theme.rule.alpha(0.55));
-        for (i, entry) in block.entries.iter().enumerate() {
-            list = list.child(
-                row()
-                    .key(format!("{key_prefix}glossary-entry-{idx}-{i}"))
-                    .w_full()
-                    .min_w(0.0)
-                    .items_start()
-                    .gap(10.0)
-                    .child(
-                        text(entry.term.clone())
-                            .w(116.0)
-                            .shrink_by(0.0)
-                            .font(theme.label_sm)
-                            .color(theme.accent)
-                            .wrap_anywhere(),
-                    )
-                    .child(
-                        col().grow(1.0).min_w(0.0).child(
-                            text(entry.definition.clone())
-                                .w_full()
-                                .min_w(0.0)
-                                .font(theme.detail)
-                                .color(theme.ink.alpha(0.90))
-                                .wrap_anywhere(),
-                        ),
-                    ),
-            );
-        }
-        card = card.child(list);
+        let entries = block.entries.iter().enumerate().map(|(i, entry)| {
+            row()
+                .key(format!("{key_prefix}glossary-entry-{idx}-{i}"))
+                .w_full()
+                .min_w(0.0)
+                .items_start()
+                .gap(10.0)
+                .child(
+                    text(entry.term.clone())
+                        .w(116.0)
+                        .shrink_by(0.0)
+                        .font(theme.label_sm)
+                        .color(theme.accent)
+                        .wrap_anywhere(),
+                )
+                .child(
+                    text(entry.definition.clone())
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .font(theme.detail)
+                        .color(theme.ink.alpha(0.90))
+                        .wrap_anywhere(),
+                )
+        });
+        card = card.child(
+            col()
+                .w_full()
+                .min_w(0.0)
+                .pt(6.0)
+                .gap(6.0)
+                .border_sides([1.0, 0.0, 0.0, 0.0], theme.rule.alpha(0.55))
+                .children(entries),
+        );
     }
 
     card
@@ -443,7 +442,6 @@ pub(crate) fn definition_popover_view<S: 'static>(
             theme,
         ));
     }
-
     let mut card = col()
         .key("definition-popover-card")
         .w(376.0)
@@ -470,7 +468,6 @@ pub(crate) fn definition_popover_view<S: 'static>(
                     on_close,
                 )),
         );
-
     if let Some(term_title) = heading_title {
         card = card.child(
             text(term_title.to_owned())
@@ -482,7 +479,6 @@ pub(crate) fn definition_popover_view<S: 'static>(
                 .wrap_anywhere(),
         );
     }
-
     if !aliases.is_empty() {
         card = card.child(
             text(aliases.join(" · "))
@@ -505,12 +501,13 @@ pub(crate) fn definition_popover_view<S: 'static>(
 
     if let Some(preview) = notes_preview {
         card = card.child(
-            sunken_card(theme)
+            col()
                 .key("definition-popover-notes")
-                .px(9.0)
-                .py(7.0)
+                .w_full()
+                .min_w(0.0)
+                .pt(7.0)
                 .gap(3.0)
-                .radius(6.0)
+                .border_sides([1.0, 0.0, 0.0, 0.0], theme.rule.alpha(0.45))
                 .child(
                     text(tr("definitions.notes_preview_label"))
                         .font(theme.micro)
@@ -528,16 +525,19 @@ pub(crate) fn definition_popover_view<S: 'static>(
     }
 
     if !tags.is_empty() {
-        let mut tag_row = row()
-            .key("definition-popover-tags")
-            .w_full()
-            .min_w(0.0)
-            .wrap()
-            .gap(5.0);
-        for tag in tags.iter().take(6) {
-            tag_row = tag_row.child(status_badge(format!("#{tag}"), Tone::Subtle, theme));
-        }
-        card = card.child(tag_row);
+        card = card.child(
+            row()
+                .key("definition-popover-tags")
+                .w_full()
+                .min_w(0.0)
+                .wrap()
+                .gap(8.0)
+                .children(tags.iter().take(6).map(|tag| {
+                    text(format!("#{tag}"))
+                        .font(theme.mono_xs)
+                        .color(theme.muted)
+                })),
+        );
     }
 
     let is_glossary_term = matches!(popover.kind, DefinitionPopoverKind::GlossaryTerm { .. });

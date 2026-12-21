@@ -57,49 +57,29 @@ pub(crate) struct PanelNotice<A = ()> {
 }
 
 fn tone_colors(tone: Tone, active: bool, theme: WorkbenchTheme) -> (Color, Color, Color) {
-    let soft = if theme.dark { 0.16 } else { 0.10 };
-    let soft_hover = if theme.dark { 0.24 } else { 0.16 };
+    let (soft, hover) = if theme.dark {
+        (0.16, 0.24)
+    } else {
+        (0.10, 0.16)
+    };
+    let pair = |c: Color| (c.alpha(soft), c.alpha(hover), c);
     match tone {
-        Tone::Neutral => {
-            let fill = if active {
-                theme.raised
-            } else {
-                Color::TRANSPARENT
-            };
-            let hover = if active { theme.raised } else { theme.hover };
-            let ink = if active { theme.ink } else { theme.muted };
-            (fill, hover, ink)
-        }
+        Tone::Neutral if active => (theme.raised, theme.raised, theme.ink),
+        Tone::Neutral => (Color::TRANSPARENT, theme.hover, theme.muted),
         Tone::Subtle => (
             theme.sunken,
             theme.hover,
             if active { theme.ink } else { theme.muted },
         ),
-        Tone::Accent => (
-            theme.accent.alpha(soft),
-            theme.accent.alpha(soft_hover),
-            theme.accent,
-        ),
+        Tone::Accent => pair(theme.accent),
         Tone::Primary => (
             theme.accent,
             theme.accent.alpha(0.88),
             theme.kit().c.text_contrast,
         ),
-        Tone::Success => (
-            theme.saved.alpha(soft),
-            theme.saved.alpha(soft_hover),
-            theme.saved,
-        ),
-        Tone::Warning => (
-            theme.warning.alpha(soft),
-            theme.warning.alpha(soft_hover),
-            theme.warning,
-        ),
-        Tone::Danger => (
-            theme.error.alpha(soft),
-            theme.error.alpha(soft_hover),
-            theme.error,
-        ),
+        Tone::Success => pair(theme.saved),
+        Tone::Warning => pair(theme.warning),
+        Tone::Danger => pair(theme.error),
     }
 }
 
@@ -260,36 +240,48 @@ pub(crate) fn icon_button_tx<S: 'static>(
         )
 }
 
-/// Compact non-interactive tonal status pill.
+fn subtle_fill(
+    tone: Tone,
+    ink: Color,
+    alpha_dark: f32,
+    alpha_light: f32,
+    theme: WorkbenchTheme,
+) -> Color {
+    match tone {
+        Tone::Neutral => Color::TRANSPARENT,
+        Tone::Subtle => theme.sunken,
+        Tone::Primary => theme.accent,
+        _ => ink.alpha(if theme.dark { alpha_dark } else { alpha_light }),
+    }
+}
+
+/// Compact non-interactive editorial micro-tag (zero capsule pill borders).
 #[must_use]
 pub(crate) fn status_badge(label: impl Into<String>, tone: Tone, theme: WorkbenchTheme) -> El {
-    let (fill, _hover, ink) = tone_colors(tone, true, theme);
+    let (_, _, ink) = tone_colors(tone, true, theme);
     row()
         .shrink_by(0.0)
-        .px(7.0)
-        .py(2.0)
-        .radius(999.0)
+        .px(5.0)
+        .py(1.5)
+        .radius(3.0)
         .center()
-        .fill(fill)
+        .fill(subtle_fill(tone, ink, 0.12, 0.08, theme))
         .child(text(label.into()).font(theme.micro).color(ink))
 }
 
-/// Compact `label + value` pill for stats and metadata summaries.
+/// Open typographic `label  value` pair for stats and metadata summaries.
 #[must_use]
 pub(crate) fn stat_pill(label: String, value: String, theme: WorkbenchTheme) -> El {
     row()
         .shrink_by(0.0)
-        .px(8.0)
-        .py(4.0)
-        .gap(5.0)
+        .py(2.0)
+        .gap(6.0)
         .items_center()
-        .radius(6.0)
-        .fill(theme.sunken)
-        .child(text(label).font(theme.micro).color(theme.muted))
-        .child(text(value).font(theme.mono_xs).color(theme.ink))
+        .child(text(label).font(theme.detail).color(theme.muted))
+        .child(text(value).font(theme.mono_sm).color(theme.ink))
 }
 
-/// Full-width opaque tonal alert/notice banner (zero `backdrop_blur`).
+/// Open full-width editorial alert strip with a restrained left hairline.
 #[must_use]
 pub(crate) fn notice_banner(
     key: &'static str,
@@ -297,16 +289,20 @@ pub(crate) fn notice_banner(
     tone: Tone,
     theme: WorkbenchTheme,
 ) -> El {
-    let (fill, _hover, ink) = tone_colors(tone, true, theme);
+    let (_, _, ink) = tone_colors(tone, true, theme);
+    let fill = if matches!(tone, Tone::Neutral | Tone::Subtle) {
+        theme.sunken
+    } else {
+        ink.alpha(if theme.dark { 0.09 } else { 0.06 })
+    };
     col()
         .key(key)
         .w_full()
         .min_w(0.0)
         .px(10.0)
         .py(7.0)
-        .radius(6.0)
         .fill(fill)
-        .border(1.0, ink.alpha(0.35))
+        .border_sides([0.0, 0.0, 0.0, 2.0], ink.alpha(0.60))
         .child(
             text(message.into())
                 .font(theme.detail)

@@ -471,13 +471,10 @@ pub(crate) fn view<S: 'static>(
     );
     if count > 0 {
         header_left = header_left.child(
-            row()
+            text(count.to_string())
                 .shrink_by(0.0)
-                .px(6.0)
-                .py(1.0)
-                .radius(999.0)
-                .fill(theme.sunken)
-                .child(text(count.to_string()).font(theme.micro).color(theme.muted)),
+                .font(theme.mono_xs)
+                .color(theme.muted),
         );
     }
 

@@ -14,7 +14,7 @@ use rune::{Color, El, InputMode, TextEdit, Tx, col, row, text};
 use crate::i18n::{tr, tr_fmt};
 use crate::theme::{WorkbenchTheme, frosted_surface};
 use crate::ui_kit::{
-    Tone, action_chip_tx, empty_state, icon_button_tx, single_line_input, status_badge, sunken_card,
+    Tone, action_chip_tx, empty_state, icon_button_tx, single_line_input, status_badge,
 };
 
 /// Maximum term rows mounted in one browser frame to keep large (2,000+) vaults instant.
@@ -373,11 +373,14 @@ pub(crate) fn glossary_browser_overlay_view<S: 'static>(
                 move |s: &mut S, tx| (on_open)(s, path_open.clone(), tx),
             ));
 
-            let mut item = sunken_card(theme)
+            let mut item = col()
                 .key(format!("glossary-item-{idx}"))
-                .px(11.0)
+                .w_full()
+                .min_w(0.0)
+                .px(4.0)
                 .py(9.0)
                 .gap(4.0)
+                .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.45))
                 .child(
                     row()
                         .w_full()
