@@ -48,6 +48,18 @@ pub(crate) fn parse_alt_with_size_spec(raw_alt: &str) -> (&str, Option<ImageSize
     }
 }
 
+pub(super) fn parse_html_intrinsic_dims(attrs: &str) -> Option<[u32; 2]> {
+    let parse_dim = |name: &str| -> Option<u32> {
+        let raw = html_attr_value(attrs, name)?;
+        let digits = raw.trim().strip_suffix("px").unwrap_or(raw.trim()).trim();
+        let val = digits.parse::<f32>().ok()?;
+        (1.0..=16_384.0)
+            .contains(&val)
+            .then_some(val.round() as u32)
+    };
+    Some([parse_dim("width")?, parse_dim("height")?])
+}
+
 pub(super) fn parse_html_width_spec(attrs: &str) -> Option<ImageSizeSpec> {
     if let Some(w) = html_attr_value(attrs, "width")
         && let Some(spec) = parse_width_value(&w, false)
@@ -287,4 +299,64 @@ pub(super) fn html_attr_value(attrs: &str, name: &str) -> Option<String> {
         true
     });
     found
+}
+
+/// Computes the exact logical display `(width, height)` for an image embed,
+/// shared identically between the loading skeleton frame, the decoded image
+/// surface, and virtualized offscreen row height estimation (zero CLS).
+#[must_use]
+pub(crate) fn resolve_image_layout_box(
+    natural_size: Option<[u32; 2]>,
+    size_spec: Option<ImageSizeSpec>,
+    available_width: f32,
+    live_drag_width: Option<f32>,
+) -> (f32, f32) {
+    let max_w = available_width.clamp(160.0, super::IMAGE_BOX_POINTS);
+    if let Some(size) = natural_size {
+        if let Some(drag_w) = live_drag_width {
+            scale_image_to_width(size, drag_w.clamp(80.0, max_w))
+        } else if let Some(spec) = size_spec {
+            let target_w = match spec {
+                ImageSizeSpec::Pixels(px) => px.clamp(64.0, max_w),
+                ImageSizeSpec::Percent(pct) => (max_w * (pct / 100.0)).clamp(64.0, max_w),
+            };
+            scale_image_to_width(size, target_w)
+        } else {
+            fit_image_box(size, max_w, super::IMAGE_MAX_HEIGHT_POINTS)
+        }
+    } else {
+        let target_w = if let Some(drag_w) = live_drag_width {
+            drag_w.clamp(80.0, max_w)
+        } else if let Some(spec) = size_spec {
+            match spec {
+                ImageSizeSpec::Pixels(px) => px.clamp(64.0, max_w),
+                ImageSizeSpec::Percent(pct) => (max_w * (pct / 100.0)).clamp(64.0, max_w),
+            }
+        } else {
+            max_w.min(560.0)
+        };
+        let est_h = (target_w * 0.5625).clamp(120.0, super::IMAGE_MAX_HEIGHT_POINTS.min(320.0));
+        (target_w, est_h)
+    }
+}
+
+pub(super) fn fit_image_box(size: [u32; 2], max_width: f32, max_height: f32) -> (f32, f32) {
+    let w = size[0] as f32;
+    let h = size[1] as f32;
+    if w <= 0.0 || h <= 0.0 {
+        return (max_width, (max_width * 0.5625).min(max_height));
+    }
+    let scale = (max_width / w).min(max_height / h).min(1.0);
+    (w * scale, h * scale)
+}
+
+pub(super) fn scale_image_to_width(size: [u32; 2], target_width: f32) -> (f32, f32) {
+    let w = size[0] as f32;
+    let h = size[1] as f32;
+    let max_h = super::IMAGE_MAX_HEIGHT_POINTS * 1.6;
+    if w <= 0.0 || h <= 0.0 {
+        return (target_width, (target_width * 0.5625).min(max_h));
+    }
+    let scale = (target_width / w).min(max_h / h);
+    ((w * scale).max(24.0), (h * scale).max(24.0))
 }

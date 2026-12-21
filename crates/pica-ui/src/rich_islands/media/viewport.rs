@@ -42,14 +42,22 @@ pub(crate) struct MediaViewports {
     previous: BTreeMap<DocumentId, Vec<MediaEmbed>>,
 }
 
+/// Initial pre-layout row window (~2 viewports) loaded immediately on document open.
+pub(crate) const INITIAL_MEDIA_ROWS: usize = 40;
+/// Number of top-level blocks prefetched ahead of the visible viewport (~1.5–2 screens).
+const LOOKAHEAD_BLOCKS: usize = 32;
+/// Number of top-level blocks retained behind the visible viewport (~1 screen).
+const LOOKBEHIND_BLOCKS: usize = 20;
+/// Quantization step so small scroll movements reuse the same prefetch band.
+const STEP: usize = 8;
+
 impl MediaViewports {
     pub fn observe(&mut self, id: DocumentId, pane: PaneId, range: Range<usize>) -> bool {
         if range.is_empty() {
             return false;
         }
-        const STEP: usize = 4;
-        let start = (range.start / STEP).saturating_sub(1) * STEP;
-        let end = (range.end.div_ceil(STEP) + 1) * STEP;
+        let start = range.start.saturating_sub(LOOKBEHIND_BLOCKS) / STEP * STEP;
+        let end = range.end.saturating_add(LOOKAHEAD_BLOCKS).div_ceil(STEP) * STEP;
         let next = start..end;
         if self.rows.get(&(id, pane)) == Some(&next) {
             return false;
@@ -62,10 +70,14 @@ impl MediaViewports {
         if count <= crate::view::VIRTUALIZE_BLOCK_THRESHOLD {
             return 0..count;
         }
-        // Before the virtual list reports its first visible range, start small.
-        let rows = self.rows.get(&(id, pane)).cloned().unwrap_or(0..16);
+        // Before the virtual list reports its first visible range, warm ~2 screens ahead.
+        let rows = self
+            .rows
+            .get(&(id, pane))
+            .cloned()
+            .unwrap_or(0..INITIAL_MEDIA_ROWS);
         if rows.start >= count {
-            return 0..count.min(16);
+            return 0..count.min(INITIAL_MEDIA_ROWS);
         }
         rows.start..rows.end.min(count)
     }

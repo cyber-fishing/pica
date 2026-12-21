@@ -23,6 +23,8 @@ pub(crate) struct MediaEmbed {
     pub alt: String,
     /// Optional explicit display size parsed from `![alt|width]` or `<img width="...">`.
     pub size_spec: Option<ImageSizeSpec>,
+    /// Optional explicit intrinsic `[width, height]` pixels declared on HTML `<img width height>`.
+    pub intrinsic_hint: Option<[u32; 2]>,
     /// Source byte range of the containing paragraph/HTML leaf.
     pub range: Range<BufferOffset>,
     /// Exact source byte range of this specific image syntax node (`![...](...)` or `<img ...>`).
@@ -74,7 +76,7 @@ pub(crate) fn detect_for_projection(
     detect_in_range(document, policy, 0..document.syntax().top_level_count())
 }
 
-pub(super) fn detect_in_range(
+pub(crate) fn detect_in_range(
     document: &DocumentSession,
     policy: pica_editor::ProjectionPolicy,
     rows: Range<usize>,
@@ -128,6 +130,7 @@ pub(super) fn detect_in_range(
                         destination,
                         alt: clean_alt.to_owned(),
                         size_spec,
+                        intrinsic_hint: None,
                         range: leaf.range.clone(),
                         node_range: leaf.content_range.clone(),
                     });
@@ -165,6 +168,7 @@ pub(crate) struct ExtractedCstEmbed {
     pub(crate) destination: String,
     pub(crate) alt: String,
     pub(crate) size_spec: Option<ImageSizeSpec>,
+    pub(crate) intrinsic_hint: Option<[u32; 2]>,
     pub(crate) node_range: Range<BufferOffset>,
 }
 
@@ -179,6 +183,7 @@ impl ExtractedCstEmbed {
             destination: self.destination,
             alt: self.alt,
             size_spec: self.size_spec,
+            intrinsic_hint: self.intrinsic_hint,
             range,
             node_range: self.node_range,
         }
@@ -291,6 +296,7 @@ pub(crate) fn extract_cst_image_node(
         destination: target.destination,
         alt: clean_alt.to_owned(),
         size_spec,
+        intrinsic_hint: None,
         node_range: node.range(),
     })
 }
@@ -336,10 +342,12 @@ pub(super) fn extracted_embed_from_html_img(
         .trim_end_matches('/');
     let (clean_alt, alt_spec) = parse_alt_with_size_spec(tag.alt.trim());
     let size_spec = parse_html_width_spec(attrs).or(alt_spec);
+    let intrinsic_hint = parse_html_intrinsic_dims(attrs);
     ExtractedCstEmbed {
         destination: tag.src,
         alt: clean_alt.to_owned(),
         size_spec,
+        intrinsic_hint,
         node_range,
     }
 }
@@ -392,6 +400,7 @@ pub(crate) fn standalone_media_from_leaf(
         destination,
         alt: clean_alt.to_owned(),
         size_spec,
+        intrinsic_hint: None,
         range: leaf.range.clone(),
         node_range: leaf.content_range.clone(),
     })

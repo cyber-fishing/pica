@@ -500,9 +500,11 @@ pub(super) fn poll_visible_media_and_math(
             .map(|at| at + 0.4)
             .filter(|due| *due > now);
         let needs_sync = ctx.window.sub.last_media_sync.as_ref() != Some(&sync_entries);
-        // Coalesce fast scrolling until the same deadline used by media commits.
-        // Tab and projection changes must still release old slots immediately.
+        // Only coalesce fast scrolling when the quantized 8-block prefetch band did NOT
+        // change; whenever a new lookahead band enters range, dispatch fetches immediately
+        // so images ~1.5-2 screens ahead decode before reaching the viewport!
         let moving = now < ctx.window.scroll_settle_at
+            && structure_same
             && ctx.window.sub.last_media_sync.as_ref().is_some_and(|prev| {
                 prev.len() == sync_entries.len()
                     && prev
@@ -535,6 +537,7 @@ pub(super) fn poll_visible_media_and_math(
                 if let Some(doc) = ctx.workspace.document(doc_id)
                     && let Some(path) = ctx.workspace.document_path(doc_id)
                 {
+                    let media_files = ctx.workspace.media_files(path);
                     let embeds = ctx.window.sub.media_viewports.sync_document(
                         doc_id,
                         doc,
@@ -542,11 +545,26 @@ pub(super) fn poll_visible_media_and_math(
                         &ctx.app.islands.media,
                         &ranges,
                     );
+                    if let Some((first_policy, _)) = ranges.first() {
+                        let all_dests: Vec<String> =
+                            crate::rich_islands::detect_for_projection(doc, *first_policy)
+                                .into_iter()
+                                .map(|e| e.destination)
+                                .collect();
+                        if !all_dests.is_empty() {
+                            ctx.app.islands.media.prefetch_document_dimensions(
+                                path.as_str(),
+                                doc.revision(),
+                                media_files.clone(),
+                                all_dests,
+                            );
+                        }
+                    }
                     changed |= ctx.app.islands.media.sync_media(
                         ctx.window_key,
                         path.as_str(),
                         doc.revision(),
-                        &ctx.workspace.media_files(path),
+                        &media_files,
                         embeds,
                         decode_box_pt,
                     );

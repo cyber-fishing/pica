@@ -96,11 +96,18 @@ pub(super) fn render_media_embed_card(
         .as_ref()
         .filter(|(did, nr, _)| *did == ctx.id && *nr == embed.node_range)
         .map(|(_, _, w)| *w);
+    let cached_size = ctx
+        .host
+        .app
+        .islands
+        .media
+        .known_size(ctx.doc_rel, &embed.destination);
     let card = media_island_view_scoped(
         ctx.key_prefix,
         ctx.doc_rel,
         embed,
         slot.as_ref(),
+        cached_size,
         ctx.theme,
         ctx.avail_width,
         live_drag_w,

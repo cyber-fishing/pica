@@ -227,6 +227,7 @@ fn audio_player_island_renders_controls_and_accessible_sliders_in_runtime() {
         destination: "voice.wav".to_owned(),
         alt: "语音笔记".to_owned(),
         size_spec: None,
+        intrinsic_hint: None,
         range: BufferOffset::ZERO..BufferOffset::new(10),
         node_range: BufferOffset::ZERO..BufferOffset::new(10),
     };

@@ -8,10 +8,10 @@ use std::rc::Rc;
 use pica_buffer::BufferOffset;
 use pica_media::{MediaKind, fit_video};
 use rune::{Color, El, KeyEvent, SurfaceFit, Tx, col, el, row, spacer, text};
-use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Slider};
+use rune_kit::{Button, ButtonVariant, ControlSize, Slider};
 
 use crate::i18n::{tr, tr_fmt};
-use crate::rich_islands::async_store::{island_error_shell, island_placeholder_shell};
+use crate::rich_islands::async_store::island_error_shell;
 use crate::theme::{WorkbenchTheme, focus_color};
 
 use super::detect::*;
@@ -110,6 +110,7 @@ pub(crate) fn media_island_view_interactive<S: 'static>(
         document,
         embed,
         slot,
+        None,
         theme,
         available_width,
         live_drag_width,
@@ -125,6 +126,7 @@ pub(crate) fn media_island_view_scoped<S: 'static>(
     document: &str,
     embed: &MediaEmbed,
     slot: Option<&MediaSlot>,
+    cached_size: Option<[u32; 2]>,
     theme: WorkbenchTheme,
     available_width: f32,
     live_drag_width: Option<f32>,
@@ -148,21 +150,17 @@ pub(crate) fn media_island_view_scoped<S: 'static>(
             ..
         }) => {
             let max_w = available_width.clamp(160.0, IMAGE_BOX_POINTS);
-            let (width, height) = if let Some(drag_w) = live_drag_width {
-                scale_image_to_width(*size, drag_w.clamp(80.0, max_w))
-            } else if let Some(spec) = embed.size_spec {
-                let target_w = match spec {
-                    ImageSizeSpec::Pixels(px) => px.clamp(64.0, max_w),
-                    ImageSizeSpec::Percent(pct) => (max_w * (pct / 100.0)).clamp(64.0, max_w),
-                };
-                scale_image_to_width(*size, target_w)
-            } else {
-                fit_image_box(*size, max_w, IMAGE_MAX_HEIGHT_POINTS)
-            };
+            let (width, height) = resolve_image_layout_box(
+                Some(*size),
+                embed.size_spec,
+                available_width,
+                live_drag_width,
+            );
             let show_caption =
                 !embed.alt.trim().is_empty() && embed.alt.trim() != embed.destination;
             let mut framed = el()
                 .key(format!("{key}-image"))
+                .motion(rune::Spring::NONE)
                 .role("img")
                 .label(format!("Image: {display_name}"))
                 .w(width)
@@ -259,6 +257,7 @@ pub(crate) fn media_island_view_scoped<S: 'static>(
 
             let mut figure = col()
                 .key(key.clone())
+                .motion(rune::Spring::NONE)
                 .w_full()
                 .min_w(0.0)
                 .py(4.0)
@@ -271,12 +270,7 @@ pub(crate) fn media_island_view_scoped<S: 'static>(
                     .key(format!("{key}-static-fallback"))
                     .gap(8.0)
                     .items_center()
-                    .child(
-                        Badge::new("GIF")
-                            .variant(BadgeVariant::Subtle)
-                            .mono()
-                            .build(&kit),
-                    )
+                    .child(text("GIF").font(theme.mono_xs).color(theme.muted))
                     .child(
                         text(tr("media.static_fallback_hint"))
                             .font(theme.detail)
@@ -344,23 +338,74 @@ pub(crate) fn media_island_view_scoped<S: 'static>(
             theme,
             callbacks,
         ),
-        _ => island_placeholder_shell(
-            Some(key.clone()),
-            "img",
-            format!("{} {display_name}", tr("media.loading")),
-            6.0,
-            theme,
-        )
-        .busy(true)
-        .min_h(52.0)
-        .center()
-        .child(
-            text(format!("{} {display_name}", tr("media.loading")))
-                .key(format!("{key}-loading"))
-                .font(theme.detail)
-                .color(theme.muted)
-                .a11y_hidden(),
-        ),
+        other => {
+            let known_size = match other {
+                Some(MediaSlot::Pending { known_size, .. }) => *known_size,
+                _ => None,
+            }
+            .or(cached_size)
+            .or(embed.intrinsic_hint);
+            let (width, height) = resolve_image_layout_box(
+                known_size,
+                embed.size_spec,
+                available_width,
+                live_drag_width,
+            );
+            let show_caption =
+                !embed.alt.trim().is_empty() && embed.alt.trim() != embed.destination;
+            let mut skeleton_inner = col().items_center().gap(4.0).px(12.0).child(
+                text(format!("{} {display_name}", tr("media.loading")))
+                    .key(format!("{key}-loading"))
+                    .font(theme.detail)
+                    .color(theme.muted)
+                    .truncate()
+                    .a11y_hidden(),
+            );
+            if let Some([nw, nh]) = known_size {
+                skeleton_inner = skeleton_inner.child(
+                    text(format!("{nw} × {nh}"))
+                        .font(theme.mono_xs)
+                        .color(theme.muted.alpha(0.68))
+                        .a11y_hidden(),
+                );
+            }
+            let frame = el()
+                .key(format!("{key}-skeleton"))
+                .motion(rune::Spring::NONE)
+                .role("img")
+                .label(format!("{} {display_name}", tr("media.loading")))
+                .busy(true)
+                .w(width)
+                .h(height)
+                .radius(7.0)
+                .fill(theme.sunken.alpha(if theme.dark { 0.50 } else { 0.62 }))
+                .border(1.0, theme.rule.alpha(if theme.dark { 0.45 } else { 0.60 }))
+                .center()
+                .child(skeleton_inner);
+            let mut figure = col()
+                .key(key)
+                .motion(rune::Spring::NONE)
+                .w_full()
+                .min_w(0.0)
+                .py(4.0)
+                .gap(5.0)
+                .items_center()
+                .child(frame);
+            if show_caption {
+                figure = figure.child(
+                    text(embed.alt.trim().to_owned())
+                        .key(format!(
+                            "{key_prefix}{}-caption",
+                            media_instance_element_key(document, embed)
+                        ))
+                        .font(theme.detail)
+                        .color(theme.muted)
+                        .wrap_anywhere()
+                        .a11y_hidden(),
+                );
+            }
+            figure
+        }
     }
 }
 
@@ -496,10 +541,9 @@ pub(super) fn media_player_card<S: 'static>(
         );
     }
 
-    let kind_badge = Badge::new(if is_video { "Video" } else { "Audio" })
-        .variant(BadgeVariant::Subtle)
-        .mono()
-        .build(&kit);
+    let kind_badge = text(if is_video { "Video" } else { "Audio" })
+        .font(theme.mono_xs)
+        .color(theme.muted);
 
     let clock_font = theme.mono_sm;
     let controls = row()
@@ -576,12 +620,7 @@ pub(super) fn media_error_card<S: 'static>(
         .w_full()
         .gap(8.0)
         .items_center()
-        .child(
-            Badge::new(badge_text)
-                .variant(BadgeVariant::Danger)
-                .mono()
-                .build(&kit),
-        )
+        .child(text(badge_text).font(theme.mono_xs).color(theme.error))
         .child(
             text(name)
                 .font(theme.ui)
@@ -628,25 +667,4 @@ pub(super) fn media_error_card<S: 'static>(
             .color(theme.muted)
             .wrap_anywhere(),
     )
-}
-
-pub(super) fn fit_image_box(size: [u32; 2], max_width: f32, max_height: f32) -> (f32, f32) {
-    let w = size[0] as f32;
-    let h = size[1] as f32;
-    if w <= 0.0 || h <= 0.0 {
-        return (max_width, (max_width * 0.5625).min(max_height));
-    }
-    let scale = (max_width / w).min(max_height / h).min(1.0);
-    (w * scale, h * scale)
-}
-
-pub(super) fn scale_image_to_width(size: [u32; 2], target_width: f32) -> (f32, f32) {
-    let w = size[0] as f32;
-    let h = size[1] as f32;
-    let max_h = IMAGE_MAX_HEIGHT_POINTS * 1.6;
-    if w <= 0.0 || h <= 0.0 {
-        return (target_width, (target_width * 0.5625).min(max_h));
-    }
-    let scale = (target_width / w).min(max_h / h);
-    ((w * scale).max(24.0), (h * scale).max(24.0))
 }

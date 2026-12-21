@@ -124,6 +124,7 @@ pub(super) enum FetchedOutcome {
     ImageBytes {
         bytes: Arc<[u8]>,
         is_svg: bool,
+        natural_size: Option<[u32; 2]>,
     },
     Player(EmbeddedPlayer),
     Failed {
@@ -154,6 +155,12 @@ pub(super) struct MediaInner {
     pub(super) slots: BTreeMap<MediaKey, Entry>,
     pub(super) wanted: BTreeMap<WantedScope, BTreeSet<MediaKey>>,
     pub(super) revisions: BTreeMap<String, Revision>,
+    /// Persistent natural `[width, height]` pixel dimensions discovered from
+    /// fast image headers or completed decodes (retained across scroll eviction
+    /// so skeletons & virtualized row estimates keep zero layout shift).
+    pub(super) dimensions: BTreeMap<MediaKey, [u32; 2]>,
+    pub(super) probed_dims_docs: BTreeMap<String, Revision>,
+    pub(super) dimensions_epoch: u64,
     pub(super) queued_fetches: VecDeque<FetchJob>,
     pub(super) in_flight_fetches: usize,
     pub(super) generation: u64,
@@ -228,6 +235,9 @@ impl MediaIslandStore {
                     slots: BTreeMap::new(),
                     wanted: BTreeMap::new(),
                     revisions: BTreeMap::new(),
+                    dimensions: BTreeMap::new(),
+                    probed_dims_docs: BTreeMap::new(),
+                    dimensions_epoch: 0,
                     queued_fetches: VecDeque::new(),
                     in_flight_fetches: 0,
                     generation: 0,
@@ -267,6 +277,90 @@ impl MediaIslandStore {
         };
         self.shared.budget.set_bytes(remaining);
         evicted
+    }
+
+    /// Returns the cached natural pixel dimensions `[width, height]` of an image
+    /// destination in `document`, discovered from its header or prior decode.
+    #[must_use]
+    pub(crate) fn known_size(&self, document: &str, destination: &str) -> Option<[u32; 2]> {
+        let key = MediaKey {
+            document: document.to_owned(),
+            destination: destination.to_owned(),
+        };
+        lock(&self.shared.inner).dimensions.get(&key).copied()
+    }
+
+    /// Monotonic epoch bumped whenever new image header dimensions land so
+    /// virtualized row height estimates refresh offscreen image rows cleanly.
+    #[must_use]
+    pub(crate) fn dimensions_epoch(&self) -> u64 {
+        lock(&self.shared.inner).dimensions_epoch
+    }
+
+    /// Fires a lightweight off-thread header-only dimension probe for every
+    /// uncached image destination in `document` (reading only bounded headers,
+    /// zero pixel decoding) so skeletons and virtual rows know exact sizes up front.
+    pub(crate) fn prefetch_document_dimensions(
+        &self,
+        document: &str,
+        revision: Revision,
+        media: MediaFiles,
+        destinations: Vec<String>,
+    ) {
+        let missing: Vec<String> = {
+            let mut inner = lock(&self.shared.inner);
+            if inner.probed_dims_docs.get(document) == Some(&revision) {
+                return;
+            }
+            inner.probed_dims_docs.insert(document.to_owned(), revision);
+            let mut seen = BTreeSet::new();
+            destinations
+                .into_iter()
+                .filter(|dest| {
+                    seen.insert(dest.clone())
+                        && !inner.dimensions.contains_key(&MediaKey {
+                            document: document.to_owned(),
+                            destination: dest.clone(),
+                        })
+                })
+                .collect()
+        };
+        if missing.is_empty() {
+            return;
+        }
+        let store = self.clone();
+        let doc_owned = document.to_owned();
+        if rune::task::spawn("pica-media-dims", move || {
+            let found = probe_dimensions_batch(&media, &missing);
+            if found.is_empty() {
+                return;
+            }
+            let updated = {
+                let mut inner = lock(&store.shared.inner);
+                let mut any = false;
+                for (dest, size) in found {
+                    let key = MediaKey {
+                        document: doc_owned.clone(),
+                        destination: dest,
+                    };
+                    if inner.dimensions.insert(key, size) != Some(size) {
+                        any = true;
+                    }
+                }
+                if any {
+                    inner.dimensions_epoch = inner.dimensions_epoch.saturating_add(1);
+                    inner.pending_commit = true;
+                }
+                any
+            };
+            if updated {
+                (store.shared.proxy_waker)();
+            }
+        })
+        .is_err()
+        {
+            lock(&self.shared.inner).probed_dims_docs.remove(document);
+        }
     }
 
     /// Installs or replaces the Rune waker provided by `AppSpec::setup`.
@@ -521,6 +615,8 @@ impl MediaIslandStore {
             let mut inner = lock(&self.shared.inner);
             inner.wanted.retain(|scope, _| scope.document != document);
             inner.revisions.remove(document);
+            inner.probed_dims_docs.remove(document);
+            inner.dimensions.retain(|key, _| key.document != document);
             inner
                 .queued_fetches
                 .retain(|job| job.key.document != document);
@@ -568,6 +664,8 @@ impl MediaIslandStore {
             inner.slots.clear();
             inner.wanted.clear();
             inner.revisions.clear();
+            inner.dimensions.clear();
+            inner.probed_dims_docs.clear();
             inner.queued_fetches.clear();
             inner.pending_commit = false;
         }

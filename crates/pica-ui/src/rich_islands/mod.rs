@@ -55,9 +55,10 @@ pub(crate) use math::{
 pub(crate) use media::{
     EmbeddedPlayer, IMAGE_BOX_POINTS, ImageSizeSpec, MAX_DECODED_BYTES, MAX_ENCODED_IMAGE_BYTES,
     MediaCallbacks, MediaEmbed, MediaIslandStore, MediaKeyAction, MediaKeyOutcome, MediaSlot,
-    decode_box_for_column, detect_media_embeds, handle_media_key, leaf_media_embeds,
-    local_destination, map_media_key, media_element_key, media_instance_element_key,
-    media_island_view_scoped, parse_alt_with_size_spec, rewrite_image_source_width,
+    decode_box_for_column, detect_for_projection, detect_in_range, detect_media_embeds,
+    handle_media_key, leaf_media_embeds, local_destination, map_media_key, media_element_key,
+    media_instance_element_key, media_island_view_scoped, parse_alt_with_size_spec,
+    resolve_image_layout_box, rewrite_image_source_width, slice_may_contain_media,
     standalone_media_from_leaf,
 };
 #[cfg(test)]

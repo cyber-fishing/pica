@@ -110,19 +110,36 @@ pub fn probe_reader<R: Read + Seek>(reader: &mut R) -> io::Result<Option<MediaPr
         Sniff::Found(mut probe) => {
             if matches!(
                 probe.container,
-                Container::Png | Container::Jpeg | Container::Bmp
+                Container::Png
+                    | Container::Jpeg
+                    | Container::Bmp
+                    | Container::Gif
+                    | Container::WebP
             ) && let Ok(size) = imagesize::blob_size(&head)
                 && let (Ok(w), Ok(h)) = (u32::try_from(size.width), u32::try_from(size.height))
                 && w > 0
                 && h > 0
             {
                 probe.raster_size = Some([w, h]);
+            } else if probe.container == Container::Svg {
+                probe.raster_size = parse_svg_dimensions(&head);
             }
             Ok(Some(probe))
         }
         Sniff::IsoBmff => probe_iso_bmff(reader),
         Sniff::Unknown => Ok(None),
     }
+}
+
+/// Reads only the bounded file header (`<= 64 KiB`) of `path` to discover natural
+/// pixel dimensions `[width, height]` without decoding full image pixels.
+#[must_use]
+pub fn probe_image_dimensions_file(path: &std::path::Path) -> Option<[u32; 2]> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let probe = probe_reader(&mut file).ok()??;
+    (probe.kind == MediaKind::Image)
+        .then_some(probe.raster_size)
+        .flatten()
 }
 
 /// [`probe_reader`] over bytes already in memory.
@@ -233,6 +250,79 @@ fn is_svg(head: &[u8]) -> bool {
     let trimmed = text.trim_start_matches('\u{feff}').trim_start();
     (trimmed.starts_with("<svg") || trimmed.starts_with("<?xml") || trimmed.starts_with("<!--"))
         && trimmed.contains("<svg")
+}
+
+fn parse_svg_len(raw: &str) -> Option<f32> {
+    let t = raw.trim();
+    if t.is_empty() || t.ends_with('%') {
+        return None;
+    }
+    let num = t
+        .strip_suffix("px")
+        .or_else(|| t.strip_suffix("pt"))
+        .unwrap_or(t)
+        .trim();
+    num.parse::<f32>()
+        .ok()
+        .filter(|v| v.is_finite() && *v > 0.0)
+}
+
+fn parse_svg_attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let lower = tag.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let needle = name.as_bytes();
+    let mut i = 0;
+    while i + needle.len() < bytes.len() {
+        if &bytes[i..i + needle.len()] == needle && (i == 0 || bytes[i - 1].is_ascii_whitespace()) {
+            let mut j = i + needle.len();
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if bytes.get(j) == Some(&b'=') {
+                j += 1;
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if let Some(&q @ (b'"' | b'\'')) = bytes.get(j) {
+                    let start = j + 1;
+                    if let Some(rel_end) = bytes[start..].iter().position(|&b| b == q) {
+                        return tag.get(start..start + rel_end);
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn parse_svg_dimensions(head: &[u8]) -> Option<[u32; 2]> {
+    let text = String::from_utf8_lossy(head);
+    let start = text.find("<svg")?;
+    let end = text[start..].find('>')?;
+    let tag = &text[start..start + end];
+    if let (Some(w), Some(h)) = (
+        parse_svg_attr(tag, "width").and_then(parse_svg_len),
+        parse_svg_attr(tag, "height").and_then(parse_svg_len),
+    ) {
+        return Some([
+            w.round().clamp(1.0, 16_384.0) as u32,
+            h.round().clamp(1.0, 16_384.0) as u32,
+        ]);
+    }
+    let vb = parse_svg_attr(tag, "viewbox")?;
+    let nums: Vec<f32> = vb
+        .split(|c: char| c.is_ascii_whitespace() || c == ',')
+        .filter(|s| !s.is_empty())
+        .filter_map(|s| s.parse::<f32>().ok())
+        .collect();
+    if nums.len() == 4 && nums[2] > 0.0 && nums[3] > 0.0 {
+        return Some([
+            nums[2].round().clamp(1.0, 16_384.0) as u32,
+            nums[3].round().clamp(1.0, 16_384.0) as u32,
+        ]);
+    }
+    None
 }
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {

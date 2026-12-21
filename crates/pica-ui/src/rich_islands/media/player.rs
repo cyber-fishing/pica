@@ -384,6 +384,9 @@ pub(crate) enum MediaSlot {
     Pending {
         /// Revision that requested this slot.
         revision: Revision,
+        /// Natural `[width, height]` pixels discovered from the lightweight file
+        /// header (or prior decode), allowing a zero-CLS skeleton frame.
+        known_size: Option<[u32; 2]>,
     },
     /// Bounded local image decoded and ready to paint.
     ImageReady {
@@ -421,9 +424,13 @@ pub(crate) enum MediaSlot {
 impl fmt::Debug for MediaSlot {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Pending { revision } => f
+            Self::Pending {
+                revision,
+                known_size,
+            } => f
                 .debug_struct("Pending")
                 .field("revision", revision)
+                .field("known_size", known_size)
                 .finish(),
             Self::ImageReady { size, revision, .. } => f
                 .debug_struct("ImageReady")

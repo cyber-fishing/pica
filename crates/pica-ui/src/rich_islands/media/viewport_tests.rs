@@ -189,10 +189,153 @@ fn split_panes_request_both_ends_without_loading_the_gap() {
     let only = views.sync_document(id, doc, "note.md", &store, &[left]);
     assert_eq!(only.len(), 1);
     assert_eq!(only[0].destination, "start.png");
-    assert_eq!(views.range(id, b, total), 0..16);
+    assert_eq!(views.range(id, b, total), 0..viewport::INITIAL_MEDIA_ROWS);
     assert!(
         views
             .sync_document(id, doc, "note.md", &store, &[])
             .is_empty()
+    );
+}
+
+#[test]
+fn offscreen_image_prefetch_and_header_skeleton_keep_zero_layout_shift() {
+    // 1. Build a 480x320 SVG (probed purely from header without full rasterization)
+    //    placed ~24 blocks below the top (past the initial screen, inside lookahead!)
+    //    and a second SVG far down at block 120 (probed via document-wide header scan).
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="480" height="320" viewBox="0 0 480 320"><rect width="480" height="320" fill="#4672a8"/></svg>"##;
+    let mut src = String::from("# Prefetch Skeleton Test\n\n");
+    for i in 1..=14 {
+        src.push_str(&format!(
+            "Top paragraph {i} pushing image below first fold.\n\n"
+        ));
+    }
+    src.push_str("![Ahead Diagram](ahead.svg)\n\n");
+    for i in 15..=80 {
+        src.push_str(&format!("Middle spacer paragraph {i}.\n\n"));
+    }
+    src.push_str("![Far Diagram](far.svg)\n\n");
+
+    let (_tmp, state) = note(&src)
+        .with_file("ahead.svg", svg)
+        .with_file("far.svg", svg)
+        .into_state();
+    let mut rt = crate::window::app(state).headless_runtime((1000., 640.), Env::new(false, 1.));
+    rt.frame(0.);
+
+    let store = rt.state.app.islands.media.clone();
+    // Both ahead.svg (offscreen lookahead decode!) AND far.svg's header dimensions MUST
+    // resolve BEFORE the user ever scrolls down to them!
+    wait_until(8, 4, "offscreen ahead prefetch + far header dims", || {
+        rt.frame(1. / 60.);
+        matches!(
+            store.snapshot("note.md", "ahead.svg"),
+            Some(MediaSlot::ImageReady { .. })
+        ) && store.known_size("note.md", "far.svg") == Some([480, 320])
+    });
+
+    // 2. Verify zero-CLS skeleton geometry: Pending with header `known_size = [480, 320]`
+    //    produces the EXACT SAME `(width, height)` as `ImageReady { size: [480, 320] }`
+    //    both analytically AND in a real Rune headless layout pass!
+    let (sk_w, sk_h) = resolve_image_layout_box(Some([480, 320]), None, 720.0, None);
+    assert!((sk_w - 480.0).abs() < 0.01 && (sk_h - 320.0).abs() < 0.01);
+    let (sk_scaled_w, sk_scaled_h) = resolve_image_layout_box(
+        Some([1920, 1080]),
+        Some(ImageSizeSpec::Pixels(600.0)),
+        720.0,
+        None,
+    );
+    assert!((sk_scaled_w - 600.0).abs() < 0.01 && (sk_scaled_h - 337.5).abs() < 0.01);
+
+    let embed = MediaEmbed {
+        revision: Revision::new(1),
+        destination: "ahead.svg".to_owned(),
+        alt: "Ahead Diagram".to_owned(),
+        size_spec: None,
+        intrinsic_hint: None,
+        range: BufferOffset::ZERO..BufferOffset::new(24),
+        node_range: BufferOffset::ZERO..BufferOffset::new(24),
+    };
+    struct SkeletonSwapApp {
+        embed: MediaEmbed,
+        slot: MediaSlot,
+    }
+    fn swap_view(s: &SkeletonSwapApp, _cx: &mut rune::Cx<SkeletonSwapApp>) -> El {
+        let callbacks = MediaCallbacks::<SkeletonSwapApp> {
+            on_toggle_play: Rc::new(|_, _, _, _| {}),
+            on_seek: Rc::new(|_, _, _, _, _, _| {}),
+            on_toggle_mute: Rc::new(|_, _, _, _| {}),
+            on_volume: Rc::new(|_, _, _, _, _| {}),
+            on_retry: Rc::new(|_, _, _, _| {}),
+            on_key: Rc::new(|_, _, _, _, _| false),
+            on_resize_image: None,
+            on_select_image: None,
+            on_open_original: None,
+        };
+        rune::col()
+            .w_full()
+            .child(media_island_view(
+                "note.md",
+                &s.embed,
+                Some(&s.slot),
+                WorkbenchTheme::new(false),
+                720.0,
+                &callbacks,
+            ))
+            .child(rune::text("Following paragraph").key("below-image"))
+    }
+    let pending_slot = MediaSlot::Pending {
+        revision: Revision::new(1),
+        known_size: Some([480, 320]),
+    };
+    let mut swap_rt = rune::Runtime::new(
+        SkeletonSwapApp {
+            embed: embed.clone(),
+            slot: pending_slot,
+        },
+        swap_view,
+        (800., 600.),
+        Env::new(false, 1.),
+    );
+    swap_rt.frame(0.);
+    let below_pending = swap_rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("below-image"))
+        .unwrap()
+        .rect;
+    let fig_key = media_instance_element_key("note.md", &embed);
+    let skel_rect = swap_rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(fig_key.as_str()))
+        .unwrap()
+        .rect;
+
+    // Swap in decoded Pixels of identical `[480, 320]` -> zero layout shift (`0.0px`)!
+    swap_rt.state.slot = MediaSlot::ImageReady {
+        pixels: Pixels::from_rgba(480, 320, vec![200u8; 480 * 320 * 4]),
+        size: [480, 320],
+        revision: Revision::new(1),
+        static_fallback: false,
+        frame_count: 1,
+    };
+    swap_rt.invalidate();
+    swap_rt.frame(0.);
+    let below_ready = swap_rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("below-image"))
+        .unwrap()
+        .rect;
+    let ready_rect = swap_rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(fig_key.as_str()))
+        .unwrap()
+        .rect;
+    assert!(
+        (skel_rect[3] - ready_rect[3]).abs() < 0.01
+            && (below_pending[1] - below_ready[1]).abs() < 0.01,
+        "skeleton -> ready swap must have 0.0px layout shift: skel={skel_rect:?}, ready={ready_rect:?}, below_pending={below_pending:?}, below_ready={below_ready:?}"
     );
 }

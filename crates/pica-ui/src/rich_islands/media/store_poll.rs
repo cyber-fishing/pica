@@ -3,10 +3,9 @@
 use std::sync::Arc;
 
 use pica_media::MediaKind;
-use rune::{Image, Pixels, task};
+use rune::{Image, Pixels};
 
 use crate::rich_islands::async_store::lock;
-use crate::rich_islands::svg_raster::{RasterizedSvg, rasterize_svg_bytes};
 
 use super::detect::*;
 use super::fetch::*;
@@ -26,16 +25,20 @@ impl MediaIslandStore {
     /// AppKit event dispatch when a window is covered/occluded).
     pub(crate) fn poll_deferred(&self, scale: f32, now: f64, allow_commit: bool) -> bool {
         if !allow_commit && !self.has_active_player() {
+            // Keep background fetch/decode pipeline moving off-thread while scrolling
+            // so upcoming images are ready immediately when scroll settles, without
+            // triggering mid-scroll UI commits.
+            let _ = self.poll_at(scale, Some(now), false);
             return false;
         }
-        self.poll_at(scale, Some(now))
+        self.poll_at(scale, Some(now), true)
     }
 
     pub(crate) fn poll(&self, scale: f32) -> bool {
-        self.poll_at(scale, None)
+        self.poll_at(scale, None, true)
     }
 
-    pub(super) fn poll_at(&self, scale: f32, now: Option<f64>) -> bool {
+    pub(super) fn poll_at(&self, scale: f32, now: Option<f64>, allow_commit: bool) -> bool {
         const PLAYER_TICK_INTERVAL_SECS: f64 = 1.0 / 30.0 - 0.001;
         let mut changed = false;
         let mut any_playing = false;
@@ -47,7 +50,7 @@ impl MediaIslandStore {
         let mut in_flight_decodes = 0_usize;
         {
             let mut inner = lock(&self.shared.inner);
-            if std::mem::take(&mut inner.pending_commit) {
+            if allow_commit && std::mem::take(&mut inner.pending_commit) {
                 changed = true;
             }
             let effective_budget = self
@@ -57,7 +60,7 @@ impl MediaIslandStore {
             let anim_cap = MAX_ANIMATED_IMAGE_DECODED_BYTES.min(effective_budget / 2);
             let mut static_retries: Vec<(MediaKey, Arc<[u8]>, f32, bool)> = Vec::new();
             for (key, entry) in &mut inner.slots {
-                if std::mem::take(&mut entry.needs_commit) {
+                if allow_commit && std::mem::take(&mut entry.needs_commit) {
                     changed = true;
                 }
                 let entry_size_pt = entry.size_pt;
@@ -270,10 +273,20 @@ impl MediaIslandStore {
             // Apply finished decode promotions first so newly freed decode slots and newly
             // decoded RGBA byte costs are both accounted for in this exact poll.
             for (key, state) in finished_promotions {
+                if let EntryState::ImageReady { size, .. } = &state
+                    && inner.dimensions.insert(key.clone(), *size) != Some(*size)
+                {
+                    inner.dimensions_epoch = inner.dimensions_epoch.saturating_add(1);
+                }
                 if let Some(entry) = inner.slots.get_mut(&key) {
                     entry.state = state;
+                    if !allow_commit {
+                        entry.needs_commit = true;
+                    }
                 }
-                changed = true;
+                if allow_commit {
+                    changed = true;
+                }
             }
             for key in cleared_upgrades {
                 if let Some(entry) = inner.slots.get_mut(&key) {
@@ -409,6 +422,7 @@ impl MediaIslandStore {
             | EntryState::RasterizingSvg
             | EntryState::RasterizedSvg { .. } => MediaSlot::Pending {
                 revision: entry.requested_at,
+                known_size: inner.dimensions.get(&key).copied(),
             },
             EntryState::ImageReady {
                 pixels,
@@ -527,166 +541,5 @@ impl MediaIslandStore {
                             | EntryState::Failed { .. }
                     )
             })
-    }
-
-    pub(super) fn spawn_svg_raster(&self, job: SvgRasterJob) {
-        let on_err = job.store.clone();
-        let key = job.key.clone();
-        let generation = job.generation;
-        let is_upgrade = job.is_upgrade;
-        let work = move || {
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                rasterize_svg_bytes(&job.bytes, job.size_pt, job.scale)
-            }))
-            .unwrap_or_else(|_| Err("SVG rasterizer panicked".to_owned()));
-            job.store
-                .land_svg(&job.key, job.generation, job.is_upgrade, outcome, true);
-        };
-        if task::spawn("pica-media-svg", work).is_err() {
-            on_err.land_svg(
-                &key,
-                generation,
-                is_upgrade,
-                Err("the background SVG task could not start".to_owned()),
-                false,
-            );
-        }
-    }
-
-    pub(super) fn land_svg(
-        &self,
-        key: &MediaKey,
-        generation: u64,
-        is_upgrade: bool,
-        result: Result<RasterizedSvg, String>,
-        wake: bool,
-    ) {
-        let mut should_wake = false;
-        {
-            let mut inner = lock(&self.shared.inner);
-            let still_current = inner
-                .slots
-                .get(key)
-                .is_some_and(|entry| entry.generation == generation);
-            let still_wanted = inner.wanted.values().any(|keys| keys.contains(key));
-            if still_current
-                && still_wanted
-                && let Some(entry) = inner.slots.get_mut(key)
-            {
-                if is_upgrade {
-                    entry.upgrade = Some(UpgradeState::RasterizedSvg {
-                        result: Some(result),
-                    });
-                } else {
-                    entry.state = EntryState::RasterizedSvg {
-                        result: Some(result),
-                    };
-                }
-                entry.needs_commit = true;
-                should_wake = true;
-            }
-        }
-        if should_wake && wake {
-            (self.shared.proxy_waker)();
-        }
-    }
-
-    pub(super) fn spawn(&self, job: FetchJob) {
-        // Only running jobs own the store. Its waiting queue must not own itself.
-        let store = self.clone();
-        let key = job.key.clone();
-        let generation = job.generation;
-        let work = move || {
-            let outcome = fetch_and_probe(&job);
-            store.land(&job.key, job.generation, outcome, true);
-        };
-        if task::spawn("pica-media-island", work).is_err() {
-            self.land(
-                &key,
-                generation,
-                FetchedOutcome::Failed {
-                    message: "the background media task could not start".to_owned(),
-                    kind: None,
-                },
-                false,
-            );
-        }
-    }
-
-    pub(super) fn land(
-        &self,
-        key: &MediaKey,
-        generation: u64,
-        outcome: FetchedOutcome,
-        wake: bool,
-    ) {
-        let mut next_jobs = Vec::new();
-        let mut should_wake = false;
-        {
-            let mut inner = lock(&self.shared.inner);
-            inner.in_flight_fetches = inner.in_flight_fetches.saturating_sub(1);
-            if !inner
-                .slots
-                .get(key)
-                .is_some_and(|entry| entry.generation == generation)
-            {
-                if let FetchedOutcome::Player(player) = outcome {
-                    player.stop();
-                }
-            } else {
-                let still_wanted = inner.wanted.values().any(|keys| keys.contains(key));
-                if !still_wanted {
-                    if let FetchedOutcome::Player(player) = outcome {
-                        player.stop();
-                    }
-                    inner.slots.remove(key);
-                    inner.pending_commit = true;
-                    should_wake = true;
-                } else {
-                    if let Some(entry) = inner.slots.get_mut(key) {
-                        if entry.upgrade.is_some() {
-                            match outcome {
-                                FetchedOutcome::ImageBytes { bytes, is_svg } => {
-                                    entry.upgrade =
-                                        Some(UpgradeState::FetchedImage { bytes, is_svg });
-                                }
-                                FetchedOutcome::Player(player) => {
-                                    player.stop();
-                                    entry.upgrade = None;
-                                }
-                                FetchedOutcome::Failed { .. } => {
-                                    entry.upgrade = None;
-                                }
-                            }
-                        } else {
-                            let (state, visible_landed) = match outcome {
-                                FetchedOutcome::ImageBytes { bytes, is_svg } => {
-                                    (EntryState::FetchedImage { bytes, is_svg }, false)
-                                }
-                                FetchedOutcome::Player(player) => {
-                                    let observed = PlayerObservedState::capture(&player);
-                                    (EntryState::PlayerReady { player, observed }, true)
-                                }
-                                FetchedOutcome::Failed { message, kind } => {
-                                    (EntryState::Failed { message, kind }, true)
-                                }
-                            };
-                            entry.state = state;
-                            if visible_landed {
-                                entry.needs_commit = true;
-                            }
-                        }
-                    }
-                    should_wake = true;
-                }
-            }
-            drain_queued_fetches(&mut inner, &mut next_jobs);
-        }
-        for job in next_jobs {
-            self.spawn(job);
-        }
-        if should_wake && wake {
-            (self.shared.proxy_waker)();
-        }
     }
 }

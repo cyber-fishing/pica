@@ -43,10 +43,10 @@ pub(crate) const MAX_ENCODED_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
 pub(crate) const MAX_DECODED_BYTES: usize = 64 * 1024 * 1024;
 
 /// Maximum concurrent background file-fetch/probe tasks for inline media embeds.
-pub(super) const MAX_IN_FLIGHT_FETCHES: usize = 4;
+pub(super) const MAX_IN_FLIGHT_FETCHES: usize = 6;
 
 /// Maximum concurrent off-thread image decode jobs submitted to `rune::ImageCache`.
-pub(super) const MAX_IN_FLIGHT_DECODES: usize = 4;
+pub(super) const MAX_IN_FLIGHT_DECODES: usize = 6;
 
 /// Largest audio file decoded in memory into [`AudioClipPlayer`] (64 MiB);
 /// larger audio files fall back to streaming [`rune::Player::audio`].
@@ -98,7 +98,7 @@ pub(super) const REMOTE_MESSAGE: &str =
 
 #[allow(unused_imports)]
 pub(crate) use self::detect::{
-    ExtractedCstEmbed, MediaEmbed, detect_for_projection, detect_media_embeds,
+    ExtractedCstEmbed, MediaEmbed, detect_for_projection, detect_in_range, detect_media_embeds,
     extract_all_html_imgs, extract_cst_image_node, extract_table_cell_embeds, leaf_media_embeds,
     local_destination, slice_may_contain_media, standalone_media_from_leaf,
 };
@@ -108,7 +108,7 @@ pub(crate) use self::player::{
 };
 #[allow(unused_imports)]
 pub(crate) use self::size_attr::{
-    ImageSizeSpec, parse_alt_with_size_spec, rewrite_image_source_width,
+    ImageSizeSpec, parse_alt_with_size_spec, resolve_image_layout_box, rewrite_image_source_width,
 };
 #[allow(unused_imports)]
 pub(crate) use self::store::MediaIslandStore;
