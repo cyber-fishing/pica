@@ -38,6 +38,9 @@ fn unsafe_path(path: &str) -> GitError {
 /// `.nojekyll`, or a `assets/pica-*` stylesheet or script. Only these are ever
 /// written or deleted at the root, whatever a manifest on the branch says.
 fn is_root_file(path: &str) -> bool {
+    if !tree::is_plain(path) {
+        return false;
+    }
     match path.split_once('/') {
         None => path == "index.html" || path == ".nojekyll",
         Some(("assets", name)) => {

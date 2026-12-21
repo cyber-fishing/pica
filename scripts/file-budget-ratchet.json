@@ -9,7 +9,6 @@
     "crates/pica-cli/src/commands/export.rs": 707,
     "crates/pica-editor/src/commands/block.rs": 771,
     "crates/pica-editor/src/html_paste.rs": 741,
-    "crates/pica-git/src/publish/mod.rs": 726,
     "crates/pica-ipc/src/http.rs": 980,
     "crates/pica-lark/src/store.rs": 713,
     "crates/pica-markdown/src/block_ref.rs": 832,

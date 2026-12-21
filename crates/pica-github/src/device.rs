@@ -70,9 +70,10 @@ impl Client {
         Ok(DeviceCode {
             user_code: body.user_code,
             verification_uri: body.verification_uri,
-            expires_in: Duration::from_secs(body.expires_in),
+            // Bound server-supplied timers so Duration/Instant arithmetic can never overflow.
+            expires_in: Duration::from_secs(body.expires_in.min(24 * 3600)),
             // Never poll in a tight loop, whatever GitHub says.
-            interval: Duration::from_secs(body.interval.max(1)),
+            interval: Duration::from_secs(body.interval.clamp(1, 300)),
             device_code: SecretString::from(body.device_code),
         })
     }
@@ -136,7 +137,11 @@ impl Client {
             match grant {
                 Grant::Tokens(tokens) => return self.session_for(tokens),
                 Grant::Pending => {}
-                Grant::SlowDown => interval += SLOW_DOWN_STEP,
+                Grant::SlowDown => {
+                    interval = interval
+                        .saturating_add(SLOW_DOWN_STEP)
+                        .min(Duration::from_secs(300));
+                }
                 Grant::Expired => return Err(GitHubError::CodeExpired),
                 Grant::Denied => return Err(GitHubError::AccessDenied),
                 Grant::Rejected(reason) => {
@@ -146,7 +151,7 @@ impl Client {
             if !pause.wait(interval, cancel) {
                 return Err(GitHubError::Cancelled);
             }
-            waited += interval;
+            waited = waited.saturating_add(interval);
         }
     }
 

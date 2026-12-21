@@ -25,23 +25,49 @@ fn unsafe_path(path: &Path) -> GitError {
     GitError::UnsafePublishPath(path.display().to_string())
 }
 
-/// A plain relative path: no `..`, no empty, absolute or `.git` component.
+/// A plain relative path: no `..`, no control chars (`\r`, `\n`, `\0`), no
+/// empty/absolute component, and no `.git` segment in any casing or trailing-dot
+/// Windows form (`.GIT`, `.git.`).
 pub(super) fn is_plain(path: &str) -> bool {
     !path.is_empty()
-        && !path.contains(['\\', '\0'])
-        && path
-            .split('/')
-            .all(|part| !part.is_empty() && part != "." && part != ".." && part != ".git")
+        && !path.contains('\\')
+        && !path.chars().any(char::is_control)
+        && path.split('/').all(|part| {
+            !part.is_empty()
+                && part != "."
+                && part != ".."
+                && !part.eq_ignore_ascii_case(".git")
+                && !part.trim_end_matches('.').eq_ignore_ascii_case(".git")
+        })
+}
+
+/// Refuses a publish cache directory that already exists as a symlink or
+/// non-directory before `git init` or `git clean` can touch it.
+pub(super) fn ensure_real_cache_dir(path: &Path) -> Result<(), GitError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+            Err(GitError::UnsafePublishCache {
+                path: path.to_path_buf(),
+                reason: "cache directory is a symlink or not a directory",
+            })
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+        Ok(_) => Ok(()),
+    }
 }
 
 /// Every regular file below `site` (sorted, `/`-separated), except the site
-/// export's own marker. A symbolic link or other special file is refused: a
-/// published site never points outside itself.
+/// export's own marker. A symbolic link, non-UTF-8 name, or other special file
+/// is refused: a published site never points outside itself.
 pub(super) fn site_files(site: &Path) -> Result<BTreeSet<String>, GitError> {
     fn walk(dir: &Path, prefix: &str, out: &mut BTreeSet<String>) -> Result<(), GitError> {
         for entry in fs::read_dir(dir)? {
             let entry = entry?;
-            let name = entry.file_name().to_string_lossy().into_owned();
+            let raw_name = entry.file_name();
+            let Some(name) = raw_name.to_str() else {
+                return Err(unsafe_path(&entry.path()));
+            };
             let relative = format!("{prefix}{name}");
             let kind = entry.file_type()?;
             if kind.is_dir() {

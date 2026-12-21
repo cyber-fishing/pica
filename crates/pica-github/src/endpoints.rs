@@ -55,7 +55,18 @@ impl Endpoints {
 
 /// Whether `url` is a page on github.com that Pica may show or open.
 pub(crate) fn is_github_page(url: &str) -> bool {
-    url.starts_with("https://github.com/")
+    if url.contains('\\') || url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    let Ok(uri) = ureq::http::Uri::try_from(url) else {
+        return false;
+    };
+    uri.scheme_str() == Some("https")
+        && uri
+            .authority()
+            .is_some_and(|auth| auth.as_str().eq_ignore_ascii_case("github.com"))
+        && uri.path().starts_with('/')
+        && uri.path().len() > 1
 }
 
 fn checked(base: &str, production: &str, path: &str) -> Result<String, GitHubError> {

@@ -160,21 +160,11 @@ fn default_address(owner: &str, name: &str) -> String {
 /// kept: the docs-site "Open site" button accepts http and https.
 fn parse_pages(reply: &Reply, owner: &str, name: &str) -> Result<Pages, GitHubError> {
     let body: PagesBody = reply.json()?;
-    let html_url = match body.html_url.as_deref() {
-        Some(url) if url.starts_with("https://") => url.to_owned(),
-        Some(url) if url.starts_with("http://") => {
-            let host = url["http://".len()..]
-                .split(['/', ':', '?', '#'])
-                .next()
-                .unwrap_or_default();
-            if host.to_ascii_lowercase().ends_with(".github.io") {
-                format!("https://{}", &url["http://".len()..])
-            } else {
-                url.to_owned()
-            }
-        }
-        _ => default_address(owner, name),
-    };
+    let html_url = body
+        .html_url
+        .as_deref()
+        .and_then(sanitize_pages_url)
+        .unwrap_or_else(|| default_address(owner, name));
     let source = match body.source {
         Some(source) => PagesSource {
             branch: source.branch.unwrap_or_default(),
@@ -186,6 +176,37 @@ fn parse_pages(reply: &Reply, owner: &str, name: &str) -> Result<Pages, GitHubEr
         },
     };
     Ok(Pages { html_url, source })
+}
+
+fn sanitize_pages_url(url: &str) -> Option<String> {
+    if url.contains('\\') || url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return None;
+    }
+    let uri = ureq::http::Uri::try_from(url).ok()?;
+    let scheme = uri.scheme_str()?;
+    if !matches!(scheme, "https" | "http") {
+        return None;
+    }
+    let authority = uri.authority()?;
+    if authority.as_str().contains('@') || authority.host().is_empty() {
+        return None;
+    }
+    if scheme == "http"
+        && authority
+            .host()
+            .to_ascii_lowercase()
+            .ends_with(".github.io")
+    {
+        let host = authority.host();
+        let port = match authority.port_u16() {
+            None | Some(80) => String::new(),
+            Some(p) => format!(":{p}"),
+        };
+        let path_and_query = uri.path_and_query().map_or("/", |pq| pq.as_str());
+        Some(format!("https://{host}{port}{path_and_query}"))
+    } else {
+        Some(url.to_owned())
+    }
 }
 
 #[cfg(test)]

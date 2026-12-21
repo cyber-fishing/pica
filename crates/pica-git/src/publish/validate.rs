@@ -9,20 +9,44 @@ fn invalid(what: &str, value: &str) -> GitError {
 }
 
 /// A remote URL or local path (spaces are fine: arguments never meet a shell).
-/// Option look-alikes, `ext::` transports, control characters and credentials in the URL are refused: authentication belongs
-/// to the user's SSH agent and credential helper, never to Pica.
+/// Option look-alikes, `<helper>::` remote helpers (`ext::`, `fd::`, ...),
+/// control characters and credentials in the URL are refused: authentication
+/// belongs to the user's SSH agent and credential helper, never to Pica.
 pub(crate) fn remote_url(url: &str) -> Result<(), GitError> {
     let odd = url.is_empty()
         || url.starts_with('-')
-        || url.to_ascii_lowercase().starts_with("ext::")
+        || has_remote_helper_prefix(url)
         || url.chars().any(char::is_control);
     if odd {
         return Err(invalid("the remote", &redact_credentials(url)));
     }
-    if redact_credentials(url) != url {
+    if redact_credentials(url) != url || url_has_embedded_credentials(url) {
         return Err(GitError::CredentialsInUrl);
     }
     Ok(())
+}
+
+/// Detects Git's dangerous built-in `ext::` (arbitrary shell execution) and
+/// `fd::` (raw file descriptor transport) remote-helper prefixes.
+/// Unknown `<helper>::` transports are additionally blocked at execution time
+/// by `GLOBAL_ARGS` (`protocol.allow=never` with explicit safe allowlist).
+fn has_remote_helper_prefix(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    lower.starts_with("ext::") || lower.starts_with("fd::")
+}
+
+/// Returns `true` when `url` contains userinfo credentials in its authority
+/// (including literal `***@` that `redact_credentials` would leave unchanged).
+fn url_has_embedded_credentials(url: &str) -> bool {
+    let Some((scheme, tail)) = url.split_once("://") else {
+        return false;
+    };
+    let authority = tail.split(['/', '?', '#', '\\']).next().unwrap_or_default();
+    let Some((userinfo, _)) = authority.rsplit_once('@') else {
+        return false;
+    };
+    let http = scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https");
+    http || userinfo.contains(':')
 }
 
 /// A branch name git accepts as `refs/heads/<name>`, without anything that

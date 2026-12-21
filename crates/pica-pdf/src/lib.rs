@@ -203,6 +203,12 @@ pub fn load_unless_cancelled(
     if !real.starts_with(&root) {
         return Err(PdfError::OutsideWorkspace);
     }
+    // Check file type via `stat` before `File::open` so a Unix FIFO (named pipe)
+    // inside the workspace cannot permanently block the worker thread in open().
+    let pre_metadata = std::fs::metadata(&real).map_err(|error| PdfError::Io(error.to_string()))?;
+    if !pre_metadata.is_file() {
+        return Err(PdfError::Io("not a regular file".into()));
+    }
     let file = File::open(&real).map_err(|error| PdfError::Io(error.to_string()))?;
     let metadata = file
         .metadata()
@@ -396,8 +402,9 @@ impl ContinuousLayout {
     /// the space above the first page and between pages.
     #[must_use]
     pub fn new(pages: &[PageInfo], width: f32, gap: f32) -> Self {
-        let width = finite_nonnegative(width);
-        let gap = finite_nonnegative(gap);
+        const MAX_LAYOUT_COORD: f32 = 1e12;
+        let width = finite_nonnegative(width).min(MAX_LAYOUT_COORD);
+        let gap = finite_nonnegative(gap).min(MAX_LAYOUT_COORD);
         let mut top = gap;
         let mut laid_out = Vec::with_capacity(pages.len());
         for page in pages {
@@ -407,16 +414,17 @@ impl ContinuousLayout {
                 1.0
             };
             let height = if page.height.is_finite() && page.height > 0.0 {
-                page.height * scale
+                finite_nonnegative(page.height * scale).min(MAX_LAYOUT_COORD)
             } else {
                 0.0
             };
-            laid_out.push(PageLayout {
-                top,
-                width,
-                height: finite_nonnegative(height),
-            });
-            top += finite_nonnegative(height) + gap;
+            laid_out.push(PageLayout { top, width, height });
+            let next = top + height + gap;
+            top = if next.is_finite() {
+                next.min(MAX_LAYOUT_COORD)
+            } else {
+                MAX_LAYOUT_COORD
+            };
         }
         Self {
             pages: laid_out,
@@ -425,7 +433,8 @@ impl ContinuousLayout {
     }
 
     /// The inclusive range of pages intersecting the viewport, expanded by
-    /// `overscan` on each side. Empty input has no visible range.
+    /// `overscan` on each side. Empty input or a viewport strictly inside an
+    /// inter-page gap has no intersecting page range.
     #[must_use]
     pub fn visible_range(
         &self,
@@ -448,7 +457,13 @@ impl ContinuousLayout {
             .iter()
             .rposition(|page| page.top <= bottom)
             .unwrap_or(first);
-        Some(first.saturating_sub(overscan)..=(last + overscan).min(self.pages.len() - 1))
+        if first > last {
+            return None;
+        }
+        Some(
+            first.saturating_sub(overscan)
+                ..=last.saturating_add(overscan).min(self.pages.len() - 1),
+        )
     }
 
     /// The page at the viewport centre, clamped to the document.

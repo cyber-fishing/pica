@@ -250,6 +250,11 @@ fn check_text(
 }
 
 fn is_public_web_address(text: &str) -> bool {
+    if text.chars().any(char::is_control)
+        || !(text.starts_with("https://") || text.starts_with("http://"))
+    {
+        return false;
+    }
     url::Url::parse(text).is_ok_and(|url| {
         matches!(url.scheme(), "https" | "http")
             && url.host().is_some()

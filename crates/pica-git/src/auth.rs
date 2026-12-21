@@ -74,13 +74,17 @@ pub(crate) enum Direction {
 }
 
 /// The authority of an `https://` URL, the part between the scheme and the
-/// first `/`, `?` or `#`. Git accepts the scheme in any case.
+/// first `/`, `?` or `#`. Any authority containing a backslash (`\`) is
+/// rejected outright to prevent host-confusion discrepancies across URL parsers.
 fn https_authority(url: &str) -> Option<&str> {
     let scheme = url.get(..8)?;
     if !scheme.eq_ignore_ascii_case("https://") {
         return None;
     }
-    url.get(8..)?.split(['/', '?', '#']).next()
+    url.get(8..)?
+        .split(['/', '?', '#'])
+        .next()
+        .filter(|authority| !authority.contains('\\'))
 }
 
 /// Whether `authority` is github.com, alone or with port 443, in any case.
@@ -98,13 +102,19 @@ pub(crate) fn is_github_https_url(url: &str) -> bool {
 /// Whether the URL in one of git's prompts names github.com over HTTPS, which
 /// is when the askpass helper answers. A password prompt names the username
 /// git was given as `https://user@host`; that name is not part of the host, so
-/// it is dropped before the same host rule applies. More than one `@` never
-/// matches.
+/// it is dropped before the same host rule applies. More than one `@`,
+/// passwords (`:`), backslashes, or control characters never match.
 #[must_use]
 pub fn is_github_prompt_url(url: &str) -> bool {
     https_authority(url).is_some_and(|authority| match authority.split_once('@') {
         None => is_github_authority(authority),
-        Some((_user, host)) => !host.contains('@') && is_github_authority(host),
+        Some((user, host)) => {
+            !user.is_empty()
+                && !user.contains(':')
+                && !user.chars().any(char::is_control)
+                && !host.contains('@')
+                && is_github_authority(host)
+        }
     })
 }
 
@@ -197,14 +207,19 @@ impl Repo {
     }
 
     /// Whether any `url.<base>.pushInsteadOf` rule applies in this repository
-    /// or the user's configuration.
+    /// or the user's configuration. Fails closed (`true`) on unexpected git
+    /// config exit codes so a broken config never leaks a token.
     fn has_push_rewrites(&self, cancel: &CancelToken) -> Result<bool, GitError> {
         let call = self.call(
             Kind::Read,
             ["config", "--get-regexp", r"^url\..*\.pushinsteadof$"],
         );
         let output = self.config.run(&call, cancel)?;
-        Ok(output.success() && !output.stdout.is_empty())
+        Ok(match output.code {
+            Some(0) => !output.stdout.is_empty(),
+            Some(1) => false,
+            _ => true,
+        })
     }
 
     /// The URL a lookup prints. `None` when git names none (no such remote,

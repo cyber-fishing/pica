@@ -408,6 +408,7 @@ impl Publisher {
         cancel: &CancelToken,
     ) -> Result<Repo, GitError> {
         let path = request.cache.join(clone_name(request.url, request.branch));
+        tree::ensure_real_cache_dir(&path)?;
         create_private_dir(&path)?;
         let git_dir = path.join(".git");
         match std::fs::symlink_metadata(&git_dir) {
@@ -433,13 +434,13 @@ impl Publisher {
         ceiling: &Path,
         cancel: &CancelToken,
     ) -> Result<Repo, GitError> {
+        tree::ensure_real_cache_dir(path)?;
         let git_dir = path.join(".git");
         let unsafe_cache = |reason| GitError::UnsafePublishCache {
             path: path.to_path_buf(),
             reason,
         };
-        let plain = std::fs::symlink_metadata(&git_dir).is_ok_and(|entry| entry.is_dir());
-        if !plain {
+        if !std::fs::symlink_metadata(&git_dir).is_ok_and(|entry| entry.is_dir()) {
             return Err(unsafe_cache(".git is not a directory"));
         }
         let repo = Repo {
@@ -680,9 +681,9 @@ fn parse_changes(raw: &[u8], subdir: Option<&str>) -> Result<Changes, GitError> 
 
 /// The same site on the same branch always gets the same message.
 fn message_for(tree: &str, changes: &Changes) -> String {
+    let short: String = tree.chars().take(12).collect();
     format!(
-        "Publish site {} (+{} ~{} -{})",
-        &tree[..tree.len().min(12)],
+        "Publish site {short} (+{} ~{} -{})",
         changes.added.len(),
         changes.modified.len(),
         changes.removed.len()
@@ -690,37 +691,4 @@ fn message_for(tree: &str, changes: &Changes) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn diff_output_is_split_by_status_and_the_manifest_is_not_counted() {
-        let raw = b"A\0docs/a.html\0M\0docs/b c.html\0D\0docs/old.html\0M\0docs/.pica-published\0T\0docs/t\0";
-        let changes = parse_changes(raw, Some("docs")).expect("parse");
-        assert_eq!(changes.added, ["a.html"]);
-        assert_eq!(changes.modified, ["b c.html", "t"]);
-        assert_eq!(changes.removed, ["old.html"]);
-        assert!(parse_changes(b"A\0", None).is_err());
-    }
-
-    #[test]
-    fn the_message_depends_only_on_the_tree_and_the_counts() {
-        let changes = Changes {
-            added: vec!["a".into(); 2],
-            ..Changes::default()
-        };
-        assert_eq!(
-            message_for("0123456789abcdef", &changes),
-            "Publish site 0123456789ab (+2 ~0 -0)"
-        );
-    }
-
-    #[test]
-    fn the_clone_folder_is_stable_per_remote_and_branch() {
-        let a = clone_name("/r.git", "gh-pages");
-        assert_eq!(a, clone_name("/r.git", "gh-pages"));
-        assert_ne!(a, clone_name("/r.git", "main"));
-        assert_ne!(a, clone_name("/s.git", "gh-pages"));
-        assert!(!a.contains('/'));
-    }
-}
+mod tests;

@@ -87,11 +87,20 @@ fn emit_line(mut group: Vec<Placed>, chars: &mut Vec<TextChar>) {
         if letters.is_empty() {
             continue;
         }
-        let share = (placed.uv.u1 - placed.uv.u0) / letters.len() as f32;
+        let span = placed.uv.u1 - placed.uv.u0;
+        let share = span / letters.len() as f32;
+        if !span.is_finite() || !share.is_finite() {
+            continue;
+        }
         for (index, ch) in letters.into_iter().enumerate() {
+            let u0 = placed.uv.u0 + share * index as f32;
+            let u1 = placed.uv.u0 + share * (index + 1) as f32;
+            if !u0.is_finite() || !u1.is_finite() {
+                continue;
+            }
             let uv = UvRect {
-                u0: placed.uv.u0 + share * index as f32,
-                u1: placed.uv.u0 + share * (index + 1) as f32,
+                u0,
+                u1,
                 ..placed.uv
             };
             if ch == ' ' {

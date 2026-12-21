@@ -14,29 +14,45 @@ use crate::run::Kind;
 
 /// The first key in `listing` (`git config --list -z` output) that names a
 /// program, or that includes another file which could.
+///
+/// Parses ASCII section and variable names directly from raw bytes so a
+/// non-UTF-8 subsection name (e.g. `[filter "\xff"] clean = ...`) can never
+/// hide a dangerous config key.
 pub(crate) fn dangerous_key(listing: &[u8]) -> Option<String> {
     listing
         .split(|byte| *byte == 0)
         .filter_map(|record| {
             let key = record.split(|byte| *byte == b'\n').next()?;
-            std::str::from_utf8(key).ok()
+            (!key.is_empty()).then_some(key)
         })
-        .find(|key| is_dangerous(&key.to_ascii_lowercase()))
-        .map(str::to_owned)
+        .find(|key| is_dangerous_bytes(key))
+        .map(|key| String::from_utf8_lossy(key).into_owned())
 }
 
-fn is_dangerous(key: &str) -> bool {
-    let Some((head, variable)) = key.rsplit_once('.') else {
+fn is_dangerous_bytes(key: &[u8]) -> bool {
+    let Some(last_dot) = key.iter().rposition(|&b| b == b'.') else {
         return false;
     };
-    let section = head.split('.').next().unwrap_or_default();
-    let has_subsection = head.contains('.');
-    match (section, variable) {
+    let head = &key[..last_dot];
+    let variable = &key[last_dot + 1..];
+    let first_dot = head.iter().position(|&b| b == b'.');
+    let has_subsection = first_dot.is_some();
+    let section = first_dot.map_or(head, |idx| &head[..idx]);
+
+    let Ok(section_str) = std::str::from_utf8(section) else {
+        return true;
+    };
+    let Ok(var_str) = std::str::from_utf8(variable) else {
+        return true;
+    };
+    let section_lower = section_str.to_ascii_lowercase();
+    let var_lower = var_str.to_ascii_lowercase();
+    match (section_lower.as_str(), var_lower.as_str()) {
         ("filter", "clean" | "smudge" | "process")
         | ("remote", "uploadpack" | "receivepack" | "vcs")
         | ("diff", "command" | "textconv")
         | ("merge", "driver") => has_subsection,
-        ("credential", "helper") | ("gpg", "program") => true,
+        ("credential", "helper") | ("gpg", "program" | "defaultkeycommand") => true,
         ("diff", "external")
         | ("core", "gitproxy" | "sshcommand" | "askpass" | "alternaterefscommand") => {
             !has_subsection
@@ -51,7 +67,13 @@ impl Repo {
     /// config (and its per-worktree config, when enabled) names a program.
     pub(crate) fn ensure_safe_config(&self, cancel: &CancelToken) -> Result<(), GitError> {
         let local = self.call(Kind::Read, ["config", "--local", "--list", "-z"]);
-        let listing = self.config.run_ok("config", &local, cancel)?.stdout;
+        let local_output = self.config.run_ok("config", &local, cancel)?;
+        if local_output.truncated {
+            return Err(GitError::UnsafeRepoConfig {
+                key: "<local config exceeded safety inspection limit>".to_owned(),
+            });
+        }
+        let listing = local_output.stdout;
         if let Some(key) = dangerous_key(&listing) {
             return Err(GitError::UnsafeRepoConfig { key });
         }
@@ -61,6 +83,11 @@ impl Repo {
         if worktree_config {
             let call = self.call(Kind::Read, ["config", "--worktree", "--list", "-z"]);
             let output = self.config.run(&call, cancel)?;
+            if output.truncated {
+                return Err(GitError::UnsafeRepoConfig {
+                    key: "<worktree config exceeded safety inspection limit>".to_owned(),
+                });
+            }
             if let Some(key) = dangerous_key(&output.stdout) {
                 return Err(GitError::UnsafeRepoConfig { key });
             }

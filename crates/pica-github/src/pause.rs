@@ -19,7 +19,21 @@ pub(crate) struct Sleep;
 
 impl Pause for Sleep {
     fn wait(&mut self, duration: Duration, cancel: &AtomicBool) -> bool {
-        let deadline = Instant::now() + duration;
+        if cancel.load(Ordering::Relaxed) {
+            return false;
+        }
+        let Some(deadline) = Instant::now().checked_add(duration) else {
+            let mut remaining = duration;
+            while !remaining.is_zero() {
+                if cancel.load(Ordering::Relaxed) {
+                    return false;
+                }
+                let step = remaining.min(SLICE);
+                thread::sleep(step);
+                remaining = remaining.saturating_sub(step);
+            }
+            return true;
+        };
         loop {
             if cancel.load(Ordering::Relaxed) {
                 return false;

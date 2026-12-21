@@ -129,8 +129,9 @@ fn evaluate_for(
     target: Option<package::Target>,
 ) -> Result<UpdateCheck, UpdateError> {
     let current = parse_version(current)?;
-    let record: ReleaseRecord = serde_json::from_str(json)
-        .map_err(|error| UpdateError::InvalidMetadata(error.to_string()))?;
+    let record: ReleaseRecord = serde_json::from_str(json).map_err(|_| {
+        UpdateError::InvalidMetadata("release metadata response is not valid JSON".to_owned())
+    })?;
     if record.draft || record.prerelease {
         return Err(UpdateError::InvalidMetadata(
             "the latest stable endpoint returned a draft or prerelease".to_owned(),

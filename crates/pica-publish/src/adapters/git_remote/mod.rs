@@ -190,9 +190,12 @@ impl PublishTarget for GitRemoteTarget {
 
     fn describe(&self, values: &ConfigValues) -> String {
         let folder = values.optional("folder").map(|folder| format!("/{folder}"));
+        let remote = values
+            .optional("remote")
+            .map(pica_git::redact_credentials)
+            .unwrap_or_else(|| "origin".to_owned());
         format!(
-            "{}:{}{}",
-            values.optional("remote").unwrap_or("origin"),
+            "{remote}:{}{}",
             values.text("branch"),
             folder.unwrap_or_default()
         )
@@ -266,8 +269,19 @@ impl PublishTarget for GitRemoteTarget {
 
     /// `git ls-remote` of the remote, quoted for a POSIX shell, so that the
     /// user's own credential helper or SSH agent can ask for a sign-in.
+    /// Refuses unvalidated remotes with options, control chars, remote helpers,
+    /// or embedded credentials.
     fn sign_in_command(&self, values: &ConfigValues) -> Option<String> {
         let remote = values.optional("remote")?;
+        if remote.starts_with('-')
+            || remote.chars().any(char::is_control)
+            || remote.split_once("::").is_some_and(|(helper, _)| {
+                !helper.is_empty() && !helper.contains(['/', '\\']) && !helper.contains("://")
+            })
+            || pica_git::redact_credentials(remote) != remote
+        {
+            return None;
+        }
         Some(format!(
             "git ls-remote -- '{}'",
             remote.replace('\'', "'\"'\"'")

@@ -204,7 +204,17 @@ const GLOBAL_ARGS: &[&str] = &[
     "-c",
     "commit.gpgSign=false",
     "-c",
-    "protocol.ext.allow=never",
+    "protocol.allow=never",
+    "-c",
+    "protocol.file.allow=always",
+    "-c",
+    "protocol.http.allow=always",
+    "-c",
+    "protocol.https.allow=always",
+    "-c",
+    "protocol.ssh.allow=always",
+    "-c",
+    "protocol.git.allow=always",
 ];
 
 impl GitConfig {
@@ -240,8 +250,12 @@ impl GitConfig {
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
         let start = Instant::now();
-        let deadline = start + budget;
-        let retry_until = deadline.min(start + EXEC_BUSY_RETRY_WINDOW);
+        let deadline = start.checked_add(budget);
+        let retry_until = start
+            .checked_add(EXEC_BUSY_RETRY_WINDOW)
+            .map_or(deadline, |limit| {
+                Some(deadline.map_or(limit, |d| d.min(limit)))
+            });
         let mut child = loop {
             if cancel.is_cancelled() {
                 return Err(GitError::Cancelled);
@@ -249,7 +263,9 @@ impl GitConfig {
             match command.spawn() {
                 Ok(child) => break child,
                 Err(error) if error.kind() == ErrorKind::ExecutableFileBusy => {
-                    let remaining = retry_until.saturating_duration_since(Instant::now());
+                    let remaining = retry_until.map_or(EXEC_BUSY_RETRY_WINDOW, |limit| {
+                        limit.saturating_duration_since(Instant::now())
+                    });
                     if remaining.is_zero() {
                         return Err(GitError::Io(error));
                     }
@@ -257,7 +273,7 @@ impl GitConfig {
                     if cancel.is_cancelled() {
                         return Err(GitError::Cancelled);
                     }
-                    if Instant::now() >= retry_until {
+                    if retry_until.is_some_and(|limit| Instant::now() >= limit) {
                         return Err(GitError::Io(error));
                     }
                 }
@@ -291,7 +307,7 @@ impl GitConfig {
                 kill(&mut child);
                 return Err(GitError::Cancelled);
             }
-            if Instant::now() >= deadline {
+            if deadline.is_some_and(|limit| Instant::now() >= limit) {
                 kill(&mut child);
                 return Err(GitError::Timeout(budget));
             }
@@ -335,13 +351,17 @@ fn drain(mut pipe: impl Read + Send + 'static, limit: usize) -> Drained {
             let mut kept = Vec::new();
             let mut truncated = false;
             let mut chunk = [0_u8; 16 * 1024];
-            while let Ok(read) = pipe.read(&mut chunk) {
-                if read == 0 {
-                    break;
+            loop {
+                match pipe.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(read) => {
+                        let room = limit.saturating_sub(kept.len());
+                        kept.extend_from_slice(&chunk[..read.min(room)]);
+                        truncated |= read > room;
+                    }
+                    Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                    Err(_) => break,
                 }
-                let room = limit.saturating_sub(kept.len());
-                kept.extend_from_slice(&chunk[..read.min(room)]);
-                truncated |= read > room;
             }
             // The receiver is gone when the call was abandoned.
             sender.send((kept, truncated)).ok();

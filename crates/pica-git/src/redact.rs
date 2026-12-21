@@ -1,8 +1,10 @@
 //! Keeps credentials out of anything shown or logged.
 
-/// Characters that end a URL inside free text.
-fn ends_url(c: char) -> bool {
-    c.is_whitespace() || matches!(c, '/' | '\'' | '"' | ')' | '>')
+/// Characters that end the authority component of a URL inside free text.
+/// Deliberately excludes RFC 3986 `sub-delims` (`'`, `)`) so passwords or
+/// tokens containing those characters are never left unredacted before `@`.
+fn ends_authority(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '/' | '?' | '#' | '"' | '>')
 }
 
 /// Replaces the user information of every URL in `text` that carries a secret
@@ -24,7 +26,7 @@ pub fn redact_credentials(text: &str) -> String {
             .rev()
             .collect();
         out.push_str(head);
-        let authority_end = tail.find(ends_url).unwrap_or(tail.len());
+        let authority_end = tail.find(ends_authority).unwrap_or(tail.len());
         let authority = &tail[..authority_end];
         match authority.rfind('@') {
             Some(at) => {

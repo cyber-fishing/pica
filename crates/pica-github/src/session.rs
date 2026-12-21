@@ -12,6 +12,9 @@ use crate::user::User;
 
 /// The access token is refreshed this long before it expires.
 const REFRESH_MARGIN: Duration = Duration::from_secs(5 * 60);
+/// Upper bound on token lifetime deltas (100 years) so `SystemTime::checked_add`
+/// cannot overflow platform time limits on untrusted JSON values.
+const MAX_EXPIRY_SPAN: Duration = Duration::from_secs(100 * 365 * 24 * 3600);
 /// The version of the keychain record. Other versions are refused.
 const RECORD_VERSION: u32 = 1;
 
@@ -42,8 +45,12 @@ impl Session {
             user,
             access: tokens.access,
             refresh: tokens.refresh,
-            access_expires_at: tokens.expires_in.map(|span| now + span),
-            refresh_expires_at: tokens.refresh_expires_in.map(|span| now + span),
+            access_expires_at: tokens
+                .expires_in
+                .and_then(|span| now.checked_add(span.min(MAX_EXPIRY_SPAN))),
+            refresh_expires_at: tokens
+                .refresh_expires_in
+                .and_then(|span| now.checked_add(span.min(MAX_EXPIRY_SPAN))),
         }
     }
 
@@ -70,8 +77,10 @@ impl Session {
 
     /// Whether the access token expires within [`REFRESH_MARGIN`] of `now`.
     pub(crate) fn needs_refresh(&self, now: SystemTime) -> bool {
-        self.access_expires_at
-            .is_some_and(|expiry| now + REFRESH_MARGIN >= expiry)
+        self.access_expires_at.is_some_and(|expiry| {
+            now.checked_add(REFRESH_MARGIN)
+                .is_none_or(|threshold| threshold >= expiry)
+        })
     }
 
     /// The JSON the keychain stores for this session.
@@ -108,8 +117,14 @@ impl Session {
             },
             access: SecretString::from(record.access_token),
             refresh: record.refresh_token.map(SecretString::from),
-            access_expires_at: record.access_expires_at.map(from_unix_seconds),
-            refresh_expires_at: record.refresh_expires_at.map(from_unix_seconds),
+            access_expires_at: record
+                .access_expires_at
+                .map(from_unix_seconds)
+                .transpose()?,
+            refresh_expires_at: record
+                .refresh_expires_at
+                .map(from_unix_seconds)
+                .transpose()?,
         })
     }
 }
@@ -138,8 +153,10 @@ fn unix_seconds(time: SystemTime) -> u64 {
         .map_or(0, |span| span.as_secs())
 }
 
-fn from_unix_seconds(seconds: u64) -> SystemTime {
-    UNIX_EPOCH + Duration::from_secs(seconds)
+fn from_unix_seconds(seconds: u64) -> Result<SystemTime, GitHubError> {
+    UNIX_EPOCH
+        .checked_add(Duration::from_secs(seconds))
+        .ok_or_else(|| store_failure("the stored sign-in has an out-of-range expiry"))
 }
 
 #[cfg(test)]

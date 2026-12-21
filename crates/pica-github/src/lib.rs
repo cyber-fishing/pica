@@ -29,6 +29,8 @@ mod store;
 mod transport;
 mod user;
 
+#[cfg(test)]
+mod adversarial_fuzz_tests;
 /// A loopback fake of GitHub for tests in this crate and in the crates that
 /// drive it. Built only for tests and with the `test-support` feature.
 #[cfg(any(test, feature = "test-support"))]
