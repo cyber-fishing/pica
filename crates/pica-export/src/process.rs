@@ -170,14 +170,14 @@ fn spawn_with_etxtbsy_retry(command: &mut Command, program: &Path) -> Result<Chi
 }
 
 fn is_executable_file_busy(error: &io::Error) -> bool {
-    if error.kind() == io::ErrorKind::ExecutableFileBusy {
-        return true;
-    }
     #[cfg(unix)]
-    if error.raw_os_error() == Some(26) {
-        return true;
+    {
+        error.kind() == io::ErrorKind::ExecutableFileBusy || error.raw_os_error() == Some(26)
     }
-    false
+    #[cfg(not(unix))]
+    {
+        error.kind() == io::ErrorKind::ExecutableFileBusy
+    }
 }
 
 /// Feeds the child, collects its output and waits for it, within the job's
