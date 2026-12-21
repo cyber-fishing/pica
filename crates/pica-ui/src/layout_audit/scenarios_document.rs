@@ -1211,6 +1211,135 @@ fn issue_522_block_math_live_preview_overlay_no_width_collapse_and_single_border
             .expect("error region must mount inside failed preview");
         assert!(card.rect[2] >= 180.0 && card.rect[3] >= 36.0);
         assert!(err_region.border_color.is_none() && err_region.fill.a <= 0.01);
+        // 5. Tall multi-line `\begin{array}` block math (Policy Iteration algorithm) + Mermaid:
+        //    live edit preview docks side-by-side on wide windows (and at the bottom on narrow
+        //    windows) strictly outside `document-scroll`, never occluding raw source, never
+        //    climbing onto the titlebar, and never bleeding outside its clipped scroll pane.
+        let tall_md = concat!(
+            "Intro paragraph referencing $v_*$.\n\n",
+            "$$\n",
+            "\\begin{array}{l}\n",
+            "\\hline\n",
+            "\\textbf{Algorithm: Policy Iteration} \\\\\n",
+            "\\hline\n",
+            "\\textbf{1. Init: } V(s) \\in \\mathbb{R}, \\pi(s) \\in \\mathcal{A}(s) \\\\[6pt]\n",
+            "\\textbf{2. Policy Evaluation:} \\\\\n",
+            "\\quad \\Delta \\leftarrow 0 \\\\\n",
+            "\\quad v \\leftarrow V(s) \\\\\n",
+            "\\quad V(s) \\leftarrow \\sum_{s',r} p(s',r \\mid s,\\pi(s)) [r + \\gamma V(s')] \\\\\n",
+            "\\quad \\Delta \\leftarrow \\max(\\Delta, |v - V(s)|) \\\\[6pt]\n",
+            "\\textbf{3. Policy Improvement:} \\\\\n",
+            "\\quad \\text{policy\\_stable} \\leftarrow \\text{true} \\\\\n",
+            "\\quad \\pi(s) \\leftarrow \\arg\\max_a \\sum_{s',r} p(s',r \\mid s,a) [r + \\gamma V(s')] \\\\\n",
+            "\\quad \\text{if } \\text{policy\\_stable}: \\text{ return } V, \\pi \\\\\n",
+            "\\hline\n",
+            "\\end{array}\n",
+            "$$\n\n",
+            "```mermaid\n",
+            "graph LR\n",
+            "  A[high] --> B[low]\n",
+            "```\n\n",
+            "Trailing paragraph.\n",
+        );
+        // 5a. Wide viewport -> docked RIGHT side-by-side split.
+        let mut tall_rt = boot_audit(&[("algo.md", tall_md)], "algo.md", (1200.0, 680.0), dark);
+        settle_math_and_layout(&mut tall_rt);
+        tall_rt.place_caret_at(r"\begin{array}");
+        settle_math_and_layout(&mut tall_rt);
+        audit_runtime(&tall_rt).assert_clean(&format!("tall-block-math-docked-right-{mode_name}"));
+        let tels = tall_rt.elements();
+        let scroll_vp = AuditRect::from_raw(
+            tels.iter()
+                .find(|e| !e.exiting && key_of(e) == "document-scroll")
+                .expect("document-scroll")
+                .rect,
+        );
+        let preview = tels
+            .iter()
+            .find(|e| !e.exiting && key_of(e).starts_with("math-live-preview-b"))
+            .expect("docked right math preview must mount");
+        let preview_rect = AuditRect::from_raw(preview.rect);
+        let raster = tels
+            .iter()
+            .find(|e| {
+                !e.exiting && key_of(e) == "math-raster-px" && e.path.starts_with(&preview.path)
+            })
+            .expect("tall math-raster-px must mount inside docked preview");
+        let raster_vis = AuditRect::from_raw(raster.visible);
+        let raw_leaf = tels
+            .iter()
+            .find(|e| {
+                !e.exiting
+                    && key_of(e).starts_with("leaf-")
+                    && e.text
+                        .as_deref()
+                        .is_some_and(|t| t.contains("\\begin{array}"))
+            })
+            .expect("revealed raw LaTeX leaf must mount");
+        let raw_rect = AuditRect::from_raw(raw_leaf.rect);
+        assert!(
+            preview_rect.x >= scroll_vp.right() - 1.0 && preview_rect.x >= raw_rect.right() - 1.0,
+            "docked right preview {:?} must sit strictly right of document-scroll {:?} and raw LaTeX {:?}",
+            preview.rect,
+            scroll_vp,
+            raw_leaf.rect
+        );
+        assert!(
+            preview_rect.y >= scroll_vp.y - 0.5,
+            "docked preview {:?} must never climb above document-scroll {:?}",
+            preview.rect,
+            scroll_vp
+        );
+        assert!(
+            preview_rect.contains(raster_vis, 1.5),
+            "visible math raster {:?} must stay strictly clipped inside docked preview {:?}",
+            raster.visible,
+            preview.rect
+        );
+
+        // Clicking Done exits the $$ block and closes the docked preview pane.
+        tall_rt.click_frame("rich-preview-done");
+        settle_math_and_layout(&mut tall_rt);
+        assert!(
+            !tall_rt.has_key_prefix("math-live-preview-"),
+            "Done button must exit $$ edit mode and close docked preview"
+        );
+
+        // 5b. Editing a Mermaid fenced block mounts the live Mermaid preview docked on the right.
+        tall_rt.place_caret_at("A[high]");
+        settle_math_and_layout(&mut tall_rt);
+        assert!(
+            tall_rt.has_key_prefix("mermaid-live-preview-b"),
+            "editing Mermaid source must mount docked live Mermaid preview"
+        );
+        audit_runtime(&tall_rt).assert_clean(&format!("mermaid-docked-right-{mode_name}"));
+
+        // 5c. Narrow viewport -> docked BOTTOM split (strictly below document-scroll).
+        let mut narrow_rt = boot_audit(&[("algo.md", tall_md)], "algo.md", (700.0, 680.0), dark);
+        settle_math_and_layout(&mut narrow_rt);
+        narrow_rt.place_caret_at(r"\begin{array}");
+        settle_math_and_layout(&mut narrow_rt);
+        audit_runtime(&narrow_rt)
+            .assert_clean(&format!("tall-block-math-docked-bottom-{mode_name}"));
+        let nels = narrow_rt.elements();
+        let n_scroll = AuditRect::from_raw(
+            nels.iter()
+                .find(|e| !e.exiting && key_of(e) == "document-scroll")
+                .expect("narrow document-scroll")
+                .rect,
+        );
+        let n_preview = AuditRect::from_raw(
+            nels.iter()
+                .find(|e| !e.exiting && key_of(e).starts_with("math-live-preview-b"))
+                .expect("docked bottom math preview must mount")
+                .rect,
+        );
+        assert!(
+            n_preview.y >= n_scroll.bottom() - 1.0,
+            "narrow docked preview {:?} must sit strictly below document-scroll {:?}",
+            n_preview,
+            n_scroll
+        );
         let _ = FRAME_DT;
     }
 }

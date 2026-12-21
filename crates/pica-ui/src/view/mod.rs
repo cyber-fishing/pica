@@ -33,8 +33,8 @@ use crate::rich_islands::frontmatter::{
 };
 use crate::rich_islands::highlight::{CodeSource, HighlightSlot, code_body_range_in};
 use crate::rich_islands::math::{
-    block_math_element_styled_numbered, block_math_preview_immediate, inline_math_box_sized_mode,
-    inline_math_image_sized_mode, inline_math_spans,
+    block_math_element_styled_numbered, inline_math_box_sized_mode, inline_math_image_sized_mode,
+    inline_math_spans,
 };
 use crate::rich_islands::media::{
     MediaCallbacks, handle_media_key, leaf_media_embeds, media_island_view_scoped,
@@ -70,6 +70,7 @@ mod titlebar;
 pub(crate) use titlebar::{note_label, tab_is_title, tab_parent_label, tab_parents};
 
 pub(crate) use self::blocks::commit_image_width_resize;
+pub(crate) use self::blocks::range_anchor_block;
 pub(crate) use self::blocks::{footnote_ref_node_ranges, group_footnote_ref_runs};
 use self::chrome_tabs::{fast_hash_bytes, surface_tab_view, tab_view};
 use self::launcher::welcome_window_view;
@@ -79,6 +80,7 @@ use crate::document::range_touches_reveal;
 
 pub(crate) const EDITOR_KEY: &str = "editor";
 pub(crate) const EDITOR_CARET: &str = "editor-caret";
+pub(crate) const EDITOR_CARET_TOP_CAP: &str = "editor-caret-top-cap";
 pub(crate) const EDITOR_CARET_MODALITY: &str = "editor-caret-modality";
 pub(crate) const SELECTION_MARK: &str = "document-selection-start";
 pub(crate) const TRAILING_CARET_KEY: &str = "document-trailing-caret";
@@ -813,11 +815,7 @@ impl SharedDocMeta {
             .into_iter()
             .map(|snap| snap.range)
             .collect();
-        for hunk in &inline_hunks {
-            if !hunk.range.is_empty() {
-                agent_ranges.push(hunk.range.clone());
-            }
-        }
+        agent_ranges.extend(host.app.inline_review.inserted_buffer_ranges(&inline_hunks));
 
         let doc_path = state.document_path(id).cloned();
         let doc_rel = doc_path.as_ref().map_or("", |p| p.as_str()).to_owned();
@@ -1109,7 +1107,7 @@ fn tab_dirty_key(id: DocumentId) -> String {
 fn close_key(id: DocumentId) -> String {
     format!("close-{}", document_key(id))
 }
-fn block_key(id: DocumentId, index: usize) -> String {
+pub(crate) fn block_key(id: DocumentId, index: usize) -> String {
     format!("block-{}-{index}", document_key(id))
 }
 

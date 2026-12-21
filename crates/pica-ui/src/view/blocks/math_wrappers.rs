@@ -38,74 +38,22 @@ pub(in crate::view) fn extract_fenced_code_body_with_start(
     (body, body_start)
 }
 
-/// Mounts zero-lag (`<1ms`) micro-popovers ONLY for the specific `$math$` span(s)
-/// (or `$$ ... $$` math block) actively touched by the caret/selection (`ctx.reveal`).
+/// Mounts zero-lag (`<1ms`) micro-popovers ONLY for the specific inline `$math$`
+/// span(s) actively touched by the caret/selection (`ctx.reveal`).
 ///
-/// Editing normal prose in a paragraph that contains formulas never triggers a
-/// popup, and each revealed `$math$` token gets its own compact micro-popover
-/// anchored directly below its inline token position rather than one paragraph-wide bar.
+/// Block math (`$$ ... $$`) uses the non-floating docked live preview pane in
+/// [`crate::view::document::rich_preview`] so tall formulas never occlude raw
+/// LaTeX source or climb onto the titlebar.
 pub(in crate::view) fn mount_live_math_edit_previews(
     ctx: &BlockRenderCtx<'_>,
     block_index: usize,
     leaf: &LeafSnapshot,
     overlays: &mut Vec<El>,
 ) {
-    if ctx.policy.is_read_only() {
+    if ctx.policy.is_read_only() || matches!(leaf.kind, LeafKind::MathBlock) {
         return;
     }
     let theme = ctx.theme;
-
-    if matches!(leaf.kind, LeafKind::MathBlock) {
-        if !range_touches_reveal(&leaf.range, ctx.reveal) {
-            return;
-        }
-        let body_owned = extract_block_math_body(ctx, leaf);
-        let body = body_owned.as_str();
-        if body.is_empty() {
-            return;
-        }
-        let eq_label = ctx
-            .math_block_numbers
-            .get(&leaf.content_range.start.get())
-            .or_else(|| ctx.math_block_numbers.get(&leaf.range.start.get()))
-            .map(String::as_str);
-        let max_card_w = ctx.avail_width.clamp(120.0, 640.0);
-        let rendered = block_math_preview_immediate(
-            &ctx.host.app.islands.math,
-            body,
-            theme,
-            &ctx.sheet,
-            ctx.scale,
-            eq_label,
-            Some((max_card_w - 2.0).max(120.0)),
-        );
-        let key = format!("{}math-live-preview-b{block_index}", ctx.key_prefix);
-        let anchor_k = format!(
-            "{}{}",
-            ctx.key_prefix,
-            crate::document::indexed_leaf_key(block_index, leaf.index)
-        );
-        let card = col()
-            .key(key)
-            .max_w(max_card_w)
-            .fill(theme.raised)
-            .radius(8.0)
-            .border(1.0, theme.rule)
-            .box_shadow(Shadow {
-                x: 0.0,
-                y: 8.0,
-                blur: 22.0,
-                spread: -4.0,
-                color: Color::BLACK.alpha(if theme.dark { 0.38 } else { 0.14 }),
-                inset: false,
-            })
-            .child(rendered);
-        overlays.push(
-            card.anchored_fit(anchor_k, rune::Side::Bottom, rune::Align::Start, 6.0)
-                .anchored_margin(8.0),
-        );
-        return;
-    }
 
     let raw_runs = leaf.to_editor_runs();
     let spans = inline_math_spans(ctx.document.text(), &raw_runs);
@@ -141,6 +89,7 @@ pub(in crate::view) fn mount_live_math_edit_previews(
             continue;
         }
         let max_pill_w = ctx.avail_width.clamp(120.0, 460.0);
+        let scroll_boundary = format!("{}document-scroll", ctx.key_prefix);
         let (content, pill_min_w, pill_min_h) = if let Some((w, h, _, img_el)) =
             inline_math_box_sized_mode(
                 &ctx.host.app.islands.math,
@@ -151,16 +100,23 @@ pub(in crate::view) fn mount_live_math_edit_previews(
                 ctx.scale,
                 true,
             ) {
-            (
-                row()
-                    .w(w)
-                    .h(h)
-                    .shrink_by(0.0)
-                    .items_center()
-                    .child(img_el.shrink_by(0.0)),
-                (w + 16.0).min(max_pill_w),
-                h + 10.0,
-            )
+            let inner = row()
+                .w(w)
+                .h(h)
+                .shrink_by(0.0)
+                .items_center()
+                .child(img_el.shrink_by(0.0));
+            let wrapped = if h > 220.0 {
+                col()
+                    .max_h(220.0)
+                    .min_h(0.0)
+                    .shrink()
+                    .scroll(rune::ScrollSpec::default())
+                    .child(inner)
+            } else {
+                inner
+            };
+            (wrapped, (w + 16.0).min(max_pill_w), (h + 10.0).min(232.0))
         } else {
             (
                 row()
@@ -190,7 +146,9 @@ pub(in crate::view) fn mount_live_math_edit_previews(
             .child(content);
         overlays.push(
             crate::theme::frosted_surface(pill, theme, 6.0)
+                .clip_rounded(6.0)
                 .anchored_fit(anchor_k, rune::Side::Bottom, rune::Align::Start, 4.0)
+                .anchored_in(scroll_boundary)
                 .anchored_margin(6.0),
         );
     }
@@ -288,15 +246,26 @@ fn mount_table_live_math_preview(
         content = content.child(item);
     }
 
+    let content = if max_item_h > 240.0 {
+        content
+            .max_h(260.0)
+            .min_h(0.0)
+            .shrink()
+            .scroll(rune::ScrollSpec::default())
+    } else {
+        content
+    };
+
     let card = col()
         .key(key)
         .min_w(card_min_w)
         .max_w(max_card_w)
-        .min_h(max_item_h)
+        .min_h(max_item_h.min(260.0))
         .px(10.0)
         .py(6.0)
         .fill(theme.raised)
         .radius(8.0)
+        .clip_rounded(8.0)
         .border(1.0, theme.rule)
         .box_shadow(Shadow {
             x: 0.0,

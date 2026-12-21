@@ -871,8 +871,14 @@ pub(super) fn audit_math_boxes(
         if let Some(pp) = parent_path(&el.path) {
             if let Some(parent) = by_path.get(pp) {
                 let pr = AuditRect::from_raw(parent.rect);
-                // Allow slight 2.0px vertical baseline overhang for tall inline integrals/fractions.
-                if pr.w > 0.0 && pr.h > 0.0 && !pr.contains(r, 2.5) {
+                let vis = AuditRect::from_raw(el.visible);
+                // Allow slight 2.5px vertical baseline overhang for tall inline integrals/fractions;
+                // scrollable preview hosts intentionally clip taller/wider formulas along their scroll axis.
+                let horiz_ok = parent.scroll_axes[0] || pr.contains_horizontally(r, 2.5);
+                let vert_ok =
+                    parent.scroll_axes[1] || (r.y >= pr.y - 2.5 && r.bottom() <= pr.bottom() + 2.5);
+                let clipped_ok = vis.w <= 0.5 || vis.h <= 0.5 || pr.contains(vis, 2.5);
+                if pr.w > 0.0 && pr.h > 0.0 && !(horiz_ok && vert_ok && clipped_ok) {
                     report.push(
                         "math_box_escapes_host",
                         format!(
@@ -1103,6 +1109,7 @@ pub(super) fn audit_card_and_text_containment(
             || k.starts_with("math-live-preview-")
             || k.starts_with("tab-strip")
             || k == crate::view::EDITOR_CARET
+            || k == crate::view::EDITOR_CARET_TOP_CAP
             || k == crate::view::EDITOR_CARET_MODALITY
             || k == "editor-caret-slot"
             || k.contains("scroll-x")
@@ -1245,6 +1252,7 @@ pub(super) fn audit_universal_text_box_containment(
         }
         let k = key_of(el);
         if k == crate::view::EDITOR_CARET
+            || k == crate::view::EDITOR_CARET_TOP_CAP
             || k == crate::view::EDITOR_CARET_MODALITY
             || k == "editor-caret-slot"
         {

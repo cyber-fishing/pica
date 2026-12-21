@@ -388,7 +388,7 @@ pub(super) fn finalize_block_wrapper(
                     .on_win(move |w| w.syntax_studio.select(StudioSelection::Builtin(style))),
             );
     }
-    let block_root = block_inner.key(root_block_key);
+    let block_root = block_inner.key(root_block_key).motion(rune::Spring::NONE);
     if is_blank_block {
         block_root.no_scroll_anchor()
     } else {

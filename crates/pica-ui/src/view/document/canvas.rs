@@ -385,9 +385,26 @@ fn document_view_inner(
     };
 
     let main_w = crate::workbench_chrome::estimated_pane_width(state.window, pane_slot);
+    let docked_preview = super::rich_preview::detect_and_build_docked_preview(
+        host,
+        state,
+        window_key,
+        id,
+        doc_pane,
+        is_focused_pane,
+        studio_preview,
+        &key_prefix,
+        projection,
+        main_w,
+        theme,
+        scale,
+    );
+    let editor_pane_w = docked_preview
+        .as_ref()
+        .map_or(main_w, |(_, side_w)| (main_w - *side_w).max(280.0));
     let typography = crate::settings_host::applied_typography(state);
     let (horiz_pad, outer_max_w, _avail_content_w) =
-        compute_page_column_geometry(main_w, &typography);
+        compute_page_column_geometry(editor_pane_w, &typography);
 
     if studio_preview {
         return col()
@@ -537,6 +554,7 @@ fn document_view_inner(
     // Settings -> Typography (`typography.page_margin` / `typography.max_line_width`, #538).
     let reading_col = col()
         .key(format!("{key_prefix}document-reading-column"))
+        .motion(rune::Spring::NONE)
         .w_full()
         .min_w(0.0)
         .max_w(outer_max_w)
@@ -640,39 +658,16 @@ fn document_view_inner(
     if is_focused_pane && should_show_unified_review_bar(host) {
         doc_col = doc_col.child(build_inline_review_bar(host, window_key, id, theme));
     }
-    if is_focused_pane && let Some(doc_path) = host.workspace.document_path(id) {
-        let recent_touches = host.workspace.mcp().recent_agent_touches();
-        let inline_clients = host.app.inline_review.clients_for_doc(id);
-        let now_ms = state.window.sub.collision_ui.now_ms();
-        if let Some(alert) = crate::agent_inline_review::evaluate_collision_alert_at(
-            doc_path.as_str(),
-            &recent_touches,
-            &inline_clients,
-            now_ms,
-            pica_mcp::DEFAULT_COLLISION_WINDOW_MS,
-            Some(crate::agent_inline_review::PASSIVE_COLLISION_DISPLAY_TTL_MS),
-        ) && !state
-            .window
-            .sub
-            .collision_ui
-            .is_dismissed(doc_path.as_str(), &alert.fingerprint)
-        {
-            doc_col = doc_col.child(build_collision_alert_banner(
-                window_key,
-                doc_path.as_str(),
-                &alert.fingerprint,
-                &alert.summary,
-                theme,
-            ));
-        }
-    }
-    doc_col.child(
-        scroll_viewport
-            .scroll_bar_styled(document_scrollbar_style(&kit, theme))
-            .key(scrollbar_key)
-            .grow(1.0)
-            .min_h(0.0),
-    )
+    let scroll_pane_el = scroll_viewport
+        .scroll_bar_styled(document_scrollbar_style(&kit, theme))
+        .key(scrollbar_key)
+        .grow(1.0)
+        .min_w(0.0)
+        .min_h(0.0);
+    doc_col.child(super::rich_preview::compose_with_docked_preview(
+        scroll_pane_el,
+        docked_preview,
+    ))
 }
 
 /// Builds the document right-edge vertical scrollbar style (#537):

@@ -4,6 +4,7 @@ mod canvas;
 mod chrome;
 mod heights;
 mod popovers;
+mod rich_preview;
 mod semantic;
 mod virtualized;
 

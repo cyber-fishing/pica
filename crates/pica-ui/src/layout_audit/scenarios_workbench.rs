@@ -166,10 +166,15 @@ fn inline_review_dedups_multiblock_anchors_list_leaf_and_centers_viewport_on_jum
         .find(|e| {
             !e.exiting
                 && key_of(e).starts_with("agent-hunk-split-")
-                && (e.rect[1] - caret_item7[1]).abs() < 200.0
+                && caret_item7[1] >= e.rect[1] - 2.0
+                && caret_item7[1] + caret_item7[3] <= e.rect[1] + e.rect[3] + 2.0
         })
-        .expect("split diff card adjacent to item #7");
-    assert!((caret_item7[1] - (split_item7.rect[1] + split_item7.rect[3])).abs() < 40.0);
+        .expect("true 1:1 split comparison containing live item #7 caret in right column");
+    assert!(
+        caret_item7[0] >= split_item7.rect[0] + split_item7.rect[2] * 0.45,
+        "live editable block must sit in the right column of Split mode (zero 3rd copy below): caret={caret_item7:?}, split={:?}",
+        split_item7.rect
+    );
     audit_runtime(&rt).assert_clean("inline-review-centered-split-no-dups");
 }
 
