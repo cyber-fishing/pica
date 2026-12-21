@@ -388,9 +388,14 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
         .fill(theme.canvas)
         .on_window_focus(window_key.on_action_tx(|s, k, focused: bool, tx| {
             let has_ws = s.has_workspace;
+            let mut modality_changed = false;
             s.with_window_mut(k, |w| {
                 w.window_focused = focused;
+                modality_changed = w
+                    .input_modality
+                    .sync_modifiers(tx.key_modifier_state(), tx.mods());
                 if focused {
+                    w.input_modality.request_os_probe();
                     let now = tx.clock();
                     w.caret_activity_at = now;
                     w.caret_blink_visible = true;
@@ -399,6 +404,7 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
                     }
                     tx.wake_at(now + 0.55);
                 } else {
+                    modality_changed |= w.input_modality.sync_shift(false);
                     w.caret_blink_visible = true;
                     w.file_menu_open = false;
                     w.clear_pointer_gesture();
@@ -434,7 +440,9 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
                     }
                 });
             }
-            tx.live_only();
+            if !modality_changed {
+                tx.live_only();
+            }
         }))
         .on_layout_tx(window_key.on_action_tx(|s, k, rect: [f32; 4], tx| {
             if let Some(w) = s.windows.get_mut(k) {

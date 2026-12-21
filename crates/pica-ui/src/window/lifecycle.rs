@@ -258,17 +258,19 @@ fn launcher_modifiers(s: &mut WorkbenchState, mods: rune::Mods, tx: &mut Tx) {
             mods.ctrl
         };
         w.input_modality
-            .sync_modifier_state(tx.key_modifier_state());
-        w.input_modality.request_os_probe();
+            .sync_modifiers(tx.key_modifier_state(), mods);
+        w.input_modality.schedule_os_probe(tx.clock());
     }
 }
 
 fn launcher_focus(s: &mut WorkbenchState, focused: bool, tx: &mut Tx) {
     if let Some(w) = s.windows.get_mut(WorkbenchState::event_key(tx)) {
         w.input_modality
-            .sync_modifier_state(tx.key_modifier_state());
+            .sync_modifiers(tx.key_modifier_state(), tx.mods());
         if focused {
             w.input_modality.request_os_probe();
+        } else {
+            w.input_modality.sync_shift(false);
         }
     }
     if !focused {

@@ -8,7 +8,7 @@ use pica_editor::{LeafKind, RunStyle, TokenClass};
 use rune::{Color, El, InlineAlign, InlineBox, Span, TextStyle, el, text};
 
 use crate::document::{LeafSnapshot, TextRun};
-use crate::input_modality::InputModality;
+use crate::input_modality::CaretModality;
 use crate::layout_engine::DocumentStyleSheet;
 use crate::theme::WorkbenchTheme;
 use crate::view::inline_html::{baseline_offset_for_style, script_font_size};
@@ -23,7 +23,7 @@ pub(crate) enum CaretDisplay {
         live_fill: rune::Live<Color>,
         onscreen: Rc<Cell<bool>>,
         upstream_right_dx: Option<f32>,
-        modality: InputModality,
+        modality: CaretModality,
     },
 }
 
@@ -35,9 +35,7 @@ impl CaretDisplay {
     ) -> Self {
         if is_focused_pane && window.editor_focused {
             let modality = window.caret_modality();
-            let blink_on = window.caret_blink_visible
-                || modality == InputModality::Composing
-                || rune::is_headless();
+            let blink_on = window.caret_blink_visible || modality.composing || rune::is_headless();
             let fill = if blink_on {
                 modality.caret_color(theme)
             } else {
@@ -63,21 +61,22 @@ impl CaretDisplay {
     }
 }
 
-/// Builds a zero-advance keyed inline slot and an unclipped pinned 2 pt caret bar
-/// with an optional borderless input-method modality micro-label (`En` / `中` / `A`).
+/// Builds a zero-advance keyed inline slot and an unclipped pinned caret bar
+/// whose thickness, serif geometry, color, and micro-label reflect live input
+/// method (`en` / `拼` / `五` / `双` / `Rime` / `中`) and case (`Shift` / `CAPS`).
 ///
 /// The inline box reserves `0.0` horizontal width and `font.size` height centered
 /// on the glyph metrics (`InlineAlign::TextCenter`), so mounting, moving, or
 /// updating modality never shifts glyphs horizontally or expands line height.
-/// Blinking drives `live_fill` directly without rebuilding `view()`, and
-/// `on_visible_any` pauses offscreen blink wakeups.
+/// Explicit dimensions on the pinned badge prevent out-of-flow layout from
+/// collapsing text inside the `0.0`-width inline slot.
 pub(crate) fn caret_slot(
     theme: WorkbenchTheme,
     font: TextStyle,
     blink_on: bool,
     live_fill: &rune::Live<Color>,
     onscreen: Rc<Cell<bool>>,
-    modality: InputModality,
+    modality: CaretModality,
 ) -> (InlineBox, El) {
     caret_slot_with_offset(
         theme,
@@ -97,10 +96,11 @@ pub(super) fn caret_slot_with_offset(
     live_fill: &rune::Live<Color>,
     onscreen: Rc<Cell<bool>>,
     offset_xy: [f32; 2],
-    modality: InputModality,
+    modality: CaretModality,
 ) -> (InlineBox, El) {
     let slot_h = font.size.max(1.0);
     let caret_h = (font.size * 1.2).min(font.line_px()).max(slot_h);
+    let caret_w = modality.caret_width();
     let top_offset = -((caret_h - slot_h) * 0.5) + offset_xy[1];
     let fill = if blink_on {
         modality.caret_color(theme)
@@ -112,7 +112,7 @@ pub(super) fn caret_slot_with_offset(
         .key(EDITOR_CARET)
         .no_scroll_anchor()
         .motion(rune::Spring::NONE)
-        .size(2.0, caret_h)
+        .size(caret_w, caret_h)
         .pin(Some(offset_xy[0]), Some(top_offset), None, None)
         .radius(1.0)
         .fill(fill)
@@ -130,39 +130,113 @@ pub(super) fn caret_slot_with_offset(
         .size(0.0, slot_h)
         .child(bar)
         .a11y_hidden();
+    // Geometric typographic caret cues: I-beam caps for Caps Lock, top cap for
+    // Shift/uppercase, and slate-blue baseline foot tick for idle CJK IME mode.
+    if modality.is_caps_lock() {
+        let cap_w = 6.0;
+        let cap_x = offset_xy[0] - (cap_w - caret_w) * 0.5;
+        let top_cap = el()
+            .no_scroll_anchor()
+            .motion(rune::Spring::NONE)
+            .size(cap_w, 1.5)
+            .pin(Some(cap_x), Some(top_offset), None, None)
+            .radius(0.75)
+            .fill(fill)
+            .live_fill(live_fill)
+            .a11y_hidden();
+        let bot_cap = el()
+            .no_scroll_anchor()
+            .motion(rune::Spring::NONE)
+            .size(cap_w, 1.5)
+            .pin(Some(cap_x), Some(top_offset + caret_h - 1.5), None, None)
+            .radius(0.75)
+            .fill(fill)
+            .live_fill(live_fill)
+            .a11y_hidden();
+        wrapper = wrapper.child(top_cap).child(bot_cap);
+    } else if modality.is_shift_or_upper_preedit() {
+        let cap_w = 5.0;
+        let cap_x = offset_xy[0] - (cap_w - caret_w) * 0.5;
+        let top_cap = el()
+            .no_scroll_anchor()
+            .motion(rune::Spring::NONE)
+            .size(cap_w, 1.5)
+            .pin(Some(cap_x), Some(top_offset), None, None)
+            .radius(0.75)
+            .fill(fill)
+            .live_fill(live_fill)
+            .a11y_hidden();
+        wrapper = wrapper.child(top_cap);
+    } else if modality.is_cjk() && !modality.composing {
+        let foot = el()
+            .no_scroll_anchor()
+            .motion(rune::Spring::NONE)
+            .size(4.5, 2.0)
+            .pin(
+                Some(offset_xy[0]),
+                Some(top_offset + caret_h - 2.0),
+                None,
+                None,
+            )
+            .radius(1.0)
+            .fill(fill)
+            .live_fill(live_fill)
+            .a11y_hidden();
+        wrapper = wrapper.child(foot);
+    }
     if let Some(tag) = modality.tag_label() {
-        let (label_font, label_color, label_bg, pad_x) = match modality {
-            InputModality::CapsLock => (
+        let (label_font, label_color, label_bg, pad_x) = if modality.is_caps_lock() {
+            (
                 TextStyle::new(9.0, 680.0).lh(11.0).mono(),
                 theme.paper,
-                theme.strong,
+                if modality.is_cjk() {
+                    theme.syntax.link
+                } else {
+                    theme.strong
+                },
+                3.5,
+            )
+        } else if modality.is_shift_or_upper_preedit() {
+            (
+                TextStyle::new(9.0, 640.0).lh(11.0).mono(),
+                if modality.is_cjk() {
+                    theme.syntax.link
+                } else {
+                    theme.strong
+                },
+                theme.paper.alpha(0.92),
                 3.0,
-            ),
-            InputModality::Chinese => (
-                TextStyle::new(9.5, 580.0).lh(11.0),
+            )
+        } else if modality.is_cjk() {
+            (
+                TextStyle::new(9.5, 600.0).lh(11.0),
                 theme.syntax.link,
-                theme.paper.alpha(0.86),
-                2.0,
-            ),
-            _ => (
-                TextStyle::new(9.0, 500.0).lh(11.0).mono(),
+                theme.paper.alpha(0.90),
+                2.5,
+            )
+        } else {
+            (
+                TextStyle::new(9.0, 520.0).lh(11.0).mono(),
                 theme.muted,
-                theme.paper.alpha(0.82),
-                2.0,
-            ),
+                theme.paper.alpha(0.86),
+                2.5,
+            )
         };
+        let badge_w = CaretModality::badge_width(tag);
+        let badge_h = 13.0;
         let flag = text(tag)
             .key(EDITOR_CARET_MODALITY)
             .no_scroll_anchor()
             .motion(rune::Spring::NONE)
+            .size(badge_w, badge_h)
             .pin(
-                Some(offset_xy[0] + 2.5),
-                Some(top_offset - 11.5),
+                Some(offset_xy[0] + caret_w + 1.5),
+                Some(top_offset - badge_h + 1.0),
                 None,
                 None,
             )
             .px(pad_x)
-            .py(0.5)
+            .py(1.0)
             .radius(2.0)
             .fill(label_bg)
             .font(label_font)

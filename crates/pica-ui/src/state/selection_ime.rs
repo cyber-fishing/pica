@@ -363,17 +363,21 @@ impl WindowViewMut<'_> {
         let Some(pane_id) = self.window.active_pane_id(id) else {
             return;
         };
-        let range = match &self.window.composition {
-            Some(composition) if composition.document == id && composition.pane == pane_id => self
-                .workspace
+        let prev_same = self
+            .window
+            .composition
+            .as_ref()
+            .filter(|c| c.document == id && c.pane == pane_id)
+            .map(|c| (c.text.clone(), c.caret_byte));
+        let range = if prev_same.is_some() {
+            self.workspace
                 .document(id)
                 .and_then(|document| document.pane(pane_id))
-                .and_then(PaneState::marked_range),
-            _ => {
-                self.cancel_composition();
-                self.document_and_pane(id)
-                    .map(|(_, pane)| pane.selections().primary().range())
-            }
+                .and_then(PaneState::marked_range)
+        } else {
+            self.cancel_composition();
+            self.document_and_pane(id)
+                .map(|(_, pane)| pane.selections().primary().range())
         };
         let Some(range) = range else {
             return;
@@ -388,6 +392,14 @@ impl WindowViewMut<'_> {
             pane.set_marked_range(Some(range));
         }
         let clamped_cursor = crate::input_modality::clamp_preedit_cursor(&text, cursor);
+        let caret_byte = crate::input_modality::resolve_preedit_caret(
+            &text,
+            clamped_cursor,
+            &clauses,
+            prev_same.as_ref().map(|(t, _)| t.as_str()),
+            prev_same.as_ref().map(|(_, c)| *c),
+        );
+        self.window.caret_affinity = None;
         self.window.input_modality.on_ime_preedit(&text);
         self.window.caret_blink_visible = true;
         self.window.composition = Some(Composition {
@@ -395,6 +407,7 @@ impl WindowViewMut<'_> {
             pane: pane_id,
             text,
             cursor: clamped_cursor,
+            caret_byte,
             clauses,
         });
     }

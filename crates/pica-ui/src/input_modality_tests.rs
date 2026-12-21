@@ -1,20 +1,25 @@
-//! Unit and live Rune runtime tests for Pinyin inline preedit caret tracking
-//! and caret input-method modality indicators (`En` / `中` / `A` / composing).
+//! Unit and live Rune runtime tests for Pinyin inline preedit caret tracking,
+//! selection replacement during preedit, macOS/Linux OS input-source parsing,
+//! and rendered caret modality + case indicators (`en` / `EN` / `CAPS` / `拼` /
+//! `拼⇧` / `拼·A` / `五` / `双` / `Rime`).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use rune::{Clause, Ime, Key, KeyEvent, KeyModifierState};
+use rune::{Clause, Ime, Key, KeyEvent, KeyModifierState, Mods, PhysicalInput};
 
 use crate::input_modality::{
-    BaseInputLanguage, InputModality, InputModalityTracker, OsInputSource, PreeditDisplay,
-    clamp_preedit_cursor, classify_engine_id,
+    CaretModality, CaseState, InputModalityTracker, PreeditDisplay, clamp_preedit_cursor,
+    resolve_preedit_caret,
+};
+use crate::input_modality_probe::{
+    InputMethodKind, OsInputSource, classify_engine_id, parse_macos_hitoolbox_sources,
 };
 use crate::state::WorkbenchRead as _;
 use crate::test_support::TestWorkbench;
 use crate::view::{EDITOR_CARET, EDITOR_CARET_MODALITY, EDITOR_KEY};
 
 #[test]
-fn preedit_cursor_clamps_multibyte_cjk_emoji_and_defaults_to_tail() {
+fn preedit_caret_resolution_tracks_growing_pinyin_even_with_zero_cursor() {
     let text = "拼音🙂测试";
     assert_eq!(PreeditDisplay::plain(text).caret_byte(), text.len());
 
@@ -24,170 +29,320 @@ fn preedit_cursor_clamps_multibyte_cjk_emoji_and_defaults_to_tail() {
     let pre = PreeditDisplay {
         text,
         cursor: clamped,
+        caret: resolve_preedit_caret(text, clamped, &[], None, None),
         clauses: &[],
     };
     assert_eq!(pre.caret_byte(), 6);
     assert!(text.is_char_boundary(pre.caret_byte()));
+
+    // OS IME sending default `Some((0, 0))` while Pinyin grows must advance to tail, NOT stay at 0!
+    let c1 = resolve_preedit_caret("n", Some((0, 0)), &[], None, None);
+    assert_eq!(c1, 1);
+    let c2 = resolve_preedit_caret("ni", Some((0, 0)), &[], Some("n"), Some(c1));
+    assert_eq!(c2, 2);
+    let c3 = resolve_preedit_caret("ni'hao", Some((0, 0)), &[], Some("ni"), Some(c2));
+    assert_eq!(c3, 6);
+
+    // Segmented Pinyin with target clause + `Some((0, 0))` places caret at target clause end.
+    let seg = "你好shi'jie";
+    let clauses = [Clause::new(0..6), Clause::new(6..seg.len()).target()];
+    let c_seg = resolve_preedit_caret(seg, Some((0, 0)), &clauses, Some("ni'hao"), Some(c3));
+    assert_eq!(c_seg, seg.len());
+
+    // Explicit leftward arrow to byte 0 within the SAME unchanged text still honors byte 0.
+    let c_back = resolve_preedit_caret("ni'hao", Some((0, 0)), &[], Some("ni'hao"), Some(6));
+    assert_eq!(c_back, 0);
 }
 
 #[test]
-fn modality_tracker_transitions_and_caps_lock_priority() {
+fn modality_tracker_models_input_methods_shift_caps_lock_and_macos_plist() {
     let mut tracker = InputModalityTracker::new();
-    assert_eq!(tracker.modality(false), InputModality::Unknown);
-    assert_eq!(tracker.modality(false).tag_label(), None);
+    // Defaults cleanly to English lowercase (`en`) on focus before first keystroke.
+    assert_eq!(tracker.modality(None).tag_label(), Some("en"));
+    assert_eq!(tracker.modality(None).case, CaseState::Lower);
 
-    // Typing ASCII switches to English (`En`).
-    assert!(tracker.on_key_text("a"));
-    assert_eq!(tracker.modality(false), InputModality::English);
-    assert_eq!(tracker.modality(false).tag_label(), Some("En"));
+    // Holding Shift switches immediately to `EN`.
+    assert!(tracker.sync_shift(true));
+    assert_eq!(tracker.modality(None).tag_label(), Some("EN"));
+    assert!(tracker.sync_shift(false));
+    assert_eq!(tracker.modality(None).tag_label(), Some("en"));
 
-    // Spaces and digits are ambiguous and keep the previous language.
-    assert!(!tracker.on_key_text(" "));
-    assert!(!tracker.on_key_text("42"));
-    assert_eq!(tracker.modality(false), InputModality::English);
-
-    // Pinyin preedit enters Composing (hides tag) and latches Chinese mode.
+    // Pinyin preedit latches Pinyin; lowercase hides badge, uppercase shows `⇧A`.
     assert!(tracker.on_ime_preedit("nihao"));
-    assert_eq!(tracker.modality(true), InputModality::Composing);
-    assert_eq!(tracker.modality(true).tag_label(), None);
+    assert_eq!(tracker.modality(Some("nihao")).tag_label(), None);
+    assert_eq!(tracker.modality(Some("Nihao")).tag_label(), Some("⇧A"));
 
-    // Committing CJK settles in Chinese (`中`).
+    // Committing CJK settles in Pinyin (`拼`), and Shift / Caps Lock show `拼⇧` / `拼·A`.
     tracker.on_ime_commit("你好", true);
-    assert_eq!(tracker.modality(false), InputModality::Chinese);
-    assert_eq!(tracker.modality(false).tag_label(), Some("中"));
+    assert_eq!(tracker.modality(None).tag_label(), Some("拼"));
+    tracker.sync_shift(true);
+    assert_eq!(tracker.modality(None).tag_label(), Some("拼⇧"));
+    tracker.sync_modifier_state(KeyModifierState::default().with_caps_lock(true));
+    assert_eq!(tracker.modality(None).tag_label(), Some("拼·A"));
+    assert_eq!(tracker.modality(Some("nihao")).tag_label(), Some("A"));
 
-    // Committing raw Latin letters from an active Pinyin session keeps Chinese mode.
-    tracker.on_ime_commit("pica", true);
-    assert_eq!(tracker.modality(false), InputModality::Chinese);
+    // Switching back to English with Caps Lock still on shows `CAPS`.
+    tracker.on_key_text("A");
+    assert_eq!(tracker.modality(None).tag_label(), Some("CAPS"));
+    tracker.sync_modifiers(KeyModifierState::default(), Mods::default());
+    assert_eq!(tracker.modality(None).tag_label(), Some("en"));
 
-    // Non-composing Linux ASCII commit flips to English.
-    assert!(tracker.on_ime_commit("x", false));
-    assert_eq!(tracker.modality(false), InputModality::English);
-
-    // Caps Lock overrides both English and Chinese until toggled off.
-    assert!(tracker.sync_modifier_state(KeyModifierState::default().with_caps_lock(true)));
-    assert_eq!(tracker.modality(false), InputModality::CapsLock);
-    assert_eq!(tracker.modality(true), InputModality::CapsLock);
-    assert_eq!(tracker.modality(false).tag_label(), Some("A"));
-
-    assert!(tracker.sync_modifier_state(KeyModifierState::default()));
-    assert_eq!(tracker.modality(false), InputModality::English);
-
-    // OS input-source classification covers macOS, Linux Fcitx5/IBus, and native sub-mode.
+    // Engine ID classification across macOS / Linux / Windows IMEs.
     assert_eq!(
         classify_engine_id("com.apple.inputmethod.SCIM.ITABC"),
-        BaseInputLanguage::Chinese
-    );
-    assert_eq!(classify_engine_id("pinyin"), BaseInputLanguage::Chinese);
-    assert_eq!(
-        classify_engine_id("keyboard-us"),
-        BaseInputLanguage::English
+        InputMethodKind::Pinyin
     );
     assert_eq!(
-        classify_engine_id("xkb:us::eng"),
-        BaseInputLanguage::English
+        classify_engine_id("com.apple.inputmethod.SCIM.Shuangpin"),
+        InputMethodKind::Shuangpin
     );
+    assert_eq!(
+        classify_engine_id("com.apple.inputmethod.SCIM.WBX"),
+        InputMethodKind::Wubi
+    );
+    assert_eq!(
+        classify_engine_id("im.rime.inputmethod.Squirrel"),
+        InputMethodKind::Rime
+    );
+    assert_eq!(classify_engine_id("keyboard-us"), InputMethodKind::English);
+    assert_eq!(classify_engine_id("xkb:us::eng"), InputMethodKind::English);
+    assert_eq!(classify_engine_id("mozc"), InputMethodKind::Japanese);
+    assert_eq!(classify_engine_id("hangul"), InputMethodKind::Korean);
+
+    // Native-mode toggle on Rime/Fcitx5 flips cleanly between `Rime` and `en`.
     assert!(tracker.apply_os_source(&OsInputSource {
         id: "rime".to_owned(),
         is_ime: true,
         native_mode: true,
     }));
-    assert_eq!(tracker.modality(false), InputModality::Chinese);
+    assert_eq!(tracker.modality(None).tag_label(), Some("Rime"));
     assert!(tracker.apply_os_source(&OsInputSource {
         id: "rime".to_owned(),
         is_ime: true,
         native_mode: false,
     }));
-    assert_eq!(tracker.modality(false), InputModality::English);
+    assert_eq!(tracker.modality(None).tag_label(), Some("en"));
+
+    // macOS `defaults read com.apple.HIToolbox AppleSelectedInputSources` parser
+    // (including real macOS 2-entry array where underlying ABC layout precedes SCIM Input Mode).
+    let mac_pinyin = r#"(
+        {
+            InputSourceKind = "Keyboard Layout";
+            "KeyboardLayout ID" = 252;
+            "KeyboardLayout Name" = ABC;
+        },
+        {
+            "Bundle ID" = "com.apple.inputmethod.SCIM";
+            "Input Mode" = "com.apple.inputmethod.SCIM.ITABC";
+            InputSourceKind = "Input Mode";
+        }
+    )"#;
+    let parsed_py = parse_macos_hitoolbox_sources(mac_pinyin).expect("macos pinyin");
+    assert_eq!(parsed_py.kind(), InputMethodKind::Pinyin);
+
+    let mac_abc = r#"(
+        {
+            InputSourceKind = "Keyboard Layout";
+            "KeyboardLayout ID" = 252;
+            "KeyboardLayout Name" = ABC;
+        }
+    )"#;
+    let parsed_abc = parse_macos_hitoolbox_sources(mac_abc).expect("macos abc");
+    assert_eq!(parsed_abc.kind(), InputMethodKind::English);
+
+    let mac_rime = r#"(
+        {
+            "Bundle ID" = "im.rime.inputmethod.Squirrel";
+            InputSourceKind = "Keyboard Input Method";
+        }
+    )"#;
+    let parsed_rime = parse_macos_hitoolbox_sources(mac_rime).expect("macos rime");
+    assert_eq!(parsed_rime.kind(), InputMethodKind::Rime);
 }
 
 #[test]
-fn pinyin_preedit_advances_visible_caret_and_replaces_cleanly_on_commit() {
+fn pinyin_preedit_advances_caret_with_zero_cursor_and_renders_visible_modality_badges() {
     let mut rt = TestWorkbench::new()
         .with_file("ime.md", "前缀🙂\r\n")
         .open_markdown("ime.md")
         .boot_ime_app((900.0, 650.0), true);
     rt.click(EDITOR_KEY);
-    // Move to end of line 1 (`前缀🙂|`).
     rt.key(KeyEvent::from(Key::End));
     rt.step();
     rt.settle();
     rt.ime(Ime::Enabled);
     rt.step();
 
+    // Initial state on focus MUST render a visible, non-zero-width `en` badge!
+    let init_badge = rt.element(EDITOR_CARET_MODALITY);
+    assert_eq!(init_badge.text.as_deref(), Some("en"));
+    let init_rect = rt.element_rect(EDITOR_CARET_MODALITY);
+    assert!(
+        init_rect[2] >= 18.0 && init_rect[3] >= 11.0,
+        "modality badge must not collapse to zero width inside 0-width caret slot: {init_rect:?}"
+    );
+
     let x_before = rt.element_rect(EDITOR_CARET)[0];
 
-    // Step 1: Pinyin `n` -> `ni` -> `nihao`: caret must advance monotonically with input,
-    // and the modality flag hides during active composition so it never collides with candidates.
-    rt.ime(Ime::Preedit("n".to_owned(), Some((1, 1)), Vec::new()));
+    // Step 1: OS IME emits `Some((0, 0))` while Pinyin grows (`n` -> `ni'hao` -> `ni'hao'shi'jie`).
+    // Caret MUST move forward on every keystroke instead of staying frozen on the left!
+    rt.ime(Ime::Preedit("n".to_owned(), Some((0, 0)), Vec::new()));
     rt.step();
     let x_n = rt.element_rect(EDITOR_CARET)[0];
     assert!(
         x_n > x_before,
-        "caret must move right after Pinyin 'n': before={x_before}, after={x_n}"
+        "caret must advance on Pinyin 'n' even when OS reports (0, 0): before={x_before}, n={x_n}"
     );
     assert!(rt.find(EDITOR_CARET_MODALITY).is_none());
 
     rt.ime(Ime::Preedit(
-        "nihao".to_owned(),
-        Some((5, 5)),
-        vec![Clause::new(0..5).target()],
+        "ni'hao".to_owned(),
+        Some((0, 0)),
+        vec![Clause::new(0..6).target()],
     ));
     rt.step();
     let x_nihao = rt.element_rect(EDITOR_CARET)[0];
     assert!(
         x_nihao > x_n,
-        "caret must track Pinyin growth 'n' -> 'nihao': n={x_n}, nihao={x_nihao}"
+        "caret must advance on segmented Pinyin 'ni'hao': n={x_n}, nihao={x_nihao}"
     );
 
-    // Step 2: OS moves cursor inside preedit (`ni|hao`): caret follows back left.
-    rt.ime(Ime::Preedit("nihao".to_owned(), Some((2, 2)), Vec::new()));
+    rt.ime(Ime::Preedit(
+        "ni'hao'shi'jie".to_owned(),
+        Some((0, 0)),
+        vec![Clause::new(0..6), Clause::new(6..14).target()],
+    ));
     rt.step();
-    let x_mid = rt.element_rect(EDITOR_CARET)[0];
+    let x_long = rt.element_rect(EDITOR_CARET)[0];
     assert!(
-        x_mid > x_n && x_mid < x_nihao,
-        "caret must track mid-preedit cursor: n={x_n}, mid={x_mid}, nihao={x_nihao}"
+        x_long > x_nihao,
+        "caret must keep advancing as Pinyin segments grow: nihao={x_nihao}, long={x_long}"
     );
 
-    // Step 3: Commit Chinese text -> replaces Pinyin cleanly and exposes `中` caret indicator.
-    rt.ime(Ime::Commit("你好".to_owned()));
+    // Step 2: Uppercase Pinyin shows `⇧A` with real visible dimensions.
+    rt.ime(Ime::Preedit("Pica".to_owned(), Some((4, 4)), Vec::new()));
+    rt.step();
+    assert_eq!(
+        rt.element(EDITOR_CARET_MODALITY).text.as_deref(),
+        Some("⇧A")
+    );
+    let upper_pre_rect = rt.element_rect(EDITOR_CARET_MODALITY);
+    assert!(upper_pre_rect[2] >= 20.0 && upper_pre_rect[3] >= 11.0);
+
+    // Step 3: Commit Chinese text -> replaces Pinyin cleanly and displays visible `拼` badge.
+    rt.ime(Ime::Commit("你好世界".to_owned()));
     rt.step();
     rt.settle();
     let active = rt.state.active_document().unwrap();
     assert_eq!(
         rt.state.document_text(active).as_deref(),
-        Some("前缀🙂你好\r\n")
+        Some("前缀🙂你好世界\r\n")
     );
     assert!(rt.element_rect(EDITOR_CARET)[0] > x_before);
     assert_eq!(
         rt.element(EDITOR_CARET_MODALITY).text.as_deref(),
-        Some("中")
+        Some("拼")
+    );
+    let py_rect = rt.element_rect(EDITOR_CARET_MODALITY);
+    assert!(
+        py_rect[2] >= 18.0 && py_rect[3] >= 11.0,
+        "Pinyin badge must render with visible dimensions: {py_rect:?}"
     );
 
-    // Step 4: Direct ASCII keystroke switches caret indicator to `En` without leaf jitter.
+    // Step 4: Physical Shift press updates Pinyin caret immediately to `拼⇧` without leaf jitter.
     let leaf_key = rt
         .elements()
         .into_iter()
         .filter_map(|e| e.key)
         .find(|k| k.starts_with("leaf-"))
         .expect("leaf key");
-    let leaf_rect_before_en = rt.element_rect(&leaf_key);
+    let leaf_rect_before = rt.element_rect(&leaf_key);
+    let shift_mods = Mods {
+        shift: true,
+        ..Mods::default()
+    };
+    rt.physical_input(PhysicalInput::Modifiers(shift_mods));
+    rt.step();
+    assert_eq!(
+        rt.element(EDITOR_CARET_MODALITY).text.as_deref(),
+        Some("拼⇧")
+    );
+    assert_eq!(rt.element_rect(&leaf_key), leaf_rect_before);
+    rt.physical_input(PhysicalInput::Modifiers(Mods::default()));
+    rt.step();
+    assert_eq!(
+        rt.element(EDITOR_CARET_MODALITY).text.as_deref(),
+        Some("拼")
+    );
+
+    // Step 5: Direct ASCII keystroke switches caret indicator to `en`; Caps Lock shows `CAPS`
+    // and widens the caret bar to 2.5 pt without shifting the document leaf!
     rt.key(KeyEvent::from(Key::Text("a".to_owned())));
     rt.step();
     assert_eq!(
         rt.element(EDITOR_CARET_MODALITY).text.as_deref(),
-        Some("En")
+        Some("en")
     );
-    assert_eq!(rt.element_rect(&leaf_key)[1], leaf_rect_before_en[1]);
+    assert_eq!(rt.element_rect(&leaf_key)[1], leaf_rect_before[1]);
 
-    // Step 5: Caps Lock shows `A` without shifting document leaf position.
     rt.main_win_mut()
         .input_modality
         .sync_modifier_state(KeyModifierState::default().with_caps_lock(true));
     rt.invalidate();
     rt.step();
-    assert_eq!(rt.element(EDITOR_CARET_MODALITY).text.as_deref(), Some("A"));
-    assert_eq!(rt.element_rect(&leaf_key), leaf_rect_before_en);
+    assert_eq!(
+        rt.element(EDITOR_CARET_MODALITY).text.as_deref(),
+        Some("CAPS")
+    );
+    let caps_badge_rect = rt.element_rect(EDITOR_CARET_MODALITY);
+    assert!(
+        caps_badge_rect[2] >= 30.0 && caps_badge_rect[3] >= 11.0,
+        "CAPS badge must render full width: {caps_badge_rect:?}"
+    );
+    assert!(
+        (rt.element_rect(EDITOR_CARET)[2] - 2.5).abs() < 0.05,
+        "Caps Lock caret width must expand to 2.5pt"
+    );
+    assert_eq!(rt.element_rect(&leaf_key), leaf_rect_before);
+}
+
+#[test]
+fn pinyin_preedit_visually_replaces_selected_text_and_commits_cleanly() {
+    let mut rt = TestWorkbench::new()
+        .with_file("replace.md", "前旧词后")
+        .open_markdown("replace.md")
+        .boot_ime_app((900.0, 650.0), true);
+    rt.click(EDITOR_KEY);
+    rt.step();
+    // Select `"旧词"` (bytes 3..9).
+    rt.with_tx(|s, _| {
+        s.select_buffer_range(
+            pica_buffer::BufferOffset::new(3)..pica_buffer::BufferOffset::new(9),
+            false,
+        );
+    });
+    rt.step();
+    rt.ime(Ime::Enabled);
+    rt.step();
+
+    rt.ime(Ime::Preedit("xin".to_owned(), Some((0, 0)), Vec::new()));
+    rt.step();
+    let leaf_key = rt
+        .elements()
+        .into_iter()
+        .filter_map(|e| e.key)
+        .find(|k| k.starts_with("leaf-"))
+        .expect("leaf key");
+    assert_eq!(
+        rt.element(&leaf_key).text.as_deref(),
+        Some("前xin后"),
+        "preedit must visually replace selected text instead of leaving old selection trailing"
+    );
+
+    rt.ime(Ime::Commit("新".to_owned()));
+    rt.step();
+    let active = rt.state.active_document().unwrap();
+    assert_eq!(rt.state.document_text(active).as_deref(), Some("前新后"));
 }
 
 #[test]
@@ -204,11 +359,12 @@ fn trailing_empty_line_pinyin_preedit_advances_caret() {
     rt.step();
 
     let x0 = rt.element_rect(EDITOR_CARET)[0];
-    rt.ime(Ime::Preedit("shijie".to_owned(), None, Vec::new()));
+    rt.ime(Ime::Preedit("shijie".to_owned(), Some((0, 0)), Vec::new()));
     rt.step();
     let x1 = rt.element_rect(EDITOR_CARET)[0];
     assert!(
         x1 > x0,
-        "trailing blank line caret must advance with Pinyin preedit: x0={x0}, x1={x1}"
+        "trailing blank line caret must advance with Pinyin preedit even on (0, 0): x0={x0}, x1={x1}"
     );
+    let _ = CaretModality::badge_width("Rime·A");
 }

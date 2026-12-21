@@ -466,6 +466,10 @@ fn document_view_inner(
                 if focused {
                     w.window.editor_focused = true;
                     w.window.media_player_focus_index = None;
+                    w.window
+                        .input_modality
+                        .sync_modifiers(tx.key_modifier_state(), tx.mods());
+                    w.window.input_modality.request_os_probe();
                     w.touch_caret(clock);
                 } else {
                     // Only clear focus & cancel in-flight pointer hits when blur was NOT caused
@@ -495,6 +499,31 @@ fn document_view_inner(
                     }
                 }
             });
+        })
+        .on_physical_input(|s: &mut WorkbenchState, event, tx| {
+            let key = WorkbenchState::event_key(tx).to_owned();
+            let changed = s.windows.get_mut(&key).is_some_and(|w| {
+                w.input_modality.on_physical_input(
+                    event,
+                    tx.key_modifier_state(),
+                    tx.mods(),
+                    tx.clock(),
+                )
+            });
+            let commit = changed
+                && matches!(
+                    event,
+                    rune::PhysicalInput::Modifiers(_)
+                        | rune::PhysicalInput::FocusLost
+                        | rune::PhysicalInput::Key {
+                            key: rune::PhysicalKeyCode::CapsLock,
+                            ..
+                        }
+                );
+            if !commit {
+                tx.live_only();
+            }
+            commit
         })
         .on_key(|s: &mut WorkbenchState, event, tx| {
             // IME, popovers and Find take Escape before the comparison.

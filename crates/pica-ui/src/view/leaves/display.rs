@@ -59,6 +59,7 @@ pub(in crate::view) fn leaf_display(
     let mut baseline_offsets: Vec<(Range<usize>, f32)> = Vec::new();
     let mut span_boxes: Vec<(Range<usize>, rune::SpanBox)> = Vec::new();
     let mut caret_at = None;
+    let mut marked_visual: Option<Range<usize>> = None;
     let mut fallback_caret_after: Option<usize> = None;
     let mut fallback_caret_before: Option<usize> = None;
     let mut highlights: Vec<(Range<usize>, Color)> = Vec::new();
@@ -453,13 +454,18 @@ pub(in crate::view) fn leaf_display(
                 fallback_caret_before = Some(start);
             }
         }
-        if preedit.is_none()
-            && let Some(sel) = map_buf_range(selection, &content)
-        {
-            if run.range.contains(&selection.start) {
-                selection_mark = Some(highlights.len());
+        if let Some(sel) = map_buf_range(selection, &content) {
+            if preedit.is_some() {
+                marked_visual = Some(match marked_visual {
+                    Some(prev) => prev.start.min(sel.start)..prev.end.max(sel.end),
+                    None => sel,
+                });
+            } else {
+                if run.range.contains(&selection.start) {
+                    selection_mark = Some(highlights.len());
+                }
+                highlights.push((sel, theme.selection));
             }
-            highlights.push((sel, theme.selection));
         }
         for (match_range, is_active) in find_matches.paint_ranges(&run.range) {
             if let Some(m) = map_buf_range(&match_range, &content) {
@@ -538,29 +544,82 @@ pub(in crate::view) fn leaf_display(
             .then_some((s..e, img))
         })
         .collect();
-    let preedit_start = caret_at.and_then(|at| {
+    let preedit_splice = caret_at.and_then(|at| {
         preedit.map(|pre| {
-            content.insert_str(at, pre.text);
-            (at, pre)
+            let (start, removed) = match marked_visual {
+                Some(r)
+                    if r.start < r.end
+                        && r.end <= content.len()
+                        && content.is_char_boundary(r.start)
+                        && content.is_char_boundary(r.end) =>
+                {
+                    content.replace_range(r.clone(), pre.text);
+                    (r.start, r.end - r.start)
+                }
+                _ => {
+                    content.insert_str(at, pre.text);
+                    (at, 0)
+                }
+            };
+            (start, removed, pre)
         })
     });
-    if let Some((start, pre)) = preedit_start {
+    if let Some((start, removed, pre)) = preedit_splice {
         let len = pre.text.len();
-        shift_spans_and_strikes(&mut spans, &mut strikes, start, len);
-        shift_highlights(&mut highlights, start, len);
-        shift_ranged_items(&mut baseline_offsets, start, len);
-        shift_ranged_items(&mut span_boxes, start, len);
-        for (w_at, ..) in &mut inline_widgets {
-            if *w_at > start {
-                *w_at += len;
+        if removed > 0 {
+            let old_end = start + removed;
+            let remap = |off: usize| -> usize {
+                if off <= start {
+                    off
+                } else if off < old_end {
+                    start + len
+                } else {
+                    off - removed + len
+                }
+            };
+            fn remap_ranged<T>(items: &mut Vec<(Range<usize>, T)>, f: impl Fn(usize) -> usize) {
+                items.retain_mut(|(r, _)| {
+                    r.start = f(r.start);
+                    r.end = f(r.end);
+                    r.start < r.end
+                });
             }
-        }
-        for (img_range, _) in &mut resolved_inline_images {
-            if img_range.start >= start {
-                img_range.start += len;
-                img_range.end += len;
-            } else if img_range.end > start {
-                img_range.end += len;
+            spans.retain_mut(|s| {
+                s.start = remap(s.start as usize) as u32;
+                s.end = remap(s.end as usize) as u32;
+                s.start < s.end
+            });
+            strikes.retain_mut(|(s, e, _)| {
+                *s = remap(*s);
+                *e = remap(*e);
+                *s < *e
+            });
+            remap_ranged(&mut highlights, remap);
+            remap_ranged(&mut baseline_offsets, remap);
+            remap_ranged(&mut span_boxes, remap);
+            remap_ranged(&mut resolved_inline_images, remap);
+            for (w_at, ..) in &mut inline_widgets {
+                if *w_at > start {
+                    *w_at = remap(*w_at);
+                }
+            }
+        } else {
+            shift_spans_and_strikes(&mut spans, &mut strikes, start, len);
+            shift_highlights(&mut highlights, start, len);
+            shift_ranged_items(&mut baseline_offsets, start, len);
+            shift_ranged_items(&mut span_boxes, start, len);
+            for (w_at, ..) in &mut inline_widgets {
+                if *w_at > start {
+                    *w_at += len;
+                }
+            }
+            for (img_range, _) in &mut resolved_inline_images {
+                if img_range.start >= start {
+                    img_range.start += len;
+                    img_range.end += len;
+                } else if img_range.end > start {
+                    img_range.end += len;
+                }
             }
         }
         pre.push_styled_spans(start, theme, &mut spans, &mut highlights);

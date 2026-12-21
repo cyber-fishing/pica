@@ -80,6 +80,7 @@ pub(super) struct Composition {
     pub(super) pane: PaneId,
     pub(super) text: String,
     pub(super) cursor: Option<(usize, usize)>,
+    pub(super) caret_byte: usize,
     pub(super) clauses: Vec<rune::Clause>,
 }
 
@@ -610,8 +611,9 @@ impl WindowState {
 
     /// Resolved caret input-method modality for this window.
     #[must_use]
-    pub(crate) fn caret_modality(&self) -> crate::input_modality::InputModality {
-        self.input_modality.modality(self.composition.is_some())
+    pub(crate) fn caret_modality(&self) -> crate::input_modality::CaretModality {
+        self.input_modality
+            .modality(self.composition.as_ref().map(|c| c.text.as_str()))
     }
 
     /// Whether a blocking modal, drawer, palette, or settings/studio overlay currently

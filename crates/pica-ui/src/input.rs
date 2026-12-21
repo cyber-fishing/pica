@@ -219,10 +219,11 @@ pub fn paste_content<S: WindowHost>(state: &mut S, content: &ClipboardContent, t
 }
 
 fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> bool {
+    state.window.input_modality.sync_shift(event.mods.shift);
     state
         .window
         .input_modality
-        .on_key_event(tx.key_modifier_state(), &event.key);
+        .on_key_event(tx.key_modifier_state(), &event.key, tx.clock());
     if !state.editor_accepts_input(tx) {
         return false;
     }
@@ -476,23 +477,17 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
     handled
 }
 
-/// Handles Rune's app-owned IME stream for the focused Pica editor.
-///
-/// `App::on_ime` installs this function. Preedit remains transient in
-/// `WindowViewMut<'_>` and never changes the Rope. Commit goes through the normal
-/// Pica insertion command exactly once. Rune already clears preedit before a
-/// mid-composition `Disabled`, and cancelling again is harmless.
-///
-/// Reconversion ([`Ime::Select`]) is not yet represented by the workbench API;
-/// it returns `false` without changing the selection or composition.
+/// Handles Rune's app-owned IME stream for the focused Pica editor (`App::on_ime`).
+/// Preedit stays transient in `WindowViewMut<'_>`, commits run once through plain insert,
+/// and reconversion (`Ime::Select`) currently returns `false`.
 fn ime_window(state: &mut WindowViewMut<'_>, event: &Ime, tx: &mut Tx) -> bool {
     let im = &mut state.window.input_modality;
-    im.sync_modifier_state(tx.key_modifier_state());
+    im.sync_modifiers(tx.key_modifier_state(), tx.mods());
     let composing = state.composition_text().is_some();
     if matches!(event, Ime::Disabled) {
         state.window.ime_cancelled_waiting_reset = false;
         state.ime_cancel();
-        state.window.input_modality.request_os_probe();
+        state.window.input_modality.schedule_os_probe(tx.clock());
         return composing;
     }
     if !state.editor_accepts_input(tx) || state.is_read_only() {
@@ -530,7 +525,7 @@ fn ime_window(state: &mut WindowViewMut<'_>, event: &Ime, tx: &mut Tx) -> bool {
         }
         Ime::Enabled => {
             state.window.ime_cancelled_waiting_reset = false;
-            state.window.input_modality.request_os_probe();
+            state.window.input_modality.schedule_os_probe(tx.clock());
             true
         }
         Ime::Disabled | Ime::Select(_) => false,

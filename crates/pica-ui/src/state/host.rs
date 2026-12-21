@@ -639,6 +639,7 @@ pub(crate) trait WorkbenchRead {
             .map(|value| crate::input_modality::PreeditDisplay {
                 text: value.text.as_str(),
                 cursor: value.cursor,
+                caret: value.caret_byte,
                 clauses: value.clauses.as_slice(),
             })
     }

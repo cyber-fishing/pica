@@ -48,6 +48,14 @@ pub(super) fn poll_caret_blink_and_surface_sync(
         changed = true;
     }
 
+    if ctx
+        .window
+        .input_modality
+        .sync_modifiers(tx.key_modifier_state(), tx.mods())
+    {
+        changed = true;
+    }
+    ctx.window.input_modality.poll_delayed_probe(now, tx);
     if ctx.window.input_modality.poll_os_probe() {
         changed = true;
     }
@@ -57,7 +65,7 @@ pub(super) fn poll_caret_blink_and_surface_sync(
         crate::settings_host::theme_for_settings(applied, ctx.window.last_system_dark.get());
     let modality = ctx.window.caret_modality();
     let caret_color = modality.caret_color(theme);
-    let composing = modality == crate::input_modality::InputModality::Composing;
+    let composing = modality.composing;
     const BLINK_PERIOD: f64 = 0.55;
     const BLINK_IDLE_LIMIT_SECS: f64 = 60.0;
     let elapsed = (now - ctx.window.caret_activity_at).max(0.0);

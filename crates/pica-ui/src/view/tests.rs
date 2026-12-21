@@ -2070,12 +2070,12 @@ fn ime_preedit_shifts_find_agent_and_diagnostic_highlights_preserving_selection_
         &snap.blocks[0].leaves[0],
         Some(BufferOffset::ZERO),
         ProjectionPolicy::LiveWysiwyg,
-        &(BufferOffset::new(0)..BufferOffset::new(4)),
-        &[(cd_range.clone(), true), (ab_range, false)],
+        &(BufferOffset::ZERO..BufferOffset::ZERO),
+        &[(cd_range.clone(), true), (ab_range.clone(), false)],
         std::slice::from_ref(&cd_range),
         &[(
             0,
-            diag_range,
+            diag_range.clone(),
             DiagnosticSeverity::Error,
             "E1",
             "err".to_owned(),
@@ -2086,12 +2086,6 @@ fn ime_preedit_shifts_find_agent_and_diagnostic_highlights_preserving_selection_
         &sheet,
     );
     assert_eq!(with_preedit.text, "xabcd");
-    assert!(
-        !with_preedit
-            .highlights
-            .iter()
-            .any(|(_, c)| *c == theme.selection)
-    );
     assert!(
         with_preedit
             .highlights
@@ -2123,6 +2117,35 @@ fn ime_preedit_shifts_find_agent_and_diagnostic_highlights_preserving_selection_
             .spans
             .iter()
             .any(|sp| sp.start == 2 && sp.end == 5 && sp.underline == Some(sev_ul))
+    );
+
+    // Non-empty selection is visually replaced in-place by active preedit while
+    // suppressing the selection highlight rectangle.
+    let replacing_selection = call_leaf_display(
+        &snap.blocks[0].leaves[0],
+        Some(BufferOffset::ZERO),
+        ProjectionPolicy::LiveWysiwyg,
+        &(BufferOffset::new(0)..BufferOffset::new(4)),
+        &[(cd_range.clone(), true), (ab_range, false)],
+        std::slice::from_ref(&cd_range),
+        &[(
+            0,
+            diag_range,
+            DiagnosticSeverity::Error,
+            "E1",
+            "err".to_owned(),
+        )],
+        None,
+        Some("x"),
+        theme,
+        &sheet,
+    );
+    assert_eq!(replacing_selection.text, "x");
+    assert!(
+        !replacing_selection
+            .highlights
+            .iter()
+            .any(|(_, c)| *c == theme.selection)
     );
 
     let crlf_src = "ab\r\ncd ef";

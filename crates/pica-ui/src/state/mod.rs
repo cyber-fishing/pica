@@ -71,6 +71,7 @@ pub(crate) fn setup(state: &mut WorkbenchState, waker: rune::Waker) {
     state.app.install_waker(waker.clone());
     for window in state.windows.values_mut() {
         install_waker_on_window(window, &waker);
+        window.input_modality.request_os_probe();
     }
 }
 
