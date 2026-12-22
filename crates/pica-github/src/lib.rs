@@ -1,7 +1,8 @@
 //! GitHub account and release-check support for Pica: sign-in with the OAuth
 //! device flow, the signed-in session kept in the operating system's credential
-//! store, the REST calls Pica makes (user, repositories, GitHub Pages), and
-//! bounded release checks and verified package downloads ([`release`]).
+//! store, the REST calls Pica makes (user, repositories, branches, contents,
+//! GitHub Pages), and bounded release checks and verified package downloads
+//! ([`release`]).
 //!
 //! The crate never depends on UI frameworks and never keeps a token outside a
 //! [`TokenStore`]. Account calls use only github.com and api.github.com.
@@ -14,6 +15,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 mod auth;
 mod client;
+mod contents;
 mod device;
 mod endpoints;
 mod error;
@@ -44,6 +46,9 @@ pub(crate) fn lock_or_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 pub use client::Client;
+pub use contents::{
+    BranchSummary, FileCommitResult, FileContent, RepoTree, TreeEntry, TreeEntryKind,
+};
 pub use device::DeviceCode;
 pub use endpoints::Endpoints;
 pub use error::GitHubError;
@@ -57,5 +62,5 @@ pub use user::User;
 /// The OAuth App's client id. It is public and there is no client secret.
 pub const CLIENT_ID: &str = "Ov23liocQcpH3o674ptR";
 
-/// The scopes Pica asks for: public repositories and the signed-in profile.
-pub const SCOPES: &str = "public_repo read:user";
+/// The scopes Pica asks for: public and private repositories and the signed-in profile.
+pub const SCOPES: &str = "repo read:user";

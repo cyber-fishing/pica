@@ -149,6 +149,27 @@ impl Client {
         })
     }
 
+    /// Lists repositories accessible to the signed-in account, ordered by most
+    /// recently updated (up to 100 entries).
+    ///
+    /// # Errors
+    ///
+    /// The transport errors, [`GitHubError::NeedsSignIn`],
+    /// [`GitHubError::RateLimited`], [`GitHubError::Forbidden`], and
+    /// [`GitHubError::Protocol`] for an answer Pica cannot read or a repository
+    /// address off `github.com`.
+    pub fn list_repos(&self, session: &mut Session) -> Result<Vec<Repo>, GitHubError> {
+        const PATH: &str = "/user/repos?sort=updated&per_page=100&affiliation=owner,collaborator,organization_member";
+        self.with_session(session, |client, token| {
+            let reply = client.api_get(PATH, token)?;
+            if !reply.is_success() {
+                return Err(reply.failure());
+            }
+            let bodies: Vec<RepoBody> = reply.json()?;
+            bodies.into_iter().map(repo_from_body).collect()
+        })
+    }
+
     /// Looks up `owner/name`. `Ok(None)` when there is no such repository.
     ///
     /// # Errors
@@ -182,6 +203,12 @@ impl Client {
 /// that a push can never be pointed elsewhere.
 fn parse_repo(reply: &Reply) -> Result<Repo, GitHubError> {
     let body: RepoBody = reply.json()?;
+    repo_from_body(body)
+}
+
+/// Converts a deserialized repository payload into a [`Repo`], enforcing that
+/// its URLs point to `github.com`.
+fn repo_from_body(body: RepoBody) -> Result<Repo, GitHubError> {
     if !is_github_page(&body.clone_url) || !is_github_page(&body.html_url) {
         return Err(protocol("the repository address is not on github.com"));
     }

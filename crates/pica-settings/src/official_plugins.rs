@@ -1,4 +1,4 @@
-//! Single-source catalog of Pica's 16 official bundled plugins shared by
+//! Single-source catalog of Pica's 17 official bundled plugins shared by
 //! `pica-workbench`, `pica-ui`, and `pica-cli`.
 //!
 //! Every plugin ID matches the persisted key in [`crate::PluginSettings`], and
@@ -104,13 +104,15 @@ pub mod ids {
     pub const BACKUP_SYNC: &str = "backup_sync";
     /// GitHub account, repository creation, and HTTPS auth.
     pub const GITHUB: &str = "github";
+    /// GitHub Manager for published docs sites, repo files, sync overwrites, and Git branches.
+    pub const GITHUB_MANAGER: &str = "github_manager";
     /// Agent Review Center and live edit highlights.
     pub const AGENT_REVIEW: &str = "agent_review";
     /// Workspace search, outline, frontmatter card, and draft toggle.
     pub const WORKSPACE_TOOLS: &str = "workspace_tools";
 }
 
-/// Unified contribution point slots shared by all 16 official built-in plugins
+/// Unified contribution point slots shared by all 17 official built-in plugins
 /// and Layer 1 third-party sandbox plugins.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ContributionPoint {
@@ -165,7 +167,7 @@ impl PluginDescriptor {
     }
 }
 
-/// Complete canonical catalog of all 16 bundled official plugins.
+/// Complete canonical catalog of all 17 bundled official plugins.
 pub const OFFICIAL_PLUGINS: &[PluginDescriptor] = &[
     PluginDescriptor {
         id: ids::FORMATTER,
@@ -364,6 +366,22 @@ pub const OFFICIAL_PLUGINS: &[PluginDescriptor] = &[
         ],
     },
     PluginDescriptor {
+        id: ids::GITHUB_MANAGER,
+        title_key: "settings.plugin_github_manager",
+        description_key: "settings.plugin_github_manager_description",
+        cli_description: "GitHub Manager for published docs sites, public/private repo files, protected sync overwrite, and Git branches",
+        category: PluginCategory::Connections,
+        use_hint_key: "settings.plugin_github_manager_use",
+        default_enabled: false,
+        panels: &[],
+        actions: &["github.open_manager"],
+        contributions: &[
+            ContributionPoint::Menu,
+            ContributionPoint::CommandPalette,
+            ContributionPoint::ExternalAdapter,
+        ],
+    },
+    PluginDescriptor {
         id: ids::FEISHU,
         title_key: "settings.plugin_feishu",
         description_key: "settings.plugin_feishu_description",
@@ -410,7 +428,7 @@ pub fn plugin_by_id(id: &str) -> Option<&'static PluginDescriptor> {
 /// exists in `settings.toml`.
 ///
 /// Official plugins use [`PluginDescriptor::default_enabled`] (`backup_sync` is
-/// `true`; the other 15 default to `false`). External packs, actions, and
+/// `true`; the other 16 default to `false`). External packs, actions, and
 /// third-party plugins always default to `false` until explicitly enabled by
 /// the user.
 #[must_use]
@@ -456,8 +474,8 @@ mod tests {
     use std::collections::BTreeSet;
 
     #[test]
-    fn official_catalog_has_16_unique_entries_and_backup_sync_default_on() {
-        assert_eq!(OFFICIAL_PLUGINS.len(), 16);
+    fn official_catalog_has_17_unique_entries_and_backup_sync_default_on() {
+        assert_eq!(OFFICIAL_PLUGINS.len(), 17);
         let mut seen = BTreeSet::new();
         for plugin in OFFICIAL_PLUGINS {
             assert!(seen.insert(plugin.id), "duplicate id {}", plugin.id);

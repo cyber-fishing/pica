@@ -246,3 +246,41 @@ fn a_long_suggestion_is_cut_to_githubs_limit() {
     let cut_at_a_dash = format!("{}-b", "a".repeat(99));
     assert!(!suggest_repo_name(&cut_at_a_dash).ends_with('-'));
 }
+
+#[test]
+fn list_repos_fetches_public_and_private_repositories() {
+    let body = r#"[
+        {"name":"notes","owner":{"login":"octo-cat"},"clone_url":"https://github.com/octo-cat/notes.git","html_url":"https://github.com/octo-cat/notes","default_branch":"main","private":true},
+        {"name":"blog","owner":{"login":"org-one"},"clone_url":"https://github.com/org-one/blog.git","html_url":"https://github.com/org-one/blog","default_branch":"","private":false}
+    ]"#;
+    let server = Server::start(vec![Canned::json(200, body)]).expect("a loopback server");
+    let repos = Client::new(server.endpoints())
+        .list_repos(&mut session())
+        .unwrap();
+    assert_eq!(repos.len(), 2);
+    assert_eq!(repos[0].owner, "octo-cat");
+    assert_eq!(repos[0].name, "notes");
+    assert_eq!(repos[0].default_branch.as_deref(), Some("main"));
+    assert!(repos[0].private);
+    assert_eq!(repos[1].owner, "org-one");
+    assert_eq!(repos[1].default_branch, None);
+    assert!(!repos[1].private);
+    let seen = server.seen();
+    assert_eq!(seen[0].method, "GET");
+    assert_eq!(
+        seen[0].path,
+        "/user/repos?sort=updated&per_page=100&affiliation=owner,collaborator,organization_member"
+    );
+}
+
+#[test]
+fn list_repos_rejects_any_address_off_github() {
+    let body = r#"[
+        {"name":"notes","owner":{"login":"octo-cat"},"clone_url":"https://github.com/octo-cat/notes.git","html_url":"https://evil.example/octo-cat/notes","default_branch":"main","private":true}
+    ]"#;
+    let server = Server::start(vec![Canned::json(200, body)]).expect("a loopback server");
+    let error = Client::new(server.endpoints())
+        .list_repos(&mut session())
+        .unwrap_err();
+    assert!(matches!(error, GitHubError::Protocol { .. }), "{error:?}");
+}

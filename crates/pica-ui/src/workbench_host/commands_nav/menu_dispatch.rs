@@ -325,6 +325,10 @@ const ACTION_EFFECT_TABLE: &[(&str, CommandEffect)] = &[
         actions::GITHUB_CREATE_REPOSITORY_ID,
         CommandEffect::GitHubCreateRepo,
     ),
+    (
+        actions::GITHUB_OPEN_MANAGER_ID,
+        CommandEffect::GitHubOpenManager,
+    ),
 ];
 
 /// Dispatches any registered product action ID from `pica_workbench::actions`.

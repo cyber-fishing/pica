@@ -112,13 +112,16 @@ impl AppSubsystems {
         };
 
         let github = if isolated {
-            GitHubHostState::new(Arc::new(LiveGitHubService::memory_only(
+            let mut gh = GitHubHostState::new(Arc::new(LiveGitHubService::memory_only(
                 GitHubClient::new(GitHubEndpoints::github()),
                 None,
-            )))
+            )));
+            gh.set_github_manager_enabled(settings.plugins.enabled(plugin_ids::GITHUB_MANAGER));
+            gh
         } else {
             let mut gh = GitHubHostState::production();
             gh.set_site_publishing_enabled(settings.plugins.enabled(plugin_ids::SITE_PUBLISHING));
+            gh.set_github_manager_enabled(settings.plugins.enabled(plugin_ids::GITHUB_MANAGER));
             gh
         };
         let single_instance = if isolated {

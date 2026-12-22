@@ -537,6 +537,384 @@ fn headless_rune_runtime_renders_account_menu_and_dialogs() {
     assert!(runtime.state.github.create_repo_dialog.is_some());
 }
 
+#[test]
+fn create_repo_dialog_supports_private_visibility_toggle() {
+    let fake = Arc::new(FakeGitHubService::new().signed_in_as(User {
+        id: 1,
+        login: "octo-cat".to_owned(),
+        name: Some("Octo".to_owned()),
+    }));
+    let mut host = GitHubHostState::new(Arc::clone(&fake) as Arc<dyn GitHubService>);
+    let temp = tempfile::tempdir().unwrap();
+    host.open_create_repo(temp.path().to_path_buf(), "secret-notes".to_owned());
+    let dialog = host.create_repo_dialog.as_mut().unwrap();
+    assert!(!dialog.private, "visibility defaults to public");
+    dialog.private = true;
+
+    // Headless render with Private selected must succeed cleanly.
+    struct Harness {
+        github: GitHubHostState,
+    }
+    let mut runtime = App::new(AppSpec::new(
+        "create-repo-private-smoke",
+        (800.0, 600.0),
+        || unreachable!(),
+        |state: &Harness, _cx| {
+            let theme = WorkbenchTheme::new(false);
+            let mut overlays = Vec::new();
+            state
+                .github
+                .overlays_view(theme, &mut overlays, |s: &mut Harness| &mut s.github);
+            let mut root = col().w_full().h_full();
+            for overlay in overlays {
+                root = root.child(overlay);
+            }
+            root
+        },
+    ))
+    .init(move || Harness { github: host })
+    .args(Vec::<String>::new())
+    .headless_runtime((800.0, 600.0), Env::new(false, 1.0));
+    runtime.frame(0.0);
+
+    runtime.state.github.submit_create_repo();
+    wait_until(&mut runtime.state.github, |h| {
+        h.create_repo_dialog.is_none()
+    });
+    let created = fake.created_repos();
+    assert_eq!(created.len(), 1);
+    assert_eq!(created[0].name, "secret-notes");
+    assert!(created[0].private, "NewRepo must carry private=true");
+}
+
+#[test]
+fn github_manager_plugin_toggle_gates_menu_and_auto_closes_dialog() {
+    struct Harness {
+        github: GitHubHostState,
+    }
+    let fake = Arc::new(FakeGitHubService::new().signed_in_as(User {
+        id: 7,
+        login: "octo-cat".to_owned(),
+        name: None,
+    }));
+    let mut github = GitHubHostState::new(fake);
+    github.menu_open = true;
+    let temp = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+
+    // Disabled by default: opening manager emits warning and refuses to open.
+    github.open_manager(ManagerLaunchContext::for_test(
+        temp.path().to_path_buf(),
+        cache.path().to_path_buf(),
+    ));
+    assert!(!github.has_dialog());
+    assert!(
+        github
+            .take_notices()
+            .iter()
+            .any(|n| n.kind == GitHubNoticeKind::Warning)
+    );
+
+    // Render account menu while disabled vs enabled.
+    github.menu_open = true;
+    let mut runtime = App::new(AppSpec::new(
+        "gh-mgr-gate",
+        (960.0, 640.0),
+        || unreachable!(),
+        |state: &Harness, _cx| {
+            let theme = WorkbenchTheme::new(true);
+            let mut overlays = Vec::new();
+            let btn = state
+                .github
+                .activity_button_view(theme, &mut overlays, |s: &mut Harness| &mut s.github);
+            state
+                .github
+                .overlays_view(theme, &mut overlays, |s: &mut Harness| &mut s.github);
+            let mut root = col().w_full().h_full().child(btn);
+            for overlay in overlays {
+                root = root.child(overlay);
+            }
+            root
+        },
+    ))
+    .init(move || Harness { github })
+    .args(Vec::<String>::new())
+    .headless_runtime((960.0, 640.0), Env::new(true, 1.0));
+
+    runtime.frame(0.0);
+    runtime.frame(1.0 / 60.0);
+    assert!(
+        !crate::test_support::has_live_key(&runtime, "github-menu-open-manager"),
+        "menu item must be hidden when github_manager plugin is disabled"
+    );
+    assert!(
+        crate::test_support::has_live_key(&runtime, "github-menu-create-repo"),
+        "account menu itself must be open"
+    );
+
+    runtime.state.github.set_github_manager_enabled(true);
+    runtime.invalidate();
+    runtime.frame(1.0 / 60.0);
+    assert!(
+        crate::test_support::has_live_key(&runtime, "github-menu-open-manager"),
+        "menu item must appear when github_manager plugin is enabled"
+    );
+
+    // Open manager, verify has_dialog(), then disable plugin -> must auto-close.
+    runtime
+        .state
+        .github
+        .open_manager(ManagerLaunchContext::for_test(
+            temp.path().to_path_buf(),
+            cache.path().to_path_buf(),
+        ));
+    assert!(runtime.state.github.has_dialog());
+    runtime.invalidate();
+    runtime.frame(1.0 / 60.0);
+    assert!(crate::test_support::has_live_key(&runtime, "gh-mgr-tabs"));
+    assert!(crate::test_support::has_live_key(&runtime, "gh-mgr-close"));
+
+    runtime.state.github.set_github_manager_enabled(false);
+    assert!(
+        !runtime.state.github.has_dialog(),
+        "disabling github_manager plugin must auto-close open manager dialog"
+    );
+    runtime.invalidate();
+    runtime.frame(1.0 / 60.0);
+    assert!(!crate::test_support::has_live_key(&runtime, "gh-mgr-tabs"));
+}
+
+#[test]
+fn github_manager_renders_all_four_tabs_and_multi_workspace_transitions() {
+    use pica_github::{
+        BranchSummary, FileContent, Pages, PagesSource, RepoTree, TreeEntry, TreeEntryKind,
+    };
+
+    let ws_a = tempfile::tempdir().unwrap();
+    let ws_b = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+
+    // Initialize ws_a as a real local Git repo with an initial commit.
+    let cancel = CancelToken::new();
+    let repo_a = GitRepo::init(ws_a.path(), &cancel).unwrap();
+    std::fs::write(ws_a.path().join("README.md"), "# Workspace A\n").unwrap();
+    repo_a
+        .stage_and_commit(None, "Initial commit", &cancel)
+        .unwrap();
+
+    let fake = Arc::new(
+        FakeGitHubService::new()
+            .signed_in_as(User {
+                id: 1,
+                login: "octo-cat".to_owned(),
+                name: Some("Octo".to_owned()),
+            })
+            .with_repos(vec![
+                Repo {
+                    owner: "octo-cat".to_owned(),
+                    name: "docs".to_owned(),
+                    clone_url: "https://github.com/octo-cat/docs.git".to_owned(),
+                    html_url: "https://github.com/octo-cat/docs".to_owned(),
+                    default_branch: Some("main".to_owned()),
+                    private: false,
+                },
+                Repo {
+                    owner: "octo-cat".to_owned(),
+                    name: "private-vault".to_owned(),
+                    clone_url: "https://github.com/octo-cat/private-vault.git".to_owned(),
+                    html_url: "https://github.com/octo-cat/private-vault".to_owned(),
+                    default_branch: Some("main".to_owned()),
+                    private: true,
+                },
+            ])
+            .with_repo_pages(Some(Pages {
+                html_url: "https://octo-cat.github.io/docs/".to_owned(),
+                source: PagesSource {
+                    branch: "gh-pages".to_owned(),
+                    path: "/".to_owned(),
+                },
+            }))
+            .with_branches(vec![BranchSummary {
+                name: "main".to_owned(),
+                commit_sha: "abc1234".to_owned(),
+                protected: false,
+            }])
+            .with_tree(RepoTree {
+                sha: "tree123".to_owned(),
+                truncated: false,
+                entries: vec![TreeEntry {
+                    path: "notes/hello.md".to_owned(),
+                    kind: TreeEntryKind::Blob,
+                    sha: "blob111".to_owned(),
+                    size: Some(12),
+                }],
+            })
+            .with_file_content(FileContent {
+                path: "notes/hello.md".to_owned(),
+                sha: "blob111".to_owned(),
+                size: 12,
+                bytes: b"# Hello\n".to_vec(),
+            }),
+    );
+
+    let mut github = GitHubHostState::new(Arc::clone(&fake) as Arc<dyn GitHubService>);
+    github.set_github_manager_enabled(true);
+    github.open_manager(ManagerLaunchContext {
+        active_workspace: Some(ws_a.path().to_path_buf()),
+        known_workspaces: vec![ws_a.path().to_path_buf(), ws_b.path().to_path_buf()],
+        push_command: PushCommand::Push,
+        site_publishing_enabled: true,
+        cache_dir: cache.path().to_path_buf(),
+    });
+
+    wait_until(&mut github, |h| {
+        h.manager.repos_loaded && h.manager.is_git_repo == Some(true)
+    });
+    assert_eq!(github.manager.repos.len(), 2);
+    assert!(github.manager.git_status.is_some());
+    assert!(!github.manager.git_log.is_empty());
+
+    // Open a remote file, edit & save it, and download it to ws_a.
+    github.manager.open_remote_file(
+        "notes/hello.md".to_owned(),
+        Arc::clone(&fake) as Arc<dyn GitHubService>,
+    );
+    wait_until(&mut github, |h| h.manager.loaded_file.is_some());
+    github.manager.file_editor = rune::TextEdit::new("# Updated\n");
+    github
+        .manager
+        .save_remote_file(Arc::clone(&fake) as Arc<dyn GitHubService>);
+    wait_until(&mut github, |h| {
+        !h.manager.busy && fake.upserts_count() == 1
+    });
+
+    github.manager.download_loaded_file();
+    wait_until(&mut github, |h| !h.manager.busy);
+    assert!(ws_a.path().join("notes/hello.md").is_file());
+
+    // Switch local target to ws_b (not a Git repo) to verify multi-workspace switching.
+    github
+        .manager
+        .select_local_target(ws_b.path().to_path_buf());
+    wait_until(&mut github, |h| h.manager.is_git_repo == Some(false));
+
+    // Switch back to ws_a and render all 4 tabs headlessly without panicking.
+    github
+        .manager
+        .select_local_target(ws_a.path().to_path_buf());
+    wait_until(&mut github, |h| h.manager.is_git_repo == Some(true));
+
+    struct Harness {
+        github: GitHubHostState,
+    }
+    let mut runtime = App::new(AppSpec::new(
+        "gh-mgr-all-tabs",
+        (1080.0, 760.0),
+        || unreachable!(),
+        |state: &Harness, _cx| {
+            let theme = WorkbenchTheme::new(true);
+            let mut overlays = Vec::new();
+            state
+                .github
+                .overlays_view(theme, &mut overlays, |s: &mut Harness| &mut s.github);
+            let mut root = col().w_full().h_full();
+            for overlay in overlays {
+                root = root.child(overlay);
+            }
+            root
+        },
+    ))
+    .init(move || Harness { github })
+    .args(Vec::<String>::new())
+    .headless_runtime((1080.0, 760.0), Env::new(true, 1.0));
+
+    for (tab, expected_key) in [
+        (ManagerTab::Sites, "gh-mgr-sites-republish"),
+        (ManagerTab::Files, "gh-mgr-repo-filter"),
+        (ManagerTab::Sync, "gh-mgr-danger-zone"),
+        (ManagerTab::Git, "gh-mgr-new-branch-input"),
+    ] {
+        let svc = Arc::clone(&runtime.state.github.service);
+        runtime.state.github.manager.select_tab(tab, svc);
+        assert_eq!(runtime.state.github.manager.tab(), tab);
+        runtime.invalidate();
+        runtime.frame(1.0 / 60.0);
+        assert!(
+            crate::test_support::has_live_key(&runtime, "gh-mgr-tabs"),
+            "dialog shell must remain mounted on tab {tab:?}"
+        );
+        assert!(
+            crate::test_support::has_live_key(&runtime, expected_key),
+            "expected key {expected_key} on tab {tab:?}"
+        );
+    }
+}
+
+#[test]
+fn github_manager_overwrite_guards_enforce_artifact_refusal_and_branch_confirmation() {
+    use pica_git::{OverwriteDirection, OverwritePreview};
+
+    let fake = Arc::new(FakeGitHubService::new());
+    let mut host = GitHubHostState::new(Arc::clone(&fake) as Arc<dyn GitHubService>);
+    host.set_github_manager_enabled(true);
+
+    // 1. RemoteToLocal on an artifact branch MUST be refused.
+    host.manager.overwrite_preview = Some(OverwritePreview {
+        direction: OverwriteDirection::RemoteToLocal,
+        remote: "origin".to_owned(),
+        branch: "gh-pages".to_owned(),
+        local_sha: Some("1111111".to_owned()),
+        remote_sha: Some("2222222".to_owned()),
+        affected_files: vec!["index.html".to_owned()],
+        discarded_commits: Vec::new(),
+        is_artifact_branch: true,
+    });
+    assert!(
+        !host.manager.can_execute_overwrite(),
+        "artifact branch overwrite must be disabled"
+    );
+    host.manager
+        .execute_overwrite(Arc::clone(&fake) as Arc<dyn GitHubService>);
+    assert!(
+        !host.manager.busy,
+        "artifact branch overwrite must not start background task"
+    );
+    assert!(matches!(
+        host.manager.banner,
+        Some(manager::ManagerBanner::Error(_))
+    ));
+
+    // 2. RemoteToLocal on a normal branch is allowed.
+    host.manager.overwrite_preview = Some(OverwritePreview {
+        direction: OverwriteDirection::RemoteToLocal,
+        remote: "origin".to_owned(),
+        branch: "main".to_owned(),
+        local_sha: Some("1111111".to_owned()),
+        remote_sha: Some("2222222".to_owned()),
+        affected_files: vec!["note.md".to_owned()],
+        discarded_commits: Vec::new(),
+        is_artifact_branch: false,
+    });
+    assert!(host.manager.can_execute_overwrite());
+
+    // 3. LocalToRemote requires typing the exact target branch name.
+    host.manager.overwrite_preview = Some(OverwritePreview {
+        direction: OverwriteDirection::LocalToRemote,
+        remote: "origin".to_owned(),
+        branch: "release".to_owned(),
+        local_sha: Some("1111111".to_owned()),
+        remote_sha: Some("2222222".to_owned()),
+        affected_files: vec!["note.md".to_owned()],
+        discarded_commits: Vec::new(),
+        is_artifact_branch: false,
+    });
+    assert!(!host.manager.can_execute_overwrite());
+    host.manager.overwrite_confirm_branch = rune::TextEdit::new("main");
+    assert!(!host.manager.can_execute_overwrite());
+    host.manager.overwrite_confirm_branch = rune::TextEdit::new("release");
+    assert!(host.manager.can_execute_overwrite());
+}
+
 // ---------------------------------------------------------------------------
 // Deterministic FakeGitHubService for unit & integration tests (zero network)
 // ---------------------------------------------------------------------------
@@ -547,7 +925,10 @@ pub(crate) mod fake {
     use std::time::Duration;
 
     use pica_git::HttpsAuth;
-    use pica_github::{NewRepo, Repo, User};
+    use pica_github::{
+        BranchSummary, FileCommitResult, FileContent, NewRepo, Pages, PagesSource, Repo, RepoTree,
+        User,
+    };
     use pica_workspace::ScanCancel;
 
     use super::{
@@ -586,6 +967,12 @@ pub(crate) mod fake {
         git_auth_result: Result<Option<HttpsAuth>, AccountError>,
         created_repos: Vec<NewRepo>,
         ensure_pages_calls: usize,
+        repos: Vec<Repo>,
+        repo_pages: Option<Pages>,
+        branches: Vec<BranchSummary>,
+        tree: Option<RepoTree>,
+        file_content: Option<FileContent>,
+        upserts_count: usize,
     }
 
     impl Default for FakeGitHubService {
@@ -623,6 +1010,12 @@ pub(crate) mod fake {
                     git_auth_result: Ok(None),
                     created_repos: Vec::new(),
                     ensure_pages_calls: 0,
+                    repos: Vec::new(),
+                    repo_pages: None,
+                    branches: Vec::new(),
+                    tree: None,
+                    file_content: None,
+                    upserts_count: 0,
                 }),
                 gen_seq: AtomicU64::new(1),
                 persist_warning: AtomicBool::new(false),
@@ -674,6 +1067,41 @@ pub(crate) mod fake {
         #[must_use]
         pub(crate) fn ensure_pages_calls(&self) -> usize {
             lock_or_recover(&self.state).ensure_pages_calls
+        }
+
+        #[must_use]
+        pub(crate) fn with_repos(self, repos: Vec<Repo>) -> Self {
+            lock_or_recover(&self.state).repos = repos;
+            self
+        }
+
+        #[must_use]
+        pub(crate) fn with_repo_pages(self, pages: Option<Pages>) -> Self {
+            lock_or_recover(&self.state).repo_pages = pages;
+            self
+        }
+
+        #[must_use]
+        pub(crate) fn with_branches(self, branches: Vec<BranchSummary>) -> Self {
+            lock_or_recover(&self.state).branches = branches;
+            self
+        }
+
+        #[must_use]
+        pub(crate) fn with_tree(self, tree: RepoTree) -> Self {
+            lock_or_recover(&self.state).tree = Some(tree);
+            self
+        }
+
+        #[must_use]
+        pub(crate) fn with_file_content(self, file: FileContent) -> Self {
+            lock_or_recover(&self.state).file_content = Some(file);
+            self
+        }
+
+        #[must_use]
+        pub(crate) fn upserts_count(&self) -> usize {
+            lock_or_recover(&self.state).upserts_count
         }
     }
 
@@ -817,6 +1245,114 @@ pub(crate) mod fake {
                 Ok(None) => Ok(None),
                 Err(err) => Err(err.clone()),
             }
+        }
+
+        fn list_repos(&self) -> Result<Vec<Repo>, AccountError> {
+            Ok(lock_or_recover(&self.state).repos.clone())
+        }
+
+        fn repo_pages(&self, _owner: &str, _name: &str) -> Result<Option<Pages>, AccountError> {
+            Ok(lock_or_recover(&self.state).repo_pages.clone())
+        }
+
+        fn enable_repo_pages(
+            &self,
+            owner: &str,
+            name: &str,
+            source: &PagesSource,
+        ) -> Result<Pages, AccountError> {
+            let pages = Pages {
+                html_url: format!("https://{owner}.github.io/{name}/"),
+                source: source.clone(),
+            };
+            lock_or_recover(&self.state).repo_pages = Some(pages.clone());
+            Ok(pages)
+        }
+
+        fn disable_pages(&self, _owner: &str, _name: &str) -> Result<(), AccountError> {
+            lock_or_recover(&self.state).repo_pages = None;
+            Ok(())
+        }
+
+        fn list_branches(
+            &self,
+            _owner: &str,
+            _name: &str,
+        ) -> Result<Vec<BranchSummary>, AccountError> {
+            Ok(lock_or_recover(&self.state).branches.clone())
+        }
+
+        fn list_tree(
+            &self,
+            _owner: &str,
+            _name: &str,
+            _git_ref: &str,
+        ) -> Result<RepoTree, AccountError> {
+            Ok(lock_or_recover(&self.state)
+                .tree
+                .clone()
+                .unwrap_or(RepoTree {
+                    sha: String::new(),
+                    truncated: false,
+                    entries: Vec::new(),
+                }))
+        }
+
+        fn get_file_content(
+            &self,
+            _owner: &str,
+            _name: &str,
+            _path: &str,
+            _git_ref: Option<&str>,
+        ) -> Result<FileContent, AccountError> {
+            lock_or_recover(&self.state)
+                .file_content
+                .clone()
+                .ok_or_else(|| AccountError::Other("not found".to_owned()))
+        }
+
+        fn upsert_file(
+            &self,
+            _owner: &str,
+            _name: &str,
+            path: &str,
+            _branch: &str,
+            content: &[u8],
+            _message: &str,
+            _expected_sha: Option<&str>,
+        ) -> Result<FileCommitResult, AccountError> {
+            let mut st = lock_or_recover(&self.state);
+            st.upserts_count += 1;
+            let new_sha = format!("sha-{}", st.upserts_count);
+            st.file_content = Some(FileContent {
+                path: path.to_owned(),
+                sha: new_sha.clone(),
+                size: content.len() as u64,
+                bytes: content.to_vec(),
+            });
+            Ok(FileCommitResult {
+                path: path.to_owned(),
+                content_sha: Some(new_sha),
+                commit_sha: "commit-1".to_owned(),
+            })
+        }
+
+        fn delete_file(
+            &self,
+            _owner: &str,
+            _name: &str,
+            path: &str,
+            _branch: &str,
+            _message: &str,
+            _expected_sha: &str,
+        ) -> Result<FileCommitResult, AccountError> {
+            let mut st = lock_or_recover(&self.state);
+            st.file_content = None;
+            Ok(FileCommitResult {
+                path: path.to_owned(),
+                content_sha: None,
+                commit_sha: "commit-del".to_owned(),
+            })
         }
     }
 }

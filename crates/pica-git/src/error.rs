@@ -113,6 +113,17 @@ pub enum GitError {
         /// What is wrong with it.
         reason: &'static str,
     },
+    /// Refused to overwrite the local workspace from a branch that holds
+    /// published static-site output rather than source notes.
+    #[error("refusing to overwrite the workspace from published artifact branch `{branch}`")]
+    ArtifactBranchOverwriteRefused {
+        /// The remote branch that contains published site artifacts.
+        branch: String,
+    },
+    /// A caller-supplied branch, remote, ref or path argument failed safety
+    /// validation before any git command was run.
+    #[error("invalid git argument: {0}")]
+    InvalidArgument(String),
     /// git printed something this crate cannot read.
     #[error("unexpected git output: {0}")]
     UnexpectedOutput(String),

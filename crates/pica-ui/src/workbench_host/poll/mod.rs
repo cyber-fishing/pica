@@ -592,6 +592,10 @@ pub(super) fn apply_deferred_transitions_and_actions(
             .app
             .github
             .set_site_publishing_enabled(applied.plugins.enabled(plugin_ids::SITE_PUBLISHING));
+        state
+            .app
+            .github
+            .set_github_manager_enabled(applied.plugins.enabled(plugin_ids::GITHUB_MANAGER));
         if transition.is_disabled(plugin_ids::GITHUB) {
             state.app.github.teardown();
         }

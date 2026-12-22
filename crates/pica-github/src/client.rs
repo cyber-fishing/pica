@@ -46,6 +46,39 @@ impl Client {
         transport::finish(request.send(body))
     }
 
+    /// `PUT` of the JSON `body` to the REST API with `token`.
+    pub(crate) fn api_put(
+        &self,
+        path: &str,
+        token: &SecretString,
+        body: &str,
+    ) -> Result<Reply, GitHubError> {
+        let url = self.endpoints.api_url(path)?;
+        let request =
+            authorized(self.agent.put(&url), token).header("Content-Type", "application/json");
+        transport::finish(request.send(body))
+    }
+
+    /// `DELETE` on the REST API with `token` and an optional JSON `body`.
+    pub(crate) fn api_delete(
+        &self,
+        path: &str,
+        token: &SecretString,
+        body: Option<&str>,
+    ) -> Result<Reply, GitHubError> {
+        let url = self.endpoints.api_url(path)?;
+        let request = authorized(self.agent.delete(&url), token);
+        match body {
+            Some(body) => transport::finish(
+                request
+                    .force_send_body()
+                    .header("Content-Type", "application/json")
+                    .send(body),
+            ),
+            None => transport::finish(request.call()),
+        }
+    }
+
     /// `POST` of form fields to github.com. The sign-in endpoints answer
     /// form-encoded unless JSON is asked for, so `Accept` is set here.
     pub(crate) fn web_post_form(
@@ -162,5 +195,56 @@ mod tests {
         let seen = server.seen();
         assert_eq!(seen[0].header("accept"), Some("application/json"));
         assert!(seen[0].body.contains("client_id=x"), "{}", seen[0].body);
+    }
+
+    #[test]
+    fn api_put_sends_json_with_bearer_and_api_headers() {
+        let server = Server::start(vec![Canned::json(200, "{}")]).expect("a loopback server");
+        Client::new(server.endpoints())
+            .api_put("/repos/a/b/contents/c.md", &token(), r#"{"message":"hi"}"#)
+            .unwrap();
+        let seen = server.seen();
+        assert_eq!(seen[0].method, "PUT");
+        assert_eq!(seen[0].path, "/repos/a/b/contents/c.md");
+        assert_eq!(
+            seen[0].header("authorization"),
+            Some(format!("Bearer {ACCESS}").as_str())
+        );
+        assert_eq!(seen[0].header("content-type"), Some("application/json"));
+        assert_eq!(seen[0].header("x-github-api-version"), Some("2022-11-28"));
+        assert_eq!(seen[0].body, r#"{"message":"hi"}"#);
+    }
+
+    #[test]
+    fn api_delete_supports_without_body_and_with_json_body() {
+        let server = Server::start(vec![
+            Canned::bytes(204, Vec::new()),
+            Canned::json(200, r#"{"commit":{"sha":"abc"}}"#),
+        ])
+        .expect("a loopback server");
+        let client = Client::new(server.endpoints());
+        let no_body = client
+            .api_delete("/repos/a/b/pages", &token(), None)
+            .unwrap();
+        assert_eq!(no_body.status, 204);
+        let with_body = client
+            .api_delete(
+                "/repos/a/b/contents/c.md",
+                &token(),
+                Some(r#"{"message":"rm","sha":"123"}"#),
+            )
+            .unwrap();
+        assert_eq!(with_body.status, 200);
+        let seen = server.seen();
+        assert_eq!(seen[0].method, "DELETE");
+        assert_eq!(seen[0].header("content-type"), None);
+        assert!(seen[0].body.is_empty());
+        assert_eq!(seen[1].method, "DELETE");
+        assert_eq!(seen[1].header("content-type"), Some("application/json"));
+        assert_eq!(seen[1].body, r#"{"message":"rm","sha":"123"}"#);
+        assert_eq!(
+            seen[1].header("authorization"),
+            Some(format!("Bearer {ACCESS}").as_str())
+        );
     }
 }

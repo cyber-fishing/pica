@@ -96,7 +96,21 @@ impl GitHubHostState {
                     );
                 }
 
-                menu = menu.separator().item(
+                menu = menu.separator();
+
+                if self.github_manager_enabled {
+                    menu = menu.item(
+                        MenuItem::new(i18n::tr("github.open_manager"))
+                            .key("github-menu-open-manager")
+                            .on_select(move |s: &mut S| {
+                                let gh = access(s);
+                                gh.menu_open = false;
+                                gh.actions.push(GitHubHostAction::OpenManagerRequested);
+                            }),
+                    );
+                }
+
+                menu = menu.item(
                     MenuItem::new(i18n::tr("github.create_repository"))
                         .key("github-menu-create-repo")
                         .on_select(move |s: &mut S| {
@@ -203,6 +217,7 @@ impl GitHubHostState {
         self.sign_in_dialog_view(theme, overlays, access);
         self.create_repo_dialog_view(theme, overlays, access);
         self.docs_site_dialog_view(theme, overlays, access);
+        self.manager_dialog_view(theme, overlays, access);
     }
 
     fn sign_in_dialog_view<S: 'static, F>(

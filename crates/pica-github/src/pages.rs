@@ -138,6 +138,32 @@ impl Client {
             parse_pages(&reply, owner, name)
         })
     }
+
+    /// Turns Pages off for `owner/name`. Returns `Ok(())` when Pages is already
+    /// off (`404`).
+    ///
+    /// # Errors
+    ///
+    /// [`GitHubError::NotFound`] for an unknown repository (checked before any
+    /// request), and the errors of the REST call.
+    pub fn disable_pages(
+        &self,
+        session: &mut Session,
+        owner: &str,
+        name: &str,
+    ) -> Result<(), GitHubError> {
+        if !valid_name(owner) || !valid_name(name) {
+            return Err(GitHubError::NotFound);
+        }
+        let path = format!("/repos/{owner}/{name}/pages");
+        self.with_session(session, |client, token| {
+            let reply = client.api_delete(&path, token, None)?;
+            if reply.status == 404 || reply.is_success() {
+                return Ok(());
+            }
+            Err(reply.failure())
+        })
+    }
 }
 
 /// Whether `source` names a branch and a folder that Pica offers.

@@ -304,6 +304,24 @@ pub struct PublishSiteArgs {
     /// force push). Off by default: the push is fast-forward only.
     #[arg(long)]
     pub replace_history: bool,
+    /// List Pica-published sites currently on the remote `--branch` without
+    /// building or modifying anything.
+    #[arg(long, conflicts_with_all = ["unpublish", "unpublish_paths", "replace_history"])]
+    pub list_sites: bool,
+    /// Remove Pica-published files on the remote `--branch` (scoped to
+    /// `--subdir` if given, or the root site otherwise) while preserving
+    /// non-Pica files such as `CNAME`.
+    #[arg(long, conflicts_with_all = ["list_sites", "replace_history"])]
+    pub unpublish: bool,
+    /// Restrict `--unpublish` to specific relative Pica-published file path(s)
+    /// (repeatable; requires `--unpublish`).
+    #[arg(
+        long = "unpublish-path",
+        value_name = "PATH",
+        requires = "unpublish",
+        conflicts_with = "list_sites"
+    )]
+    pub unpublish_paths: Vec<String>,
     /// Push without asking after showing the remote, branch and file counts.
     #[arg(short, long)]
     pub yes: bool,

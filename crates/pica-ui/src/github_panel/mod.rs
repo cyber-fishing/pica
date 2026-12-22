@@ -10,6 +10,7 @@
 mod dialogs;
 mod docs_publish;
 mod docs_site;
+mod manager;
 mod repo_link;
 mod service;
 mod state;
@@ -48,6 +49,10 @@ const LISTED_ISSUES: usize = 5;
 pub(crate) use self::docs_site::{
     BuiltSiteSummary, DocsPlanSummary, DocsPublishContext, DocsPublishTarget, DocsSiteBuilder,
     DocsSitePreview, DocsSitePublisher, PagesCheckpoint,
+};
+#[allow(unused_imports)]
+pub(crate) use self::manager::{
+    GITHUB_MANAGER_DIALOG_KEY, GitHubManagerState, ManagerLaunchContext, ManagerTab,
 };
 #[allow(unused_imports)]
 pub(crate) use self::repo_link::{

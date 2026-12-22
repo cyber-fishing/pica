@@ -312,6 +312,18 @@ pub const ACTIONS: &[ActionSpec] = &[
         rebindable: false,
     },
     ActionSpec {
+        id: GITHUB_OPEN_MANAGER_ID,
+        title_key: "github.open_manager",
+        accessibility_key: "github.open_manager",
+        default_binding: None,
+        target: ANY_TARGET,
+        unavailable: UnavailablePolicy::Disable,
+        unavailable_key: None,
+        menu_section: None,
+        command_palette: true,
+        rebindable: false,
+    },
+    ActionSpec {
         id: SITE_PUBLISH_ID,
         title_key: "site_publish.title",
         accessibility_key: "site_publish.title",

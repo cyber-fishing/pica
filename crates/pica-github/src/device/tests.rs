@@ -50,11 +50,8 @@ fn starting_sends_the_client_id_and_scopes_and_reads_the_code() {
         "{}",
         seen[0].body
     );
-    assert!(
-        seen[0].body.contains("scope=public_repo"),
-        "{}",
-        seen[0].body
-    );
+    assert!(seen[0].body.contains("scope=repo"), "{}", seen[0].body);
+    assert!(!seen[0].body.contains("public_repo"), "{}", seen[0].body);
     assert!(!format!("{code:?}").contains("dev_canary_1"));
 }
 

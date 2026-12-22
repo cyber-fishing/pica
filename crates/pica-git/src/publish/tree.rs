@@ -111,7 +111,7 @@ pub(super) fn read_manifest(root: &Path) -> Result<BTreeSet<String>, GitError> {
 }
 
 /// The manifest file's text for `files`.
-fn manifest_text(files: &BTreeSet<String>) -> String {
+pub(super) fn manifest_text(files: &BTreeSet<String>) -> String {
     let mut text = format!("{HEADER}\n");
     for file in files {
         text.push_str(file);
@@ -231,7 +231,7 @@ fn same_git_mode(_: &fs::Metadata, _: &fs::Metadata) -> bool {
     true
 }
 
-fn check_cancelled(cancel: &CancelToken) -> Result<(), GitError> {
+pub(super) fn check_cancelled(cancel: &CancelToken) -> Result<(), GitError> {
     if cancel.is_cancelled() {
         Err(GitError::Cancelled)
     } else {

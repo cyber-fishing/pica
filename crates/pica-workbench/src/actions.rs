@@ -46,6 +46,8 @@ pub const GITHUB_SIGN_IN_ID: &str = "github.sign_in";
 pub const GITHUB_SIGN_OUT_ID: &str = "github.sign_out";
 /// Stable identifier of the create GitHub repository command.
 pub const GITHUB_CREATE_REPOSITORY_ID: &str = "github.create_repository";
+/// Stable identifier of the GitHub Manager command.
+pub const GITHUB_OPEN_MANAGER_ID: &str = "github.open_manager";
 /// Stable identifier of the generic Git site publish command.
 pub const SITE_PUBLISH_ID: &str = "site.publish";
 /// Stable identifier of the GitHub docs site publish command.

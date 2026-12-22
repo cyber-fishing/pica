@@ -16,6 +16,7 @@ mod cancel;
 mod env;
 mod error;
 mod lock;
+mod manage;
 mod publish;
 mod push;
 mod redact;
@@ -32,9 +33,13 @@ pub use auth::{
 pub use cancel::CancelToken;
 pub use env::GitEnv;
 pub use error::GitError;
+pub use manage::{
+    BranchInfo, CommitSummary, ConflictResolution, FileChange, FileChangeKind, MergeOutcome,
+    MergePreview, OverwriteDirection, OverwritePreview, OverwriteResult, WorkspaceGitStatus,
+};
 pub use publish::{
     PlannedSite, PublishOutcome, PublishPlan, PublishRequest, Published, Publisher,
-    github_pages_url,
+    RemotePublishedSite, github_pages_url,
 };
 pub use push::PushCommand;
 pub use redact::redact_credentials;

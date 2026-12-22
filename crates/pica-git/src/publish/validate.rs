@@ -51,7 +51,7 @@ fn url_has_embedded_credentials(url: &str) -> bool {
 
 /// A branch name git accepts as `refs/heads/<name>`, without anything that
 /// could be read as an option, a revision range or a refspec.
-pub(super) fn branch(name: &str) -> Result<(), GitError> {
+pub(crate) fn branch(name: &str) -> Result<(), GitError> {
     let bad = name.is_empty()
         || name.len() > 200
         || name.starts_with(['-', '/', '.'])

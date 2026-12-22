@@ -183,3 +183,35 @@ pica publish-site --workspace <DIR> [--remote <URL>] [--branch gh-pages] [--subd
 ## 8. 发布适配层（#212 第二期）
 
 桌面“发布网站…”不再是独立对话框：它是发布适配层（`crates/pica-publish`，见 [系统架构设计](architecture.zh-CN.md) §6）里 `git-remote` 目标的向导，步骤为目标、设置、本地预览、读取差异并确认。构建、暂存、推送、安全属性与 §6 相同；每次结果只记入工作区 `.pica-publish/state.json`（不再写 `.pica-publish.toml`），由活动栏“发布”面板与设置页共同读取。GitHub 文档站（§7）是注册目标 `github-pages`，成功后记入同一状态。
+
+## 9. GitHub 管理中心（`github_manager` 插件）
+
+`github_manager` 是官方可选插件（默认关闭）。在 **设置 → 插件** 中启用（或运行 `pica plugins enable github_manager`）后，可通过顶部 GitHub 账号头像菜单或命令面板（`github.open_manager`）打开 **GitHub 管理中心**。
+
+- **私有仓库支持**：GitHub 登录与仓库管理支持 `repo read:user` 权限范围，可在管理中心浏览公开与私有仓库，并按需创建 Public 或 Private 仓库。
+- **四个管理页签**：
+  1. **文档站管理**：查看目标分支（如 `gh-pages`）上由 Pica 发布的文档站列表（根目录或子文件夹、标题、页数与文件数），按站或按单个已发布文件预览并执行下线删除（仅删除 `.pica-published` 清单内文件，保留 `CNAME` 等外部文件）。
+  2. **仓库文件管理**：浏览与管理远端仓库（含私有仓库）的文件树与内容，支持在线查看、上传/更新与删除仓库文件。
+  3. **同步与覆盖**：在本地工作区与远端仓库分支之间预览文件差异，并按选定方向执行受保护的同步或覆盖操作。
+  4. **分支与 Git 管理**：查看工作区 Git 状态、分支列表与提交记录，执行切换/创建分支、合并预览与冲突处理。
+- **安全护栏**：
+  - **产物分支保护**：拒绝将 `gh-pages` 或含 `.pica-published` 标记的静态站点产物分支覆盖写入本地笔记工作区，防止导出产物污染源文档。
+  - **远端覆盖本地前自动备份**：执行远端覆盖本地工作区前，自动创建 `refs/pica-backups/<timestamp>` 备份引用，便于随时回滚。
+  - **本地覆盖远端双重确认**：仅使用 `--force-with-lease` 防止盲目覆盖远端新提交，并要求用户显式输入目标分支名二次确认。
+  - **严格遵守推送命令配置**：所有推送与删除操作均遵守 `settings.toml` 中的 `[git] push_command`（`send-pack` 模式下不退回 `git push`）。
+- **CLI 远端站点管理**：`pica publish-site` 提供无需本地构建即可管理远端已发布站点的参数：
+
+```text
+# 列出远端 gh-pages 分支上已发布的 Pica 站点（支持 --json）
+pica publish-site --remote <URL> --branch gh-pages --list-sites [--json]
+
+# 预览下线整个站点（或 --subdir 指定子站点）将删除的文件，不推送
+pica publish-site --remote <URL> --branch gh-pages [--subdir docs] --unpublish --dry-run [--json]
+
+# 下线整个站点（保留 CNAME 等非 Pica 文件；不加 --yes 时需确认）
+pica publish-site --remote <URL> --branch gh-pages [--subdir docs] --unpublish --yes
+
+# 仅下线指定的已发布文件（可重复传入 --unpublish-path）
+pica publish-site --remote <URL> --branch gh-pages --unpublish \
+                  --unpublish-path 首页.html --unpublish-path 子/页.html --yes
+```
