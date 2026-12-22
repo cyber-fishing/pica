@@ -554,6 +554,7 @@ fn audit_scattered_media_banner_settings_card_and_undoable_consolidation() {
 
     rt.click("scattered-media-details-btn");
     assert!(rt.settle_until(8_000, 10, |r| has_live_key(r, "stats-media-collect-card")));
+    rt.settle();
     assert!(!rt.has_key("scattered-media-banner"));
     assert!(rt.has_key("stats-media-collect-card"));
     audit_runtime(&rt).assert_clean("media-vault-collect-card-dark");

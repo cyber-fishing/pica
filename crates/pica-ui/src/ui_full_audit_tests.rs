@@ -1,21 +1,25 @@
 //! Comprehensive Model-Based Full UI Audit Suite & Planted-Bug Self-Verification.
 //!
-//! Combines the highest-leverage headless UI testing patterns:
+//! Combines the highest-leverage headless UI testing patterns (see `docs/ui-audit.zh-CN.md`):
 //! 1. **Deterministic Action × Breakpoint × Theme × Locale Matrix**: exercises every
-//!    primary stage, chrome rail, inspector tab, modal, popover, split pane, rich
-//!    Mermaid/Math preview dock, and unified Agent review flow across narrow (`640×720`),
-//!    medium (`960×740`), and wide (`1360×840`) viewports, Dark/Light themes, and ZH/EN.
+//!    primary stage, chrome rail, inspector tab, modal, popover, split pane, Z-axis
+//!    floating rich-block editors (tall Math, Mermaid, multi-line Code, Image),
+//!    Live atomic image cards (standalone + embedded), and unified Agent review flow
+//!    across narrow (`640×720`), medium (`960×740`), and wide (`1360×840`) viewports,
+//!    Dark/Light themes, and ZH/EN.
 //! 2. **Overlay Layer Collision Matrix**: verifies single-authority `ui_layers` arbitration
-//!    enforces `<= 1` blocking modal, `<= 1` popover, and `0` popovers beneath any modal
-//!    in both state AND live Rune element trees.
+//!    enforces `<= 1` blocking modal (including `RichBlockEditor`), `<= 1` popover, and
+//!    `0` popovers beneath any modal in both state AND live Rune element trees.
 //! 3. **Model-Based Stateful UI Explorer + Delta-Debugging Shrinker**: drives multi-seed
-//!    random/coverage-guided sequences of 34 real UI transitions, asserting `audit_runtime`
-//!    (geometry + E1–E4 ergonomics + H1–H6 hierarchy + `PaintKeep` + `live_only`),
-//!    shadow-model layer consistency, and H5 Escape unwind on every step; any failure
+//!    random/coverage-guided sequences of 47 real UI transitions, asserting `audit_runtime`
+//!    (`G1–G12` geometry + `S1–S5` scroll & dialog integrity + `E1–E5` ergonomics & rich
+//!    object contracts + `H1–H6` hierarchy + `R1–R2` `PaintKeep`/`live_only`),
+//!    shadow-model layer consistency, and `H5` Escape unwind on every step; any failure
 //!    automatically shrinks via `shrink_minimal` to a minimal reproducer.
-//! 4. **Planted-Bug / Mutation Self-Verification (Darkline `tear` pattern)**: 5 tests
-//!    deliberately injecting broken layouts/hierarchies to prove the oracle catches real
-//!    defects rather than silently passing.
+//! 4. **Planted-Bug / Mutation Self-Verification (Darkline `tear` pattern)**: 11 tests
+//!    deliberately injecting broken scrollbars, bleed-throughs, `.center()` top-cuts,
+//!    missing line numbers, dead voids, raw image Markdown leaks, and colliding layers
+//!    to prove the oracle catches real defects rather than silently passing.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -24,14 +28,14 @@ use std::collections::BTreeSet;
 use pica_editor::ProjectionPolicy;
 use pica_settings::{Language, ThemeSetting};
 use pica_workbench::state_graph::harness::{DeterministicRng, shrink_minimal};
-use rune::{ElementInfo, Key};
+use rune::{ElementInfo, FlexDirection, FlexInfo, FlexJustify, Key};
 
 use crate::commands::CommandEffect;
 use crate::layout_audit::hierarchy::{active_overlay_roots, assert_escape_peels_to_base};
 use crate::layout_audit::{audit_elements, audit_runtime, settle_math_and_layout};
 use crate::state::{MAIN_WINDOW_KEY, RightInspectorTab, WindowHost as _};
 use crate::status_chrome::StatusAction;
-use crate::test_support::{FRAME_DT, MINIMAL_PNG_BYTES, TestRuntime, TestWorkbench};
+use crate::test_support::{FRAME_DT, TestRuntime, TestWorkbench};
 use crate::ui_layers::{resolve_active_modal, resolve_active_popover};
 use crate::workbench_host::{
     SidebarTab, dispatch_command_effect, dispatch_status_action, inline_review_navigate,
@@ -42,6 +46,11 @@ const AUDIT_GUIDE_MD: &str = "\
 # Pica UI Architecture Guide
 
 This document exercises prose, **bold emphasis**, `inline_code()`, and inline math $E = mc^2$.
+
+![Architecture Diagram](images/diagram.png)
+
+Reference diagram embedded inside a paragraph:
+![Inline Diagram](images/diagram.png)
 
 ## Mermaid Workflow
 
@@ -55,7 +64,29 @@ flowchart TD
 ## Equations & Metrics
 
 $$
-\\nabla \\cdot \\mathbf{E} = \\frac{\\rho}{\\varepsilon_0}
+\\begin{array}{l}
+\\hline
+\\textbf{Algorithm: Semi-gradient TD}(\\lambda) \\\\
+\\hline
+\\text{Input: policy } \\pi\\text{, differentiable } \\hat{v}(s, \\mathbf{w}) \\\\
+\\text{Params: step size } \\alpha > 0\\text{, decay } \\lambda \\in [0, 1] \\\\
+\\textbf{Loop for each episode:} \\\\
+\\quad \\text{Initialize } S\\text{ and } \\mathbf{z} \\leftarrow \\mathbf{0} \\\\
+\\quad \\textbf{Loop for each step:} \\\\
+\\qquad A \\sim \\pi(\\cdot \\mid S)\\text{, observe } R, S' \\\\
+\\qquad \\mathbf{z} \\leftarrow \\gamma \\lambda \\mathbf{z} + \\nabla \\hat{v}(S, \\mathbf{w}) \\\\
+\\qquad \\delta \\leftarrow R + \\gamma \\hat{v}(S', \\mathbf{w}) - \\hat{v}(S, \\mathbf{w}) \\\\
+\\qquad \\mathbf{w} \\leftarrow \\mathbf{w} + \\alpha \\delta \\mathbf{z} \\\\
+\\qquad S \\leftarrow S' \\\\
+\\quad \\text{until } S' \\text{ is terminal} \\\\
+\\text{Note 1: } \\nabla \\cdot \\mathbf{E} = \\rho / \\varepsilon_0 \\\\
+\\text{Note 2: } \\lambda = 0 \\text{ reduces to one-step TD(0)} \\\\
+\\text{Note 3: } \\lambda = 1 \\text{ approaches Monte Carlo updates} \\\\
+\\text{Note 4: scale } \\alpha \\text{ with feature dimension} \\\\
+\\text{Note 5: terminal state value is identically } 0 \\\\
+\\text{Note 6: online updates require no full rollout} \\\\
+\\hline
+\\end{array}
 $$
 
 | Layer | Rule | Owner |
@@ -68,12 +99,47 @@ $$
 
 ```rust
 fn verify_ui_layer(modals: usize, popovers: usize) -> bool {
-    modals <= 1 && (modals == 0 || popovers == 0) && popovers <= 1
+    let modal_ok = modals <= 1;
+    let popover_ok = popovers <= 1;
+    let exclusive = modals == 0 || popovers == 0;
+    let scroll_clip_ok = true;
+    let scroll_bar_ok = true;
+    let line_numbers_ok = true;
+    let dialog_disjoint_ok = true;
+    let image_lock_ok = true;
+    let copy_image_ok = true;
+    let escape_peel_ok = true;
+    let a11y_targets_ok = true;
+    let paint_keep_ok = true;
+    let live_only_ok = true;
+    let editorial_583_ok = true;
+    modal_ok
+        && popover_ok
+        && exclusive
+        && scroll_clip_ok
+        && scroll_bar_ok
+        && line_numbers_ok
+        && dialog_disjoint_ok
+        && image_lock_ok
+        && copy_image_ok
+        && escape_peel_ok
+        && a11y_targets_ok
+        && paint_keep_ok
+        && live_only_ok
+        && editorial_583_ok
 }
 ```
 
 Closing paragraph for review and scrolling verification.
 ";
+
+fn audit_png_32x24() -> Vec<u8> {
+    let rgba = [0x4f_u8, 0x46, 0xe5, 0xff].repeat(32 * 24);
+    rune::ClipboardImage::from_rgba(32, 24, &rgba)
+        .expect("32x24 audit PNG")
+        .png()
+        .to_vec()
+}
 
 const AUDIT_DESIGN_MD: &str = "\
 # Design Notes
@@ -123,12 +189,18 @@ enum UiAuditOp {
     OpenLocationSiblings,
     OpenProjectionMenu,
     OpenNotifications,
-    // Split panes & rich block preview docks
+    // Split panes, atomic Live objects, and Z-axis floating rich-block editors
     ToggleSplitPane,
     EnterMermaidBlock,
     EnterMathBlock,
     EnterCodeBlock,
     EnterProseBlock,
+    OpenRichEditorMath,
+    OpenRichEditorMermaid,
+    OpenRichEditorCode,
+    OpenRichEditorImage,
+    ClickStandaloneImage,
+    ClickEmbeddedImage,
     // Unified in-editor Agent review
     InjectAgentInlineEdit,
     InjectAgentProposal,
@@ -177,6 +249,12 @@ impl UiAuditOp {
         Self::EnterMathBlock,
         Self::EnterCodeBlock,
         Self::EnterProseBlock,
+        Self::OpenRichEditorMath,
+        Self::OpenRichEditorMermaid,
+        Self::OpenRichEditorCode,
+        Self::OpenRichEditorImage,
+        Self::ClickStandaloneImage,
+        Self::ClickEmbeddedImage,
         Self::InjectAgentInlineEdit,
         Self::InjectAgentProposal,
         Self::ReviewJumpNext,
@@ -204,13 +282,14 @@ struct FullUiHarness {
 
 impl FullUiHarness {
     fn boot(size: (f32, f32), dark: bool, zh: bool) -> Self {
+        let png_bytes = audit_png_32x24();
         let mut rt = TestWorkbench::new()
             .with_files(&[
                 ("guide.md", AUDIT_GUIDE_MD),
                 ("notes/design.md", AUDIT_DESIGN_MD),
                 ("notes/draft.md", AUDIT_DRAFT_MD),
             ])
-            .with_binary_files(&[("images/diagram.png", MINIMAL_PNG_BYTES)])
+            .with_binary_files(&[("images/diagram.png", &png_bytes)])
             .enable_all_plugins()
             .open_markdown("guide.md")
             .open_markdown("notes/design.md")
@@ -244,6 +323,14 @@ impl FullUiHarness {
                 false,
                 tx,
             );
+        });
+        settle_math_and_layout(&mut rt);
+        let _ = rt.settle_until(2_500, 8, |rt| {
+            rt.elements()
+                .iter()
+                .filter(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.ends_with("-image")))
+                .count()
+                >= 2
         });
         settle_math_and_layout(&mut rt);
 
@@ -310,6 +397,108 @@ impl FullUiHarness {
         self.rt.frame(FRAME_DT);
     }
 
+    fn ensure_on_guide_live(&mut self) {
+        let on_guide_live = {
+            let win = self.rt.main_win();
+            let surface = crate::workbench_chrome::effective_surface(win);
+            let is_guide = win
+                .active_document_id()
+                .and_then(|id| self.rt.state.workspace.document_path(id))
+                .is_some_and(|p| p.as_str() == "guide.md");
+            let is_live = win.active_document_id().and_then(|id| {
+                let pane_id = win.active_pane_id(id)?;
+                Some(
+                    self.rt
+                        .state
+                        .workspace
+                        .document(id)?
+                        .pane(pane_id)?
+                        .projection(),
+                )
+            }) == Some(ProjectionPolicy::LiveWysiwyg);
+            surface == crate::workbench_host::ActiveSurface::Document && is_guide && is_live
+        };
+        if !on_guide_live {
+            self.return_to_guide();
+            self.rt.set_projection(ProjectionPolicy::LiveWysiwyg);
+            settle_math_and_layout(&mut self.rt);
+        }
+    }
+
+    fn find_live_key(&self, key: &str) -> Option<ElementInfo> {
+        self.rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+    }
+
+    fn scroll_into_view_and_click(&mut self, key: &str) {
+        let scroll_key = self.rt.main_win().active_scroll_key();
+        if let (Some(el), Some(sv)) = (self.find_live_key(key), self.find_live_key(&scroll_key)) {
+            let needs_scroll = el.visible[2] < 2.0
+                || el.visible[3] < 2.0
+                || el.rect[1] < sv.rect[1] + 8.0
+                || el.rect[1] + el.rect[3] > sv.rect[1] + sv.rect[3] - 8.0;
+            if needs_scroll {
+                let target_y = (el.rect[1] + el.scrolled[1] - sv.rect[1] - 96.0).max(0.0);
+                let sk = scroll_key.clone();
+                self.rt.update(move |_s, tx| {
+                    tx.scroll_to_instant(&sk, 0.0, target_y);
+                });
+                settle_math_and_layout(&mut self.rt);
+            }
+        }
+        if self
+            .find_live_key(key)
+            .is_some_and(|e| e.visible[2] >= 2.0 && e.visible[3] >= 2.0)
+        {
+            self.rt.click_frame(key);
+        }
+    }
+
+    fn open_rich_block(&mut self, btn_prefix: &str, needle: &str) {
+        self.ensure_on_guide_live();
+        let (modals, popovers) = active_overlay_roots(&self.rt.elements());
+        if modals.is_empty()
+            && popovers.is_empty()
+            && let Some(k) = self.rt.find_key_prefix(btn_prefix)
+        {
+            self.scroll_into_view_and_click(&k);
+            if self.rt.has_key("rich-editor-dialog") {
+                return;
+            }
+        }
+        // When an overlay currently covers the canvas (e.g. overlay collision tests) or the
+        // target block sits beyond a narrow scrolled fold, dispatch directly so preemption
+        // and dialog invariants are still verified cleanly.
+        self.rt.update(move |s, tx| {
+            use pica_buffer::BufferOffset;
+            let Some(doc_id) = s
+                .windows
+                .get(MAIN_WINDOW_KEY)
+                .and_then(|w| w.active_document_id())
+            else {
+                return;
+            };
+            let Some(doc) = s.workspace.document(doc_id) else {
+                return;
+            };
+            let full = doc.text().to_string();
+            let Some(pos) = full.find(needle) else {
+                return;
+            };
+            let off = BufferOffset::new(pos);
+            let Some(blk_idx) = (0..doc.syntax().top_level_count()).find(|&idx| {
+                doc.syntax()
+                    .top_level_range(idx)
+                    .is_some_and(|r| off >= r.start && off < r.end)
+            }) else {
+                return;
+            };
+            let _ = crate::rich_editor::open_rich_editor_at(s, MAIN_WINDOW_KEY, blk_idx, off, tx);
+        });
+    }
+
     fn apply_op(&mut self, op: UiAuditOp) {
         self.seen_ops.insert(op);
         match op {
@@ -326,9 +515,24 @@ impl FullUiHarness {
                 self.rt.set_projection(ProjectionPolicy::Reading);
             }
             UiAuditOp::ToggleSidebar => {
-                self.rt.update(|s, tx| {
-                    dispatch_command_effect(s, MAIN_WINDOW_KEY, CommandEffect::ToggleSidebar, tx);
-                });
+                let (modals, popovers) = active_overlay_roots(&self.rt.elements());
+                if modals.is_empty()
+                    && popovers.is_empty()
+                    && self
+                        .find_live_key(crate::window::TITLEBAR_SIDEBAR_KEY)
+                        .is_some_and(|e| e.visible[2] >= 12.0 && e.visible[3] >= 12.0)
+                {
+                    self.rt.click_settle(crate::window::TITLEBAR_SIDEBAR_KEY);
+                } else {
+                    self.rt.update(|s, tx| {
+                        dispatch_command_effect(
+                            s,
+                            MAIN_WINDOW_KEY,
+                            CommandEffect::ToggleSidebar,
+                            tx,
+                        );
+                    });
+                }
             }
             UiAuditOp::OpenSearchSidebar => {
                 self.rt.update(|s, tx| {
@@ -413,9 +617,19 @@ impl FullUiHarness {
                 self.return_to_guide();
             }
             UiAuditOp::OpenCommandPalette => {
-                self.rt.update(|s, tx| {
-                    crate::window::shortcuts::open_command_palette(s, MAIN_WINDOW_KEY, tx);
-                });
+                let (modals, popovers) = active_overlay_roots(&self.rt.elements());
+                if modals.is_empty()
+                    && popovers.is_empty()
+                    && self
+                        .find_live_key(crate::window::COMMANDS_KEY)
+                        .is_some_and(|e| e.visible[2] >= 12.0 && e.visible[3] >= 12.0)
+                {
+                    self.rt.click_settle(crate::window::COMMANDS_KEY);
+                } else {
+                    self.rt.update(|s, tx| {
+                        crate::window::shortcuts::open_command_palette(s, MAIN_WINDOW_KEY, tx);
+                    });
+                }
             }
             UiAuditOp::OpenQuickOpen => {
                 self.rt.update(|s, tx| {
@@ -444,18 +658,38 @@ impl FullUiHarness {
                 });
             }
             UiAuditOp::OpenTabOverflow => {
-                self.rt.update(|s, _| {
-                    let w = s.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
-                    let slot = w.sub.dock.active_pane;
-                    w.dismiss_all_popovers();
-                    w.sub.tab_overflow_open = Some(slot);
-                });
+                let (modals, popovers) = active_overlay_roots(&self.rt.elements());
+                if modals.is_empty()
+                    && popovers.is_empty()
+                    && self
+                        .find_live_key("tab-overflow-btn")
+                        .is_some_and(|e| e.visible[2] >= 12.0 && e.visible[3] >= 12.0)
+                {
+                    self.rt.click_settle("tab-overflow-btn");
+                } else {
+                    self.rt.update(|s, _| {
+                        let w = s.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
+                        let slot = w.sub.dock.active_pane;
+                        w.dismiss_all_popovers();
+                        w.sub.tab_overflow_open = Some(slot);
+                    });
+                }
             }
             UiAuditOp::OpenLocationSiblings => {
                 self.return_to_guide();
-                self.rt.update(|s, _| {
-                    open_location_siblings_popover(s, MAIN_WINDOW_KEY, "", None);
-                });
+                let (modals, popovers) = active_overlay_roots(&self.rt.elements());
+                if modals.is_empty()
+                    && popovers.is_empty()
+                    && self
+                        .find_live_key("location-siblings-trigger")
+                        .is_some_and(|e| e.visible[2] >= 12.0 && e.visible[3] >= 12.0)
+                {
+                    self.rt.click_settle("location-siblings-trigger");
+                } else {
+                    self.rt.update(|s, _| {
+                        open_location_siblings_popover(s, MAIN_WINDOW_KEY, "", None);
+                    });
+                }
             }
             UiAuditOp::OpenProjectionMenu => {
                 self.return_to_guide();
@@ -468,14 +702,25 @@ impl FullUiHarness {
                 });
             }
             UiAuditOp::OpenNotifications => {
-                self.rt.update(|s, tx| {
-                    dispatch_command_effect(
-                        s,
-                        MAIN_WINDOW_KEY,
-                        CommandEffect::ToggleNotifications,
-                        tx,
-                    );
-                });
+                let (modals, popovers) = active_overlay_roots(&self.rt.elements());
+                if modals.is_empty()
+                    && popovers.is_empty()
+                    && self
+                        .find_live_key(crate::status_chrome::STATUS_NOTICE_KEY)
+                        .is_some_and(|e| e.visible[2] >= 12.0 && e.visible[3] >= 12.0)
+                {
+                    self.rt
+                        .click_settle(crate::status_chrome::STATUS_NOTICE_KEY);
+                } else {
+                    self.rt.update(|s, tx| {
+                        dispatch_command_effect(
+                            s,
+                            MAIN_WINDOW_KEY,
+                            CommandEffect::ToggleNotifications,
+                            tx,
+                        );
+                    });
+                }
             }
             UiAuditOp::ToggleSplitPane => {
                 self.return_to_guide();
@@ -535,6 +780,61 @@ impl FullUiHarness {
                 self.return_to_guide();
                 self.rt.set_projection(ProjectionPolicy::LiveWysiwyg);
                 self.rt.place_caret(2);
+            }
+            UiAuditOp::OpenRichEditorMath => {
+                self.open_rich_block("rich-obj-edit-math-", "Semi-gradient TD");
+            }
+            UiAuditOp::OpenRichEditorMermaid => {
+                self.open_rich_block("rich-obj-edit-mermaid-", "flowchart TD");
+            }
+            UiAuditOp::OpenRichEditorCode => {
+                self.open_rich_block("rich-obj-edit-code-", "verify_ui_layer");
+            }
+            UiAuditOp::OpenRichEditorImage => {
+                self.open_rich_block("rich-obj-edit-image-", "Architecture Diagram");
+            }
+            UiAuditOp::ClickStandaloneImage => {
+                self.return_to_guide();
+                self.rt.set_projection(ProjectionPolicy::LiveWysiwyg);
+                settle_math_and_layout(&mut self.rt);
+                let img_key = self
+                    .rt
+                    .elements()
+                    .into_iter()
+                    .filter(|e| !e.exiting)
+                    .filter_map(|e| e.key)
+                    .find(|k| k.ends_with("-image"));
+                if let Some(k) = img_key {
+                    self.scroll_into_view_and_click(&k);
+                    settle_math_and_layout(&mut self.rt);
+                    assert!(
+                        !self
+                            .rt
+                            .has_text("![Architecture Diagram](images/diagram.png)"),
+                        "clicking standalone image in Live mode must never reveal raw Markdown"
+                    );
+                }
+            }
+            UiAuditOp::ClickEmbeddedImage => {
+                self.return_to_guide();
+                self.rt.set_projection(ProjectionPolicy::LiveWysiwyg);
+                settle_math_and_layout(&mut self.rt);
+                let img_key = self
+                    .rt
+                    .elements()
+                    .into_iter()
+                    .filter(|e| !e.exiting)
+                    .filter_map(|e| e.key)
+                    .filter(|k| k.ends_with("-image"))
+                    .nth(1);
+                if let Some(k) = img_key {
+                    self.scroll_into_view_and_click(&k);
+                    settle_math_and_layout(&mut self.rt);
+                    assert!(
+                        !self.rt.has_text("![Inline Diagram](images/diagram.png)"),
+                        "clicking paragraph-embedded image in Live mode must never reveal raw Markdown"
+                    );
+                }
             }
             UiAuditOp::InjectAgentInlineEdit => {
                 self.return_to_guide();
@@ -703,7 +1003,8 @@ fn run_explorer_seed(seed: u64, steps: usize) -> FullUiHarness {
         executed.push(op);
         h.apply_op(op);
         if let Err(err) = h.verify_invariants(&format!("seed={seed:#x}#step={step}:{op:?}")) {
-            let minimal = shrink_minimal(&executed, 80, |cand| replay_ui_ops(cand).is_err());
+            eprintln!("Full UI explorer hit failure on seed={seed:#x} step={step}/{steps}:\n{err}");
+            let minimal = shrink_minimal(&executed, 24, |cand| replay_ui_ops(cand).is_err());
             panic!(
                 "Full UI explorer FAILED on seed={seed:#x} step={step}/{steps}!\n\
                  Error:\n{err}\n\
@@ -771,6 +1072,16 @@ fn full_ui_action_matrix_across_breakpoints_themes_and_locales() {
         UiAuditOp::EnterMathBlock,
         UiAuditOp::EnterCodeBlock,
         UiAuditOp::EnterProseBlock,
+        UiAuditOp::ClickStandaloneImage,
+        UiAuditOp::ClickEmbeddedImage,
+        UiAuditOp::OpenRichEditorMath,
+        UiAuditOp::PressEscape,
+        UiAuditOp::OpenRichEditorMermaid,
+        UiAuditOp::PressEscape,
+        UiAuditOp::OpenRichEditorCode,
+        UiAuditOp::PressEscape,
+        UiAuditOp::OpenRichEditorImage,
+        UiAuditOp::PressEscape,
         UiAuditOp::InjectAgentInlineEdit,
         UiAuditOp::InjectAgentProposal,
         UiAuditOp::ReviewJumpNext,
@@ -807,6 +1118,11 @@ fn full_ui_overlay_collision_matrix_enforces_single_layer() {
             UiAuditOp::OpenGlossaryBrowser,
         ),
         (UiAuditOp::OpenNotifications, UiAuditOp::OpenLocalHistory),
+        (UiAuditOp::OpenNotifications, UiAuditOp::OpenRichEditorMath),
+        (
+            UiAuditOp::OpenProjectionMenu,
+            UiAuditOp::OpenRichEditorImage,
+        ),
     ];
     for (pop_op, modal_op) in popover_then_modal {
         h.apply_op(UiAuditOp::PeelAllOverlays);
@@ -837,6 +1153,7 @@ fn full_ui_overlay_collision_matrix_enforces_single_layer() {
         UiAuditOp::OpenExportDrawer,
         UiAuditOp::OpenGlossaryBrowser,
         UiAuditOp::OpenLocalHistory,
+        UiAuditOp::OpenRichEditorMath,
         UiAuditOp::OpenSettings,
     ];
     for op in modal_chain {
@@ -959,6 +1276,7 @@ fn synth_el(
     el.role = role;
     el.rect = rect;
     el.target = rect;
+    el.visible = rect;
     el.opacity = 1.0;
     el.exiting = false;
     el.moving = false;
@@ -1159,6 +1477,356 @@ fn planted_bug_dual_primary_stages_detected() {
 }
 
 #[test]
+fn planted_bug_scroll_viewport_bleed_and_top_cut_detected() {
+    let mut sv = synth_el(
+        "root/preview-scroll",
+        Some("preview-scroll"),
+        "group",
+        [100.0, 100.0, 600.0, 200.0],
+        None,
+        None,
+    );
+    sv.scroll_axes = [false, true];
+    sv.clips = true;
+    sv.layout = Some(FlexInfo {
+        direction: FlexDirection::Column,
+        justify: FlexJustify::Center,
+        ..FlexInfo::default()
+    });
+
+    // Tall child centered vertically inside 200px viewport: starts 80px above top AND
+    // bleeds 80px below bottom (visible escapes viewport rect).
+    let mut tall_child = synth_el(
+        "root/preview-scroll/math-raster-px",
+        Some("math-raster-px"),
+        "img",
+        [120.0, 20.0, 560.0, 360.0],
+        Some("Formula"),
+        None,
+    );
+    tall_child.visible = [120.0, 20.0, 560.0, 360.0];
+
+    let els = vec![
+        synth_el("root", None, "group", [0.0, 0.0, 1280.0, 800.0], None, None),
+        sv,
+        tall_child,
+    ];
+    let report = audit_elements(&els, (1280.0, 800.0));
+    let checks: Vec<&str> = report.violations.iter().map(|v| v.check).collect();
+    assert!(
+        checks.contains(&"scroll_vertical_center_unsafe"),
+        "expected S2a to catch centered vertical scroll column, got {checks:?}"
+    );
+    assert!(
+        checks.contains(&"scroll_top_cut_at_origin"),
+        "expected S2b to catch top-cut child at scroll_y=0, got {checks:?}"
+    );
+    assert!(
+        checks.contains(&"scroll_viewport_bleed"),
+        "expected S1 to catch descendant visible rect bleeding outside scroll viewport, got {checks:?}"
+    );
+}
+
+#[test]
+fn planted_bug_overflowing_scroll_missing_scrollbar_detected() {
+    let mut sv = synth_el(
+        "root/area/tall-list",
+        Some("tall-list"),
+        "group",
+        [40.0, 40.0, 320.0, 200.0],
+        None,
+        None,
+    );
+    sv.scroll_axes = [false, true];
+    sv.clips = true;
+
+    let mut content = synth_el(
+        "root/area/tall-list/inner",
+        Some("inner"),
+        "group",
+        [40.0, 40.0, 320.0, 540.0],
+        None,
+        None,
+    );
+    content.visible = [40.0, 40.0, 320.0, 200.0];
+
+    let area = synth_el(
+        "root/area",
+        Some("tall-list-scroll-area"),
+        "group",
+        [40.0, 40.0, 320.0, 200.0],
+        None,
+        None,
+    );
+
+    let els_missing = vec![
+        synth_el("root", None, "group", [0.0, 0.0, 1280.0, 800.0], None, None),
+        area.clone(),
+        sv.clone(),
+        content.clone(),
+    ];
+    let bad = audit_elements(&els_missing, (1280.0, 800.0));
+    assert!(
+        bad.violations
+            .iter()
+            .any(|v| v.check == "overflowing_scroll_missing_scrollbar"),
+        "expected S3 to catch overflowing scroll viewport without scrollbar, got {:?}",
+        bad.violations
+    );
+
+    // Wiring a Rune Kit overlay scrollbar (even at opacity=0 idle state) satisfies S3.
+    let mut sb = synth_el(
+        "root/area/scroll-bar",
+        Some("scroll-bar"),
+        "group",
+        [352.0, 40.0, 8.0, 200.0],
+        None,
+        None,
+    );
+    sb.opacity = 0.0;
+    let els_fixed = vec![
+        synth_el("root", None, "group", [0.0, 0.0, 1280.0, 800.0], None, None),
+        area,
+        sv,
+        content,
+        sb,
+    ];
+    let clean = audit_elements(&els_fixed, (1280.0, 800.0));
+    assert!(
+        !clean
+            .violations
+            .iter()
+            .any(|v| v.check == "overflowing_scroll_missing_scrollbar"),
+        "wired overlay scrollbar must satisfy S3, got {:?}",
+        clean.violations
+    );
+}
+
+#[test]
+fn planted_bug_dialog_bleed_and_pane_overlap_detected() {
+    let mut dlg = synth_el(
+        "root/dlg",
+        Some("sample-dialog"),
+        "dialog",
+        [200.0, 100.0, 600.0, 400.0],
+        Some("Sample Dialog"),
+        None,
+    );
+    dlg.layout = Some(FlexInfo {
+        direction: FlexDirection::Column,
+        ..FlexInfo::default()
+    });
+    let pane_a = synth_el(
+        "root/dlg/pane-a",
+        Some("pane-a"),
+        "group",
+        [200.0, 100.0, 600.0, 180.0],
+        None,
+        None,
+    );
+    let pane_b = synth_el(
+        "root/dlg/pane-b",
+        Some("pane-b"),
+        "group",
+        [200.0, 280.0, 600.0, 220.0],
+        None,
+        None,
+    );
+    // Descendant of pane-a bleeds both into pane-b AND outside dlg bottom (540 > 500)!
+    let mut leaker = synth_el(
+        "root/dlg/pane-a/bleeding-preview",
+        Some("bleeding-preview"),
+        "img",
+        [220.0, 120.0, 560.0, 420.0],
+        Some("Tall Formula"),
+        None,
+    );
+    leaker.visible = [220.0, 120.0, 560.0, 420.0];
+
+    let els = vec![
+        synth_el("root", None, "group", [0.0, 0.0, 1280.0, 800.0], None, None),
+        dlg,
+        pane_a,
+        leaker,
+        pane_b,
+    ];
+    let report = audit_elements(&els, (1280.0, 800.0));
+    let checks: Vec<&str> = report.violations.iter().map(|v| v.check).collect();
+    assert!(
+        checks.contains(&"dialog_descendant_bleed"),
+        "expected S4b to catch descendant bleeding outside dialog, got {checks:?}"
+    );
+    assert!(
+        checks.contains(&"dialog_pane_descendant_bleed"),
+        "expected S4c to catch preview bleeding into sibling pane, got {checks:?}"
+    );
+}
+
+#[test]
+fn planted_bug_rich_editor_missing_line_numbers_scrollbar_and_dead_void_detected() {
+    let dlg = synth_el(
+        "root/rich-editor-dialog",
+        Some("rich-editor-dialog"),
+        "dialog",
+        [160.0, 80.0, 860.0, 600.0],
+        Some("Edit Math Block"),
+        None,
+    );
+    let hdr = synth_el(
+        "root/rich-editor-dialog/rich-editor-header",
+        Some("rich-editor-header"),
+        "group",
+        [160.0, 80.0, 860.0, 44.0],
+        None,
+        None,
+    );
+    let prev = synth_el(
+        "root/rich-editor-dialog/body/rich-editor-preview",
+        Some("rich-editor-preview"),
+        "group",
+        [160.0, 124.0, 860.0, 240.0],
+        None,
+        None,
+    );
+    // Source editor leaves 96px dead void at dialog bottom (584 vs 680), has no line numbers,
+    // and has no scrollbar!
+    let src = synth_el(
+        "root/rich-editor-dialog/body/rich-editor-source",
+        Some("rich-editor-source"),
+        "group",
+        [160.0, 364.0, 860.0, 220.0],
+        Some("Math Source"),
+        None,
+    );
+    let body = synth_el(
+        "root/rich-editor-dialog/body",
+        None,
+        "group",
+        [160.0, 124.0, 860.0, 556.0],
+        None,
+        None,
+    );
+    let els = vec![
+        synth_el("root", None, "group", [0.0, 0.0, 1280.0, 800.0], None, None),
+        dlg,
+        hdr,
+        body,
+        prev,
+        src,
+    ];
+    let report = audit_elements(&els, (1280.0, 800.0));
+    let checks: Vec<&str> = report.violations.iter().map(|v| v.check).collect();
+    assert!(
+        checks.contains(&"rich_editor_dead_bottom_void"),
+        "expected E2b to catch dead bottom void in rich-editor-dialog, got {checks:?}"
+    );
+    assert!(
+        checks.contains(&"rich_editor_missing_line_numbers"),
+        "expected E2c to catch missing line numbers in rich-editor-source, got {checks:?}"
+    );
+    assert!(
+        checks.contains(&"rich_editor_missing_scrollbar"),
+        "expected E2d to catch missing scrollbar in rich-editor-source, got {checks:?}"
+    );
+}
+
+#[test]
+fn planted_bug_live_image_missing_copy_image_and_raw_markdown_leak_detected() {
+    let card = synth_el(
+        "root/doc/leaf-b2-0",
+        Some("leaf-b2-0"),
+        "group",
+        [120.0, 100.0, 600.0, 220.0],
+        None,
+        None,
+    );
+    let bar = synth_el(
+        "root/doc/leaf-b2-0/rich-obj-bar-image-b2-0",
+        Some("rich-obj-bar-image-b2-0"),
+        "group",
+        [580.0, 104.0, 120.0, 24.0],
+        None,
+        None,
+    );
+    // Missing `rich-obj-copy-img-image-b2-0`, `rich-obj-copy-image-b2-0`, `rich-obj-export-image-b2-0`!
+    let edit_btn = synth_el(
+        "root/doc/leaf-b2-0/rich-obj-bar-image-b2-0/rich-obj-edit-image-b2-0",
+        Some("rich-obj-edit-image-b2-0"),
+        "button",
+        [582.0, 105.0, 22.0, 22.0],
+        Some("Edit"),
+        None,
+    );
+    let img = synth_el(
+        "root/doc/leaf-b2-0/rich-media-0-image",
+        Some("rich-media-0-image"),
+        "img",
+        [140.0, 130.0, 200.0, 120.0],
+        Some("Diagram"),
+        None,
+    );
+    // Raw Markdown leaked right beside rendered image!
+    let leak = synth_el(
+        "root/doc/leaf-b2-0/leaked-src",
+        Some("leaked-src"),
+        "text",
+        [140.0, 260.0, 320.0, 20.0],
+        None,
+        Some("![Diagram](images/diagram.png)"),
+    );
+    let els = vec![
+        synth_el("root", None, "group", [0.0, 0.0, 1280.0, 800.0], None, None),
+        card,
+        bar,
+        edit_btn,
+        img,
+        leak,
+    ];
+    let report = audit_elements(&els, (1280.0, 800.0));
+    let checks: Vec<&str> = report.violations.iter().map(|v| v.check).collect();
+    assert!(
+        checks.contains(&"live_image_missing_toolbar_action"),
+        "expected E5 to catch missing Copy Image/Source/Export actions, got {checks:?}"
+    );
+    assert!(
+        checks.contains(&"live_image_raw_markdown_leak"),
+        "expected E5 to catch raw Markdown image syntax leak, got {checks:?}"
+    );
+}
+
+#[test]
+fn planted_bug_rich_editor_dual_modal_detected() {
+    let els = vec![
+        synth_el("root", None, "group", [0.0, 0.0, 1280.0, 800.0], None, None),
+        synth_el(
+            "root/rich-editor-dialog",
+            Some("rich-editor-dialog"),
+            "dialog",
+            [180.0, 80.0, 880.0, 620.0],
+            Some("Edit Math Block"),
+            None,
+        ),
+        synth_el(
+            "root/command-palette",
+            Some("command-palette"),
+            "dialog",
+            [340.0, 120.0, 600.0, 380.0],
+            Some("Command Palette"),
+            None,
+        ),
+    ];
+    let report = audit_elements(&els, (1280.0, 800.0));
+    assert!(
+        report
+            .violations
+            .iter()
+            .any(|v| v.check == "hierarchy_dual_modals"),
+        "expected H2 oracle to catch rich-editor-dialog colliding with command-palette, got {:?}",
+        report.violations
+    );
+}
+
+#[test]
 fn narrow_quick_note_titlebar_never_overlaps_even_at_windows_caption_budget() {
     let inbox = tempfile::tempdir().unwrap();
     std::fs::write(inbox.path().join("note-1.md"), "# First quick note\n").unwrap();
@@ -1226,4 +1894,237 @@ fn github_manager_with_child_dialog_enforces_single_modal_and_passes_audit() {
     let (modals, popovers) = active_overlay_roots(&rt.elements());
     assert_eq!(modals, vec![crate::github_panel::SIGN_IN_DIALOG_KEY]);
     assert!(popovers.is_empty());
+}
+
+#[test]
+fn planted_bug_pointer_occlusion_detected() {
+    use rune::{Color, Env, Runtime, el, row};
+
+    let mut rt = Runtime::new(
+        (),
+        |_: &(), _| {
+            el().size(400.0, 200.0)
+                .child(
+                    row()
+                        .key("save-btn")
+                        .role("button")
+                        .label("Save")
+                        .focusable(true)
+                        .size(120.0, 32.0)
+                        .fill(Color::srgb(0x3366cc))
+                        .on_press(|_: &mut ()| {}),
+                )
+                .child(
+                    // Invisible hit-stealing overlay covering `save-btn`.
+                    el().key("invisible-hit-trap")
+                        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                        .on_press(|_: &mut ()| {}),
+                )
+        },
+        (400.0, 200.0),
+        Env::new(true, 1.0),
+    );
+    rt.frame(0.0);
+    rt.frame(FRAME_DT);
+
+    let elements = rt.elements();
+    let mut report = crate::layout_audit::LayoutAuditReport::default();
+    crate::layout_audit::actionability::audit_pointer_actionability(
+        &rt,
+        &elements,
+        (400.0, 200.0),
+        &mut report,
+    );
+    assert!(
+        report
+            .violations
+            .iter()
+            .any(|v| v.check == "pointer_occlusion"),
+        "expected R7 pointer actionability oracle to detect invisible hit-stealing overlay, got {:?}",
+        report.violations
+    );
+}
+
+#[test]
+fn modal_focus_trap_and_exact_focus_return_across_single_and_split_panes() {
+    let mut rt = TestWorkbench::new()
+        .with_files(&[
+            ("guide.md", AUDIT_GUIDE_MD),
+            ("notes/design.md", AUDIT_DESIGN_MD),
+        ])
+        .enable_all_plugins()
+        .open_markdown("guide.md")
+        .open_markdown("notes/design.md")
+        .live()
+        .boot_strict((1280.0, 820.0), true);
+    rt.update(|s, tx| {
+        let _ = crate::workbench_host::open_workspace_path_interactive(
+            s,
+            MAIN_WINDOW_KEY,
+            "guide.md",
+            false,
+            tx,
+        );
+    });
+    rt.set_projection(ProjectionPolicy::LiveWysiwyg);
+    settle_math_and_layout(&mut rt);
+    rt.set_tab_visits_controls(true);
+
+    // 1. Focus trap inside `rich-editor-dialog`: Tab & Shift+Tab must NEVER leak outside dialog.
+    rt.update(|s, tx| {
+        let doc_id = s.active_doc_id(MAIN_WINDOW_KEY).unwrap();
+        let doc = s.workspace.document(doc_id).unwrap();
+        let pos = doc.text().to_string().find("Semi-gradient TD").unwrap();
+        let off = pica_buffer::BufferOffset::new(pos);
+        let blk_idx = (0..doc.syntax().top_level_count())
+            .find(|&i| {
+                doc.syntax()
+                    .top_level_range(i)
+                    .is_some_and(|r| off >= r.start && off < r.end)
+            })
+            .unwrap();
+        assert!(crate::rich_editor::open_rich_editor_at(
+            s,
+            MAIN_WINDOW_KEY,
+            blk_idx,
+            off,
+            tx
+        ));
+    });
+    rt.settle();
+    assert!(rt.has_key("rich-editor-dialog"));
+    let dialog_path = rt.element("rich-editor-dialog").path;
+    for step in 0..12 {
+        rt.press_key(Key::Tab);
+        if let Some(fk) = rt.presented_focus_key() {
+            let el = rt
+                .elements()
+                .into_iter()
+                .find(|e| !e.exiting && (e.key.as_deref() == Some(fk) || e.path == fk));
+            assert!(
+                el.as_ref().is_some_and(|e| {
+                    e.path == dialog_path || e.path.starts_with(&format!("{dialog_path}/"))
+                }),
+                "Tab step {step} escaped rich-editor-dialog focus trap to {fk:?} (el={el:?})"
+            );
+        }
+    }
+    for step in 0..12 {
+        rt.press(crate::test_support::shift_key(Key::Tab));
+        if let Some(fk) = rt.presented_focus_key() {
+            let el = rt
+                .elements()
+                .into_iter()
+                .find(|e| !e.exiting && (e.key.as_deref() == Some(fk) || e.path == fk));
+            assert!(
+                el.as_ref().is_some_and(|e| {
+                    e.path == dialog_path || e.path.starts_with(&format!("{dialog_path}/"))
+                }),
+                "Shift+Tab step {step} escaped rich-editor-dialog focus trap to {fk:?} (el={el:?})"
+            );
+        }
+    }
+    rt.press_key(Key::Escape);
+    rt.settle();
+    if rt.has_key("rich-editor-discard-banner") {
+        rt.press_key(Key::Escape);
+        rt.settle();
+    }
+    assert!(!rt.has_key("rich-editor-dialog"));
+
+    // 2. Exact focus return across split pane (`pane-2-editor`), Search sidebar, and Comments composer.
+    // 2a. Split pane right editor (`pane-2-editor`)
+    rt.update(|s, tx| {
+        dispatch_command_effect(s, MAIN_WINDOW_KEY, CommandEffect::SplitRight, tx);
+    });
+    rt.settle();
+    let split_editor_key = rt.state.active_editor_key(MAIN_WINDOW_KEY);
+    assert_eq!(split_editor_key, "pane-2-editor");
+    let expected_split = split_editor_key.clone();
+    rt.update(move |_, tx| tx.focus(&expected_split, false));
+    rt.settle();
+    assert_eq!(rt.presented_focus_key(), Some("pane-2-editor"));
+
+    for (modal_name, open_modal) in [
+        (
+            "CommandPalette",
+            Box::new(|rt: &mut TestRuntime| {
+                rt.update(|s, tx| {
+                    crate::window::shortcuts::open_command_palette(s, MAIN_WINDOW_KEY, tx);
+                });
+            }) as Box<dyn Fn(&mut TestRuntime)>,
+        ),
+        (
+            "GlossaryBrowser",
+            Box::new(|rt: &mut TestRuntime| {
+                rt.update(|s, tx| {
+                    dispatch_command_effect(
+                        s,
+                        MAIN_WINDOW_KEY,
+                        CommandEffect::OpenGlossaryBrowser,
+                        tx,
+                    );
+                });
+            }),
+        ),
+        (
+            "ExportDrawer",
+            Box::new(|rt: &mut TestRuntime| {
+                rt.update(|s, tx| {
+                    dispatch_command_effect(s, MAIN_WINDOW_KEY, CommandEffect::ExportDocument, tx);
+                });
+            }),
+        ),
+    ] {
+        open_modal(&mut rt);
+        rt.settle();
+        rt.press_key(Key::Escape);
+        rt.settle();
+        assert_eq!(
+            rt.presented_focus_key(),
+            Some("pane-2-editor"),
+            "dismissing {modal_name} must restore focus to split pane 'pane-2-editor'"
+        );
+    }
+
+    // 2b. Search sidebar (`workspace-search-field`)
+    rt.update(|s, tx| {
+        select_sidebar_tab(s, MAIN_WINDOW_KEY, SidebarTab::Search, tx);
+        tx.focus_when_shown("workspace-search-field", false);
+    });
+    rt.settle();
+    assert_eq!(rt.presented_focus_key(), Some("workspace-search-field"));
+    rt.update(|s, tx| {
+        crate::window::shortcuts::open_command_palette(s, MAIN_WINDOW_KEY, tx);
+    });
+    rt.settle();
+    rt.press_key(Key::Escape);
+    rt.settle();
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("workspace-search-field"),
+        "dismissing CommandPalette must restore focus to 'workspace-search-field'"
+    );
+
+    // 2c. Comments inspector composer (`comments-composer-input`)
+    rt.update(|s, tx| {
+        crate::workbench_host::start_new_comment_from_selection(s, MAIN_WINDOW_KEY, tx);
+    });
+    rt.settle();
+    if rt.has_key("comments-composer-input") {
+        rt.update(|_, tx| tx.focus("comments-composer-input", false));
+        rt.settle();
+        assert_eq!(rt.presented_focus_key(), Some("comments-composer-input"));
+        rt.update(|s, tx| {
+            crate::window::shortcuts::open_command_palette(s, MAIN_WINDOW_KEY, tx);
+        });
+        rt.settle();
+        rt.press_key(Key::Escape);
+        rt.settle();
+        assert_eq!(
+            rt.presented_focus_key(),
+            Some("comments-composer-input"),
+            "dismissing CommandPalette must restore focus to 'comments-composer-input'"
+        );
+    }
 }

@@ -536,6 +536,8 @@ impl TestRuntime {
             Box::new(crate::window::app(state).headless_runtime(size, Env::new(dark, 1.0)));
         if strict {
             rt.set_paint_keep_strict(true);
+            rt.set_strict_keys(true);
+            rt.enable_key_warnings();
         }
         rt.frame(0.0);
         rt.frame(FRAME_DT);

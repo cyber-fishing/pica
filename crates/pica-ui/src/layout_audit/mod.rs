@@ -1,16 +1,40 @@
-//! Automated layout & rendering geometry auditor for the Rune typesetting engine.
+//! Automated UI Layout, Scroll, Dialog, Ergonomics & Hierarchy Auditor.
 //!
 //! Operates directly on real laid-out `rune::Runtime<WorkbenchState>` frames
 //! (`rt.elements()`, Parley text boxes, Taffy flex/grid boxes, `PaintKeep` strict
 //! self-checks, and `live_only` stale-view checks).
+//!
+//! # Audit Pillar Catalog (see `docs/ui-audit.zh-CN.md`)
+//! - **G1–G12 (`checks.rs`)**: Finite geometry, chrome partition, single source of
+//!   truth, tab strip, split panes, document flow, tables, math boxes, outline,
+//!   settings/syntax studio, card & universal box-text containment.
+//! - **S1–S5 (`scroll_and_dialog.rs`)**: Universal scroll-viewport clipping &
+//!   anti-bleed (`S1`), anti-vertical-center & scroll-origin top-cut (`S2`),
+//!   overflowing-scroll scrollbar presence (`S3`), dialog viewport/containment &
+//!   sibling-pane disjointness (`S4`), and scroll-pane sibling bleed (`S5`).
+//! - **E1–E5 (`ergonomics.rs`)**: Reading-column anti-squeeze (`E1`), floating
+//!   rich-block editor quality (`E2`: line numbers, scrollbars, zero dead void,
+//!   pane disjointness), active code-block ergonomics (`E3`), `#583` design-system
+//!   prohibitions (`E4`), and Live rich-object toolbar & image-lock contracts (`E5`).
+//! - **H1–H6 (`hierarchy.rs`)**: Single primary stage (`H1`), single-layer modal /
+//!   popover exclusivity (`H2`), chrome/header/action-bar control integrity (`H3`),
+//!   zero duplicate interactive keys (`H4`), bounded Escape peel (`H5`), and A11y
+//!   naming + non-collapsed hit targets (`H6`).
+//! - **R1–R7 (`audit_runtime`, `actionability.rs`)**: Rune `PaintKeep` strict
+//!   reuse (`R1`), `live_only` stale-view checks (`R2`), panic recovery report
+//!   (`R3`), duplicate keys & portal warnings (`R4`), key-stability sibling
+//!   shifts (`R5`), horizontal overflow & AccessKit structural audit (`R6`),
+//!   and pointer hit-target actionability & modal inertness (`R7`).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+pub(crate) mod actionability;
 mod checks;
 mod ergonomics;
 pub(crate) mod hierarchy;
 mod scenarios_document;
 mod scenarios_workbench;
+mod scroll_and_dialog;
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -114,6 +138,8 @@ pub(crate) struct LayoutAuditReport {
     pub checked_outline_rows: usize,
     pub checked_settings_controls: usize,
     pub checked_contained_nodes: usize,
+    pub checked_scroll_viewports: usize,
+    pub checked_dialogs: usize,
 }
 
 impl LayoutAuditReport {
@@ -180,6 +206,80 @@ pub(crate) fn audit_runtime(rt: &Runtime<WorkbenchState>) -> LayoutAuditReport {
             ),
         );
     }
+    if let Some(panic_rep) = rt.panic_report() {
+        report.push(
+            "panic_report",
+            format!("Rune runtime captured a panic report: {panic_rep:?}"),
+        );
+    }
+    let dup_keys = rt.duplicate_keys();
+    if !dup_keys.is_empty() {
+        report.push(
+            "duplicate_keys",
+            format!(
+                "Rune reported {} duplicate sibling key(s): {:?}",
+                dup_keys.len(),
+                dup_keys
+            ),
+        );
+    }
+    let portal_warns = rt.portal_warnings();
+    if !portal_warns.is_empty() {
+        report.push(
+            "portal_warnings",
+            format!(
+                "Rune reported {} portal warning(s): {:?}",
+                portal_warns.len(),
+                portal_warns
+            ),
+        );
+    }
+    if let Some(key_warns) = rt.key_warnings() {
+        for warn in key_warns {
+            if warn.contains("unkeyed sibling shift") || warn.contains("duplicate key") {
+                report.push("key_warnings", warn.clone());
+            }
+        }
+    }
+    for ov in rt.overflow_warnings() {
+        // Horizontal-scrolling code blocks, wide tables, zoomed diagrams, and
+        // `rune_kit::SplitPane`'s 6px hit-target handle intentionally overhanging
+        // its 1px track extend beyond parent bounds by design.
+        let intentional_overflow = ov.path.contains("code-scroll")
+            || ov.path.contains("code-body")
+            || ov.path.contains("mermaid-")
+            || ov.path.contains("table-scroll")
+            || ov.path.contains("tab-strip")
+            || ov.path.contains("rich-editor-source")
+            || ov.path.contains("split-handle-anchor");
+        if !intentional_overflow {
+            report.push(
+                "overflow_warning",
+                format!("[{:?}] {} ({:.1}pt)", ov.kind, ov.message, ov.overflow_pt),
+            );
+        }
+    }
+    let a11y_opts = rune::A11yAuditOptions::new().min_target_size(12.0);
+    for issue in rt.a11y_audit_with(&a11y_opts) {
+        // Upstream `rune_kit::zoom_pan` builds its internal zoom viewport canvas
+        // as a focusable `group` (`*-canvas`); keep auditing all Pica-authored controls.
+        let is_upstream_zoom_canvas = issue.rule == rune::A11yAuditRule::FocusRoleMismatch
+            && issue.role == "group"
+            && issue
+                .key
+                .as_deref()
+                .is_some_and(|k| k.ends_with("-canvas") && k.contains("mermaid"));
+        if !is_upstream_zoom_canvas {
+            report.push(
+                "a11y_audit",
+                format!(
+                    "[{}] key={:?} role={}: {}",
+                    issue.rule, issue.key, issue.role, issue.detail
+                ),
+            );
+        }
+    }
+    actionability::audit_pointer_actionability(rt, &elements, (vw, vh), &mut report);
     report
 }
 
@@ -217,7 +317,14 @@ pub(crate) fn audit_elements(elements: &[ElementInfo], viewport: (f32, f32)) -> 
     checks::audit_settings_studio(&live, &mut report);
     checks::audit_card_and_text_containment(&live, &by_path, &mut report);
     checks::audit_universal_text_box_containment(&live, &by_path, vp_rect, &mut report);
-    ergonomics::audit_ui_ergonomics(&live, &by_path, vp_rect, &mut report);
+    scroll_and_dialog::audit_scroll_and_dialog_integrity(
+        elements,
+        &live,
+        &by_path,
+        vp_rect,
+        &mut report,
+    );
+    ergonomics::audit_ui_ergonomics(elements, &live, &by_path, vp_rect, &mut report);
     hierarchy::audit_hierarchy(&live, &by_path, vp_rect, &mut report);
 
     report

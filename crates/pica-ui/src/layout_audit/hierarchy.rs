@@ -50,7 +50,13 @@ const MODAL_ROOT_KEYS: &[&str] = &[
     "feishu-modal",
     "comparison-dialog",
     "site-export-dialog",
+    "files-create-dialog",
+    "files-rename-dialog",
+    "files-incomplete-rename-dialog",
+    "files-move-dialog",
+    "files-delete-dialog",
     "syntax-studio-unsaved-guard",
+    "rich-editor-dialog",
     "export-panel",
     "quick-open",
     "command-palette",
@@ -75,6 +81,7 @@ const CHROME_BAR_EXACT_KEYS: &[&str] = &[
     "workspace-titlebar",
     "workbench-menubar-bar",
     "agent-inline-review-bar",
+    "rich-editor-header",
     STATUS_BAR_KEY,
     "inspector-tab-bar",
     "activity-bar",
@@ -376,6 +383,7 @@ fn is_chrome_bar(el: &ElementInfo) -> bool {
     CHROME_BAR_EXACT_KEYS.contains(&k)
         || k == "document-location-bar"
         || k.ends_with("-document-location-bar")
+        || k.starts_with("rich-obj-bar-")
 }
 
 /// H3: Every visible interactive control inside a chrome/action bar stays inside
@@ -435,13 +443,52 @@ fn audit_h3_chrome_bar_controls(
             r
         };
 
+        let in_scroll_viewport = {
+            let mut found = false;
+            let mut cur = super::parent_path(&bar.path);
+            while let Some(ap) = cur {
+                if let Some(anc) = by_path.get(ap)
+                    && (anc.scroll_axes[0] || anc.scroll_axes[1])
+                {
+                    found = true;
+                    break;
+                }
+                cur = super::parent_path(ap);
+            }
+            found
+        };
+
         for ctrl in &controls {
             let ck = key_of(ctrl);
             let cr = clip_rect_for(ctrl);
             if cr.w < 0.5 || cr.h < 0.5 {
                 continue;
             }
-            if !vp_rect.contains(cr, 1.5) {
+            if in_scroll_viewport {
+                // Inside a scrollable document/pane, below-the-fold controls are clipped
+                // vertically by design; still enforce horizontal viewport fit & bar containment.
+                if !vp_rect.contains_horizontally(cr, 1.5) {
+                    report.push(
+                        "hierarchy_bar_control_offscreen",
+                        format!(
+                            "control '{ck}' (role={}) {} inside bar '{bk}' overflows viewport width {}",
+                            ctrl.role,
+                            rect_fmt(cr),
+                            rect_fmt(vp_rect)
+                        ),
+                    );
+                } else if !br.contains(cr, 2.5) {
+                    report.push(
+                        "hierarchy_bar_control_clipped",
+                        format!(
+                            "control '{ck}' (role={}) {} overflows enclosing bar '{bk}' {}",
+                            ctrl.role,
+                            rect_fmt(cr),
+                            rect_fmt(br)
+                        ),
+                    );
+                }
+            } else if !vp_rect.contains(cr, 1.5) {
                 report.push(
                     "hierarchy_bar_control_offscreen",
                     format!(

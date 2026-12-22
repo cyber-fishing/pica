@@ -1233,8 +1233,6 @@ pub(super) fn audit_universal_text_box_containment(
         matches!(el.role, "dialog" | "alertdialog" | "menu" | "tooltip")
             || k.starts_with("toast-")
             || k.starts_with("live-task-")
-            || k == "status-notice-pill"
-            || k == "doc-action-toast"
             || k == crate::export_panel::EXPORT_PANEL_KEY
             || k == crate::status_chrome::NOTICE_POPOVER_KEY
             || k.contains("-popover")

@@ -111,6 +111,8 @@ mod text_bounds;
 mod theme;
 mod tray_host;
 #[cfg(test)]
+mod ui_behavioral_invariants_tests;
+#[cfg(test)]
 mod ui_full_audit_tests;
 mod ui_kit;
 mod ui_kit_dialogs;

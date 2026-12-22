@@ -22,15 +22,17 @@ use super::{
 
 /// Runs all visual-proportion and editing-ergonomics invariants on one settled frame.
 pub(super) fn audit_ui_ergonomics(
+    all: &[ElementInfo],
     live: &[&ElementInfo],
     by_path: &HashMap<&str, &ElementInfo>,
     vp_rect: AuditRect,
     report: &mut LayoutAuditReport,
 ) {
     audit_document_column_ergonomics(live, report);
-    audit_rich_preview_ergonomics(live, vp_rect, report);
+    audit_rich_editor_ergonomics(all, live, vp_rect, report);
     audit_active_code_block_ergonomics(live, by_path, report);
     audit_design_system_invariants(live, report);
+    audit_live_rich_object_contracts(live, by_path, report);
 }
 
 /// E1. Document reading/editing columns must never be choked by cosmetic side margins.
@@ -113,177 +115,165 @@ fn audit_document_column_ergonomics(live: &[&ElementInfo], report: &mut LayoutAu
     }
 }
 
-/// E2. Docked live previews (Mermaid / Math) must never starve the editor, waste
-/// excessive empty void beside a constrained editor, push sibling panels offscreen,
-/// or nest redundant card borders inside the preview panel.
-fn audit_rich_preview_ergonomics(
+/// E2. Z-axis floating rich-block editor (`rich-editor-dialog`) quality contract:
+///     - comfortably sized and strictly bounded inside the viewport,
+///     - header / preview / source panes pairwise disjoint and never bleeding across panes,
+///     - Math / Mermaid / Code source editor (`rich-editor-source`) mounts synchronized
+///       line numbers, fills cleanly to the bottom of the dialog (no dead bottom void),
+///       and mounts a scrollbar whenever its source text overflows vertically,
+///     - Math / Mermaid / Image preview starts cleanly at the top when unscrolled.
+fn audit_rich_editor_ergonomics(
+    all: &[ElementInfo],
     live: &[&ElementInfo],
     vp_rect: AuditRect,
     report: &mut LayoutAuditReport,
 ) {
-    let previews: Vec<&ElementInfo> = live
+    let Some(dialog) = live
         .iter()
         .copied()
-        .filter(|e| {
-            e.role == "complementary"
-                && (key_of(e).contains("mermaid-live-preview-b")
-                    || key_of(e).contains("math-live-preview-b"))
-        })
-        .collect();
+        .find(|e| key_of(e) == "rich-editor-dialog")
+    else {
+        return;
+    };
+    let dr = AuditRect::from_raw(dialog.rect);
+    if dr.w < 4.0 || dr.h < 4.0 {
+        return;
+    }
 
-    for preview in previews {
-        let pk = key_of(preview);
-        let pr = AuditRect::from_raw(preview.rect);
-        let prefix = pk
-            .find("mermaid-live-preview-b")
-            .or_else(|| pk.find("math-live-preview-b"))
-            .map_or("", |i| &pk[..i]);
-        let expected_scroll = format!("{prefix}document-scroll");
-        let Some(scroll) = live.iter().copied().find(|e| key_of(e) == expected_scroll) else {
-            continue;
-        };
-        let sr = AuditRect::from_raw(scroll.rect);
+    // E2a: Minimum usable geometry inside viewport.
+    if dr.w < 400.0 || dr.h < 240.0 {
+        report.push(
+            "rich_editor_cramped",
+            format!(
+                "rich-editor-dialog {} is cramped below usable 400x240pt floor (vp={})",
+                rect_fmt(dr),
+                rect_fmt(vp_rect),
+            ),
+        );
+    }
 
-        let is_side_split = pr.x >= sr.right() - 2.0;
-        let is_bottom_split = pr.y >= sr.bottom() - 2.0;
+    let header = live
+        .iter()
+        .copied()
+        .find(|e| key_of(e) == "rich-editor-header" && is_descendant_of(&e.path, &dialog.path));
+    let preview = live
+        .iter()
+        .copied()
+        .find(|e| key_of(e) == "rich-editor-preview" && is_descendant_of(&e.path, &dialog.path));
+    let source = live
+        .iter()
+        .copied()
+        .find(|e| key_of(e) == "rich-editor-source" && is_descendant_of(&e.path, &dialog.path));
 
-        if is_side_split {
-            let combined_w = sr.w + pr.w;
-            if sr.w < 520.0 {
+    let Some(hdr) = header else {
+        report.push(
+            "rich_editor_missing_header",
+            "rich-editor-dialog mounted without rich-editor-header",
+        );
+        return;
+    };
+    let hr = AuditRect::from_raw(hdr.rect);
+
+    if let Some(prev) = preview {
+        let pr = AuditRect::from_raw(prev.rect);
+        if hr.overlaps(pr, 1.5) {
+            report.push(
+                "rich_editor_header_overlap",
+                format!(
+                    "rich-editor-header {} overlaps rich-editor-preview {}",
+                    rect_fmt(hr),
+                    rect_fmt(pr),
+                ),
+            );
+        }
+        if pr.w < 180.0 || pr.h < 90.0 {
+            report.push(
+                "rich_editor_preview_starved",
+                format!(
+                    "rich-editor-preview {} is starved below 180x90pt inside {}",
+                    rect_fmt(pr),
+                    rect_fmt(dr),
+                ),
+            );
+        }
+    }
+
+    if let Some(src) = source {
+        let sr = AuditRect::from_raw(src.rect);
+        if hr.overlaps(sr, 1.5) {
+            report.push(
+                "rich_editor_header_overlap",
+                format!(
+                    "rich-editor-header {} overlaps rich-editor-source {}",
+                    rect_fmt(hr),
+                    rect_fmt(sr),
+                ),
+            );
+        }
+        if let Some(prev) = preview {
+            let pr = AuditRect::from_raw(prev.rect);
+            if pr.overlaps(sr, 1.5) {
                 report.push(
-                    "rich_preview_starves_editor_width",
+                    "rich_editor_preview_source_overlap",
                     format!(
-                        "side-by-side preview '{}' {} leaves editor '{}' only {:.1}pt wide \
-                         (must be >= 520pt or dock at bottom)",
-                        pk,
+                        "rich-editor-preview {} overlaps rich-editor-source {}",
                         rect_fmt(pr),
-                        expected_scroll,
-                        sr.w,
-                    ),
-                );
-            }
-            if pr.w > sr.w + 1.0 || (combined_w > 1.0 && pr.w / combined_w > 0.44) {
-                report.push(
-                    "rich_preview_disproportionate_width",
-                    format!(
-                        "side-by-side preview '{}' ({:.1}pt, {:.0}%) steals too much width \
-                         from editor '{}' ({:.1}pt)",
-                        pk,
-                        pr.w,
-                        (pr.w / combined_w.max(1.0)) * 100.0,
-                        expected_scroll,
-                        sr.w,
-                    ),
-                );
-            }
-
-            // E2c. For settled non-zoomed Mermaid diagrams, a side-by-side preview must not
-            // hog huge empty void while the editor has not even reached full reading width.
-            if pk.contains("mermaid-live-preview-b") && sr.w < 740.0 {
-                let capture = live.iter().copied().find(|e| {
-                    is_descendant_of(&e.path, &preview.path) && key_of(e).ends_with("-capture")
-                });
-                if let Some(cap) = capture
-                    && let Some(drawing) = live.iter().copied().find(|e| {
-                        is_descendant_of(&e.path, &cap.path)
-                            && e.rect[2] > 10.0
-                            && e.rect[3] > 10.0
-                            && !key_of(e).ends_with("-canvas")
-                    })
-                {
-                    let diag_w = drawing.rect[2];
-                    let max_reasonable_w = (diag_w + 140.0).max(290.0);
-                    if pr.w > max_reasonable_w + 2.0 {
-                        report.push(
-                            "rich_preview_dead_void",
-                            format!(
-                                "Mermaid preview '{}' is {:.1}pt wide for a {:.1}pt diagram \
-                                 (dead void {:.1}pt) while editor '{}' is only {:.1}pt wide",
-                                pk,
-                                pr.w,
-                                diag_w,
-                                pr.w - diag_w,
-                                expected_scroll,
-                                sr.w,
-                            ),
-                        );
-                    }
-                }
-            }
-        } else if is_bottom_split {
-            let combined_h = sr.h + pr.h;
-            if sr.h < 160.0 || pr.h < 140.0 {
-                report.push(
-                    "rich_preview_starves_editor_height",
-                    format!(
-                        "bottom preview '{}' {} or editor '{}' {} is too cramped vertically",
-                        pk,
-                        rect_fmt(pr),
-                        expected_scroll,
                         rect_fmt(sr),
                     ),
                 );
             }
-            if combined_h > 1.0 && pr.h / combined_h > 0.48 {
-                report.push(
-                    "rich_preview_disproportionate_height",
-                    format!(
-                        "bottom preview '{}' ({:.1}pt, {:.0}%) steals majority height from \
-                         editor '{}' ({:.1}pt)",
-                        pk,
-                        pr.h,
-                        (pr.h / combined_h) * 100.0,
-                        expected_scroll,
-                        sr.h,
-                    ),
-                );
-            }
+        }
+        if sr.w < 200.0 || sr.h < 100.0 {
+            report.push(
+                "rich_editor_source_starved",
+                format!(
+                    "rich-editor-source {} is starved below 200x100pt inside {}",
+                    rect_fmt(sr),
+                    rect_fmt(dr),
+                ),
+            );
         }
 
-        // E2d. Frameless preview surface: inner Mermaid diagram host must not paint a
-        // redundant nested card border inside the already-separated preview panel.
-        if pk.contains("mermaid-live-preview-b") {
-            for desc in live
-                .iter()
-                .copied()
-                .filter(|e| is_descendant_of(&e.path, &preview.path))
-            {
-                if matches!(desc.role, "img" | "region")
-                    && key_of(desc).contains("mermaid-")
-                    && desc.border_color.is_some()
-                {
-                    report.push(
-                        "rich_preview_nested_card_frame",
-                        format!(
-                            "Mermaid diagram '{}' inside docked preview '{}' paints a redundant \
-                             nested card border",
-                            key_of(desc),
-                            pk,
-                        ),
-                    );
-                }
-            }
+        // E2b: Source editor must fill cleanly to the bottom of the sheet (zero dead void).
+        let bottom_gap = dr.bottom() - sr.bottom();
+        if bottom_gap > 8.0 {
+            report.push(
+                "rich_editor_dead_bottom_void",
+                format!(
+                    "rich-editor-source {} leaves {:.1}pt dead void above rich-editor-dialog bottom {:.1}",
+                    rect_fmt(sr),
+                    bottom_gap,
+                    dr.bottom(),
+                ),
+            );
         }
 
-        // E2e. Preview must never push outline-inspector outside the viewport.
-        if let Some(insp) = live
-            .iter()
-            .copied()
-            .find(|e| key_of(e) == "outline-inspector")
-        {
-            let ir = AuditRect::from_raw(insp.rect);
-            if !vp_rect.contains(ir, 1.0) || ir.w < 174.0 {
-                report.push(
-                    "rich_preview_extrudes_inspector",
-                    format!(
-                        "outline-inspector {} clipped or crushed while preview '{}' is open \
-                         (viewport {})",
-                        rect_fmt(ir),
-                        pk,
-                        rect_fmt(vp_rect),
-                    ),
-                );
-            }
+        // E2c: Synchronized line-number gutter must render inside rich-editor-source.
+        let has_line_numbers = live.iter().any(|e| {
+            is_descendant_of(&e.path, &src.path)
+                && e.role != "textbox"
+                && e.text
+                    .as_deref()
+                    .is_some_and(|t| t.lines().any(|l| l.trim() == "1"))
+        });
+        if !has_line_numbers {
+            report.push(
+                "rich_editor_missing_line_numbers",
+                "rich-editor-source inside rich-editor-dialog rendered without line numbers",
+            );
+        }
+
+        // E2d: CodeEditor must wire a vertical scrollbar inside rich-editor-source.
+        let has_source_scrollbar = all.iter().any(|e| {
+            !e.exiting
+                && is_descendant_of(&e.path, &src.path)
+                && (key_of(e) == "scroll-bar" || e.role == "scrollbar")
+        });
+        if !has_source_scrollbar {
+            report.push(
+                "rich_editor_missing_scrollbar",
+                "rich-editor-source inside rich-editor-dialog has no attached scrollbar",
+            );
         }
     }
 }
@@ -455,6 +445,75 @@ fn audit_design_system_invariants(live: &[&ElementInfo], report: &mut LayoutAudi
                 "cleaned_chip_or_row_bordered",
                 format!("cleaned control '{k}' regressed to a 4-sided border (#583 Rule 1/2)"),
             );
+        }
+    }
+}
+
+/// E5. Live rich-object interaction contracts:
+///     - Every mounted image object toolbar (`rich-obj-bar-*image-*`) must expose
+///       `[Copy Image]`, `[Copy Source]`, and `[Export]` actions together.
+///     - When a rendered image (`*-image`) lives inside a Live rich object card,
+///       no sibling text inside that same card may leak raw `![...](...)` syntax.
+fn audit_live_rich_object_contracts(
+    live: &[&ElementInfo],
+    by_path: &HashMap<&str, &ElementInfo>,
+    report: &mut LayoutAuditReport,
+) {
+    for &bar in live {
+        let bk = key_of(bar);
+        let Some(stem) = bk.strip_prefix("rich-obj-bar-") else {
+            continue;
+        };
+        if !(stem.starts_with("image-") || stem.contains("-image-")) {
+            continue;
+        }
+        let expected_copy_img = format!("rich-obj-copy-img-{stem}");
+        let expected_copy_src = format!("rich-obj-copy-{stem}");
+        let expected_export = format!("rich-obj-export-{stem}");
+        let has_key = |needle: &str| {
+            live.iter()
+                .any(|e| is_descendant_of(&e.path, &bar.path) && key_of(e) == needle)
+        };
+        for (action_name, needle) in [
+            ("copy-image", expected_copy_img.as_str()),
+            ("copy-source", expected_copy_src.as_str()),
+            ("export", expected_export.as_str()),
+        ] {
+            if !has_key(needle) {
+                report.push(
+                    "live_image_missing_toolbar_action",
+                    format!(
+                        "image object toolbar '{bk}' is missing required {action_name} button '{needle}'"
+                    ),
+                );
+            }
+        }
+
+        // Check that the enclosing object card does not simultaneously leak raw `![...](...)`.
+        if let Some(card_path) = parent_path(&bar.path)
+            && by_path.contains_key(card_path)
+        {
+            let has_rendered_img = live
+                .iter()
+                .any(|e| is_descendant_of(&e.path, card_path) && key_of(e).ends_with("-image"));
+            if has_rendered_img {
+                for &desc in live {
+                    if is_descendant_of(&desc.path, card_path)
+                        && let Some(t) = desc.text.as_deref()
+                        && t.contains("![")
+                        && t.contains("](")
+                    {
+                        let snippet: String = t.chars().take(48).collect();
+                        report.push(
+                            "live_image_raw_markdown_leak",
+                            format!(
+                                "rendered image card '{card_path}' leaked raw Markdown syntax {snippet:?}"
+                            ),
+                        );
+                        break;
+                    }
+                }
+            }
         }
     }
 }
@@ -744,6 +803,10 @@ fn typing_above_and_inside_rich_islands_never_causes_key_churn_or_skeleton_flash
     );
     rt.click_frame("rich-editor-cancel");
     settle_math_and_layout(&mut rt);
+    if rt.has_key("rich-editor-confirm-discard") {
+        rt.click_frame("rich-editor-confirm-discard");
+        settle_math_and_layout(&mut rt);
+    }
     // 3. Structural double-Enter in the MIDDLE of a paragraph above Table & Mermaid in a
     //    >64-block virtualized document must preserve surviving island keys (`stable_id`)!
     rt.place_caret_at("，后面跟着");
@@ -1008,6 +1071,10 @@ fn rich_preview_dock_toggle_and_resize_preserve_scroll_and_editor_floor() {
     // Clicking Cancel closes cleanly and keeps exact scroll offset.
     rt.click_frame("rich-editor-cancel");
     settle_math_and_layout(&mut rt);
+    if rt.has_key("rich-editor-confirm-discard") {
+        rt.click_frame("rich-editor-confirm-discard");
+        settle_math_and_layout(&mut rt);
+    }
     super::audit_runtime(&rt).assert_clean("rich-floating-editor-deep-closed");
     assert!(!rt.has_key("rich-editor-dialog"));
     assert!((rt.main_win().editor_scroll_y.get() - scroll_before).abs() < 1.0);
