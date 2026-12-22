@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use pica_settings::StylePresetId;
 use rune::{Color, Cursor, El, ScrollSpec, col, el, row, text};
+use rune_kit::ScrollBar as _;
 
 use super::draft::SyntaxStudioState;
 use super::model::{
@@ -53,6 +54,7 @@ pub(crate) fn library_column<S: 'static>(
             studio, theme, is_narrow, lens, dispatch,
         ));
     }
+    let content = content.scroll_bar(&theme.kit());
     let l = Rc::clone(lens);
     let labels = [tr("syntax_studio.elements"), tr("syntax_studio.extras")];
     col()
@@ -60,15 +62,22 @@ pub(crate) fn library_column<S: 'static>(
         .h_full()
         .min_w(0.)
         .min_h(0.)
-        .child(row().px(8.).py(9.).child(super::view::choices(
-            "studio-library",
-            tr("syntax_studio.library_title"),
-            &labels,
-            usize::from(studio.extras_open),
-            false,
-            theme,
-            move |host: &mut S, idx, _| l(host).extras_open = idx == 1,
-        )))
+        .child(
+            row()
+                .w_full()
+                .min_w(0.)
+                .px(8.)
+                .py(9.)
+                .child(super::view::choices(
+                    "studio-library",
+                    tr("syntax_studio.library_title"),
+                    &labels,
+                    usize::from(studio.extras_open),
+                    false,
+                    theme,
+                    move |host: &mut S, idx, _| l(host).extras_open = idx == 1,
+                )),
+        )
         .child(content)
 }
 
@@ -435,7 +444,7 @@ fn custom_rule_row<S: 'static>(
                 .truncate()
                 .a11y_hidden(),
         )
-        .child(meta_row);
+        .child(meta_row.a11y_hidden());
 
     let mut card_row = row()
         .key(format!("syntax-studio-rule-card-{kind_slug}-{}", entry.id))

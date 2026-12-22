@@ -148,6 +148,66 @@ pub(super) fn snap_gap_hit<S: WindowHost>(
                 apply_resolved_hit(state, &best_hit, 0, &mode_cb, tx);
                 return;
             }
+            // Single-click in empty paper above a locked leading block 0 or below a locked
+            // final atomic block creates a clean blank line so the user is never trapped.
+            if let Hit::Press {
+                clicks: 1,
+                shift: false,
+                follow_link: false,
+                ..
+            } = mode_cb
+                && let LeafHit::Indexed { block, .. } = best_hit
+            {
+                let above_first = block == 0 && y < rect[1] - 6.0;
+                let below_block = y > rect[1] + rect[3] + 8.0;
+                if above_first || below_block {
+                    let wkey_esc = S::event_key(tx).to_owned();
+                    let escaped = state
+                        .route(&wkey_esc, |w| {
+                            if w.projection() != Some(ProjectionPolicy::LiveWysiwyg)
+                                || w.is_read_only()
+                            {
+                                return false;
+                            }
+                            let Some(id) = w.active_document() else {
+                                return false;
+                            };
+                            let Some(doc) = w.workspace.document(id) else {
+                                return false;
+                            };
+                            let last_idx = doc.syntax().top_level_count().saturating_sub(1);
+                            let plugins = &w.window.settings_panel.applied_settings().plugins;
+                            let math = plugins.enabled(pica_workbench::plugins::ids::MATH_PREVIEW);
+                            let mermaid = plugins.enabled(pica_workbench::plugins::ids::MERMAID);
+                            let media = plugins.enabled(pica_workbench::plugins::ids::NOTE_MEDIA);
+                            let Some(br) = doc.syntax().top_level_range(block) else {
+                                return false;
+                            };
+                            let is_atomic = crate::rich_editor::atomic_rich_block_range_at(
+                                doc, br.start, math, mermaid, media,
+                            )
+                            .is_some();
+                            if !is_atomic {
+                                return false;
+                            }
+                            let did = if above_first && br.start.get() == 0 {
+                                crate::rich_editor::guard::escape_edge_atomic_block(w, true, tx)
+                            } else if below_block && block == last_idx {
+                                crate::rich_editor::guard::escape_edge_atomic_block(w, false, tx)
+                            } else {
+                                false
+                            };
+                            if did {
+                                tx.focus(w.window.active_editor_key(), false);
+                            }
+                            did
+                        })
+                        .unwrap_or(false);
+                    if escaped {
+                        return;
+                    }
+                }
+            }
             let probe_x = x.clamp(rect[0], rect[0] + rect[2]);
             let probe_y = if y < rect[1] {
                 (rect[1] + 2.0).min(rect[1] + rect[3] * 0.5)

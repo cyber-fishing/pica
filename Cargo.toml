@@ -82,7 +82,7 @@ rune = { git = "https://github.com/anomalyco/rune.git", rev = "3a8cc5304902bf9de
     "windows-media",
     "x11",
 ] }
-rune-kit = { package = "rune-kit-core", git = "https://github.com/anomalyco/rune.git", rev = "3a8cc5304902bf9de362b6541613c2f90ad2e428", default-features = false, features = ["extra-widgets", "menu", "serde", "shell-layout", "zoom-pan"] }
+rune-kit = { package = "rune-kit-core", git = "https://github.com/anomalyco/rune.git", rev = "3a8cc5304902bf9de362b6541613c2f90ad2e428", default-features = false, features = ["code-editor", "extra-widgets", "menu", "serde", "shell-layout", "zoom-pan"] }
 procwatch = { git = "https://github.com/anomalyco/rune.git", rev = "3a8cc5304902bf9de362b6541613c2f90ad2e428" }
 rune-mermaid = { git = "https://github.com/anomalyco/rune.git", rev = "3a8cc5304902bf9de362b6541613c2f90ad2e428" }
 rune-highlights = { git = "https://github.com/anomalyco/rune.git", rev = "3a8cc5304902bf9de362b6541613c2f90ad2e428" }

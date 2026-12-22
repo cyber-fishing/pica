@@ -81,12 +81,18 @@ pub(super) fn find_atomic_node_at(
         }
         SyntaxKind::IndentedCodeBlock => return Some(trimmed_block_range(doc.text(), range)),
         SyntaxKind::Paragraph | SyntaxKind::HtmlBlock if media_enabled => {
-            let trimmed = trimmed_block_range(doc.text(), range);
             let embeds = crate::rich_islands::detect_in_range(
                 doc,
                 pica_editor::ProjectionPolicy::LiveWysiwyg,
                 block_index..block_index + 1,
             );
+            if let Some(embed) = embeds
+                .iter()
+                .find(|e| offset >= e.node_range.start && offset <= e.node_range.end)
+            {
+                return Some(embed.node_range.clone());
+            }
+            let trimmed = trimmed_block_range(doc.text(), range);
             if embeds.len() == 1
                 && is_sole_node_in_range(doc.text(), &trimmed, &embeds[0].node_range)
             {

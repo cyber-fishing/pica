@@ -401,7 +401,7 @@ pub(in crate::workbench_host) fn execute_pending_dirty_action(
                         state.route(window_key, |w| {
                             w.set_projection(pica_editor::ProjectionPolicy::LiveWysiwyg);
                         });
-                        tx.focus(crate::view::EDITOR_KEY, false);
+                        tx.focus(state.active_editor_key(window_key), false);
                     },
                 );
                 refresh_inbox_panel(state, window_key);
@@ -431,7 +431,7 @@ pub(in crate::workbench_host) fn execute_pending_dirty_action(
                                 state.route(window_key, |w| {
                                     w.set_projection(pica_editor::ProjectionPolicy::LiveWysiwyg);
                                 });
-                                tx.focus(crate::view::EDITOR_KEY, false);
+                                tx.focus(state.active_editor_key(window_key), false);
                             },
                         );
                         refresh_inbox_panel(state, window_key);
@@ -466,7 +466,7 @@ pub(in crate::workbench_host) fn execute_pending_dirty_action(
                     state.with_window_mut(window_key, |w| {
                         w.sub.inbox_panel.set_active_rel(Some(note));
                     });
-                    tx.focus(crate::view::EDITOR_KEY, false);
+                    tx.focus(state.active_editor_key(window_key), false);
                     sync_window_title(state, window_key, tx);
                 },
             ) {

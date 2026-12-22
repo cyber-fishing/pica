@@ -106,7 +106,12 @@ fn run<S: WindowHost>(
     lens(state).close();
     if let Some(effect) = execute(state, tx, command) {
         sink(state, effect, tx);
-    } else {
+    } else if state
+        .route(key.as_str(), |v| {
+            crate::window::shortcuts::restore_surface_focus(v.window, tx);
+        })
+        .is_none()
+    {
         tx.focus(crate::view::EDITOR_KEY, false);
     }
 }

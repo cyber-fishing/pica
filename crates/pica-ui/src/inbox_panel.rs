@@ -395,7 +395,8 @@ fn render_inbox_row<S: 'static>(
             text(time_label)
                 .font(theme.micro)
                 .color(theme.muted)
-                .shrink_by(0.0),
+                .shrink_by(0.0)
+                .a11y_hidden(),
         );
     }
 
@@ -434,7 +435,8 @@ fn render_inbox_row<S: 'static>(
                         .color(theme.muted)
                         .truncate()
                         .w_full()
-                        .min_w(0.0),
+                        .min_w(0.0)
+                        .a11y_hidden(),
                 ),
         );
     if is_active {

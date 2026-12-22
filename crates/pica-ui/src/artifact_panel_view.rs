@@ -5,10 +5,7 @@ use std::rc::Rc;
 
 use pica_workbench::review_engine::ArtifactSummary;
 use rune::{El, ScrollSpec, Tx, col, row, spacer, text};
-use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Kit, Loader, ScrollBar as _,
-    SegmentedControl,
-};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Loader, ScrollBar as _, SegmentedControl};
 
 use super::{
     ARTIFACT_DIFF_KEY, ARTIFACT_LIST_KEY, ARTIFACT_PAGE_KEY, ArtifactCommand,
@@ -16,18 +13,32 @@ use super::{
 };
 use crate::diff_ui::{diff_mode_toggle, diff_stat_badges, virtual_diff_view};
 use crate::i18n::{SIMPLIFIED_CHINESE, current_locale, tr, tr_fmt};
-use crate::theme::WorkbenchTheme;
+use crate::theme::{TNUM, WorkbenchTheme};
 use crate::ui_kit::button_base;
+use crate::workbench_editorial::{
+    editorial_empty_state, editorial_page_header, editorial_status_dot,
+};
 
-fn drift_badge(summary: &ArtifactSummary, kit: &Kit) -> El {
-    let (label, variant) = if !summary.live_file_exists {
-        (tr("artifacts.drift_missing"), BadgeVariant::Danger)
+fn drift_status(summary: &ArtifactSummary, theme: WorkbenchTheme) -> El {
+    let (label, color) = if !summary.live_file_exists {
+        (tr("artifacts.drift_missing"), theme.error)
     } else if summary.live_differs_from_latest {
-        (tr("artifacts.drift_modified"), BadgeVariant::Warning)
+        (tr("artifacts.drift_modified"), theme.warning)
     } else {
-        (tr("artifacts.drift_synced"), BadgeVariant::Success)
+        (tr("artifacts.drift_synced"), theme.saved)
     };
-    Badge::new(label).variant(variant).build(kit)
+    row()
+        .items_center()
+        .gap(5.0)
+        .child(editorial_status_dot(color))
+        .child(
+            text(label)
+                .font(theme.caption)
+                .color(theme.muted)
+                .truncate()
+                .min_w(0.0)
+                .shrink(),
+        )
 }
 
 fn small_btn<S: 'static>(
@@ -84,11 +95,6 @@ pub(crate) fn view<S: 'static>(
     let kit = Rc::new(theme.kit());
     let panel = get(state);
     let refresh_cmd = on_command.clone();
-    let count_badge = Badge::new(panel.summaries.len().to_string())
-        .variant(BadgeVariant::Accent)
-        .mono()
-        .build(&kit)
-        .key("artifact-count-badge");
     let refresh_btn = small_btn(
         tr("artifacts.refresh"),
         ButtonVariant::Ghost,
@@ -96,28 +102,22 @@ pub(crate) fn view<S: 'static>(
         &kit,
         move |s: &mut S, tx| refresh_cmd(s, ArtifactCommand::Refresh, tx),
     );
-    let header = bar_box("artifact-header", [0.0; 4], theme)
-        .child(
-            row()
-                .w_full()
-                .min_w(0.0)
-                .items_center()
-                .gap(8.0)
-                .child(
-                    text(tr("artifacts.title"))
-                        .font(theme.heading_md)
-                        .color(theme.ink),
-                )
-                .children((!panel.summaries.is_empty()).then_some(count_badge))
-                .child(spacer())
-                .child(refresh_btn),
-        )
-        .children((!panel.summaries.is_empty()).then(|| {
-            text(tr("artifacts.subtitle"))
-                .font(theme.detail)
-                .color(theme.muted)
-                .wrap_anywhere()
-        }));
+    let header = editorial_page_header(
+        "artifact-header",
+        tr("artifacts.eyebrow"),
+        tr("artifacts.title"),
+        (!panel.summaries.is_empty()).then(|| {
+            (
+                panel.summaries.len().to_string(),
+                Some("artifact-count-badge"),
+                theme.accent,
+            )
+        }),
+        (!panel.summaries.is_empty()).then(|| tr("artifacts.subtitle")),
+        refresh_btn,
+        panel.summaries.is_empty().then_some(860.0),
+        theme,
+    );
 
     let mut page = col()
         .key(ARTIFACT_PAGE_KEY)
@@ -169,17 +169,22 @@ pub(crate) fn view<S: 'static>(
     if panel.summaries.is_empty() {
         return page.child(
             col()
-                .key("artifact-empty")
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
-                .center()
-                .px(20.0)
+                .items_center()
+                .px(24.0)
                 .child(
-                    text(tr("artifacts.empty"))
-                        .font(theme.ui)
-                        .color(theme.muted)
-                        .wrap_anywhere(),
+                    col()
+                        .w_full()
+                        .max_w(860.0)
+                        .min_w(0.0)
+                        .child(editorial_empty_state(
+                            "artifact-empty",
+                            tr("artifacts.title"),
+                            tr("artifacts.empty"),
+                            theme,
+                        )),
                 ),
         );
     }
@@ -222,10 +227,10 @@ fn render_artifact_list<S: 'static>(
         let active = panel.selected_id.as_deref() == Some(summary.id.as_str());
         let id_select = summary.id.clone();
         let cmd = on_command.clone();
-        let ver_badge = Badge::new(format!("v{}", summary.latest_version))
-            .variant(BadgeVariant::Accent)
-            .mono()
-            .build(kit);
+        let ver_text = text(format!("v{}", summary.latest_version))
+            .font(theme.mono_xs.features(TNUM))
+            .color(if active { theme.accent } else { theme.muted })
+            .shrink_by(0.0);
         let top = row()
             .w_full()
             .min_w(0.0)
@@ -240,7 +245,7 @@ fn render_artifact_list<S: 'static>(
                     .min_w(0.0)
                     .shrink(),
             )
-            .child(ver_badge);
+            .child(ver_text);
         let body = col()
             .w_full()
             .min_w(0.0)
@@ -252,7 +257,7 @@ fn render_artifact_list<S: 'static>(
                     .color(theme.muted)
                     .wrap_anywhere(),
             )
-            .child(wrap_row(4.0).child(drift_badge(summary, kit)));
+            .child(drift_status(summary, theme));
         let fill = if active {
             theme.active_tab
         } else {
@@ -277,7 +282,7 @@ fn render_artifact_list<S: 'static>(
         .on_press(move |s: &mut S, tx: &mut Tx| {
             cmd(s, ArtifactCommand::SelectArtifact(id_select.clone()), tx)
         })
-        .child(body);
+        .child(body.a11y_hidden());
         if active {
             row_btn = row_btn.border_sides([0.0, 0.0, 0.0, 2.0], theme.accent);
         }

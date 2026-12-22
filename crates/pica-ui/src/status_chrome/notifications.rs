@@ -3,7 +3,7 @@
 use pica_workbench::{NoticeCollection, NoticeDraft, NoticeEntry, NoticeKind, NoticeSeverity};
 use pica_workspace::DocumentId;
 use rune::{Align, Color, El, Icon, ScrollSpec, Side, Tx, col, row, text};
-use rune_kit::{Kit, glyphs};
+use rune_kit::{Kit, ScrollBar as _, glyphs};
 
 use super::status_bar::StatusAction;
 use super::{NOTICE_POPOVER_KEY, popover_transition, small_ghost_button, small_icon_button};
@@ -221,7 +221,7 @@ pub(crate) fn notification_center_popover_view<S: 'static>(
         .focus_return(anchor_key)
         .on_escape(move |s: &mut S, tx| esc_cb(s, StatusAction::CloseNotificationCenter, tx))
         .child(header)
-        .child(list);
+        .child(list.scroll_bar(&kit));
 
     frosted_surface(panel, theme, 10.0)
         .transition(popover_transition())

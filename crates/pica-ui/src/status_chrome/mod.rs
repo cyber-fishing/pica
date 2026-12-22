@@ -451,13 +451,29 @@ impl TaskActionPayload {
     }
 }
 
+/// Key for the residual synchronous status notice card inside the bottom-right `ToastRegion`.
+pub(crate) const STATUS_NOTICE_TOAST_KEY: &str = "toast-status-notice";
+/// Key for the dismiss button on the residual status notice card.
+pub(crate) const STATUS_NOTICE_DISMISS_KEY: &str = "toast-status-dismiss";
+
+/// Synchronous residual window status / notice displayed inside the unified
+/// bottom-right `ToastRegion` when no higher-priority bottom-right alert is active.
+pub(crate) struct StatusNoticeOverlay<S: 'static> {
+    pub text: String,
+    pub is_error: bool,
+    pub on_dismiss: Box<dyn Fn(&mut S)>,
+}
+
 /// Renders the unified bottom-right region:
 /// 1. Live progress cards for currently active long-running tasks (hidden whenever
-///    the Task Center tab is visible to maintain Single Source of Truth), and
-/// 2. Actionable Warning / Error alerts from [`ToastHost`].
+///    the Task Center tab is visible to maintain Single Source of Truth),
+/// 2. Actionable Warning / Error alerts from [`ToastHost`], and
+/// 3. Any residual synchronous window notice when no active bottom-right toast occupies the stack.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn bottom_right_status_stack_view<S: 'static>(
     toasts: &ToastHost,
     tasks: &TaskCenterHost,
+    status_notice: Option<StatusNoticeOverlay<S>>,
     theme: WorkbenchTheme,
     now: f64,
     toast_lens: impl Fn(&mut S) -> &mut ToastHost + Clone + 'static,
@@ -507,10 +523,77 @@ pub(crate) fn bottom_right_status_stack_view<S: 'static>(
     }
 
     // 2. Bottom-right Warning / Error alerts.
-    for alert_el in
-        toasts.build_bottom_right_alert_cards(theme, &kit, now, toast_lens, on_result_action)
-    {
+    let alert_cards =
+        toasts.build_bottom_right_alert_cards(theme, &kit, now, toast_lens, on_result_action);
+    let has_alerts = !alert_cards.is_empty();
+    for alert_el in alert_cards {
         region = region.toast(alert_el);
+    }
+
+    // 3. Residual synchronous window notice rendered as a unified Toast card.
+    if !has_alerts && let Some(notice) = status_notice {
+        let on_dismiss = notice.on_dismiss;
+        let tone = if notice.is_error {
+            theme.error
+        } else {
+            theme.info
+        };
+        let role = if notice.is_error { "alert" } else { "status" };
+        let lead = if notice.is_error {
+            &glyphs::WARNING
+        } else {
+            &glyphs::INFO
+        };
+        let card = kit
+            .elevate(
+                row()
+                    .w(316.0)
+                    .max_w(316.0)
+                    .min_w(0.0)
+                    .px(10.0)
+                    .py(9.0)
+                    .gap(9.0)
+                    .items_start()
+                    .radius(8.0)
+                    .fill(kit.c.layer_01)
+                    .child(
+                        el().size(16.0, 18.0)
+                            .shrink_by(0.0)
+                            .center()
+                            .a11y_hidden()
+                            .child(icon(lead, 14.5).color(tone)),
+                    )
+                    .child(
+                        text(notice.text.clone())
+                            .font(theme.detail)
+                            .color(if notice.is_error {
+                                theme.error
+                            } else {
+                                kit.c.text_base
+                            })
+                            .wrap_anywhere()
+                            .max_lines(2)
+                            .grow(1.0)
+                            .shrink()
+                            .min_w(0.0),
+                    )
+                    .child(
+                        IconButton::new(&glyphs::CLOSE)
+                            .variant(IconButtonVariant::GhostMuted)
+                            .control_size(ControlSize::Small)
+                            .label(tr("components.close"))
+                            .help(tr("components.close"))
+                            .on_press(move |s: &mut S| on_dismiss(s))
+                            .build(&kit)
+                            .key(STATUS_NOTICE_DISMISS_KEY)
+                            .shrink_by(0.0),
+                    ),
+                &kit.elevation.floating,
+            )
+            .key(STATUS_NOTICE_TOAST_KEY)
+            .role(role)
+            .label(notice.text);
+        region = region.toast(card);
     }
 
     region.build(&kit)

@@ -301,7 +301,7 @@ pub(crate) fn status_bar_view<S: 'static>(
         } else if modality.is_caps_lock() {
             theme.strong
         } else {
-            theme.muted.alpha(0.88)
+            theme.muted
         };
         bar = bar.child(
             text(modality.status_label())
@@ -524,7 +524,7 @@ fn append_target_controls<S: 'static>(
                 text(pos_label)
                     .key(STATUS_POSITION_KEY)
                     .font(theme.caption.features(crate::theme::TNUM))
-                    .color(theme.muted.alpha(0.82))
+                    .color(theme.muted)
                     .shrink_by(0.0),
             );
         }

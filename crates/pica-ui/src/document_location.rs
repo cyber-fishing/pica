@@ -167,7 +167,7 @@ pub(crate) fn view_with_projection<S: 'static>(
         LocationBarMode::Workspace => {
             if !compact {
                 let cb = on_action.clone();
-                let slash_color = theme.muted.alpha(0.5);
+                let slash_color = theme.muted;
                 left = left.child(
                     button_base(
                         format!("{pfx}location-crumb-root"),
@@ -183,7 +183,8 @@ pub(crate) fn view_with_projection<S: 'static>(
                     .child(
                         text(&props.workspace_name)
                             .font(theme.detail)
-                            .color(theme.muted),
+                            .color(theme.muted)
+                            .a11y_hidden(),
                     ),
                 );
                 let mut accum = String::new();
@@ -196,7 +197,12 @@ pub(crate) fn view_with_projection<S: 'static>(
                     let crumb_key = format!("{pfx}location-crumb-{idx}");
                     let cb = on_action.clone();
                     left = left
-                        .child(text("/").font(theme.detail).color(slash_color))
+                        .child(
+                            text("/")
+                                .font(theme.detail)
+                                .color(slash_color)
+                                .a11y_hidden(),
+                        )
                         .child(
                             button_base(crumb_key, *segment, theme)
                                 .px(5.0)
@@ -205,10 +211,20 @@ pub(crate) fn view_with_projection<S: 'static>(
                                 .on_press(move |s: &mut S, tx: &mut Tx| {
                                     cb(s, LocationAction::OpenFolder(folder_path.clone()), tx);
                                 })
-                                .child(text(*segment).font(theme.detail).color(theme.muted)),
+                                .child(
+                                    text(*segment)
+                                        .font(theme.detail)
+                                        .color(theme.muted)
+                                        .a11y_hidden(),
+                                ),
                         );
                 }
-                left = left.child(text("/").font(theme.detail).color(slash_color));
+                left = left.child(
+                    text("/")
+                        .font(theme.detail)
+                        .color(slash_color)
+                        .a11y_hidden(),
+                );
             }
         }
         LocationBarMode::SingleFile => {

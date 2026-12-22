@@ -151,7 +151,8 @@ pub(crate) fn workspace_empty_stage_view(
                             text(&note.rel_path)
                                 .font(theme.caption)
                                 .color(theme.muted)
-                                .truncate(),
+                                .truncate()
+                                .a11y_hidden(),
                         ),
                 ),
             );

@@ -5,7 +5,7 @@ use std::ops::Range;
 use pica_buffer::BufferOffset;
 use pica_markdown::{RedNode, SyntaxKind, cst};
 use pica_workspace::DocumentId;
-use rune::{Color, El, row, text};
+use rune::{El, row, text};
 
 use super::element::CodeBlockOverlayCtx;
 use crate::state::{WindowHost as _, WindowState, WorkbenchState};
@@ -51,8 +51,8 @@ pub(in crate::view) fn inspector(
     let ov = overlay(window, id, doc.revision(), idx, block.start, &range);
     Some(
         actions
-            .child(wrap_button("", wk, idx, &ov, theme))
-            .child(copy_button("", idx, &ov, theme)),
+            .child(wrap_button("inspector-", wk, idx, &ov, true, theme))
+            .child(copy_button("inspector-", idx, &ov, true, theme)),
     )
 }
 
@@ -213,11 +213,30 @@ pub(super) fn language_button(
                 .a11y_hidden(),
         )
 }
+static ICON_CODE_WRAP: rune::Icon = rune::Icon {
+    name: "pica-code-wrap",
+    view: 16.0,
+    body: r#"<path d="M2.5 4.2H13.5M2.5 8H11C12.38 8 13.5 9.12 13.5 10.5C13.5 11.88 12.38 13 11 13H8.2M10 11.2L8.2 13L10 14.4M2.5 11.8H6" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+
+static ICON_CODE_FOLD: rune::Icon = rune::Icon {
+    name: "pica-code-fold",
+    view: 16.0,
+    body: r#"<path d="M5 4.2L8 7.2L11 4.2M5 11.8L8 8.8L11 11.8" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+
+static ICON_CODE_UNFOLD: rune::Icon = rune::Icon {
+    name: "pica-code-unfold",
+    view: 16.0,
+    body: r#"<path d="M5 6.4L8 3.4L11 6.4M5 9.6L8 12.6L11 9.6" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+
 pub(super) fn wrap_button(
     key_prefix: &str,
     wkey: &str,
     block_index: usize,
     ov: &CodeBlockOverlayCtx,
+    visible_at_rest: bool,
     theme: WorkbenchTheme,
 ) -> El {
     let wrap_label = if ov.code_wrap {
@@ -229,49 +248,29 @@ pub(super) fn wrap_button(
     let control = ov.control.clone();
     let next_wrap = !ov.code_wrap;
     let relative = ov.relative;
-    button_base(
+    crate::view::blocks::object_toolbar::rich_icon_button_with_visibility(
         ov.key(key_prefix, "code-wrap-btn", block_index),
-        wrap_label.clone(),
+        &ICON_CODE_WRAP,
+        wrap_label,
+        ov.code_wrap,
+        visible_at_rest,
         theme,
-    )
-    .preserve_focus_on_press(true)
-    .h(20.0)
-    .px(6.0)
-    .items_center()
-    .radius(4.0)
-    .fill(if ov.code_wrap {
-        crate::theme::mix_surface(theme.sunken, theme.accent, 0.14)
-    } else {
-        Color::TRANSPARENT
-    })
-    .on_press(move |s: &mut WorkbenchState, tx: &mut rune::Tx| {
-        control.apply(
-            s,
-            &wkey_w,
-            block_index,
-            DisplayChange::CodeWrap(next_wrap, relative),
-            tx,
-        );
-    })
-    .child(
-        text(wrap_label)
-            .font(if ov.code_wrap {
-                theme.caption_strong
-            } else {
-                theme.micro
-            })
-            .color(if ov.code_wrap {
-                theme.accent
-            } else {
-                theme.muted
-            })
-            .a11y_hidden(),
+        move |s: &mut WorkbenchState, tx: &mut rune::Tx| {
+            control.apply(
+                s,
+                &wkey_w,
+                block_index,
+                DisplayChange::CodeWrap(next_wrap, relative),
+                tx,
+            );
+        },
     )
 }
 pub(super) fn copy_button(
     key_prefix: &str,
     block_index: usize,
     ov: &CodeBlockOverlayCtx,
+    visible_at_rest: bool,
     theme: WorkbenchTheme,
 ) -> El {
     let doc_id = ov.control.id;
@@ -283,22 +282,8 @@ pub(super) fn copy_button(
     } else {
         crate::i18n::tr("editor.copy_code")
     };
-    button_base(
-        ov.key(key_prefix, "code-copy-btn", block_index),
-        copy_label.clone(),
-        theme,
-    )
-    .preserve_focus_on_press(true)
-    .h(20.0)
-    .px(7.0)
-    .items_center()
-    .radius(4.0)
-    .fill(if is_copied {
-        crate::theme::mix_surface(theme.sunken, theme.accent, 0.14)
-    } else {
-        Color::TRANSPARENT
-    })
-    .on_press(move |s: &mut WorkbenchState, tx: &mut rune::Tx| {
+    let key = ov.key(key_prefix, "code-copy-btn", block_index);
+    let on_press = move |s: &mut WorkbenchState, tx: &mut rune::Tx| {
         let Some(body) = s
             .workspace
             .document(doc_id)
@@ -313,16 +298,40 @@ pub(super) fn copy_button(
             w.copied_code_block = Some((doc_id, revision, range.start, until));
         }
         tx.wake_at(until);
-    })
-    .child(
-        text(copy_label)
-            .font(if is_copied {
-                theme.caption_strong
-            } else {
-                theme.micro
-            })
-            .color(if is_copied { theme.accent } else { theme.muted })
-            .a11y_hidden(),
+    };
+    if is_copied {
+        return button_base(key, copy_label.clone(), theme)
+            .h(22.0)
+            .px(6.0)
+            .gap(4.0)
+            .items_center()
+            .radius(4.0)
+            .shrink_by(0.0)
+            .hover_fill(theme.hover)
+            .help(copy_label.clone())
+            .on_press(on_press)
+            .child(
+                rune::icon(&rune_kit::glyphs::CHECK, 12.0)
+                    .color(theme.saved)
+                    .shrink_by(0.0)
+                    .a11y_hidden(),
+            )
+            .child(
+                text(copy_label)
+                    .font(theme.micro)
+                    .color(theme.saved)
+                    .single_line()
+                    .shrink_by(0.0),
+            );
+    }
+    crate::view::blocks::object_toolbar::rich_icon_button_with_visibility(
+        key,
+        &rune_kit::glyphs::COPY,
+        copy_label,
+        false,
+        visible_at_rest,
+        theme,
+        on_press,
     )
 }
 
@@ -331,6 +340,7 @@ pub(super) fn fold_button(
     wkey: &str,
     block_index: usize,
     ov: &CodeBlockOverlayCtx,
+    visible_at_rest: bool,
     theme: WorkbenchTheme,
 ) -> El {
     let fold_label = if ov.folded {
@@ -342,38 +352,25 @@ pub(super) fn fold_button(
     let control = ov.control.clone();
     let next_fold = !ov.folded;
     let relative = ov.relative;
-    button_base(
+    crate::view::blocks::object_toolbar::rich_icon_button_with_visibility(
         ov.key(key_prefix, "code-fold-btn", block_index),
-        fold_label.clone(),
+        if ov.folded {
+            &ICON_CODE_UNFOLD
+        } else {
+            &ICON_CODE_FOLD
+        },
+        fold_label,
+        ov.folded,
+        visible_at_rest,
         theme,
-    )
-    .preserve_focus_on_press(true)
-    .h(20.0)
-    .px(6.0)
-    .items_center()
-    .radius(4.0)
-    .fill(if ov.folded {
-        crate::theme::mix_surface(theme.sunken, theme.accent, 0.14)
-    } else {
-        Color::TRANSPARENT
-    })
-    .on_press(move |s: &mut WorkbenchState, tx: &mut rune::Tx| {
-        control.apply(
-            s,
-            &wkey_f,
-            block_index,
-            DisplayChange::CodeFold(next_fold, relative),
-            tx,
-        );
-    })
-    .child(
-        text(fold_label)
-            .font(if ov.folded {
-                theme.caption_strong
-            } else {
-                theme.micro
-            })
-            .color(if ov.folded { theme.accent } else { theme.muted })
-            .a11y_hidden(),
+        move |s: &mut WorkbenchState, tx: &mut rune::Tx| {
+            control.apply(
+                s,
+                &wkey_f,
+                block_index,
+                DisplayChange::CodeFold(next_fold, relative),
+                tx,
+            );
+        },
     )
 }

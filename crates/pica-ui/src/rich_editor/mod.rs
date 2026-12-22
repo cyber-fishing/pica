@@ -10,6 +10,8 @@
 //!    underlying Markdown `DocumentSession` is written ONLY when the user
 //!    explicitly clicks Apply (`⌘↵`).
 
+pub(crate) mod actions;
+mod code_view;
 pub(crate) mod guard;
 mod image_view;
 mod markdown;
@@ -23,13 +25,14 @@ use pica_workspace::DocumentId;
 use rune::{TextEdit, Tx};
 
 use crate::i18n::tr;
-use crate::rich_islands::{
-    ImageSizeSpec, render_math_svg, render_mermaid_svg, rewrite_image_source_width,
-};
+use crate::rich_islands::{ImageSizeSpec, rewrite_image_source_width};
 use crate::state::WorkbenchState;
-use crate::theme::WorkbenchTheme;
-use crate::view::blocks::object_toolbar::code_language_extension;
 
+pub(crate) use self::actions::{
+    apply_and_save_rich_editor, copy_image_to_clipboard, copy_rich_editor_draft,
+    copy_rich_editor_image, export_rich_editor_draft, force_discard_rich_editor,
+    keep_editing_rich_editor, request_dismiss_rich_editor,
+};
 use self::markdown::{
     build_draft_at, find_atomic_node_at, format_prefixed_fenced, min_fence_len, rewrite_html_img,
 };
@@ -253,6 +256,8 @@ impl RichBlockDraft {
 pub(crate) struct RichBlockEditorState {
     pub(crate) active: Option<RichBlockDraft>,
     pub(crate) mermaid_zoom: rune_kit::ZoomPan,
+    /// Inline confirmation guard when the user tries to close a dirty draft.
+    pub(crate) confirming_discard: bool,
 }
 
 impl RichBlockEditorState {
@@ -271,6 +276,7 @@ impl RichBlockEditorState {
 
     pub(crate) fn cancel(&mut self) {
         self.active = None;
+        self.confirming_discard = false;
     }
 
     /// Advances the 350 ms idle preview debounce for Math & Mermaid drafts.
@@ -396,17 +402,21 @@ pub(crate) fn open_rich_editor_in_window(
     ) else {
         return false;
     };
-    let focus_key = match &draft.kind {
+    let focus_container = match &draft.kind {
         RichDraftKind::Image(_) => "rich-editor-img-alt",
         _ => "rich-editor-source",
     };
+    if !window.sub.rich_editor.is_open() {
+        crate::window::shortcuts::capture_overlay_origin(window, tx);
+    }
     window.dismiss_competing_transient_modals(Some(
         crate::ui_layers::ActiveModalLayer::RichBlockEditor,
     ));
     window.cancel_composition_in(workspace);
     window.sub.rich_editor.mermaid_zoom = rune_kit::ZoomPan::new();
+    window.sub.rich_editor.confirming_discard = false;
     window.sub.rich_editor.active = Some(draft);
-    tx.focus_when_shown(focus_key, false);
+    tx.focus_when_shown_in(focus_container, "input", false);
     true
 }
 
@@ -482,9 +492,9 @@ pub(crate) fn apply_rich_editor_draft(
         Ok(()) => {
             if let Some(w) = state.windows.get_mut(window_key) {
                 w.sub.rich_editor.cancel();
+                crate::window::shortcuts::restore_surface_focus(w, tx);
             }
             state.notify_document_mutated(window_key, doc_id);
-            tx.focus(state.active_editor_key(window_key), false);
             true
         }
         Err(msg) => {
@@ -494,121 +504,8 @@ pub(crate) fn apply_rich_editor_draft(
     }
 }
 
-/// Cancels the floating draft editor with zero document mutations and restores focus.
+/// Cancels the floating draft editor (immediately when clean, or via inline
+/// discard confirmation when dirty) and restores surface focus.
 pub(crate) fn dismiss_rich_editor(state: &mut WorkbenchState, window_key: &str, tx: &mut Tx) {
-    if let Some(w) = state.windows.get_mut(window_key) {
-        w.sub.rich_editor.cancel();
-    }
-    tx.focus(state.active_editor_key(window_key), false);
-}
-
-/// Copies the current draft source into the system clipboard and flashes a toast.
-pub(crate) fn copy_rich_editor_draft(state: &mut WorkbenchState, window_key: &str, tx: &mut Tx) {
-    let Some(payload) = state
-        .windows
-        .get(window_key)
-        .and_then(|w| w.sub.rich_editor.active.as_ref())
-        .map(RichBlockDraft::copy_payload)
-    else {
-        return;
-    };
-    tx.copy(payload);
-    if let Some(w) = state.windows.get_mut(window_key) {
-        w.sub
-            .toasts
-            .push_success(tr("editor.copied_code"), tx.clock(), Some(tx));
-    }
-}
-
-/// Exports the active floating editor draft as SVG (Math / Mermaid), source file (Code),
-/// or local file copy (Image).
-pub(crate) fn export_rich_editor_draft(
-    state: &mut WorkbenchState,
-    window_key: &str,
-    theme: WorkbenchTheme,
-    tx: &mut Tx,
-) {
-    enum ExportJob {
-        Math(usize, String),
-        Mermaid(usize, String),
-        Code(usize, String, String),
-        Image(DocumentId, String),
-    }
-    let Some(job) = state
-        .windows
-        .get(window_key)
-        .and_then(|w| w.sub.rich_editor.active.as_ref())
-        .map(|draft| {
-            let idx = draft.block_index + 1;
-            match &draft.kind {
-                RichDraftKind::Math { source, .. } => ExportJob::Math(idx, source.text.to_string()),
-                RichDraftKind::Mermaid { source, .. } => {
-                    ExportJob::Mermaid(idx, source.text.to_string())
-                }
-                RichDraftKind::Code {
-                    language, source, ..
-                } => ExportJob::Code(idx, language.text.to_string(), source.text.to_string()),
-                RichDraftKind::Image(img) => {
-                    ExportJob::Image(draft.doc_id, img.destination.text.trim().to_owned())
-                }
-            }
-        })
-    else {
-        return;
-    };
-    match job {
-        ExportJob::Math(idx, src) => match render_math_svg(&src, true, 18.0, theme.ink) {
-            Ok(svg) => crate::native_export::export_svg_file(
-                svg,
-                format!("formula-{idx}.svg"),
-                window_key.to_owned(),
-                tx,
-            ),
-            Err(err) => state.toast_warning(window_key, err.to_string(), tx),
-        },
-        ExportJob::Mermaid(idx, src) => match render_mermaid_svg(&src, theme) {
-            Ok(svg) => crate::native_export::export_svg_file(
-                svg,
-                format!("diagram-{idx}.svg"),
-                window_key.to_owned(),
-                tx,
-            ),
-            Err(err) => state.toast_warning(window_key, err, tx),
-        },
-        ExportJob::Code(idx, lang, src) => {
-            let ext = code_language_extension(&lang);
-            crate::native_export::export_text_file(
-                src,
-                format!("snippet-{idx}.{ext}"),
-                ext.to_owned(),
-                window_key.to_owned(),
-                tx,
-            );
-        }
-        ExportJob::Image(doc_id, dest) => {
-            let resolved = state.workspace.document_path(doc_id).and_then(|doc_path| {
-                let rel = crate::rich_islands::local_destination(&dest)?;
-                state
-                    .workspace
-                    .media_files(doc_path)
-                    .resolve_local_preview(rel)
-            });
-            if let Some(abs) = resolved {
-                let name = abs
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("image.png")
-                    .to_owned();
-                crate::native_export::export_local_file_copy(
-                    state,
-                    abs,
-                    name,
-                    window_key.to_owned(),
-                    tx,
-                );
-            } else {
-                state.toast_warning(window_key, tr("editor.export_image"), tx);
-            }
-        }
-    }
+    request_dismiss_rich_editor(state, window_key, true, tx);
 }

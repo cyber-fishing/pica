@@ -1151,7 +1151,7 @@ fn keyboard_and_command_palette_save_are_non_blocking_under_slow_disk_and_histor
         sub.local_history.snapshots("note.md")[0].content,
         "kbd pal revA initial\n"
     );
-    assert!(sub.doc_flash.is_none());
+    assert!(sub.toasts.is_empty());
     sub.recovery
         .flush_due(&state.workspace, Instant::now() + RECOVERY_DEBOUNCE);
     let store = RecoveryStore::new(recovery_dir);

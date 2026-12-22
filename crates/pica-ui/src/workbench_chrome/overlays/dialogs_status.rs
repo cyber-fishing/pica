@@ -21,7 +21,10 @@ pub(super) fn mount_discard_recovery_dialog(
         .child(
             Button::new(tr("documents.cancel"))
                 .variant(ButtonVariant::Ghost)
-                .on_press(wk.on_win(|w| w.sub.discard_recovery_confirm = None))
+                .on_press(wk.on_win_tx(|w, tx| {
+                    w.sub.discard_recovery_confirm = None;
+                    crate::window::shortcuts::restore_surface_focus(w, tx);
+                }))
                 .build(&kit)
                 .key("recovery-discard-cancel"),
         )
@@ -44,7 +47,10 @@ pub(super) fn mount_discard_recovery_dialog(
                 .wrap_anywhere(),
         )
         .footer(footer)
-        .on_close(wk.on_win(|w| w.sub.discard_recovery_confirm = None))
+        .on_close_tx(wk.on_win_tx(|w, tx| {
+            w.sub.discard_recovery_confirm = None;
+            crate::window::shortcuts::restore_surface_focus(w, tx);
+        }))
         .build(&kit, overlays);
 }
 
@@ -151,16 +157,17 @@ pub(super) fn mount_unsaved_prompt_dialog(
     .width(460.0)
     .child(body)
     .footer(footer)
-    .on_close(wk.on_win(|w| w.sub.unsaved_prompt = None))
+    .on_close_tx(wk.on_win_tx(|w, tx| {
+        w.sub.unsaved_prompt = None;
+        crate::window::shortcuts::restore_surface_focus(w, tx);
+    }))
     .build(&kit, overlays);
 }
 
-pub(super) fn mount_status_notice_pill(
+pub(super) fn residual_status_notice_overlay(
     window_view: &WindowView<'_>,
     wk: &WinKey,
-    theme: WorkbenchTheme,
-    overlays: &mut Vec<El>,
-) {
+) -> Option<crate::status_chrome::StatusNoticeOverlay<WorkbenchState>> {
     let window = window_view.window;
     let has_live_bottom_right_task = !window.sub.tasks.is_open()
         && window
@@ -169,75 +176,29 @@ pub(super) fn mount_status_notice_pill(
             .active()
             .iter()
             .any(|t| t.kind.is_long_running());
-    if window.sub.unsaved_prompt.is_some()
-        || window.sub.toasts.has_bottom_right()
-        || has_live_bottom_right_task
-    {
-        return;
+    if window.sub.unsaved_prompt.is_some() || has_live_bottom_right_task {
+        return None;
     }
-    let Some(raw_status) = window.notice.as_deref().or_else(|| window_view.status()) else {
-        return;
-    };
-    if raw_status.starts_with("Saved ") {
-        return;
-    }
+    let raw = window
+        .notice
+        .as_deref()
+        .or_else(|| window_view.status())
+        .filter(|s| !s.starts_with("Saved "))?;
     let is_error = window.status_is_error
-        || raw_status.starts_with("could not")
-        || raw_status.starts_with("save changes before closing")
-        || raw_status.starts_with("Save unsaved changes")
-        || raw_status.starts_with("not a Markdown document")
-        || raw_status.contains("outside the workspace");
-    let kit = theme.kit();
-    let tone = if is_error { theme.error } else { theme.muted };
-    let pill = row()
-        .key("status-notice-pill")
-        .role("status")
-        .max_w(380.0)
-        .min_w(0.0)
-        .px(10.0)
-        .py(6.0)
-        .gap(8.0)
-        .items_center()
-        .child(
-            icon(
-                if is_error {
-                    &glyphs::WARNING
-                } else {
-                    &glyphs::INFO
-                },
-                13.0,
-            )
-            .color(tone),
-        )
-        .child(
-            text(raw_status)
-                .font(theme.detail)
-                .color(if is_error { theme.error } else { theme.ink })
-                .wrap_anywhere()
-                .max_lines(2)
-                .shrink()
-                .min_w(0.0),
-        )
-        .child(
-            rune_kit::IconButton::new(&glyphs::CLOSE)
-                .variant(rune_kit::IconButtonVariant::GhostMuted)
-                .control_size(rune_kit::ControlSize::Small)
-                .label(tr("components.close"))
-                .help(tr("components.close"))
-                .on_press(wk.on_win(|w| {
-                    w.status = None;
-                    w.notice = None;
-                    w.status_is_error = false;
-                }))
-                .build(&kit)
-                .key("status-notice-dismiss"),
-        );
-    overlays.push(crate::theme::frosted_surface(pill, theme, 8.0).pin(
-        None,
-        None,
-        Some(16.0),
-        Some(crate::status_chrome::STATUS_BAR_HEIGHT + 12.0),
-    ));
+        || raw.starts_with("could not")
+        || raw.starts_with("save changes before closing")
+        || raw.starts_with("Save unsaved changes")
+        || raw.starts_with("not a Markdown document")
+        || raw.contains("outside the workspace");
+    Some(crate::status_chrome::StatusNoticeOverlay {
+        text: raw.to_owned(),
+        is_error,
+        on_dismiss: Box::new(wk.on_win(|w| {
+            w.status = None;
+            w.notice = None;
+            w.status_is_error = false;
+        })),
+    })
 }
 
 pub(super) fn mount_location_siblings_popover(
@@ -374,7 +335,8 @@ pub(super) fn mount_location_siblings_popover(
                     text(&entry.name)
                         .font(theme.micro)
                         .color(theme.muted)
-                        .truncate(),
+                        .truncate()
+                        .a11y_hidden(),
                 );
             }
 

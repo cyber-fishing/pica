@@ -95,6 +95,7 @@ impl LauncherCtx<'_> {
             .key(key)
             .role("option")
             .a11y_selected(is_selected)
+            .focusable(true)
             .label(title.clone())
             .w_full()
             .min_w(0.0)
@@ -124,8 +125,20 @@ impl LauncherCtx<'_> {
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(1.0)
-                .child(text(title).font(title_font).color(title_color).truncate())
-                .child(text(sub).font(theme.caption).color(theme.muted).truncate())
+                .child(
+                    text(title)
+                        .font(title_font)
+                        .color(title_color)
+                        .truncate()
+                        .a11y_hidden(),
+                )
+                .child(
+                    text(sub)
+                        .font(theme.caption)
+                        .color(theme.muted)
+                        .truncate()
+                        .a11y_hidden(),
+                )
         } else {
             text(title)
                 .font(title_font)
@@ -133,6 +146,7 @@ impl LauncherCtx<'_> {
                 .truncate()
                 .grow(1.0)
                 .min_w(0.0)
+                .a11y_hidden()
         };
 
         el_row
@@ -306,7 +320,8 @@ impl LauncherCtx<'_> {
                 .child(
                     rune_kit::Badge::new(crate::i18n::tr("welcome.missing"))
                         .variant(rune_kit::BadgeVariant::Warning)
-                        .build(self.kit),
+                        .build(self.kit)
+                        .a11y_hidden(),
                 )
                 .child(
                     rune_kit::Button::new(crate::i18n::tr("welcome.relocate"))

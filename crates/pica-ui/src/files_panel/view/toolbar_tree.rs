@@ -207,7 +207,7 @@ pub(in crate::files_panel) fn build_scope_bar<S: 'static, E: EditHook<S>, A: Act
                     .min_w(0.0)
                     .help(target_rel.clone().unwrap_or_else(|| target_name.clone())),
             );
-    } else {
+    } else if target_rel.is_some() {
         left = left
             .child(
                 icon(&glyphs::FOLDER, 12.0)
@@ -225,6 +225,16 @@ pub(in crate::files_panel) fn build_scope_bar<S: 'static, E: EditHook<S>, A: Act
                     .min_w(0.0)
                     .help(target_rel.clone().unwrap_or_else(|| target_name.clone())),
             );
+    } else {
+        left = left.child(
+            text(tr("panels.files"))
+                .key("files-scope-dir-label")
+                .font(theme.micro)
+                .color(theme.muted)
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0),
+        );
     }
 
     let gallery_a11y = tr_fmt!("files.open_folder_gallery_target", name => target_name);

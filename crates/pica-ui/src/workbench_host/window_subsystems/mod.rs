@@ -14,7 +14,7 @@ use pica_workspace::{DocumentId, GlossaryRecord, RecoveryEntry, WorkspacePath};
 use rune::Waker;
 
 use super::{
-    ActiveSurface, CodeLanguagePopover, DocActionFlash, EmptyStageNote, LocationSiblingPopover,
+    ActiveSurface, CodeLanguagePopover, EmptyStageNote, LocationSiblingPopover,
     MoveToWorkspaceModal, PendingTabRestore, PreparedSessionRestore, SavedDocScroll,
     SiblingTitlesPayload, SidebarTab, TabContextMenuState, UnsavedPrompt, WindowSessionMode,
     pending_open,
@@ -238,8 +238,6 @@ pub(crate) struct WindowSubsystems {
     pub(crate) tracked_tasks: Vec<(TaskKind, TaskToken)>,
     /// Last per-document save failure message shown in Document Location bar with Retry.
     pub(crate) save_errors: BTreeMap<DocumentId, String>,
-    /// Ephemeral top-of-document micro-toast for Save / Format confirmation.
-    pub(crate) doc_flash: Option<DocActionFlash>,
     /// Non-Markdown file passed on the CLI to open once the app is ready.
     pub(crate) pending_initial_file: Option<String>,
     /// Active Save / Don't Save / Cancel modal prompt.

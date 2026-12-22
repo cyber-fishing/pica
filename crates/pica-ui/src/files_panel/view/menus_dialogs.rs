@@ -4,6 +4,7 @@
 use super::super::{panel_ops::*, *};
 #[allow(unused_imports)]
 use super::{rows::*, toolbar_tree::*, *};
+use crate::ui_kit::mount_dialog_tx as mount_dialog;
 
 pub(in crate::files_panel) fn build_context_menu<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
     panel: &FilesPanel,
@@ -283,6 +284,7 @@ pub(in crate::files_panel) fn build_active_dialog<S: 'static, E: EditHook<S>, A:
                     }
                     Key::Escape => {
                         (key_hooks.edit)(s).0.close_dialog();
+                        tx.focus_when_shown(crate::files_panel::FILES_TREE_SCROLL_KEY, false);
                         true
                     }
                     _ => false,
@@ -337,6 +339,7 @@ pub(in crate::files_panel) fn build_active_dialog<S: 'static, E: EditHook<S>, A:
                     }
                     Key::Escape => {
                         (key_hooks.edit)(s).0.close_dialog();
+                        tx.focus_when_shown(crate::files_panel::FILES_TREE_SCROLL_KEY, false);
                         true
                     }
                     _ => false,
@@ -435,6 +438,10 @@ pub(in crate::files_panel) fn build_active_dialog<S: 'static, E: EditHook<S>, A:
                 let mut item = row()
                     .key(format!("move-opt-{opt_idx}"))
                     .role("option")
+                    .a11y_selected(is_sel)
+                    .focusable(!disabled)
+                    .disabled(disabled)
+                    .preserve_focus_on_press(true)
                     .w_full()
                     .px(8.0)
                     .py(6.0)
@@ -513,6 +520,7 @@ pub(in crate::files_panel) fn build_active_dialog<S: 'static, E: EditHook<S>, A:
                     }
                     Key::Escape => {
                         (key_hooks.edit)(s).0.close_dialog();
+                        tx.focus_when_shown(crate::files_panel::FILES_TREE_SCROLL_KEY, false);
                         true
                     }
                     _ => false,

@@ -289,17 +289,11 @@ impl WindowViewMut<'_> {
         if !is_dirty_or_err {
             self.window.status = Some(format!("Saved {}", self.path_text(id)));
             self.window.sub.last_saved_at.insert(id, tx.clock());
-            let flash_until = tx.clock() + crate::workbench_host::DOC_FLASH_SECS;
-            self.window
-                .sub
-                .toasts
-                .dismiss_top_center(tx.clock(), Some(tx));
-            self.window.sub.doc_flash = Some(crate::workbench_host::DocActionFlash {
-                doc_id: id,
-                kind: crate::workbench_host::DocFlashKind::Saved,
-                expires_at: Some(flash_until),
-            });
-            tx.wake_at(flash_until);
+            self.window.sub.toasts.push_success(
+                crate::i18n::tr("save_state.saved"),
+                tx.clock(),
+                Some(tx),
+            );
             self.refresh_close_notice();
             return true;
         }
@@ -357,12 +351,10 @@ impl WindowViewMut<'_> {
         self.window.status = Some(format!("Saved {}", self.path_text(id)));
         let now = self.window.sub.toasts.last_clock();
         self.window.sub.last_saved_at.insert(id, now);
-        self.window.sub.toasts.dismiss_top_center(now, None);
-        self.window.sub.doc_flash = Some(crate::workbench_host::DocActionFlash {
-            doc_id: id,
-            kind: crate::workbench_host::DocFlashKind::Saved,
-            expires_at: None,
-        });
+        self.window
+            .sub
+            .toasts
+            .push_success(crate::i18n::tr("save_state.saved"), now, None);
         if let (Some(rel), Some(doc)) = (
             self.workspace.document_path(id),
             self.workspace.document(id),

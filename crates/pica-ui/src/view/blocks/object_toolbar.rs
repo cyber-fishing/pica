@@ -18,6 +18,13 @@ pub(crate) static ICON_EDIT_PEN: Icon = Icon {
     body: r#"<path d="M11.2 2.4L13.6 4.8L5.4 13H3V10.6L11.2 2.4Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" fill="none"/><path d="M9.6 4L12 6.4" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" fill="none"/>"#,
 };
 
+/// Clean photo-frame icon for copying the actual image bitmap to clipboard.
+pub(crate) static ICON_COPY_IMAGE: Icon = Icon {
+    name: "pica-rich-copy-image",
+    view: 16.0,
+    body: r#"<rect x="2.2" y="2.8" width="11.6" height="10.4" rx="1.6" stroke="currentColor" stroke-width="1.35" fill="none"/><circle cx="6" cy="6.2" r="1.1" fill="currentColor"/><path d="M3.2 11.4L6.4 8.2L9 10.6L11 8.8L13 11.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+
 /// Clean tray-arrow export icon for SVG / file export.
 pub(crate) static ICON_EXPORT_FILE: Icon = Icon {
     name: "pica-rich-export",
@@ -35,6 +42,23 @@ pub(crate) fn rich_icon_button<S: 'static>(
     theme: WorkbenchTheme,
     on_press: impl Fn(&mut S, &mut Tx) + 'static,
 ) -> El {
+    rich_icon_button_with_visibility(key, glyph, tooltip, active, true, theme, on_press)
+}
+
+/// Compact 22×22 icon button whose inner glyph quietly fades from `0 -> 1` inside
+/// an enclosing `.hover_group()` unless `visible_at_rest` (active caret / edit mode)
+/// is true — keeping reading flow calm (`#583`) while preserving full hit-target &
+/// AccessKit discoverability at all times.
+#[must_use]
+pub(crate) fn rich_icon_button_with_visibility<S: 'static>(
+    key: String,
+    glyph: &'static Icon,
+    tooltip: String,
+    active: bool,
+    visible_at_rest: bool,
+    theme: WorkbenchTheme,
+    on_press: impl Fn(&mut S, &mut Tx) + 'static,
+) -> El {
     let mut btn = button_base(key, tooltip.clone(), theme)
         .help(tooltip)
         .preserve_focus_on_press(true)
@@ -46,17 +70,22 @@ pub(crate) fn rich_icon_button<S: 'static>(
     if active {
         btn = btn.fill(theme.accent.alpha(0.14));
     }
-    btn.child(
-        icon(glyph, 13.0)
-            .color(if active { theme.accent } else { theme.muted })
-            .a11y_hidden(),
-    )
+    let glyph_el = icon(glyph, 13.0)
+        .color(if active { theme.accent } else { theme.muted })
+        .a11y_hidden();
+    let visual = if visible_at_rest || active {
+        glyph_el
+    } else {
+        glyph_el.group_opacity(0.0, 1.0)
+    };
+    btn.child(visual)
 }
 
-/// Optional callbacks for a rich object's `[Edit] [Copy] [Export]` icon bar.
+/// Optional callbacks for a rich object's `[Edit] [Copy Image] [Copy] [Export]` icon bar.
 pub(crate) struct RichObjectBarSpec<FE, FC, FX> {
     pub key_stem: String,
     pub edit_active: bool,
+    pub visible_at_rest: bool,
     pub copied: bool,
     pub edit_tip: String,
     pub copy_tip: String,
@@ -77,6 +106,28 @@ where
     FC: Fn(&mut WorkbenchState, &mut Tx) + 'static,
     FX: Fn(&mut WorkbenchState, &mut Tx) + 'static,
 {
+    rich_object_icon_bar_with_copy_image(
+        spec,
+        None::<(String, fn(&mut WorkbenchState, &mut Tx))>,
+        theme,
+    )
+}
+
+/// Builds the unified icon strip with an optional `[Copy Image]` bitmap button
+/// directly ahead of `[Copy Source]` (used by standalone & embedded image cards).
+#[must_use]
+pub(crate) fn rich_object_icon_bar_with_copy_image<FE, FI, FC, FX>(
+    spec: RichObjectBarSpec<FE, FC, FX>,
+    copy_image: Option<(String, FI)>,
+    theme: WorkbenchTheme,
+) -> El
+where
+    FE: Fn(&mut WorkbenchState, &mut Tx) + 'static,
+    FI: Fn(&mut WorkbenchState, &mut Tx) + 'static,
+    FC: Fn(&mut WorkbenchState, &mut Tx) + 'static,
+    FX: Fn(&mut WorkbenchState, &mut Tx) + 'static,
+{
+    let visible = spec.visible_at_rest || spec.edit_active;
     let mut bar = row()
         .key(format!("rich-obj-bar-{}", spec.key_stem))
         .items_center()
@@ -84,17 +135,29 @@ where
         .shrink_by(0.0);
 
     if let Some(on_edit) = spec.on_edit {
-        bar = bar.child(rich_icon_button(
+        bar = bar.child(rich_icon_button_with_visibility(
             format!("rich-obj-edit-{}", spec.key_stem),
             &ICON_EDIT_PEN,
             spec.edit_tip,
             spec.edit_active,
+            visible,
             theme,
             on_edit,
         ));
     }
+    if let Some((tip, on_copy_image)) = copy_image {
+        bar = bar.child(rich_icon_button_with_visibility(
+            format!("rich-obj-copy-img-{}", spec.key_stem),
+            &ICON_COPY_IMAGE,
+            tip,
+            false,
+            visible,
+            theme,
+            on_copy_image,
+        ));
+    }
     if let Some(on_copy) = spec.on_copy {
-        bar = bar.child(rich_icon_button(
+        bar = bar.child(rich_icon_button_with_visibility(
             format!("rich-obj-copy-{}", spec.key_stem),
             if spec.copied {
                 &glyphs::CHECK
@@ -103,16 +166,18 @@ where
             },
             spec.copy_tip,
             spec.copied,
+            visible,
             theme,
             on_copy,
         ));
     }
     if let Some(on_export) = spec.on_export {
-        bar = bar.child(rich_icon_button(
+        bar = bar.child(rich_icon_button_with_visibility(
             format!("rich-obj-export-{}", spec.key_stem),
             &ICON_EXPORT_FILE,
             spec.export_tip,
             false,
+            visible,
             theme,
             on_export,
         ));

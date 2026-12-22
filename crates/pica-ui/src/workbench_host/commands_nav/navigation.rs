@@ -141,7 +141,7 @@ pub(in crate::workbench_host) fn open_workspace_path_inner(
     if pdf {
         let root = state.workspace.root().to_path_buf();
         let pdf_budget = state.app.islands.budget.clone();
-        state.with_window_ctx(window_key, |ctx| {
+        let pdf_focus_key = state.with_window_ctx(window_key, |ctx| {
             ctx.window
                 .sub
                 .open_pdf_in_slot(target_slot, root, resolved.clone(), &pdf_budget);
@@ -158,7 +158,14 @@ pub(in crate::workbench_host) fn open_workspace_path_inner(
                 .session_persistence
                 .record_recent(abs.clone(), RecentKind::File);
             ctx.window.sub.sync_visibility(ctx.workspace);
+            ctx.window.sub.pdf_tab(target_slot, &resolved).map_or_else(
+                || crate::pdf_viewer::PDF_ROOT_KEY.to_owned(),
+                crate::pdf_viewer::PdfTabState::root_key,
+            )
         });
+        if !preview_mode && let Some(focus_key) = pdf_focus_key {
+            tx.focus_when_shown(focus_key, false);
+        }
         mark_session_dirty(state, window_key);
         return Ok(());
     }
@@ -211,7 +218,7 @@ pub(in crate::workbench_host) fn open_workspace_path_inner(
         )
     });
     if !preview_mode && let Some(focus_key) = res_focus_key {
-        tx.focus(focus_key, false);
+        tx.focus_when_shown(focus_key, false);
     }
     mark_session_dirty(state, window_key);
     Ok(())
@@ -227,6 +234,18 @@ pub(in crate::workbench_host) fn open_singleton_surface(
     state.with_window_ctx(window_key, |ctx| {
         ctx.enter_singleton_surface(surface, tab, settings_open);
     });
+}
+
+/// Opens the batch Agent Review Center overview surface directly, bypassing the
+/// single-file inline-review shortcut when the user wants the multi-file overview.
+pub(crate) fn open_review_center_overview(state: &mut WorkbenchState, window_key: &str) {
+    open_singleton_surface(
+        state,
+        window_key,
+        ActiveSurface::Review,
+        PaneTab::Review,
+        false,
+    );
 }
 
 /// Updates the current [`NavPlace`] entry in `dock.history` with the live caret

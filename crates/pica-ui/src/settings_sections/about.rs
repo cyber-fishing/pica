@@ -190,6 +190,7 @@ pub(crate) fn about_section<S: 'static>(
     if let Some(mark) = crate::app_icon::about_icon(theme.dark) {
         identity = identity.child(
             el().key("settings-about-icon")
+                .label("Pica")
                 .w(48.0)
                 .h(48.0)
                 .min_w(48.0)

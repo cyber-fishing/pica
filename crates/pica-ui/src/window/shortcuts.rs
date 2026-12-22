@@ -269,6 +269,10 @@ pub(super) fn overlay_key(
                 });
                 return Some(true);
             }
+            if kind == OverlayKind::RichBlockEditor {
+                crate::rich_editor::request_dismiss_rich_editor(state, key, true, tx);
+                return Some(true);
+            }
             if let Some(w) = state.windows.get_mut(key) {
                 dismiss_overlay_kind(w, kind);
                 if restore_focus {

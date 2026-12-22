@@ -42,7 +42,7 @@ pub(in crate::view) fn extract_fenced_code_body_with_start(
 /// span(s) actively touched by the caret/selection (`ctx.reveal`).
 ///
 /// Block math (`$$ ... $$`) uses the non-floating docked live preview pane in
-/// [`crate::view::document::rich_preview`] so tall formulas never occlude raw
+/// [`crate::rich_editor`] floating sheet so tall formulas never occlude raw
 /// LaTeX source or climb onto the titlebar.
 pub(in crate::view) fn mount_live_math_edit_previews(
     ctx: &BlockRenderCtx<'_>,
@@ -344,10 +344,12 @@ pub(in crate::view) fn wrap_containers(
     let leaf_lh = sheet.block_for_leaf(&leaf.kind).font.line_px();
     let bullet_top_pad = ((leaf_lh - theme.body.line_px()) * 0.5).max(1.0);
     let mut out = inner;
+    let mut wrapped = false;
     for (idx, container) in leaf.containers.iter().enumerate().rev() {
         if skip_outermost_container && idx == 0 {
             continue;
         }
+        wrapped = true;
         match container {
             Container::ListItem {
                 marker: ListMarker::Task { checked, at },
@@ -361,6 +363,7 @@ pub(in crate::view) fn wrap_containers(
                         "{key_prefix}task-checkbox-b{block_index}-{rel_off}"
                     ))
                     .role("checkbox")
+                    .focusable(true)
                     .checked(was_checked)
                     .preserve_focus_on_press(true)
                     .label(if was_checked {
@@ -547,7 +550,14 @@ pub(in crate::view) fn wrap_containers(
             }
         }
     }
-    out
+    if wrapped {
+        out.key(format!(
+            "{key_prefix}container-wrap-b{block_index}-{}",
+            leaf.index
+        ))
+    } else {
+        out
+    }
 }
 
 pub(in crate::view) fn shift_spans_and_strikes(

@@ -192,17 +192,13 @@ fn document_view_inner(
 
     let body = if let Some((document, pane, pane_id)) = doc_pane {
         let rev = document.revision().get();
-        // An inactive split retains its insertion point, but exposing its
-        // delimiters or painting an edit box there suggests two input targets.
-        let reveal = if is_focused_pane {
-            crate::document::effective_reveal_ranges(
-                pane,
-                projection,
-                state.window.pointer_reveal_frozen.as_deref(),
-            )
-        } else {
-            Vec::new()
-        };
+        let reveal = crate::rich_editor::guard::effective_doc_reveal(
+            document,
+            pane,
+            projection,
+            is_focused_pane,
+            state.window,
+        );
         let caret_buffer = pane
             .marked_range()
             .as_ref()
@@ -384,24 +380,7 @@ fn document_view_inner(
             .wrap_anywhere()
     };
 
-    let main_w = crate::workbench_chrome::estimated_pane_width(state.window, pane_slot);
-    let docked_preview = super::rich_preview::detect_and_build_docked_preview(
-        host,
-        state,
-        window_key,
-        id,
-        doc_pane,
-        is_focused_pane,
-        studio_preview,
-        &key_prefix,
-        projection,
-        main_w,
-        theme,
-        scale,
-    );
-    let editor_pane_w = docked_preview
-        .as_ref()
-        .map_or(main_w, |(_, side_w)| (main_w - *side_w).max(280.0));
+    let editor_pane_w = crate::workbench_chrome::estimated_pane_width(state.window, pane_slot);
     let typography = crate::settings_host::applied_typography(state);
     let (horiz_pad, outer_max_w, _avail_content_w) =
         compute_page_column_geometry(editor_pane_w, &typography);
@@ -423,7 +402,8 @@ fn document_view_inner(
                     .px(28.)
                     .py(14.)
                     .child(body),
-            );
+            )
+            .scroll_bar(&theme.kit());
     }
     let wk = WinKey::new(window_key);
     let wk_drop = wk.clone();
@@ -434,7 +414,7 @@ fn document_view_inner(
     };
     let mut editor = col()
         .key(format!("{key_prefix}{EDITOR_KEY}"))
-        .role("textbox")
+        .role("document")
         .label(format!(
             "Edit {path}. Keyboard editing; pointer clicks place the caret, dragging selects."
         ))
@@ -667,11 +647,7 @@ fn document_view_inner(
         .grow(1.0)
         .min_w(0.0)
         .min_h(0.0);
-    doc_col.child(super::rich_preview::compose_with_docked_preview(
-        &key_prefix,
-        scroll_pane_el,
-        docked_preview,
-    ))
+    doc_col.child(scroll_pane_el)
 }
 
 /// Builds the document right-edge vertical scrollbar style (#537):

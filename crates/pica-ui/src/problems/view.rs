@@ -2,13 +2,11 @@ use std::borrow::Cow;
 use std::rc::Rc;
 
 use rune::{El, GrowthSpec, ScrollSpec, Tx, col, el, row, text};
-use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Kit, Loader, ScrollBar as _,
-    SegmentedControl,
-};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Loader, ScrollBar as _, SegmentedControl};
 
 use crate::i18n::{tr, tr_fmt};
-use crate::theme::WorkbenchTheme;
+use crate::theme::{TNUM, WorkbenchTheme};
+use crate::workbench_editorial::{editorial_empty_state, editorial_page_header};
 
 use super::state::ProblemsState;
 use super::types::{DisplayRowKind, ProblemFilter, ProblemsCommand, WorkspaceFixNotice};
@@ -31,12 +29,12 @@ pub(crate) fn view<S: 'static>(
         .iter()
         .filter(|r| matches!(r.kind, DisplayRowKind::Diagnostic { .. }))
         .count();
-    let count_var = if counts.errors > 0 {
-        BadgeVariant::Danger
+    let count_color = if counts.errors > 0 {
+        theme.error
     } else if counts.total > 0 {
-        BadgeVariant::Warning
+        theme.warning
     } else {
-        BadgeVariant::Neutral
+        theme.muted
     };
 
     let (scan_cmd, cancel_cmd, fix_all_cmd, filter_cmd) = (
@@ -98,32 +96,32 @@ pub(crate) fn view<S: 'static>(
         .label(tr("problems.workspace_title"))
         .trailing(
             0,
-            Badge::new(counts.total.to_string())
-                .variant(BadgeVariant::Subtle)
-                .mono()
-                .build(&kit),
+            text(counts.total.to_string())
+                .font(theme.mono_xs.features(TNUM))
+                .color(theme.muted)
+                .a11y_hidden(),
         )
         .trailing(
             1,
-            Badge::new(counts.errors.to_string())
-                .variant(if counts.errors > 0 {
-                    BadgeVariant::Danger
+            text(counts.errors.to_string())
+                .font(theme.mono_xs.features(TNUM))
+                .color(if counts.errors > 0 {
+                    theme.error
                 } else {
-                    BadgeVariant::Subtle
+                    theme.muted
                 })
-                .mono()
-                .build(&kit),
+                .a11y_hidden(),
         )
         .trailing(
             2,
-            Badge::new(counts.fixable.to_string())
-                .variant(if counts.fixable > 0 {
-                    BadgeVariant::Accent
+            text(counts.fixable.to_string())
+                .font(theme.mono_xs.features(TNUM))
+                .color(if counts.fixable > 0 {
+                    theme.accent
                 } else {
-                    BadgeVariant::Subtle
+                    theme.muted
                 })
-                .mono()
-                .build(&kit),
+                .a11y_hidden(),
         )
         .fit()
         .on_pick(move |s: &mut S, idx, tx| {
@@ -136,49 +134,46 @@ pub(crate) fn view<S: 'static>(
         .build(&kit)
         .key("problems-filter");
 
-    let header = col()
-        .key("problems-header")
+    let header = editorial_page_header(
+        "problems-header",
+        tr("problems.eyebrow"),
+        tr("problems.workspace_title"),
+        Some((
+            visible_count.to_string(),
+            Some("problems-visible-count"),
+            count_color,
+        )),
+        Some(tr("problems.workspace_description")),
+        actions_bar,
+        None,
+        theme,
+    );
+
+    let mut sub_bar = row()
+        .key("problems-filter-bar")
         .w_full()
-        .px(20.0)
-        .py(16.0)
+        .min_w(0.0)
+        .flex_wrap()
+        .items_center()
+        .justify_between()
         .gap(10.0)
-        .fill(theme.paper)
-        .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule)
-        .child(
-            row()
-                .w_full()
-                .min_w(0.0)
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap(8.0)
-                .child(
-                    row()
-                        .min_w(0.0)
-                        .items_center()
-                        .gap(8.0)
-                        .child(
-                            text(tr("problems.workspace_title"))
-                                .font(theme.heading_md)
-                                .color(theme.ink),
-                        )
-                        .child(
-                            Badge::new(visible_count.to_string())
-                                .variant(count_var)
-                                .mono()
-                                .build(&kit)
-                                .key("problems-visible-count"),
-                        ),
-                )
-                .child(filter_control),
-        )
-        .child(
-            text(tr("problems.workspace_description"))
-                .font(theme.detail)
+        .px(24.0)
+        .py(8.0)
+        .fill(theme.canvas)
+        .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.55))
+        .child(filter_control);
+    if let Some(report) = panel.workspace_report() {
+        let summary = tr_fmt!("problems.scan_summary", files => report.files.len(), problems => report.problem_count(), skipped => report.skipped.len());
+        sub_bar = sub_bar.child(
+            text(summary)
+                .key("problems-scan-summary")
+                .font(theme.detail.features(TNUM))
                 .color(theme.muted)
-                .wrap_anywhere(),
-        )
-        .child(actions_bar);
+                .truncate()
+                .min_w(0.0)
+                .shrink(),
+        );
+    }
 
     let mut page = col()
         .key(PROBLEMS_PAGE_KEY)
@@ -187,22 +182,8 @@ pub(crate) fn view<S: 'static>(
         .min_w(0.0)
         .min_h(0.0)
         .fill(theme.canvas)
-        .child(header);
-
-    if let Some(report) = panel.workspace_report() {
-        let summary = tr_fmt!("problems.scan_summary", files => report.files.len(), problems => report.problem_count(), skipped => report.skipped.len());
-        page = page.child(
-            row()
-                .key("problems-scan-summary")
-                .w_full()
-                .px(20.0)
-                .py(8.0)
-                .items_center()
-                .fill(theme.canvas)
-                .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule)
-                .child(text(summary).font(theme.detail).color(theme.muted)),
-        );
-    }
+        .child(header)
+        .child(sub_bar);
 
     if let Some(notice) = panel.last_fix_notice() {
         page = page.child(render_fix_notice(notice, theme, &kit, on_command.clone()));
@@ -350,23 +331,15 @@ fn render_empty_state(
     theme: WorkbenchTheme,
     kit: &Kit,
 ) -> El {
-    let mut box_el = col()
-        .key(key)
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .center()
-        .px(24.0)
-        .gap(8.0);
+    let mut box_el = col().w_full().grow(1.0).min_h(0.0).px(24.0).items_start();
     if loading {
-        box_el = box_el.child(Loader::new().size(20.0).color(theme.accent).build(kit));
+        box_el = box_el.child(
+            row()
+                .pt(24.0)
+                .gap(8.0)
+                .items_center()
+                .child(Loader::new().size(16.0).color(theme.accent).build(kit)),
+        );
     }
-    box_el
-        .child(text(title).font(theme.heading_md).color(theme.ink))
-        .child(
-            text(description)
-                .font(theme.detail)
-                .color(theme.muted)
-                .wrap_anywhere(),
-        )
+    box_el.child(editorial_empty_state(key, title, description, theme))
 }

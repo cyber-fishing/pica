@@ -189,7 +189,9 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
                     .key("document-tabs")
                     .role("tablist")
                     .label("Open documents")
+                    .w(0.0)
                     .grow(1.0)
+                    .shrink()
                     .min_w(0.0)
                     .h(34.0)
                     .gap(4.0)
@@ -275,31 +277,41 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
                 if has_any_tabs && !single {
                     row()
                         .grow(1.0)
+                        .shrink()
                         .min_w(0.0)
                         .items_center()
                         .gap(4.0)
                         .child(strip)
-                        .child(icon_button(
-                            "tab-overflow-btn",
-                            "▾",
-                            crate::i18n::tr("shell.tab_overflow"),
-                            24.0,
-                            theme,
-                            window_key.on_win(move |w| {
-                                w.sub.tab_context_menu = None;
-                                w.sub.tab_overflow_open =
-                                    if w.sub.tab_overflow_open == Some(active_slot) {
-                                        None
-                                    } else {
-                                        Some(active_slot)
-                                    };
-                            }),
-                        ))
+                        .child(
+                            icon_button(
+                                "tab-overflow-btn",
+                                "▾",
+                                crate::i18n::tr("shell.tab_overflow"),
+                                24.0,
+                                theme,
+                                window_key.on_win(move |w| {
+                                    w.sub.tab_context_menu = None;
+                                    w.sub.tab_overflow_open =
+                                        if w.sub.tab_overflow_open == Some(active_slot) {
+                                            None
+                                        } else {
+                                            Some(active_slot)
+                                        };
+                                }),
+                            )
+                            .shrink_by(0.0),
+                        )
                 } else {
                     strip
                 }
             };
-            row().grow(1.0).min_w(0.0).items_center().child(inner_tabs)
+            row()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .items_center()
+                .clip_x()
+                .child(inner_tabs)
         },
     );
 
@@ -823,22 +835,7 @@ impl SharedDocMeta {
             agent_sig = agent_sig.wrapping_mul(0x0100_0000_01b3);
         }
         let pane_w = crate::workbench_chrome::estimated_pane_width(state.window, pane_slot);
-        let is_focused_pane =
-            pane_slot.is_none_or(|slot| slot == state.window.sub.dock.active_pane);
-        let live_theme =
-            crate::settings_host::applied_theme(state, state.window.last_system_dark.get());
-        let side_preview_w = document::active_docked_preview_side_width(
-            host,
-            state,
-            document,
-            pane,
-            is_focused_pane,
-            policy,
-            reveal,
-            pane_w,
-            live_theme,
-        );
-        let editor_pane_w = (pane_w - side_preview_w).max(280.0);
+        let editor_pane_w = pane_w.max(280.0);
         let avail_width = if state.window.syntax_studio.is_open() {
             crate::syntax_studio::preview_width(pane_w, state.window.syntax_studio.focused_style)
         } else {

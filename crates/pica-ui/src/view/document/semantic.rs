@@ -319,7 +319,10 @@ pub(in crate::view) fn semantic_document(
 
     let mut caret_rendered = false;
     let mut prev_buf_end = BufferOffset::ZERO;
-    let mut blocks = col().w_full().motion(rune::Spring::NONE);
+    let mut blocks = col()
+        .key(format!("{key_prefix}document-blocks-col"))
+        .w_full()
+        .motion(rune::Spring::NONE);
 
     if let Some(model) = &shared.frontmatter {
         let card = build_frontmatter_card(
@@ -398,7 +401,13 @@ pub(in crate::view) fn semantic_document(
                         },
                     )
                 };
-                let wrapper = col().w_full().motion(rune::Spring::NONE).child(inner);
+                let mut wrapper = col().w_full().motion(rune::Spring::NONE).child(inner);
+                if !is_memoized {
+                    wrapper = wrapper.key(format!(
+                        "{key_prefix}mblk-{}-s{stable_id}",
+                        document_key(id)
+                    ));
+                }
                 if is_blank_block {
                     wrapper.no_scroll_anchor()
                 } else {

@@ -89,7 +89,7 @@ pub(in crate::view) fn leaf_element(
     )],
     window_key: Option<&str>,
     diag_target: (DocumentId, pica_editor::PaneId),
-    inline_tools: bool,
+    _inline_tools: bool,
     code_lang_picker: Option<(DocumentId, usize, String)>,
     code_overlay: Option<CodeBlockOverlayCtx>,
     code_rich_actions: Option<(bool, El)>,
@@ -320,40 +320,40 @@ pub(in crate::view) fn leaf_element(
             .shrink()
             .flex_wrap()
             .items_center()
-            .gap(4.0);
+            .gap(2.0);
         if let Some(ov) = &code_overlay
             && let Some(wkey) = window_key
         {
-            if inline_tools {
-                header_trailing = header_trailing.child(code_actions::wrap_button(
+            header_trailing = header_trailing
+                .child(code_actions::wrap_button(
                     key_prefix,
                     wkey,
                     block_index,
                     ov,
+                    code_focused,
+                    theme,
+                ))
+                .child(code_actions::fold_button(
+                    key_prefix,
+                    wkey,
+                    block_index,
+                    ov,
+                    code_focused,
+                    theme,
+                ))
+                .child(code_actions::copy_button(
+                    key_prefix,
+                    block_index,
+                    ov,
+                    code_focused,
                     theme,
                 ));
-            }
-            header_trailing = header_trailing.child(code_actions::fold_button(
-                key_prefix,
-                wkey,
-                block_index,
-                ov,
-                theme,
-            ));
-        }
-        if inline_tools && let Some(ov) = &code_overlay {
-            header_trailing = header_trailing.child(code_actions::copy_button(
-                key_prefix,
-                block_index,
-                ov,
-                theme,
-            ));
         }
         if let Some(bar) = code_action_bar {
             header_trailing = header_trailing.child(bar);
         }
         header = header.child(header_trailing);
-        card = card.child(header);
+        card = card.hover_group().child(header);
         if code_folded {
             let summary_text =
                 crate::i18n::tr_fmt!("code.folded_lines", count => content_line_count);

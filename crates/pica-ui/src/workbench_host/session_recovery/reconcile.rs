@@ -410,7 +410,7 @@ fn apply_attached_draft(state: &mut WorkbenchState, window_key: &str, rel_path: 
                 .notify_document_changed(Some(doc_id), &state.workspace);
             window.sub.files_panel.sync_open_documents(&state.workspace);
         }
-        tx.focus(crate::view::EDITOR_KEY, false);
+        tx.focus(state.active_editor_key(window_key), false);
         state.toast_info(window_key, crate::i18n::tr("recovery.restored"), tx);
     } else {
         compare_recovery_draft(state, window_key, rel_path);

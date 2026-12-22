@@ -17,6 +17,9 @@ use crate::ui_kit::{
     Tone, action_chip_tx, empty_state, icon_button_tx, single_line_input, status_badge,
 };
 
+/// Focus key for the glossary browser search field.
+pub(crate) const GLOSSARY_SEARCH_KEY: &str = "glossary-browser-search";
+
 /// Maximum term rows mounted in one browser frame to keep large (2,000+) vaults instant.
 const MAX_VISIBLE_ROWS: usize = 120;
 
@@ -184,7 +187,7 @@ pub(crate) fn glossary_browser_overlay_view<S: 'static>(
         ));
 
     let search_input = single_line_input(
-        "glossary-browser-search",
+        GLOSSARY_SEARCH_KEY,
         &browser.query,
         InputMode::Search,
         tr("glossary_browser.search_placeholder"),
@@ -465,6 +468,7 @@ pub(crate) fn glossary_browser_overlay_view<S: 'static>(
 
     col()
         .key("glossary-browser-overlay")
+        .role("presentation")
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()

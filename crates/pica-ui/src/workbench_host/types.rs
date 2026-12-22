@@ -33,32 +33,6 @@ impl DesktopHostMode {
     }
 }
 
-/// Auto-dismiss duration for the top-of-document action micro-toast (seconds).
-pub(crate) const DOC_FLASH_SECS: f64 = 2.0;
-
-/// Kind of ephemeral top-of-document confirmation pill shown above the canvas.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum DocFlashKind {
-    /// Document saved cleanly (`✓ 已保存`).
-    Saved,
-    /// Document formatted with edits (`✓ 已格式化`).
-    Formatted,
-    /// Document already conformed to formatting rules (`✓ 已符合格式`).
-    AlreadyFormatted,
-    /// Format skipped because the document is locked read-only.
-    ReadOnly,
-}
-
-/// Ephemeral top-of-document floating feedback state for lightweight actions
-/// such as Save and Format.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct DocActionFlash {
-    pub(crate) doc_id: DocumentId,
-    pub(crate) kind: DocFlashKind,
-    /// Logical clock expiry (`None` until promoted on the next `poll` when triggered without `Tx`).
-    pub(crate) expires_at: Option<f64>,
-}
-
 /// Active left-sidebar tab controlled by the Activity Bar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) enum SidebarTab {

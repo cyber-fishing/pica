@@ -66,7 +66,7 @@ pub(crate) fn view_with_nav<S: 'static>(
 
     col()
         .key(FOLDER_BROWSER_KEY)
-        .role("region")
+        .role("document")
         .label(tr("folders.title"))
         .focusable(true)
         .w_full()

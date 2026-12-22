@@ -16,8 +16,8 @@ pub(crate) use self::menu_snapshot::{
 #[cfg(test)]
 pub(in crate::workbench_host) use self::navigation::navigate_to_place;
 pub(crate) use self::navigation::{
-    open_folder_browser_mode, open_source_text_path, open_workspace_path,
-    open_workspace_path_interactive, select_sidebar_tab,
+    open_folder_browser_mode, open_review_center_overview, open_source_text_path,
+    open_workspace_path, open_workspace_path_interactive, select_sidebar_tab,
 };
 pub(in crate::workbench_host) use self::navigation::{
     open_singleton_surface, open_workspace_path_inner, record_current_nav_place,

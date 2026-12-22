@@ -7,6 +7,7 @@ use crate::state::{RightInspectorTab as Tab, WindowState};
 use crate::view::EDITOR_KEY;
 use pica_workbench::actions::TOGGLE_ACTIONS_PANEL_ID;
 use rune::{Key, ScrollSpec};
+use rune_kit::ScrollBar as _;
 
 pub(crate) const QUERY: &str = "actions-query";
 static LIST: Icon = Icon {
@@ -186,15 +187,11 @@ pub(crate) fn toggle(s: &WorkbenchState, w: &WindowState, wk: &WinKey, t: Workbe
             }
         }))
         .child(icon(&LIST, 15.).color(if active { t.accent } else { t.muted }))
-        .child(
-            text(label)
-                .font(t.ui_strong)
-                .color(if active { t.accent } else { t.ink }),
-        )
+        .child(text(label).font(t.ui_strong).color(t.ink))
         .children(
             shortcut
                 .filter(|_| w.sub.viewport_width > 1100. && !focused(w))
-                .map(|hint| text(hint).font(t.micro).color(t.muted)),
+                .map(|hint| text(hint).font(t.micro).color(t.muted).a11y_hidden()),
         )
 }
 
@@ -225,7 +222,13 @@ pub(crate) fn item(
                 .truncate()
                 .a11y_hidden(),
         )
-        .children((!hint.is_empty()).then(|| text(hint).font(t.micro).color(t.muted).shrink_by(0.)))
+        .children((!hint.is_empty()).then(|| {
+            text(hint)
+                .font(t.micro)
+                .color(t.muted)
+                .shrink_by(0.)
+                .a11y_hidden()
+        }))
 }
 pub(crate) fn comment_item(
     key: &'static str,
@@ -361,7 +364,9 @@ fn results(w: &WindowView<'_>, wk: &WinKey, t: WorkbenchTheme) -> El {
         .scroll(ScrollSpec::default())
         .scroll_anchor();
     if filter.selected_id().is_none() {
-        return list.child(group(&tr("command_palette.no_match_hint"), t));
+        return list
+            .child(group(&tr("command_palette.no_match_hint"), t))
+            .scroll_bar(&t.kit());
     }
     for spec in filter.matches() {
         let cmd = spec.command;
@@ -398,7 +403,7 @@ fn results(w: &WindowView<'_>, wk: &WinKey, t: WorkbenchTheme) -> El {
             );
         }
     }
-    list
+    list.scroll_bar(&t.kit())
 }
 pub(super) fn panel(
     host: &WorkbenchState,
@@ -578,7 +583,7 @@ pub(super) fn panel(
         McpWriteMode::ReviewRequired => "desk.required",
         McpWriteMode::AutoApply => "desk.auto",
     };
-    panel.child(body).child(
+    panel.child(body.scroll_bar(&t.kit())).child(
         item(
             crate::status_chrome::STATUS_AGENT_LOCK_KEY,
             tr("desk.permission"),

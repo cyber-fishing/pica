@@ -4,6 +4,7 @@
 use std::rc::Rc;
 
 use rune::{Color, Cursor, El, ScrollSpec, TextEdit, col, el, row, text, text_input};
+use rune_kit::ScrollBar as _;
 
 use super::draft::SyntaxStudioState;
 use super::inspector_builtin::builtin_inspector;
@@ -275,7 +276,8 @@ fn visual_inspector_view<S: 'static>(
                 .min_w(0.0)
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
-                .child(scroll_inner),
+                .child(scroll_inner)
+                .scroll_bar(&theme.kit()),
         )
 }
 

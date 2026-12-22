@@ -308,7 +308,14 @@ impl WindowViewMut<'_> {
 
     /// Formats the active Markdown document as one atomic undo step when the
     /// `formatter` plugin is enabled, emitting unified top-of-document feedback.
+    #[cfg(test)]
     pub fn format_document(&mut self) -> bool {
+        self.format_document_with_tx(None)
+    }
+
+    /// Formats the active Markdown document when the `formatter` plugin is enabled,
+    /// scheduling top-center micro-toast auto-dismiss immediately when `tx` is supplied.
+    pub fn format_document_with_tx(&mut self, tx: Option<&mut rune::Tx>) -> bool {
         let enabled = self
             .window
             .settings_panel
@@ -321,29 +328,29 @@ impl WindowViewMut<'_> {
         let Some(doc_id) = self.active_document() else {
             return false;
         };
+        let now = tx
+            .as_deref()
+            .map_or_else(|| self.window.sub.toasts.last_clock(), |t| t.clock());
         if self.is_read_only() {
-            let now = self.window.sub.toasts.last_clock();
-            self.window.sub.toasts.dismiss_top_center(now, None);
-            self.window.sub.doc_flash = Some(crate::workbench_host::DocActionFlash {
-                doc_id,
-                kind: crate::workbench_host::DocFlashKind::ReadOnly,
-                expires_at: None,
-            });
+            self.window
+                .sub
+                .toasts
+                .push_info(crate::i18n::tr("shell.format_read_only"), now, tx);
             return false;
         }
         self.ime_cancel();
         let changed = self.edit(pica_editor::format::format_document);
-        let now = self.window.sub.toasts.last_clock();
-        self.window.sub.toasts.dismiss_top_center(now, None);
-        self.window.sub.doc_flash = Some(crate::workbench_host::DocActionFlash {
-            doc_id,
-            kind: if changed {
-                crate::workbench_host::DocFlashKind::Formatted
-            } else {
-                crate::workbench_host::DocFlashKind::AlreadyFormatted
-            },
-            expires_at: None,
-        });
+        if changed {
+            self.window
+                .sub
+                .toasts
+                .push_success(crate::i18n::tr("shell.formatted"), now, tx);
+        } else {
+            self.window
+                .sub
+                .toasts
+                .push_info(crate::i18n::tr("shell.format_unchanged"), now, tx);
+        }
         if changed {
             let file_name = self
                 .workspace

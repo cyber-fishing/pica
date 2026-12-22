@@ -223,6 +223,7 @@ pub(crate) fn local_history_overlay_view<S: 'static>(
                         .children((!narrow || same).then(|| {
                             text(status)
                                 .font(theme.caption)
+                                .a11y_hidden()
                                 .color(if same { theme.accent } else { theme.muted })
                                 .shrink_by(0.)
                         })),

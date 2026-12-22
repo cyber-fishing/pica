@@ -130,6 +130,7 @@ pub(super) fn titlebar(
             };
             row()
                 .grow(1.0)
+                .shrink()
                 .min_w(0.0)
                 .gap(2.0)
                 .items_center()
@@ -141,9 +142,10 @@ pub(super) fn titlebar(
         .trailing(if studio {
             row().key("titlebar-studio-spacer")
         } else if prefs || tool || window.search_open {
-            crate::window::command_palette_button(state, compact_titlebar, theme)
+            crate::window::command_palette_button(state, compact_titlebar, theme).shrink_by(0.0)
         } else if writing {
             crate::workbench_chrome::actions::toggle(state, window, window_key, theme)
+                .shrink_by(0.0)
         } else {
             let comments_open = inspector_open
                 && window_view.window.right_inspector_tab

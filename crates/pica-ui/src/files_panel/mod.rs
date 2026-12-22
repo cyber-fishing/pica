@@ -32,10 +32,7 @@ use rune_kit::{
 
 use crate::i18n::{tr, tr_fmt};
 use crate::theme::WorkbenchTheme;
-use crate::ui_kit::{
-    Tone, button_base, dialog_footer as kit_dialog_footer, mount_dialog, notice_banner,
-    single_line_input,
-};
+use crate::ui_kit::{Tone, button_base, notice_banner, single_line_input};
 
 mod note_titles;
 mod panel_ops;

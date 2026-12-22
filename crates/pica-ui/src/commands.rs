@@ -495,12 +495,7 @@ pub(crate) fn execute_in<S: WindowHost>(
                 CommandId::Redo => ignore(window.redo()),
                 CommandId::SelectAll => ignore(window.select_all()),
                 CommandId::FormatDocument => {
-                    let _ = window.format_document();
-                    if let Some(flash) = window.window.sub.doc_flash.as_mut() {
-                        let until = tx.clock() + crate::workbench_host::DOC_FLASH_SECS;
-                        flash.expires_at = Some(until);
-                        tx.wake_at(until);
-                    }
+                    let _ = window.format_document_with_tx(Some(tx));
                 }
                 CommandId::ToggleDraft => ignore(window.toggle_frontmatter_draft()),
                 CommandId::ToggleBold => ignore(window.toggle_inline(InlineFormat::Strong)),

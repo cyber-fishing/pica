@@ -323,6 +323,7 @@ pub(in crate::view) fn trailing_caret_element(
             0.0,
         );
         return row()
+            .key(format!("{key_prefix}{TRAILING_CARET_KEY}-row"))
             .no_scroll_anchor()
             .w_full()
             .min_w(0.0)

@@ -172,7 +172,7 @@ fn copy(s: &mut WorkbenchState, k: &str, tx: &mut Tx) {
         w.agent_draft = None;
         w.agent_instructions.remove(&id);
     });
-    tx.focus(crate::view::EDITOR_KEY, false);
+    tx.focus(s.active_editor_key(k), false);
     s.toast_success(k, tr("desk.prompt_copied"), tx);
 }
 
@@ -199,7 +199,7 @@ pub(super) fn view(v: &WindowView<'_>, wk: &WinKey, t: WorkbenchTheme) -> Option
         .on_edit(wk.lens(move |w| w.agent_instructions.entry(id).or_default()));
     let back = wk.on_win_tx(|w, tx| {
         w.agent_draft = None;
-        tx.focus(crate::view::EDITOR_KEY, false);
+        tx.focus(w.active_editor_key(), false);
     });
     let label = tr("desk.copy_prompt");
     Some(

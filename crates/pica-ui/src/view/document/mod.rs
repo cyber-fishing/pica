@@ -4,7 +4,6 @@ mod canvas;
 mod chrome;
 mod heights;
 mod popovers;
-mod rich_preview;
 mod semantic;
 mod virtualized;
 
@@ -23,8 +22,6 @@ pub(super) use self::popovers::{
     make_table_callbacks, open_definition_popover, toggle_definition_popover,
     trailing_caret_element,
 };
-#[allow(unused_imports)]
-pub(super) use self::rich_preview::active_docked_preview_side_width;
 #[allow(unused_imports)]
 pub(super) use self::semantic::semantic_document;
 #[allow(unused_imports)]

@@ -513,6 +513,7 @@ pub(super) fn choices<S: 'static>(
         .key(key)
         .role("radiogroup")
         .label(label)
+        .w_full()
         .gap(2.)
         .items_center()
         .flex_wrap()

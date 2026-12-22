@@ -361,23 +361,7 @@ pub(crate) fn media_island_view_scoped<S: 'static>(
             );
             let show_caption =
                 !embed.alt.trim().is_empty() && embed.alt.trim() != embed.destination;
-            let mut skeleton_inner = col().items_center().gap(4.0).px(12.0).child(
-                text(format!("{} {display_name}", tr("media.loading")))
-                    .key(format!("{key}-loading"))
-                    .font(theme.detail)
-                    .color(theme.muted)
-                    .truncate()
-                    .a11y_hidden(),
-            );
-            if let Some([nw, nh]) = known_size {
-                skeleton_inner = skeleton_inner.child(
-                    text(format!("{nw} × {nh}"))
-                        .font(theme.mono_xs)
-                        .color(theme.muted.alpha(0.68))
-                        .a11y_hidden(),
-                );
-            }
-            let frame = el()
+            let mut frame = el()
                 .key(format!("{key}-skeleton"))
                 .motion(rune::Spring::NONE)
                 .role("img")
@@ -386,9 +370,41 @@ pub(crate) fn media_island_view_scoped<S: 'static>(
                 .w(width)
                 .h(height)
                 .radius(6.0)
+                .clip_rounded(6.0)
                 .fill(theme.sunken)
-                .center()
-                .child(skeleton_inner);
+                .center();
+            if width >= 110.0 && height >= 44.0 {
+                let mut skeleton_inner = col()
+                    .w_full()
+                    .min_w(0.0)
+                    .items_center()
+                    .gap(4.0)
+                    .px(12.0)
+                    .child(
+                        text(format!("{} {display_name}", tr("media.loading")))
+                            .key(format!("{key}-loading"))
+                            .w_full()
+                            .min_w(0.0)
+                            .font(theme.detail)
+                            .color(theme.muted)
+                            .truncate()
+                            .a11y_hidden(),
+                    );
+                if height >= 64.0
+                    && let Some([nw, nh]) = known_size
+                {
+                    skeleton_inner = skeleton_inner.child(
+                        text(format!("{nw} × {nh}"))
+                            .w_full()
+                            .min_w(0.0)
+                            .font(theme.mono_xs)
+                            .color(theme.muted.alpha(0.68))
+                            .truncate()
+                            .a11y_hidden(),
+                    );
+                }
+                frame = frame.child(skeleton_inner);
+            }
             let mut figure = col()
                 .key(key)
                 .motion(rune::Spring::NONE)

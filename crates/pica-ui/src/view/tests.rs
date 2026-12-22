@@ -1254,11 +1254,7 @@ fn issue_540_save_keeps_sidebar_rows_document_viewport_and_autosave_toasts_stabl
     }
     rt.frame(0.05);
 
-    // Auto-save must NOT clobber the "Copied" toast or flash `doc_flash`.
-    assert!(
-        rt.main_win().sub.doc_flash.is_none(),
-        "background auto-save must not flash top-center Saved toast"
-    );
+    // Auto-save must NOT clobber the "Copied" toast or flash a Saved toast.
     assert!(
         rt.main_win()
             .sub

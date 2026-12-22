@@ -131,6 +131,8 @@ pub(crate) fn view_with_width<S: 'static>(
                     .key(format!("quick-open-row-{index}"))
                     .role("option")
                     .checked(selected)
+                    .focusable(true)
+                    .preserve_focus_on_press(true)
                     .w_full()
                     .min_w(0.0)
                     .px(10.0)

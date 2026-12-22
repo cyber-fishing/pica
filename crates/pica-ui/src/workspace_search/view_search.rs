@@ -6,6 +6,7 @@ use std::rc::Rc;
 use pica_workspace::DocumentId;
 use pica_workspace::WorkspacePath;
 use rune::{Color, El, InputMode, ScrollSpec, Span, TextStyle, Tx, col, row, text, text_input};
+use rune_kit::ScrollBar as _;
 
 use super::search::{OpenRequest, SearchPhase, SearchRow, WorkspaceSearch};
 use super::{
@@ -286,7 +287,8 @@ where
                 .py(8.0)
                 .scroll(ScrollSpec::default())
                 .scroll_anchor()
-                .child(body),
+                .child(body)
+                .scroll_bar(&rune_kit::Kit::neutral(palette.dark)),
         )
 }
 

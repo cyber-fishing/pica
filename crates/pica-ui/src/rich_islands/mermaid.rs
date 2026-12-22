@@ -821,32 +821,50 @@ impl MermaidStore {
                     let (w, h) = fitted_dimensions(diagram.size, viewport_w);
                     let capture_body = col()
                         .key(capture_key)
+                        .label(diagram_a11y_label(trimmed))
                         .w_full()
                         .padding(if frameless { 4.0 } else { 12.0 })
                         .items_center()
-                        .child(diagram.drawing(w, h));
-                    if on_export_png.is_some() || extra_actions.is_some() {
-                        let kit = theme.kit();
-                        let mut header = row()
+                        .child(diagram.drawing(w, h).a11y_hidden());
+                    if let Some(actions) = extra_actions {
+                        // Fitted non-zoomed diagrams stay frameless (#583): transparent,
+                        // borderless, and without a permanent "Mermaid" caption; the quiet
+                        // icon strip reveals cleanly on hover/active caret.
+                        let header = row()
                             .key(format!("{diagram_key}-header"))
                             .w_full()
                             .px(4.0)
-                            .py(4.0)
-                            .gap(6.0)
+                            .pt(2.0)
                             .items_center()
-                            .child(text("Mermaid").font(theme.mono_xs).color(theme.muted))
-                            .child(spacer());
-                        if let Some(actions) = extra_actions {
-                            header = header.child(actions);
-                        } else {
-                            header = append_card_actions(
-                                header,
-                                diagram_key,
-                                &kit,
-                                on_export_png,
-                                on_edit.clone(),
-                            );
-                        }
+                            .child(spacer())
+                            .child(actions);
+                        let body = attach_edit_press(capture_body, on_edit);
+                        return col()
+                            .key(diagram_key.to_owned())
+                            .motion(rune::Spring::NONE)
+                            .role("img")
+                            .label(diagram_a11y_label(trimmed))
+                            .w_full()
+                            .child(header)
+                            .child(body);
+                    }
+                    if on_export_png.is_some() {
+                        let kit = theme.kit();
+                        let header = append_card_actions(
+                            row()
+                                .key(format!("{diagram_key}-header"))
+                                .w_full()
+                                .px(4.0)
+                                .py(4.0)
+                                .gap(6.0)
+                                .items_center()
+                                .child(text("Mermaid").font(theme.mono_xs).color(theme.muted))
+                                .child(spacer()),
+                            diagram_key,
+                            &kit,
+                            on_export_png,
+                            on_edit.clone(),
+                        );
                         let body = attach_edit_press(capture_body, on_edit);
                         return col()
                             .key(diagram_key.to_owned())

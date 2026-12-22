@@ -4,7 +4,7 @@ use pica_workbench::tasks::{Completion, Phase, Progress as CoreProgress, TaskAct
 use rune::{
     Color, Edge, El, Icon, LiveRegion, ScrollSpec, Spring, Transition, Tx, col, el, icon, row, text,
 };
-use rune_kit::glyphs;
+use rune_kit::{ScrollBar as _, glyphs};
 
 use super::status_bar::StatusAction;
 use super::task_center::{
@@ -269,7 +269,7 @@ pub(crate) fn task_center_view<S: 'static>(
         .items_center()
         .on_escape(move |s: &mut S, tx| esc_cb(s, StatusAction::CloseTaskCenter, tx))
         .child(header)
-        .child(list)
+        .child(list.scroll_bar(&theme.kit()))
 }
 
 #[allow(clippy::too_many_arguments)]

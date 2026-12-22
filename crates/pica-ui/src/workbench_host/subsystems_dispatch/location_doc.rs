@@ -14,10 +14,10 @@ use crate::state::{WindowHost as _, WorkbenchState};
 use crate::workbench_host::mode_dock::{read_head_utf8, write_copy_file};
 use crate::workbench_host::session_recovery::load_compared_disk_version;
 use crate::workbench_host::{
-    DOC_FLASH_SECS, LocationSiblingEntry, LocationSiblingPopover, dispatch_menu_command,
-    open_folder_browser_mode, open_move_to_workspace_modal, open_save_as_dialog,
-    open_workspace_path, promote_single_file_to_workspace, request_discard_recovery_draft,
-    restore_recovery_draft, save_active_document_with_feedback,
+    LocationSiblingEntry, LocationSiblingPopover, dispatch_menu_command, open_folder_browser_mode,
+    open_move_to_workspace_modal, open_save_as_dialog, open_workspace_path,
+    promote_single_file_to_workspace, request_discard_recovery_draft, restore_recovery_draft,
+    save_active_document_with_feedback,
 };
 
 pub(crate) fn dispatch_location_action(
@@ -253,20 +253,6 @@ pub(crate) fn open_location_siblings_popover(
     });
 }
 
-/// Immediately dismisses the top-of-document Save / Format floating micro-toast.
-pub(crate) fn dismiss_doc_flash(state: &mut WorkbenchState, window_key: &str) {
-    state.with_window_mut(window_key, |window| {
-        window.sub.doc_flash = None;
-        if window
-            .status
-            .as_deref()
-            .is_some_and(|s| s.starts_with("Saved "))
-        {
-            window.status = None;
-        }
-    });
-}
-
 /// Formats the active Markdown document and shows a unified top-of-document
 /// ephemeral floating micro-toast (`✓ 已格式化` / `✓ 已符合格式` / read-only).
 pub(crate) fn format_active_document_with_feedback(
@@ -274,17 +260,9 @@ pub(crate) fn format_active_document_with_feedback(
     window_key: &str,
     tx: &mut Tx,
 ) -> bool {
-    let changed = state
-        .route(window_key, |w| w.format_document())
-        .unwrap_or(false);
-    state.with_window_mut(window_key, |window| {
-        if let Some(flash) = window.sub.doc_flash.as_mut() {
-            let until = tx.clock() + DOC_FLASH_SECS;
-            flash.expires_at = Some(until);
-            tx.wake_at(until);
-        }
-    });
-    changed
+    state
+        .route(window_key, |w| w.format_document_with_tx(Some(tx)))
+        .unwrap_or(false)
 }
 
 /// Dispatches a user decision from [`crate::comparison::ComparisonDialog`].

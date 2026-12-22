@@ -192,7 +192,6 @@ pub(in crate::workbench_host::ipc_save) fn drain_live_workspace_effects_with_rev
                         true,
                     );
                     let actor_label = crate::status_chrome::task_actor_label(&actor);
-                    window.sub.doc_flash = None;
                     window.sub.toasts.push_info(
                         format!("{actor_label} · {title}"),
                         now_clock,
@@ -233,7 +232,7 @@ pub(in crate::workbench_host::ipc_save) fn drain_live_workspace_effects_with_rev
                 state.route(window_key, |w| {
                     w.select_buffer_range(offset..offset, false);
                 });
-                tx.focus(crate::view::EDITOR_KEY, false);
+                tx.focus(state.active_editor_key(window_key), false);
                 tx.focus_window(window_key);
                 crate::view::scroll_to_caret_center_always(state, window_key, tx);
             },

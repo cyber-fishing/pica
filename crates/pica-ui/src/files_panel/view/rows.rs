@@ -122,7 +122,7 @@ pub(in crate::files_panel) fn build_quick_access_section<
                         .color(if is_active {
                             theme.ink
                         } else {
-                            theme.ink.alpha(0.84)
+                            theme.ink.alpha(0.88)
                         })
                         .truncate()
                         .grow(1.0)
@@ -189,7 +189,7 @@ pub(in crate::files_panel) fn build_drill_down_row<S: 'static, E: EditHook<S>, A
     let kind = entry.kind;
     let is_dir = kind == EntryKind::Directory;
     let rkey = row_key(&path);
-    let vis = entry_row_visual(panel, &path, kind, false, None, 0.84, theme);
+    let vis = entry_row_visual(panel, &path, kind, false, None, 0.88, theme);
 
     let extracted_title = if kind == EntryKind::Markdown {
         panel
@@ -216,15 +216,19 @@ pub(in crate::files_panel) fn build_drill_down_row<S: 'static, E: EditHook<S>, A
         label_col = label_col.child(
             text(&entry.name)
                 .font(theme.micro)
-                .color(theme.muted.alpha(0.82))
+                .color(theme.muted)
                 .truncate(),
         );
     }
 
+    let row_label = match extracted_title.as_deref() {
+        Some(title) => format!("{title} {name}", name = entry.name),
+        None => entry.name.clone(),
+    };
     let mut row_el = row()
         .key(rkey.clone())
         .role("treeitem")
-        .label(entry.name.clone())
+        .label(row_label)
         .help(path.to_string())
         .w_full()
         .min_w(0.0)
@@ -337,7 +341,7 @@ pub(in crate::files_panel) fn build_tree_row<S: 'static, E: EditHook<S>, A: Acti
         kind,
         row_data.expanded,
         drop_state,
-        0.76,
+        0.88,
         theme,
     );
     let tooltip = match &vis.hidden {

@@ -123,13 +123,11 @@ fn restore(
         record_history_rope(w, &path, prior, HistoryReason::BeforeRestore, false);
         if hunk.is_none() {
             w.sub.history_ui.dismiss();
+            crate::window::shortcuts::restore_surface_focus(w, tx);
         }
     });
     sync_windows_after_inline_review(state, &[id]);
     state.notify_document_mutated(k, id);
-    if hunk.is_none() {
-        tx.focus(crate::view::EDITOR_KEY, false);
-    }
     Some(())
 }
 

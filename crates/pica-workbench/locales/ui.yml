@@ -125,9 +125,6 @@ inspector:
   natural:
     en: "Auto"
     zh-CN: "自适应"
-  image_source:
-    en: "Edit source"
-    zh-CN: "编辑源码"
   table:
     en: "Row %{row} · Column %{col}"
     zh-CN: "第 %{row} 行 · 第 %{col} 列"
@@ -448,7 +445,16 @@ editor:
     zh-CN: "复制源码"
   copy_image_link:
     en: "Copy image Markdown"
-    zh-CN: "复制图片链接"
+    zh-CN: "复制图片源码"
+  copy_image:
+    en: "Copy image"
+    zh-CN: "复制图片"
+  copied_image:
+    en: "Image copied to clipboard"
+    zh-CN: "已复制图片"
+  copy_image_unavailable:
+    en: "Image is still loading or unavailable to copy"
+    zh-CN: "图片尚未加载完成，暂无法复制"
   export_image:
     en: "Export image"
     zh-CN: "导出图片"
@@ -491,6 +497,15 @@ editor:
   rich_editor_conflict:
     en: "Document changed while editing; please reopen the block."
     zh-CN: "编辑期间文档已变化，请重新打开该块。"
+  rich_editor_discard_prompt:
+    en: "Discard unsaved changes to this block?"
+    zh-CN: "放弃当前块中尚未应用的修改？"
+  rich_editor_keep_editing:
+    en: "Keep Editing"
+    zh-CN: "继续编辑"
+  rich_editor_discard_confirm:
+    en: "Discard"
+    zh-CN: "放弃修改"
   export_png_saved:
     en: "Exported: %{path}"
     zh-CN: "已导出：%{path}"
@@ -1109,6 +1124,9 @@ problems:
   workspace_title:
     en: "Workspace problems"
     zh-CN: "工作区问题"
+  eyebrow:
+    en: "DIAGNOSTICS"
+    zh-CN: "工作区诊断"
   workspace_description:
     en: "Scan every listed Markdown file. Open documents use their current in-memory text; safe fixes are validated again before each per-file transaction."
     zh-CN: "扫描所有列出的 Markdown 文件。打开的文档使用当前内存文本；安全修复会在每个文件事务前重新校验。"
@@ -1249,6 +1267,9 @@ review:
   inline_revert_all:
     en: "Revert all"
     zh-CN: "全部撤回"
+  inline_open_overview:
+    en: "Overview"
+    zh-CN: "总览"
   inline_edits_badge:
     en: "%{client} · %{count} edits"
     zh-CN: "%{client} · %{count} 处编辑"
@@ -6460,6 +6481,9 @@ artifacts:
   drift_synced:
     en: "Up to date"
     zh-CN: "与最新一致"
+  eyebrow:
+    en: "ARTIFACTS"
+    zh-CN: "文档产物"
   drift_missing:
     en: "File missing"
     zh-CN: "文件缺失"

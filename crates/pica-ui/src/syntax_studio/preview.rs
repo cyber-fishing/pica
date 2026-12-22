@@ -10,6 +10,7 @@ use super::view::choices;
 use pica_buffer::Rope;
 use pica_markdown::{CompiledSyntaxRules, DialectFlags, SyntaxTree, collect_protected_ranges};
 use rune::{Cursor, El, ScrollSpec, col, row, text, text_input};
+use rune_kit::ScrollBar as _;
 
 use super::STUDIO_PREVIEW_SOURCE_KEY;
 use super::draft::SyntaxStudioState;
@@ -70,6 +71,7 @@ pub(crate) fn preview_column<S: 'static>(
                     .gap(16.0)
                     .child(showcase),
             )
+            .scroll_bar(&theme.kit())
     };
 
     col()
@@ -231,7 +233,7 @@ fn builtin_document_card<S: 'static>(
         if is_sel {
             wrap = wrap.outline(1.0, 2.0, theme.accent.alpha(0.28));
         }
-        wrap.child(content)
+        wrap.child(content.a11y_hidden())
     };
 
     let heading_el = |level: u8, title_str: &'static str, key: &'static str| -> El {
@@ -463,6 +465,7 @@ fn custom_syntax_preview_card<S: 'static>(
 
         let mut wrap = col()
             .key(format!("syntax-studio-custom-block-wrap-{idx}"))
+            .label(select_id.clone())
             .w_full()
             .min_w(0.0)
             .radius(8.0)
@@ -473,7 +476,7 @@ fn custom_syntax_preview_card<S: 'static>(
                     fallback_idx: idx,
                 });
             })
-            .child(card);
+            .child(card.a11y_hidden());
         if is_sel {
             wrap = wrap.outline(1.5, 2.0, theme.accent.alpha(0.75));
         }

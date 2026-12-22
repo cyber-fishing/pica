@@ -56,7 +56,8 @@ pub(super) fn toggle_glossary_note_mastered(
     match pica_workspace::GlossaryVault::set_mastered(&abs, Some(&root), next_mastered) {
         Ok(updated) => {
             for w in state.windows.values_mut() {
-                w.sub.reload_glossary_now(&root, global_dir.as_deref());
+                w.sub
+                    .schedule_glossary_reload(root.clone(), global_dir.clone());
                 if let Some(pop) = w.sub.definition_popover.as_mut()
                     && let crate::definitions::DefinitionPopoverKind::GlossaryTerm {
                         term,
@@ -106,7 +107,8 @@ pub(super) fn save_glossary_term_to_vault(
         Ok(written) => {
             let toast_msg = crate::i18n::tr_fmt!("definitions.saved_to_vault_toast", term => written.record.term.clone());
             for w in state.windows.values_mut() {
-                w.sub.reload_glossary_now(&root, global_dir.as_deref());
+                w.sub
+                    .schedule_glossary_reload(root.clone(), global_dir.clone());
             }
             state.with_window_mut(window_key, |w| {
                 if let Some(pop) = w.sub.definition_popover.as_mut()

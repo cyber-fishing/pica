@@ -85,10 +85,26 @@ pub(crate) fn dispatch_menu_command(
     tx: &mut Tx,
 ) {
     use CommandId as Cmd;
+    if state
+        .windows
+        .get(window_key)
+        .is_some_and(|w| w.sub.rich_editor.is_open())
+    {
+        match command {
+            MenuCommand::Save => {
+                crate::rich_editor::apply_and_save_rich_editor(state, window_key, tx);
+            }
+            MenuCommand::Quit => {
+                dispatch_command_effect(state, window_key, CommandEffect::Quit, tx);
+            }
+            _ => {}
+        }
+        return;
+    }
     if let Some(cmd) = editor_command(&command) {
         if crate::window::shortcuts::action_available(state, window_key, cmd.id()) {
             crate::commands::execute_in(state, window_key, tx, cmd);
-            tx.focus(crate::view::EDITOR_KEY, false);
+            tx.focus(state.active_editor_key(window_key), false);
         }
         return;
     }

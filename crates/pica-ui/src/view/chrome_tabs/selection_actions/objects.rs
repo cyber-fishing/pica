@@ -83,7 +83,7 @@ pub(super) fn image(
     theme: WorkbenchTheme,
 ) -> El {
     let mut presets = tools();
-    for pct in [25_u8, 50, 75, 100, 0] {
+    for pct in [0_u8, 25, 50, 75, 100] {
         let spec = (pct != 0).then_some(ImageSizeSpec::Percent(f32::from(pct)));
         let label = if pct == 0 {
             tr("inspector.natural")
@@ -125,28 +125,25 @@ pub(super) fn image(
         )
         .child(presets)
         .child(
-            chip(
-                "inspector-image-source",
-                tr("inspector.image_source"),
-                theme,
-            )
-            .on_press(wk.on_tx(move |s, k, tx| {
-                if target.current(s, k) {
-                    let block_idx = s
-                        .workspace
-                        .document(target.id)
-                        .and_then(|doc| doc.syntax().top_level_index_at(start));
-                    let opened = block_idx.is_some_and(|bi| {
-                        crate::rich_editor::open_rich_editor_at(s, k, bi, start, tx)
-                    });
-                    if !opened {
-                        s.route(k, |w| {
-                            w.select_buffer_range(start..start, false);
+            chip("inspector-image-source", tr("editor.edit_object"), theme).on_press(wk.on_tx(
+                move |s, k, tx| {
+                    if target.current(s, k) {
+                        let block_idx = s
+                            .workspace
+                            .document(target.id)
+                            .and_then(|doc| doc.syntax().top_level_index_at(start));
+                        let opened = block_idx.is_some_and(|bi| {
+                            crate::rich_editor::open_rich_editor_at(s, k, bi, start, tx)
                         });
-                        tx.focus(s.active_editor_key(k), false);
+                        if !opened {
+                            s.route(k, |w| {
+                                w.select_buffer_range(start..start, false);
+                            });
+                            tx.focus(s.active_editor_key(k), false);
+                        }
                     }
-                }
-            })),
+                },
+            )),
         )
 }
 

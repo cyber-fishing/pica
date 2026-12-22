@@ -215,16 +215,14 @@ impl ToastHost {
         self.push(None, item, now, tx)
     }
 
-    /// Whether any bottom-right warning/error toast is currently active in this host.
     #[must_use]
-    pub(crate) fn has_bottom_right(&self) -> bool {
+    pub(crate) fn has_top_center(&self) -> bool {
         self.stack
             .entries()
             .iter()
-            .any(|e| e.options.placement() == ToastPlacement::BottomRight)
+            .any(|e| e.options.placement() == ToastPlacement::TopCenter)
     }
 
-    /// Dismisses any currently visible top-center micro-toast (leaving bottom-right alerts intact).
     pub(crate) fn dismiss_top_center(&mut self, now: f64, tx: Option<&mut Tx>) {
         let ids: Vec<u64> = self
             .stack
@@ -336,12 +334,6 @@ impl ToastHost {
         closed
     }
 
-    /// Renders both the top-center micro-toast (instant `Info`/`Success`) and the
-    /// bottom-right alert stack (`Warning`/`Error`) inside a pass-through container.
-    ///
-    /// Workbench overlays prefer calling [`Self::top_center_view`] and
-    /// [`super::bottom_right_status_stack_view`] separately so active long-running task
-    /// progress cards share the bottom-right stack cleanly.
     #[cfg(test)]
     pub(crate) fn view<S: 'static>(
         &self,
@@ -362,15 +354,24 @@ impl ToastHost {
         container.child(self.bottom_right_view(theme, now, lens, on_action))
     }
 
-    /// Renders the single-slot screen upper-center micro-toast pill for instant /
-    /// completed single-step confirmations (`Success` & `Info`), optionally carrying
-    /// one compact inline action button (e.g. `"Reveal in file manager"` on export).
+    #[cfg(test)]
     pub(crate) fn top_center_view<S: 'static>(
         &self,
         theme: WorkbenchTheme,
         top_offset: f32,
         lens: impl Fn(&mut S) -> &mut ToastHost + Clone + 'static,
         on_action: impl Fn(&mut S, ResultAction, &mut Tx) + Clone + 'static,
+    ) -> Option<El> {
+        self.top_center_view_with_dismiss(theme, top_offset, lens, on_action, |_: &mut S| {})
+    }
+
+    pub(crate) fn top_center_view_with_dismiss<S: 'static>(
+        &self,
+        theme: WorkbenchTheme,
+        top_offset: f32,
+        lens: impl Fn(&mut S) -> &mut ToastHost + Clone + 'static,
+        on_action: impl Fn(&mut S, ResultAction, &mut Tx) + Clone + 'static,
+        on_dismiss: impl Fn(&mut S) + Clone + 'static,
     ) -> Option<El> {
         let entry = self
             .stack
@@ -421,6 +422,7 @@ impl ToastHost {
             .on_press(move |s: &mut S, tx: &mut Tx| {
                 let clock = tx.clock();
                 dismiss_lens(s).dismiss(id, clock, Some(tx));
+                on_dismiss(s);
             })
             .child(icon(pill_icon, 13.0).color(tone).shrink_by(0.0))
             .child(
@@ -485,8 +487,8 @@ impl ToastHost {
         let mut region = ToastRegion::new()
             .pin(None, None, Some(16.0), Some(STATUS_BAR_HEIGHT + 12.0))
             .gap(8.0);
-        for toast_el in self.build_bottom_right_alert_cards(theme, &kit, now, lens, on_action) {
-            region = region.toast(toast_el);
+        for el in self.build_bottom_right_alert_cards(theme, &kit, now, lens, on_action) {
+            region = region.toast(el);
         }
         region.build(&kit)
     }

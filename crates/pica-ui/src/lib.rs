@@ -113,6 +113,7 @@ mod tray_host;
 #[cfg(test)]
 mod ui_full_audit_tests;
 mod ui_kit;
+mod ui_kit_dialogs;
 mod ui_layers;
 mod usage_stats;
 mod view;

@@ -355,7 +355,7 @@ pub fn view<S: 'static>(
         });
     let query = row()
         .grow(1.0)
-        .min_w(0.0)
+        .min_w(120.0)
         .h(30.0)
         .px(9.0)
         .gap(6.0)
@@ -384,6 +384,8 @@ pub fn view<S: 'static>(
 
     let find_row = row()
         .w_full()
+        .min_w(0.0)
+        .flex_wrap()
         .items_center()
         .gap(5.0)
         .child(query)
@@ -492,7 +494,8 @@ pub fn view<S: 'static>(
                 .child(
                     text(crate::i18n::tr("find.replace"))
                         .font(theme.detail)
-                        .color(if expanded { theme.accent } else { theme.ink }),
+                        .color(if expanded { theme.accent } else { theme.ink })
+                        .a11y_hidden(),
                 )
                 .child(
                     icon(

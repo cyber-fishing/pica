@@ -11,8 +11,8 @@ pub(crate) use self::comments::{
     dispatch_comment_action, start_new_comment_from_selection, toggle_comments_inspector,
 };
 pub(crate) use self::location_doc::{
-    dismiss_doc_flash, dispatch_comparison_resolution, dispatch_location_action,
-    format_active_document_with_feedback, open_location_siblings_popover,
+    dispatch_comparison_resolution, dispatch_location_action, format_active_document_with_feedback,
+    open_location_siblings_popover,
 };
 pub(crate) use self::media_and_startup::{
     handle_editor_file_drop, on_app_ready, open_disk_comparison_for, open_insert_media_dialog,

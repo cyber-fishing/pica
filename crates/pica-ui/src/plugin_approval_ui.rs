@@ -434,7 +434,13 @@ pub(crate) fn decision_card_modal<S: 'static>(
                 .wrap_anywhere(),
         );
 
-    let mut body = col().w_full().min_w(0.0).gap(10.0);
+    let mut body = col()
+        .w_full()
+        .min_w(0.0)
+        .min_h(0.0)
+        .shrink()
+        .gap(10.0)
+        .scroll(rune::ScrollSpec::default());
     if hash_changed {
         body = body.child(notice_banner(
             APPROVAL_HASH_BANNER_KEY,

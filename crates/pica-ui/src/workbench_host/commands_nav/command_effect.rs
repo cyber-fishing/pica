@@ -200,8 +200,6 @@ pub(crate) fn dispatch_command_effect(
                 crate::i18n::tr("editor.perf_monitor_disabled")
             };
             state.with_window_mut(window_key, |window| {
-                window.status = Some(msg.clone());
-                window.status_is_error = false;
                 window.sub.toasts.push_info(msg, tx.clock(), Some(tx));
             });
         }

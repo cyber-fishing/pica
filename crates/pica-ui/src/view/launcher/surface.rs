@@ -1,6 +1,7 @@
 //! Welcome Launcher window surface, titlebar/search/footer chrome, and Settings/Studio views.
 
 use rune::{Color, Cx, El, ScrollSpec, Tx, col, el, row, text};
+use rune_kit::ScrollBar as _;
 
 use super::input::{
     LAUNCHER_FILTER_KEY, LauncherAction, LauncherItem, effective_launcher_selected,
@@ -127,7 +128,11 @@ impl LauncherCtx<'_> {
         shift_mod_key: &str,
     ) -> El {
         let theme = self.theme;
-        let mut primary_rows = col().w_full().min_w(0.0).gap(3.0);
+        let mut primary_rows = col()
+            .key("welcome-primary-rows")
+            .w_full()
+            .min_w(0.0)
+            .gap(3.0);
         let mut recent_ws_rows = col()
             .key("welcome-recent-list")
             .w_full()
@@ -246,15 +251,27 @@ impl LauncherCtx<'_> {
             }
         }
 
-        let mut list_body = col().w_full().min_w(0.0).pl(10.0).pr(14.0).py(8.0).gap(4.0);
+        let mut list_body = col()
+            .key("welcome-list-body")
+            .w_full()
+            .min_w(0.0)
+            .pl(10.0)
+            .pr(14.0)
+            .py(8.0)
+            .gap(4.0);
         if items.is_empty() {
             return list_body.child(
-                col().w_full().py(36.0).items_center().child(
-                    text(crate::i18n::tr("welcome.launcher_no_matches"))
-                        .key("welcome-no-matches")
-                        .font(theme.detail)
-                        .color(theme.muted),
-                ),
+                col()
+                    .key("welcome-no-matches-box")
+                    .w_full()
+                    .py(36.0)
+                    .items_center()
+                    .child(
+                        text(crate::i18n::tr("welcome.launcher_no_matches"))
+                            .key("welcome-no-matches")
+                            .font(theme.detail)
+                            .color(theme.muted),
+                    ),
             );
         }
         if has_primary {
@@ -262,7 +279,8 @@ impl LauncherCtx<'_> {
         }
         if has_recent_ws || !filter_active {
             let mut ws_header =
-                launcher_section_header(crate::i18n::tr("welcome.recent_workspaces_title"), theme);
+                launcher_section_header(crate::i18n::tr("welcome.recent_workspaces_title"), theme)
+                    .key("welcome-ws-header");
             if has_recents {
                 ws_header = ws_header.child(crate::ui_kit::action_chip(
                     "welcome-clear-recents",
@@ -281,20 +299,26 @@ impl LauncherCtx<'_> {
             list_body = list_body.child(if has_recent_ws {
                 recent_ws_rows
             } else {
-                row().w_full().pl(12.0).pr(8.0).py(4.0).child(
-                    text(crate::i18n::tr("welcome.workspaces_empty"))
-                        .key("welcome-recent-empty")
-                        .font(theme.detail)
-                        .color(theme.muted.alpha(0.85))
-                        .wrap_anywhere(),
-                )
+                row()
+                    .key("welcome-recent-empty-row")
+                    .w_full()
+                    .pl(12.0)
+                    .pr(8.0)
+                    .py(4.0)
+                    .child(
+                        text(crate::i18n::tr("welcome.workspaces_empty"))
+                            .key("welcome-recent-empty")
+                            .font(theme.detail)
+                            .color(theme.muted.alpha(0.85))
+                            .wrap_anywhere(),
+                    )
             });
         }
         if single_file_open_row.is_some() || has_recent_files {
-            list_body = list_body.child(launcher_section_header(
-                crate::i18n::tr("welcome.single_files_title"),
-                theme,
-            ));
+            list_body = list_body.child(
+                launcher_section_header(crate::i18n::tr("welcome.single_files_title"), theme)
+                    .key("welcome-files-header"),
+            );
             if let Some(open_row) = single_file_open_row {
                 list_body = list_body.child(open_row);
             }
@@ -513,7 +537,8 @@ pub(in crate::view) fn welcome_window_view(
                     has_recents,
                     mod_key,
                     shift_mod_key,
-                )),
+                ))
+                .scroll_bar(&theme.kit()),
         );
 
     let wk_prev = wk.clone();

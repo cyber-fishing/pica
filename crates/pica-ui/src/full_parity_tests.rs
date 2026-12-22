@@ -1443,13 +1443,16 @@ fn save_uses_compact_corner_badge_without_bottom_bar_and_non_save_pill_is_dismis
     });
     rt.wait_for_saves();
 
-    assert!(rt.has_key("doc-action-toast") && !rt.has_key("status-notice-pill"));
+    assert!(
+        rt.has_key(crate::status_chrome::TOP_CENTER_TOAST_KEY)
+            && !rt.has_key(crate::status_chrome::STATUS_NOTICE_TOAST_KEY)
+    );
     assert!(
         rt.element("document-status").target[3] <= crate::status_chrome::STATUS_BAR_HEIGHT + 2.0
     );
 
-    rt.click_frame("doc-action-toast");
-    assert!(!rt.has_key("doc-action-toast") && rt.state.status().is_none());
+    rt.click_frame(crate::status_chrome::TOP_CENTER_TOAST_KEY);
+    assert!(!rt.has_key(crate::status_chrome::TOP_CENTER_TOAST_KEY) && rt.state.status().is_none());
 
     assert!(!rt.has_key("format-doc-btn"));
     rt.with_tx(|s, _| {
@@ -1461,19 +1464,22 @@ fn save_uses_compact_corner_badge_without_bottom_bar_and_non_save_pill_is_dismis
     });
     assert!(rt.has_key("format-doc-btn"));
     rt.click_frame("format-doc-btn");
-    assert!(rt.has_key("doc-action-toast"));
+    assert!(rt.has_key(crate::status_chrome::TOP_CENTER_TOAST_KEY));
     rt.settle_all();
-    rt.frame(crate::workbench_host::DOC_FLASH_SECS + 0.3);
+    rt.frame(crate::status_chrome::DEFAULT_TOAST_SECS + 0.3);
     rt.step();
-    assert!(!rt.has_key("doc-action-toast"));
+    assert!(!rt.has_key(crate::status_chrome::TOP_CENTER_TOAST_KEY));
 
     rt.with_tx(|s, _| {
         s.windows.get_mut(MAIN_WINDOW_KEY).unwrap().status =
             Some("not a Markdown document: demo.bin".to_owned());
     });
-    assert!(rt.has_key("status-notice-pill") && rt.has_key("status-notice-dismiss"));
-    rt.click_frame("status-notice-dismiss");
-    assert!(!rt.has_key("status-notice-pill"));
+    assert!(
+        rt.has_key(crate::status_chrome::STATUS_NOTICE_TOAST_KEY)
+            && rt.has_key(crate::status_chrome::STATUS_NOTICE_DISMISS_KEY)
+    );
+    rt.click_frame(crate::status_chrome::STATUS_NOTICE_DISMISS_KEY);
+    assert!(!rt.has_key(crate::status_chrome::STATUS_NOTICE_TOAST_KEY));
 }
 
 #[test]

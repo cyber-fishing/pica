@@ -33,108 +33,13 @@ pub(super) fn render_default_leaf(
         return if is_player {
             card
         } else {
-            let selected = ctx.selection_buffer == embed.node_range || caret_here;
-            let edit_active = ctx
-                .state
-                .window
-                .sub
-                .rich_editor
-                .active_range_for(ctx.id)
-                .is_some_and(|r| r.start < embed.node_range.end && r.end > embed.node_range.start);
-            let blk_idx = block.index;
-            let node_start = embed.node_range.start;
-            let can_edit = !ctx.policy.is_read_only();
-            let raw_md = ctx
-                .document
-                .text()
-                .slice(embed.node_range.clone())
-                .into_owned();
-            let dest_export = embed.destination.clone();
-            let doc_path_export = ctx.doc_path.cloned();
-            let wk_edit = ctx.wk.clone();
-            let wk_copy = ctx.wk.clone();
-            let wk_export = ctx.wk.clone();
-            let action_bar = super::object_toolbar::rich_object_icon_bar(
-                super::object_toolbar::RichObjectBarSpec {
-                    key_stem: format!("{}image-b{}-{}", ctx.key_prefix, block.index, leaf.index),
-                    edit_active,
-                    copied: false,
-                    edit_tip: crate::i18n::tr("editor.edit_object"),
-                    copy_tip: crate::i18n::tr("editor.copy_image_link"),
-                    export_tip: crate::i18n::tr("editor.export_image"),
-                    on_edit: can_edit.then(|| {
-                        wk_edit.on_tx(move |s, k, tx| {
-                            let _ = crate::rich_editor::open_rich_editor_at(
-                                s, k, blk_idx, node_start, tx,
-                            );
-                        })
-                    }),
-                    on_copy: Some(wk_copy.on_tx(move |s, k, tx| {
-                        tx.copy(raw_md.clone());
-                        if let Some(w) = s.windows.get_mut(k) {
-                            w.sub.toasts.push_success(
-                                crate::i18n::tr("editor.copied_code"),
-                                tx.clock(),
-                                Some(tx),
-                            );
-                        }
-                    })),
-                    on_export: doc_path_export.map(|open_doc_path| {
-                        wk_export.on_tx(move |s, k, tx| {
-                            if let Some(rel) = crate::rich_islands::local_destination(&dest_export)
-                                && let Some(abs) = s
-                                    .workspace
-                                    .media_files(&open_doc_path)
-                                    .resolve_local_preview(rel)
-                            {
-                                let name = abs
-                                    .file_name()
-                                    .and_then(|n| n.to_str())
-                                    .unwrap_or("image.png")
-                                    .to_owned();
-                                crate::native_export::export_local_file_copy(
-                                    s,
-                                    abs,
-                                    name,
-                                    k.to_owned(),
-                                    tx,
-                                );
-                            } else {
-                                s.toast_warning(k, crate::i18n::tr("editor.export_image"), tx);
-                            }
-                        })
-                    }),
-                },
-                ctx.theme,
+            let key = format!(
+                "{}{}",
+                ctx.key_prefix,
+                crate::document::indexed_leaf_key(block.index, leaf.index)
             );
-            let mut box_el = col()
-                .key(format!(
-                    "{}{}",
-                    ctx.key_prefix,
-                    crate::document::indexed_leaf_key(block.index, leaf.index)
-                ))
-                .w_full()
-                .radius(8.0)
-                .gap(2.0)
-                .fill(if selected {
-                    ctx.theme.accent.alpha(0.08)
-                } else {
-                    Color::TRANSPARENT
-                });
-            if selected || edit_active {
-                box_el = box_el.border(1.0, ctx.theme.accent.alpha(0.55));
-            }
-            box_el
-                .child(
-                    row()
-                        .w_full()
-                        .px(4.0)
-                        .pt(2.0)
-                        .items_center()
-                        .child(rune::spacer())
-                        .child(action_bar),
-                )
-                .child(card)
+            let stem = format!("{}image-b{}-{}", ctx.key_prefix, block.index, leaf.index);
+            wrap_image_object_card(ctx, block.index, embed, key, stem, caret_here, card)
         };
     }
 
@@ -196,16 +101,15 @@ pub(super) fn render_default_leaf(
             .is_some_and(|r| r.start < leaf.range.end && r.end > leaf.range.start);
         let can_edit = !ctx.policy.is_read_only();
         let body_export = extract_code_body_text(ctx.document, block.index, leaf);
-        let body_copy = body_export.clone();
         let ext = super::object_toolbar::code_language_extension(language.as_deref().unwrap_or(""));
         let export_name = format!("snippet-{}.{ext}", block.index + 1);
         let wk_edit = ctx.wk.clone();
-        let wk_copy = ctx.wk.clone();
         let wk_export = ctx.wk.clone();
         let bar = super::object_toolbar::rich_object_icon_bar(
             super::object_toolbar::RichObjectBarSpec {
                 key_stem: format!("{}code-b{}-{}", ctx.key_prefix, block.index, leaf.index),
                 edit_active,
+                visible_at_rest: caret_here || edit_active,
                 copied: false,
                 edit_tip: crate::i18n::tr("editor.edit_object"),
                 copy_tip: crate::i18n::tr("editor.copy_source"),
@@ -216,18 +120,7 @@ pub(super) fn render_default_leaf(
                             crate::rich_editor::open_rich_editor_at(s, k, blk_idx, target_off, tx);
                     })
                 }),
-                on_copy: (!inline_tools).then(|| {
-                    wk_copy.on_tx(move |s, k, tx| {
-                        tx.copy(body_copy.clone());
-                        if let Some(w) = s.windows.get_mut(k) {
-                            w.sub.toasts.push_success(
-                                crate::i18n::tr("editor.copied_code"),
-                                tx.clock(),
-                                Some(tx),
-                            );
-                        }
-                    })
-                }),
+                on_copy: None::<fn(&mut WorkbenchState, &mut rune::Tx)>,
                 on_export: Some(wk_export.on_tx(move |_s, k, tx| {
                     crate::native_export::export_text_file(
                         body_export.clone(),
@@ -278,13 +171,151 @@ pub(super) fn render_default_leaf(
     if !leaf_embeds.is_empty() {
         let media_cbs = make_media_callbacks(ctx);
         let mut stack = col().w_full().gap(8.0).child(base);
-        for embed in &leaf_embeds {
-            let (card, _) = render_media_embed_card(ctx, embed, &media_cbs);
-            stack = stack.child(card);
+        for (embed_idx, embed) in leaf_embeds.iter().enumerate() {
+            let (card, is_player) = render_media_embed_card(ctx, embed, &media_cbs);
+            if is_player {
+                stack = stack.child(card);
+            } else {
+                let key = format!(
+                    "{}embed-img-b{}-{}-{embed_idx}",
+                    ctx.key_prefix, block.index, leaf.index
+                );
+                let stem = format!(
+                    "{}image-b{}-{}-e{embed_idx}",
+                    ctx.key_prefix, block.index, leaf.index
+                );
+                stack = stack.child(wrap_image_object_card(
+                    ctx,
+                    block.index,
+                    embed,
+                    key,
+                    stem,
+                    false,
+                    card,
+                ));
+            }
         }
         base = stack;
     }
     base
+}
+
+fn wrap_image_object_card(
+    ctx: &BlockRenderCtx<'_>,
+    blk_idx: usize,
+    embed: &crate::rich_islands::MediaEmbed,
+    box_key: String,
+    key_stem: String,
+    caret_here: bool,
+    card: El,
+) -> El {
+    let selected = ctx.selection_buffer == embed.node_range || caret_here;
+    let edit_active = ctx
+        .state
+        .window
+        .sub
+        .rich_editor
+        .active_range_for(ctx.id)
+        .is_some_and(|r| r.start < embed.node_range.end && r.end > embed.node_range.start);
+    let node_start = embed.node_range.start;
+    let can_edit = !ctx.policy.is_read_only();
+    let raw_md = ctx
+        .document
+        .text()
+        .slice(embed.node_range.clone())
+        .into_owned();
+    let doc_id = ctx.id;
+    let dest_copy_img = embed.destination.clone();
+    let dest_export = embed.destination.clone();
+    let doc_path_export = ctx.doc_path.cloned();
+    let wk_edit = ctx.wk.clone();
+    let wk_copy_img = ctx.wk.clone();
+    let wk_copy = ctx.wk.clone();
+    let wk_export = ctx.wk.clone();
+    let action_bar = super::object_toolbar::rich_object_icon_bar_with_copy_image(
+        super::object_toolbar::RichObjectBarSpec {
+            key_stem,
+            edit_active,
+            visible_at_rest: selected || edit_active,
+            copied: false,
+            edit_tip: crate::i18n::tr("editor.edit_object"),
+            copy_tip: crate::i18n::tr("editor.copy_image_link"),
+            export_tip: crate::i18n::tr("editor.export_image"),
+            on_edit: can_edit.then(|| {
+                wk_edit.on_tx(move |s, k, tx| {
+                    let _ = crate::rich_editor::open_rich_editor_at(s, k, blk_idx, node_start, tx);
+                })
+            }),
+            on_copy: Some(wk_copy.on_tx(move |s, k, tx| {
+                tx.copy(raw_md.clone());
+                if let Some(w) = s.windows.get_mut(k) {
+                    w.sub.toasts.push_success(
+                        crate::i18n::tr("editor.copied_code"),
+                        tx.clock(),
+                        Some(tx),
+                    );
+                }
+            })),
+            on_export: doc_path_export.map(|open_doc_path| {
+                wk_export.on_tx(move |s, k, tx| {
+                    if let Some(rel) = crate::rich_islands::local_destination(&dest_export)
+                        && let Some(abs) = s
+                            .workspace
+                            .media_files(&open_doc_path)
+                            .resolve_local_preview(rel)
+                    {
+                        let name = abs
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("image.png")
+                            .to_owned();
+                        crate::native_export::export_local_file_copy(
+                            s,
+                            abs,
+                            name,
+                            k.to_owned(),
+                            tx,
+                        );
+                    } else {
+                        s.toast_warning(k, crate::i18n::tr("editor.export_image"), tx);
+                    }
+                })
+            }),
+        },
+        Some((
+            crate::i18n::tr("editor.copy_image"),
+            wk_copy_img.on_tx(move |s, k, tx| {
+                let _ =
+                    crate::rich_editor::copy_image_to_clipboard(s, k, doc_id, &dest_copy_img, tx);
+            }),
+        )),
+        ctx.theme,
+    );
+    let mut box_el = col()
+        .key(box_key)
+        .hover_group()
+        .w_full()
+        .radius(8.0)
+        .gap(2.0)
+        .fill(if selected {
+            ctx.theme.accent.alpha(0.08)
+        } else {
+            Color::TRANSPARENT
+        });
+    if selected || edit_active {
+        box_el = box_el.border(1.0, ctx.theme.accent.alpha(0.55));
+    }
+    box_el
+        .child(
+            row()
+                .w_full()
+                .px(4.0)
+                .pt(2.0)
+                .items_center()
+                .child(rune::spacer())
+                .child(action_bar),
+        )
+        .child(card)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -553,7 +584,7 @@ pub(super) fn finalize_block_wrapper(
             .role("button")
             .label(style.label())
             .radius(5.)
-            .child(block_inner.inert());
+            .child(block_inner.inert().a11y_hidden());
         if selected && style != Style::Paragraph {
             target = target.outline(1., 3., theme.accent.alpha(0.22));
         }

@@ -172,6 +172,11 @@ pub(crate) fn context_controls(
         }
         if !img.alt.trim().is_empty() {
             block = block.child(prepare(Excerpt::Alt(img.alt.clone())));
+        } else if !img.destination.trim().is_empty() {
+            block = block.child(prepare(Excerpt::Alt(format!(
+                "![]({})",
+                img.destination.trim()
+            ))));
         }
         return Some((Some("desk.image"), block));
     }
@@ -197,7 +202,7 @@ pub(crate) fn context_controls(
                         }
                         w.select_buffer_range(start..start, false);
                     });
-                    tx.focus(crate::view::EDITOR_KEY, false);
+                    tx.focus(s.active_editor_key(k), false);
                     crate::input::reveal_caret(tx);
                 }
             })),

@@ -126,7 +126,7 @@ pub(crate) fn recovery_banner_view(
         );
     }
 
-    rows.child(draft_list)
+    rows.child(rune_kit::ScrollBar::scroll_bar(draft_list, &kit))
 }
 
 pub(super) fn move_to_workspace_modal_view(
@@ -273,6 +273,7 @@ pub(super) fn move_to_workspace_modal_view(
         .build(&kit)
         .key("move-ws-browse");
 
+    let ws_list = rune_kit::ScrollBar::scroll_bar(ws_list, &kit);
     if choosing {
         let back = wk.on_tx(|s, k, tx| {
             s.with_window_mut(k, |w| {
@@ -459,20 +460,11 @@ pub(super) fn move_to_workspace_modal_view(
     };
     // The actions and explanation must stay in view even with six recent
     // folders, long filenames or many missing references. Only the form scrolls.
-    let show_error = hint.is_none() && modal.error.is_some();
     let issues = !modal.blocking_issues.is_empty();
-    let reserved = if compact { 128.0 } else { 210.0 }
-        + if hint.is_some() || show_error {
-            48.0
-        } else {
-            0.0
-        }
-        + if issues {
-            if compact { 68.0 } else { 108.0 }
-        } else {
-            0.0
-        };
-    body = body.max_h((height - reserved).max(92.0));
+    let msg_h = f32::from(u8::from(hint.is_some() || modal.error.is_some())) * 48.0;
+    let issue_h = f32::from(u8::from(issues)) * if compact { 68.0 } else { 108.0 };
+    let reserved = if compact { 128.0 } else { 210.0 } + msg_h + issue_h;
+    body = rune_kit::ScrollBar::scroll_bar(body.max_h((height - reserved).max(92.0)), &kit);
     card = card.child(body);
     if let Some((key, label)) = hint {
         card = card.child(
@@ -565,8 +557,10 @@ pub(super) fn move_to_workspace_modal_view(
 }
 
 fn dismiss_move(s: &mut WorkbenchState, k: &str, tx: &mut rune::Tx) {
-    s.with_window_mut(k, |w| w.sub.move_to_workspace_modal = None);
-    tx.focus(crate::view::EDITOR_KEY, false);
+    s.with_window_mut(k, |w| {
+        w.sub.move_to_workspace_modal = None;
+        crate::window::shortcuts::restore_surface_focus(w, tx);
+    });
 }
 
 fn move_card(content: El, compact: bool, wk: &WinKey, theme: WorkbenchTheme) -> El {
@@ -590,6 +584,7 @@ fn move_card(content: El, compact: bool, wk: &WinKey, theme: WorkbenchTheme) -> 
         .child(content);
     col()
         .key("move-to-workspace-backdrop")
+        .role("presentation")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .center()
         .px(24.0)

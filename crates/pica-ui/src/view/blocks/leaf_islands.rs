@@ -30,17 +30,22 @@ pub(super) fn render_glossary_leaf_card(
             });
         }),
         ctx.wk.on_action_tx(focus_fixed_offset),
-        ctx.wk.on_tx(|s, k, _| {
+        ctx.wk.on_tx(|s, k, tx| {
             let root = s.workspace.root().to_path_buf();
             s.with_window_mut(k, |w| {
+                crate::window::shortcuts::capture_overlay_origin(w, tx);
+                w.dismiss_competing_transient_modals(Some(
+                    crate::ui_layers::ActiveModalLayer::GlossaryBrowser,
+                ));
                 let gdir = w
                     .settings_panel
                     .applied_settings()
                     .glossary
                     .global_dir_path();
-                w.sub.reload_glossary_now(&root, gdir.as_deref());
+                w.sub.schedule_glossary_reload(root, gdir);
                 w.sub.glossary_browser.open_modal();
             });
+            tx.focus_when_shown(crate::glossary_panel::GLOSSARY_SEARCH_KEY, false);
         }),
     )
 }
@@ -114,6 +119,7 @@ pub(super) fn render_math_block_leaf(
         super::object_toolbar::RichObjectBarSpec {
             key_stem: format!("{}math-b{}-{}", ctx.key_prefix, block.index, leaf.index),
             edit_active,
+            visible_at_rest: caret_here || edit_active,
             copied: false,
             edit_tip: crate::i18n::tr("editor.edit_object"),
             copy_tip: crate::i18n::tr("editor.copy_source"),
@@ -158,6 +164,7 @@ pub(super) fn render_math_block_leaf(
             ctx.key_prefix,
             crate::document::indexed_leaf_key(block.index, leaf.index)
         ))
+        .hover_group()
         .w_full()
         .min_w(0.0)
         .radius(6.0)
@@ -232,6 +239,7 @@ pub(super) fn render_mermaid_leaf(
         super::object_toolbar::RichObjectBarSpec {
             key_stem: format!("{}mermaid-b{}-{}", ctx.key_prefix, block.index, leaf.index),
             edit_active,
+            visible_at_rest: caret_here || edit_active,
             copied: false,
             edit_tip: crate::i18n::tr("editor.edit_object"),
             copy_tip: crate::i18n::tr("editor.copy_source"),
@@ -282,16 +290,20 @@ pub(super) fn render_mermaid_leaf(
             }),
             actions,
         );
+    let mut outer = col()
+        .key(format!(
+            "{}{}",
+            ctx.key_prefix,
+            crate::document::indexed_leaf_key(block.index, leaf.index)
+        ))
+        .hover_group()
+        .w_full()
+        .min_w(0.0)
+        .radius(6.0);
     if caret_here || edit_active {
-        col()
-            .w_full()
-            .min_w(0.0)
-            .radius(6.0)
-            .border(1.0, theme.accent.alpha(0.55))
-            .child(card)
-    } else {
-        card
+        outer = outer.border(1.0, theme.accent.alpha(0.55));
     }
+    outer.child(card)
 }
 
 pub(super) fn try_render_table_leaf(

@@ -570,6 +570,13 @@ impl WorkbenchTheme {
         kit.c.layer_02 = self.raised;
         kit.c.text_base = self.ink;
         kit.c.text_muted = self.muted;
+        let faint = if self.dark {
+            oklch(0.648, 0.012, 255.0)
+        } else {
+            oklch(0.525, 0.009, 255.0)
+        };
+        kit.c.text_faint = faint;
+        kit.c.icon_faint = faint;
         kit.c.border_base = self.rule;
         kit.c.border_muted = if self.dark {
             oklch(0.256, 0.005, 255.0)

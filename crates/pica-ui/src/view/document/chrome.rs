@@ -292,6 +292,22 @@ pub(in crate::view) fn build_inline_review_bar(
         pending_proposals,
         theme,
     );
+    actions = actions.child(
+        crate::ui_kit::action_chip_tx(
+            "agent-inline-review-open-overview",
+            crate::i18n::tr("review.inline_open_overview"),
+            crate::ui_kit::Tone::Subtle,
+            false,
+            false,
+            theme,
+            wk.on_tx(|s, k, _tx| {
+                crate::workbench_host::open_review_center_overview(s, k);
+            }),
+        )
+        .h(26.0)
+        .radius(6.0)
+        .preserve_focus_on_press(true),
+    );
     if summary.total_hunks > 0 {
         actions = actions
             .child(

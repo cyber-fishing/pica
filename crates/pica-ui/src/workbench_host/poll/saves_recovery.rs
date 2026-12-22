@@ -72,26 +72,15 @@ pub(super) fn handle_save_outcome(
             }
             ctx.window.sub.last_saved_at.insert(doc_id, now);
             if newer_edits {
-                if ctx
-                    .window
-                    .sub
-                    .doc_flash
-                    .as_ref()
-                    .is_some_and(|flash| flash.doc_id == doc_id)
-                {
-                    ctx.window.sub.doc_flash = None;
-                }
+                ctx.window.sub.toasts.dismiss_top_center(now, Some(tx));
             } else if completed.trigger == crate::persistence::SaveTrigger::Manual
                 && ctx.window.active_document_id() == Some(doc_id)
             {
-                let flash_until = now + DOC_FLASH_SECS;
-                ctx.window.sub.toasts.dismiss_top_center(now, Some(tx));
-                ctx.window.sub.doc_flash = Some(DocActionFlash {
-                    doc_id,
-                    kind: DocFlashKind::Saved,
-                    expires_at: Some(flash_until),
-                });
-                tx.wake_at(flash_until);
+                ctx.window.sub.toasts.push_success(
+                    crate::i18n::tr("save_state.saved"),
+                    now,
+                    Some(tx),
+                );
             }
             let notice_gen = ctx
                 .window
@@ -369,34 +358,20 @@ pub(super) fn poll_saves_recovery_and_media_import(
         tx.wake_at(now + remaining.max(0.01));
     }
 
-    if let Some(flash) = ctx.window.sub.doc_flash.as_mut() {
-        match flash.expires_at {
-            None => {
-                let until = now + DOC_FLASH_SECS;
-                flash.expires_at = Some(until);
-                tx.wake_at(until);
-            }
-            Some(until) if now >= until => {
-                ctx.window.sub.doc_flash = None;
-                if ctx
-                    .window
-                    .status
-                    .as_deref()
-                    .is_some_and(|s| s.starts_with("Saved "))
-                {
-                    ctx.window.status = None;
-                }
-                changed = true;
-            }
-            Some(until) => tx.wake_at(until),
+    let toast_closed = ctx.window.sub.toasts.poll(now, tx);
+    if toast_closed {
+        if !ctx.window.sub.toasts.has_top_center()
+            && ctx
+                .window
+                .status
+                .as_deref()
+                .is_some_and(|s| s.starts_with("Saved "))
+        {
+            ctx.window.status = None;
         }
+        changed = true;
     }
-
-    changed |= ctx.window.sub.toasts.poll(now, tx);
     for toast in std::mem::take(&mut deferred.toasts) {
-        if toast.placement() == crate::status_chrome::ToastPlacement::TopCenter {
-            ctx.window.sub.doc_flash = None;
-        }
         ctx.window.sub.toasts.push(None, toast, now, Some(tx));
         changed = true;
     }

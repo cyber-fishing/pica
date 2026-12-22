@@ -254,7 +254,6 @@ impl WindowSubsystems {
             save_errors: BTreeMap::new(),
             last_saved_at: HashMap::new(),
             last_clock_secs: 0.0,
-            doc_flash: None,
             pending_initial_file: None,
             unsaved_prompt: None,
             discard_recovery_confirm: None,

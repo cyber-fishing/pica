@@ -96,9 +96,12 @@ impl<S: 'static, E: EditHook<S>, A: ActionHook<S>> PanelHooks<S, E, A> {
         }
     }
 
-    pub(super) fn close_dialog_cb(&self) -> impl Fn(&mut S) + Clone + 'static {
+    pub(super) fn close_dialog_cb(&self) -> impl Fn(&mut S, &mut Tx) + Clone + 'static {
         let edit = self.edit.clone();
-        move |s: &mut S| edit(s).0.close_dialog()
+        move |s: &mut S, tx: &mut Tx| {
+            edit(s).0.close_dialog();
+            tx.focus_when_shown(FILES_TREE_SCROLL_KEY, false);
+        }
     }
 
     pub(super) fn action_item(&self, label: String, action: FilesAction) -> MenuItem {
@@ -143,7 +146,7 @@ impl<S: 'static, E: EditHook<S>, A: ActionHook<S>> PanelHooks<S, E, A> {
         on_confirm: fn(&mut FilesPanel, &mut WorkspaceSession) -> Vec<FilesAction>,
     ) -> El {
         let hooks = self.clone();
-        kit_dialog_footer(
+        crate::ui_kit::dialog_footer_tx(
             kit,
             tr("files.cancel"),
             self.close_dialog_cb(),
@@ -254,7 +257,7 @@ pub(super) fn entry_row_visual(
         None => Color::TRANSPARENT,
     };
     let name_color = if kind == EntryKind::Other || hidden.is_some() {
-        theme.muted.alpha(0.85)
+        theme.muted
     } else if highlighted {
         theme.ink
     } else {

@@ -369,14 +369,15 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
         if tx.key_repeat() {
             return true;
         }
-        let _ = state.format_document();
-        if let Some(flash) = state.window.sub.doc_flash.as_mut() {
-            let until = tx.clock() + crate::workbench_host::DOC_FLASH_SECS;
-            flash.expires_at = Some(until);
-            tx.wake_at(until);
-            return true;
-        }
-        return false;
+        let formatter_active = state
+            .window
+            .settings_panel
+            .applied_settings()
+            .plugins
+            .enabled(pica_workbench::plugins::ids::FORMATTER)
+            && state.active_document().is_some();
+        let _ = state.format_document_with_tx(Some(tx));
+        return formatter_active;
     }
 
     // A Command variant with non-standard modifiers, Ctrl/Alt text chords and

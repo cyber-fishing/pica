@@ -22,7 +22,7 @@ use crate::ui_kit::{
     Tone, action_chip_tx, button_base, card, empty_state, notice_banner, single_line_input,
     status_badge,
 };
-use rune_kit::glyphs;
+use rune_kit::{ScrollBar as _, glyphs};
 
 pub(crate) const PAGE_SIZE: usize = 20;
 pub(crate) const COMMENTS_PANEL_KEY: &str = "comments-panel";
@@ -157,7 +157,13 @@ pub(crate) fn view<S: 'static>(
         if let Some(reason) = active.and_then(|a| a.comments_error.as_deref()) {
             message = message.help(reason.to_owned());
         }
-        root = root.child(full_col().px(10.).py(6.).child(message));
+        root = root.child(
+            full_col()
+                .key("comments-error-wrap")
+                .px(10.)
+                .py(6.)
+                .child(message),
+        );
     }
     let open = threads
         .iter()
@@ -299,7 +305,7 @@ pub(crate) fn view<S: 'static>(
         }
         list = list.child(empty);
     }
-    root.child(list)
+    root.child(list.scroll_bar(&theme.kit()))
 }
 
 fn full_col() -> El {

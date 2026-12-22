@@ -171,10 +171,24 @@ pub(super) fn toolbar<S: 'static>(
     hooks: &CommentsPanelHooks<S>,
 ) -> El {
     let narrow = hooks.width < 252.;
-    let mut bar = full_col().px(10.).py(5.).gap(4.).shrink_by(0.);
-    let mut line = row().w_full().min_w(0.).items_center();
+    let mut bar = full_col()
+        .key("comments-toolbar")
+        .px(10.)
+        .py(5.)
+        .gap(4.)
+        .shrink_by(0.);
+    let mut line = row()
+        .key("comments-toolbar-line")
+        .w_full()
+        .min_w(0.)
+        .items_center();
     if total > 0 {
-        let mut filters = row().min_w(0.).flex_wrap().items_center().gap(2.);
+        let mut filters = row()
+            .key("comments-toolbar-filters")
+            .min_w(0.)
+            .flex_wrap()
+            .items_center()
+            .gap(2.);
         for (key, label, count, filter) in [
             (
                 "comments-filter-open",
@@ -240,7 +254,7 @@ pub(super) fn toolbar<S: 'static>(
     if narrow && !panel.composer_open && !unavailable {
         line = line.child(new_button(true, theme, &hooks.on_action));
     }
-    line = line.child(spacer());
+    line = line.child(spacer().key("comments-toolbar-spacer"));
     if !narrow && !panel.composer_open && !unavailable {
         line = line.child(new_button(false, theme, &hooks.on_action));
     }
@@ -260,7 +274,12 @@ pub(super) fn pagination<S: 'static>(
     theme: WorkbenchTheme,
     actions: &CommentActionFn<S>,
 ) -> El {
-    let mut bar = row().w_full().px(10.).items_center().shrink_by(0.);
+    let mut bar = row()
+        .key("comments-pagination")
+        .w_full()
+        .px(10.)
+        .items_center()
+        .shrink_by(0.);
     if page > 0 {
         bar = bar.child(icon_action(
             "comments-prev",

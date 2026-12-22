@@ -9,10 +9,7 @@ use pica_buffer::TextSource as _;
 use pica_workbench::actions::ActionTarget;
 use pica_workbench::plugins::ids as plugin_ids;
 use pica_workspace::DocumentId;
-use rune::{
-    Color, Cursor, Cx, Edge, El, Icon, Spring, SpringPair, Transition, Tx, col, el, icon, row,
-    spacer, text,
-};
+use rune::{Color, Cursor, Cx, El, Icon, Tx, col, el, icon, row, spacer, text};
 use rune_kit::{Button, ButtonVariant, Dialog, glyphs};
 
 use crate::document_location::{DocumentSaveState, LocationBarMode, LocationBarProps};
@@ -28,12 +25,12 @@ use crate::status_chrome::{
 use crate::theme::WorkbenchTheme;
 use crate::ui_kit::{button_base, icon_button, icon_button_tx, labeled_input};
 use crate::workbench_host::{
-    ActiveSurface, DocFlashKind, SidebarTab, dismiss_doc_flash, dispatch_artifact_command,
-    dispatch_comparison_resolution, dispatch_feishu_action, dispatch_files_action,
-    dispatch_folder_action, dispatch_inbox_action, dispatch_location_action, dispatch_pdf_action,
-    dispatch_problems_command, dispatch_quick_open_action, dispatch_resource_action,
-    dispatch_result_action, dispatch_review_command, dispatch_status_action,
-    format_active_document_with_feedback, select_sidebar_tab,
+    ActiveSurface, SidebarTab, dispatch_artifact_command, dispatch_comparison_resolution,
+    dispatch_feishu_action, dispatch_files_action, dispatch_folder_action, dispatch_inbox_action,
+    dispatch_location_action, dispatch_pdf_action, dispatch_problems_command,
+    dispatch_quick_open_action, dispatch_resource_action, dispatch_result_action,
+    dispatch_review_command, dispatch_status_action, format_active_document_with_feedback,
+    select_sidebar_tab,
 };
 
 pub(crate) mod actions;

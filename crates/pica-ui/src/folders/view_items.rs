@@ -3,7 +3,7 @@ use std::ops::Range;
 
 use pica_editor::ListMarker;
 use rune::{Color, Cursor, El, GrowthSpec, ScrollSpec, Spring, Tx, col, el, oklch, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBar as _};
 
 use crate::i18n::tr;
 use crate::theme::WorkbenchTheme;
@@ -30,6 +30,7 @@ pub(super) fn gallery_view<S: 'static>(
     let (count, version) = (browser.entries.len(), browser.list_version);
     let selected_key = browser.selected_path().map(entry_key);
     let scroll_live = browser.scroll_live.clone();
+    let bar_kit = kit.clone();
     let (key_read, build_write, col_write, vis_write) =
         (read.clone(), write.clone(), write.clone(), write);
 
@@ -94,6 +95,7 @@ pub(super) fn gallery_view<S: 'static>(
                     false
                 }),
         )
+        .scroll_bar(&bar_kit)
 }
 
 fn gallery_card<S: 'static>(
@@ -205,7 +207,7 @@ fn gallery_card<S: 'static>(
         write,
         on_action,
     )
-    .child(body)
+    .child(body.a11y_hidden())
 }
 
 fn virtual_entry_list<S: 'static>(
@@ -213,6 +215,7 @@ fn virtual_entry_list<S: 'static>(
     scroll_key: &'static str,
     list_key: &'static str,
     row_height: f32,
+    kit: &Kit,
     read: impl Fn(&S) -> &FolderBrowserState + Clone + 'static,
     build_row: impl Fn(&FolderBrowserState, &FolderEntry) -> El + 'static,
 ) -> El {
@@ -257,12 +260,13 @@ fn virtual_entry_list<S: 'static>(
                     },
                 ),
         )
+        .scroll_bar(kit)
 }
 
 pub(super) fn list_view<S: 'static>(
     browser: &FolderBrowserState,
     theme: WorkbenchTheme,
-    _kit: Kit,
+    kit: Kit,
     read: impl Fn(&S) -> &FolderBrowserState + Clone + 'static,
     write: impl Fn(&mut S) -> &mut FolderBrowserState + Clone + 'static,
     on_action: impl Fn(&mut S, FolderAction, &mut Tx) + Clone + 'static,
@@ -306,6 +310,7 @@ pub(super) fn list_view<S: 'static>(
         FOLDER_LIST_SCROLL_KEY,
         FOLDER_LIST_KEY,
         LIST_ROW_HEIGHT,
+        &kit,
         read,
         move |fb, entry| {
             let selected = fb.selected_path() == Some(entry.path.as_str());
@@ -342,21 +347,30 @@ pub(super) fn list_view<S: 'static>(
                             .min_w(0.0)
                             .font(theme.tree_row_font(selected))
                             .color(theme.ink)
-                            .truncate(),
+                            .truncate()
+                            .a11y_hidden(),
                     )
                     .child(
                         text(entry.kind.label())
                             .w(104.0)
                             .font(theme.detail)
                             .color(theme.muted)
-                            .truncate(),
+                            .truncate()
+                            .a11y_hidden(),
                     )
-                    .child(text(size_text).w(76.0).font(mono_detail).color(theme.muted))
+                    .child(
+                        text(size_text)
+                            .w(76.0)
+                            .font(mono_detail)
+                            .color(theme.muted)
+                            .a11y_hidden(),
+                    )
                     .child(
                         text(&entry.modified_label)
                             .w(88.0)
                             .font(mono_detail)
-                            .color(theme.muted),
+                            .color(theme.muted)
+                            .a11y_hidden(),
                     ),
                 entry.path.clone(),
                 write.clone(),

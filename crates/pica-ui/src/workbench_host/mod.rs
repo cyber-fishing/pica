@@ -95,10 +95,10 @@ pub(crate) use self::app_subsystems::AppSubsystems;
 pub(crate) use self::host_methods::WindowCtx;
 use self::types::SiblingTitlesPayload;
 pub(crate) use self::types::{
-    ActiveSurface, CodeLanguagePopover, DOC_FLASH_SECS, DesktopHostMode, DocActionFlash,
-    DocFlashKind, EmptyStageNote, LocationSiblingEntry, LocationSiblingPopover, PendingDirtyAction,
-    PendingTabRestore, PreparedSessionRestore, SavedDocScroll, SidebarTab, TabContextMenuState,
-    UnsavedPrompt, UnsavedPromptChoice, WindowSessionMode,
+    ActiveSurface, CodeLanguagePopover, DesktopHostMode, EmptyStageNote, LocationSiblingEntry,
+    LocationSiblingPopover, PendingDirtyAction, PendingTabRestore, PreparedSessionRestore,
+    SavedDocScroll, SidebarTab, TabContextMenuState, UnsavedPrompt, UnsavedPromptChoice,
+    WindowSessionMode,
 };
 pub(crate) use self::window_subsystems::WindowSubsystems;
 pub(crate) use workspace_panels::{open_statistics_section, selection_query};

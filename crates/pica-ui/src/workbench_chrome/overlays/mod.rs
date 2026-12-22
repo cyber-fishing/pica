@@ -412,7 +412,7 @@ pub(crate) fn mount_overlays(
                     });
                     if applied_ok {
                         s.notify_document_mutated(k, target_doc_id);
-                        tx.focus(crate::view::EDITOR_KEY, false);
+                        tx.focus(s.active_editor_key(k), false);
                     }
                 }),
                 wk.on_action_tx(|s, k, word: String, _| {
@@ -473,7 +473,7 @@ pub(crate) fn mount_overlays(
                         };
                         s.with_window_mut(k, |w| w.sub.definition_popover = None);
                         if jumped {
-                            tx.focus(crate::view::EDITOR_KEY, false);
+                            tx.focus(s.active_editor_key(k), false);
                             crate::view::scroll_to_caret_smooth(s, k, tx);
                         }
                     })),
@@ -629,9 +629,6 @@ pub(crate) fn mount_overlays(
         mount_tab_overflow_overlay(window_view, &wk, ov_slot, theme, overlays);
     }
 
-    // 10f. Compact dismissible floating pill for non-save window status notices
-    mount_status_notice_pill(window_view, &wk, theme, overlays);
-
     // 11. Unified Top-Center Micro-Toast (instant confirmations: Save, Format, Export done, Copy...)
     // Leave the top row clickable while conflict or unified review actions are present.
     let has_banner = window
@@ -644,18 +641,17 @@ pub(crate) fn mount_overlays(
     let top_pill = window
         .sub
         .toasts
-        .top_center_view::<WorkbenchState>(
+        .top_center_view_with_dismiss::<WorkbenchState>(
             theme,
             toast_top_offset,
             wk.lens(|w| &mut w.sub.toasts),
             wk.on_action_tx(dispatch_result_action),
-        )
-        .or_else(|| {
-            window
-                .sub
-                .doc_flash
-                .map(|flash| doc_action_toast_view(window_key, flash.kind, toast_top_offset, theme))
-        });
+            wk.on_win(|w| {
+                if w.status.as_deref().is_some_and(|s| s.starts_with("Saved ")) {
+                    w.status = None;
+                }
+            }),
+        );
     if let Some(pill) = top_pill {
         let bottom = crate::status_chrome::STATUS_BAR_HEIGHT + 12.;
         overlays.push(if has_banner {
@@ -665,12 +661,14 @@ pub(crate) fn mount_overlays(
         });
     }
 
-    // 12. Bottom-Right Live Progress Cards (long-running active tasks) + Actionable Warnings/Errors
+    // 12. Unified Bottom-Right ToastRegion: Live Progress Cards + Actionable Warnings/Errors
+    //     + residual synchronous window status/notice card.
     overlays.push(crate::status_chrome::bottom_right_status_stack_view::<
         WorkbenchState,
     >(
         &window.sub.toasts,
         &window.sub.tasks,
+        residual_status_notice_overlay(window_view, &wk),
         theme,
         window.sub.toasts.last_clock(),
         wk.lens(|w| &mut w.sub.toasts),

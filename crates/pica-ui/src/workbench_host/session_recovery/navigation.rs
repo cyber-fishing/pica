@@ -525,7 +525,7 @@ pub(crate) fn activate_pane_tab(
                 view.window.sub.active_surface = ActiveSurface::Document;
                 view.activate(*id);
             });
-            tx.focus(crate::view::EDITOR_KEY, false);
+            tx.focus(state.active_editor_key(window_key), false);
         }
         return;
     }

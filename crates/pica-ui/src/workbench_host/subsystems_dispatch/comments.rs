@@ -128,7 +128,7 @@ pub(crate) fn dispatch_comment_action(
         }
         CommentPanelAction::CancelComposer => {
             state.with_window_mut(window_key, |w| w.sub.comments_panel.close_composer());
-            tx.focus(crate::view::EDITOR_KEY, false);
+            tx.focus(state.active_editor_key(window_key), false);
         }
         CommentPanelAction::SetFilter(_) | CommentPanelAction::Page(_) => {
             state.with_window_mut(window_key, |w| {
@@ -184,7 +184,7 @@ pub(crate) fn dispatch_comment_action(
         }
         CommentPanelAction::CancelReply => {
             state.with_window_mut(window_key, |w| w.sub.comments_panel.close_reply());
-            tx.focus(crate::view::EDITOR_KEY, false);
+            tx.focus(state.active_editor_key(window_key), false);
         }
         CommentPanelAction::JumpToThread(tid) => {
             let jump_range = state
@@ -209,7 +209,7 @@ pub(crate) fn dispatch_comment_action(
                 state.route(window_key, |w| {
                     w.select_buffer_range(buf_range, false);
                 });
-                tx.focus(crate::view::EDITOR_KEY, false);
+                tx.focus(state.active_editor_key(window_key), false);
                 crate::view::scroll_to_caret_smooth(state, window_key, tx);
             }
         }
@@ -300,7 +300,7 @@ pub(crate) fn dispatch_comment_action(
                 .flatten();
             match outcome {
                 Some(Ok(())) => {
-                    tx.focus(crate::view::EDITOR_KEY, false);
+                    tx.focus(state.active_editor_key(window_key), false);
                     state.toast_success(window_key, crate::i18n::tr("comments.added_toast"), tx);
                 }
                 Some(Err(err)) => state.toast_error(window_key, err, tx),
@@ -353,7 +353,7 @@ pub(crate) fn dispatch_comment_action(
                                     .reveal(&tid, &active.resolved.comments);
                             }
                             tx.scroll_into_view(format!("comment-actions-{tid}"));
-                            tx.focus(crate::view::EDITOR_KEY, false);
+                            tx.focus(ctx.window.active_editor_key(), false);
                             None
                         }
                         Err(pica_workspace::SidecarError::NotFound { .. }) => {
@@ -435,7 +435,7 @@ pub(crate) fn dispatch_comment_action(
             if confirmed.as_ref() != Some(&tid) {
                 return;
             }
-            tx.focus(crate::view::EDITOR_KEY, false);
+            tx.focus(state.active_editor_key(window_key), false);
             if !state.is_workspace_session(window_key) {
                 return;
             }
