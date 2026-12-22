@@ -8,6 +8,7 @@ mod math_wrappers;
 mod presentation;
 mod review_media;
 mod semantic;
+mod staged_proposals;
 mod table_code;
 
 #[allow(unused_imports)]
@@ -28,6 +29,10 @@ pub(super) use self::review_media::{
 pub(crate) use self::review_media::{commit_image_width_resize, range_anchor_block};
 #[allow(unused_imports)]
 pub(super) use self::semantic::render_semantic_block;
+#[allow(unused_imports)]
+pub(super) use self::staged_proposals::{
+    build_staged_file_proposals_strip, wrap_block_with_staged_proposals,
+};
 #[allow(unused_imports)]
 pub(super) use self::table_code::{
     build_active_table_cell, callout_default_title, extract_code_body_text,

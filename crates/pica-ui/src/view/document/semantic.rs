@@ -137,6 +137,13 @@ pub(super) fn memoized_block_row(
             } else {
                 c.range.start < block_range.end && c.range.end > block_range.start
             }
+        })
+        || shared.inline_proposals.iter().any(|p| {
+            if p.range.is_empty() {
+                p.range.start >= block_range.start && p.range.start <= block_range.end
+            } else {
+                p.range.start < block_range.end && p.range.end > block_range.start
+            }
         });
     // Only blocks whose callbacks or overlays capture absolute buffer
     // offsets depend on `block_range.start`; ordinary paragraphs, headings,
@@ -242,7 +249,11 @@ pub(super) fn memoized_block_row(
         ),
         (diag_count, spell_sig),
         find_sig,
-        has_agent_overlap.then_some((shared.agent_sig, shared.inline_review_gen)),
+        has_agent_overlap.then_some((
+            shared.agent_sig,
+            shared.inline_review_gen,
+            shared.proposal_sig,
+        )),
         (
             scale.to_bits(),
             width_bucket,

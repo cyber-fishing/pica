@@ -308,11 +308,6 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
     let tool_page = window.syntax_studio.is_open()
         || window.settings_panel.is_open()
         || crate::workbench_chrome::actions::tool_tab(&active_surface);
-    let paper_radius = if !window.settings_panel.is_open() && !window.syntax_studio.is_open() {
-        12.
-    } else {
-        0.
-    };
     let menubar = ((!writing && !tool_page && !window.search_open) || window.menu_expanded)
         .then(|| menubar_section(state, &window_key, theme, &mut overlays));
     let activity = if !crate::workbench_chrome::actions::activity_visible(window) {
@@ -469,38 +464,14 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
                 .min_h(0.0)
                 .child(activity)
                 .child(sidebar)
-                .child(
-                    col()
-                        .key("workspace-main")
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .h_full()
-                        .min_h(0.0)
-                        .motion(rune::Spring::NONE)
-                        .child(
-                            col()
-                                .key("document-stage-card")
-                                .motion(rune::Spring::NONE)
-                                .w_full()
-                                .grow(1.0)
-                                .min_h(0.0)
-                                .radius(paper_radius)
-                                .clip_rounded(paper_radius)
-                                .fill(theme.paper)
-                                .child(recovery_banner)
-                                .children(scattered_media_banner)
-                                .child(find_bar)
-                                .child(
-                                    col()
-                                        .key("main-surface-slot")
-                                        .motion(rune::Spring::NONE)
-                                        .w_full()
-                                        .grow(1.0)
-                                        .min_h(0.0)
-                                        .child(surface),
-                                ),
-                        ),
-                )
+                .child(crate::workbench_chrome::document_stage_frame(
+                    window,
+                    theme,
+                    recovery_banner,
+                    scattered_media_banner,
+                    find_bar,
+                    surface,
+                ))
                 .child(inspector),
         )
         .children(status_bar);
@@ -535,6 +506,7 @@ struct BlockRenderCtx<'a> {
     comment_highlights: &'a [crate::sidecar_host::CommentHighlight],
     inline_hunks: &'a [crate::agent_inline_review::InlineHunkSnapshot],
     inline_conflicts: &'a [crate::agent_inline_review::InlineConflictSnapshot],
+    inline_proposals: &'a [crate::agent_inline_review::InlineProposalHunkSnapshot],
     glossary: &'a std::rc::Rc<pica_markdown::GlossaryIndex>,
     math_block_numbers: &'a std::collections::BTreeMap<usize, String>,
     compiled_custom_syntax: &'a pica_markdown::CompiledSyntaxRules,
@@ -567,6 +539,7 @@ struct SharedDocMeta {
     comment_highlights: Vec<crate::sidecar_host::CommentHighlight>,
     inline_hunks: Vec<crate::agent_inline_review::InlineHunkSnapshot>,
     inline_conflicts: Vec<crate::agent_inline_review::InlineConflictSnapshot>,
+    inline_proposals: Vec<crate::agent_inline_review::InlineProposalHunkSnapshot>,
     glossary: std::rc::Rc<pica_markdown::GlossaryIndex>,
     glossary_sig: u64,
     math_block_numbers: std::rc::Rc<std::collections::BTreeMap<usize, String>>,
@@ -591,6 +564,7 @@ struct SharedDocMeta {
     highlight_epoch: u64,
     agent_sig: u64,
     inline_review_gen: u64,
+    proposal_sig: u64,
     sidecar_tables_sig: u64,
     sidecar_blocks_sig: u64,
     sidecar_comments_sig: u64,
@@ -643,7 +617,14 @@ impl SharedDocMeta {
             .app
             .inline_review
             .conflict_snapshots_for_doc(id, document);
+        let inline_proposals =
+            crate::agent_inline_review::proposal_hunks_for_doc(&host.workspace, id, document);
         let inline_review_gen = host.app.inline_review.generation();
+        let proposal_sig = crate::agent_inline_review::proposals_signature_for_doc(
+            &host.workspace,
+            id,
+            host.app.inline_review.active_proposal_target(),
+        );
         let ws_glossary = &state.window.sub.workspace_glossary;
         let ws_custom_rules = if state.window.syntax_studio.is_open() {
             &state.window.syntax_studio.draft_workspace
@@ -913,6 +894,7 @@ impl SharedDocMeta {
             comment_highlights,
             inline_hunks,
             inline_conflicts,
+            inline_proposals,
             glossary,
             glossary_sig,
             math_block_numbers,
@@ -941,6 +923,7 @@ impl SharedDocMeta {
             highlight_epoch: host.app.islands.highlight.ready_epoch(),
             agent_sig,
             inline_review_gen,
+            proposal_sig,
             sidecar_tables_sig,
             sidecar_blocks_sig,
             sidecar_comments_sig,
@@ -1051,6 +1034,7 @@ impl<'a> BlockRenderCtx<'a> {
             comment_highlights: &shared.comment_highlights,
             inline_hunks: &shared.inline_hunks,
             inline_conflicts: &shared.inline_conflicts,
+            inline_proposals: &shared.inline_proposals,
             glossary: &shared.glossary,
             math_block_numbers: &shared.math_block_numbers,
             compiled_custom_syntax: &shared.compiled_custom_syntax,

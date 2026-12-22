@@ -235,11 +235,12 @@ pub(crate) fn dispatch_command_effect(
             });
         }
         CommandEffect::OpenReview if state.is_workspace_session(window_key) => {
-            // Unified review presentation: when inline hunks, merge conflicts, or
-            // active CoW branches exist, jump directly into the live editor's
-            // unified review surface instead of splitting into a second panel.
-            if state.app.inline_review.has_any_pending() {
-                let _ = crate::workbench_host::inline_review_navigate(state, window_key, true, tx);
+            // Unified review presentation: whenever ANY pending inline hunk,
+            // merge conflict, staged proposal, or CoW branch exists, jump
+            // straight into the live editor's single unified review surface
+            // instead of splitting into a separate Review Center screen.
+            if crate::workbench_host::inline_review_navigate(state, window_key, true, tx) {
+                // Landed directly inside the live editor at the pending review target.
             } else if let Some(first_path) = state
                 .workspace
                 .mcp()

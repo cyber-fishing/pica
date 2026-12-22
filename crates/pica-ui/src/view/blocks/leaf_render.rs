@@ -5,7 +5,7 @@ use super::super::{chrome_tabs::*, document::*, launcher::*, leaves::*, *};
 #[allow(unused_imports)]
 use super::{
     BlockControl, DisplayChange, containers::*, cow_conflicts::*, leaf_islands::*,
-    math_wrappers::*, review_media::*, semantic::*, table_code::*,
+    math_wrappers::*, review_media::*, semantic::*, staged_proposals::*, table_code::*,
 };
 
 #[allow(clippy::too_many_arguments)]
@@ -291,6 +291,22 @@ pub(super) fn finalize_block_wrapper(
             ctx.key_prefix,
             block_element,
             &block_conflicts,
+            ctx.policy.is_read_only(),
+            theme,
+        );
+    }
+    let block_proposals: Vec<&crate::agent_inline_review::InlineProposalHunkSnapshot> = ctx
+        .inline_proposals
+        .iter()
+        .filter(|p| range_anchor_block(ctx.document, &p.range) == block.index)
+        .collect();
+    if !block_proposals.is_empty() {
+        block_element = wrap_block_with_staged_proposals(
+            ctx.key_prefix,
+            ctx.wk,
+            block_element,
+            &block_proposals,
+            ctx.host.app.inline_review.active_proposal_target(),
             ctx.policy.is_read_only(),
             theme,
         );

@@ -198,13 +198,18 @@ pub(crate) enum ReviewNavTarget {
     Hunk(u64),
     /// One unresolved multi-agent CoW merge conflict (`agent-conflict-card-*`).
     Conflict(u64),
+    /// One staged `review-required` text edit (`agent-proposal-card-{proposal_id}-{edit_index}`).
+    ProposalEdit { proposal_id: u64, edit_index: usize },
+    /// One staged file-level proposal (`Create` / `Rename` / `Export`).
+    ProposalFile(u64),
 }
 
-/// Concrete document location and cycle counter returned by [`InlineReviewStore::navigate`].
+/// Concrete document location returned by [`InlineReviewStore::navigate`].
 #[derive(Clone, Debug)]
 pub(crate) struct ReviewNavDestination {
     pub target: ReviewNavTarget,
-    pub document: DocumentId,
+    /// Open `DocumentId` when the target file is already loaded (`None` for unopened or new files).
+    pub document: Option<DocumentId>,
     pub path: WorkspacePath,
     pub range: Range<BufferOffset>,
 }
@@ -216,6 +221,7 @@ pub(crate) struct InlineReviewStore {
     generation: u64,
     active_hunk_id: Option<u64>,
     active_conflict_id: Option<u64>,
+    active_proposal_target: Option<ReviewNavTarget>,
     nav_cursor_visited: bool,
     view_mode: InlineDiffViewMode,
     hunks: Vec<InlineChangeHunk>,
@@ -336,6 +342,34 @@ impl InlineReviewStore {
     #[must_use]
     pub(crate) const fn active_hunk_id(&self) -> Option<u64> {
         self.active_hunk_id
+    }
+
+    /// Currently focused/navigated proposal target, if any.
+    #[must_use]
+    pub(crate) const fn active_proposal_target(&self) -> Option<ReviewNavTarget> {
+        self.active_proposal_target
+    }
+
+    /// Clears navigation focus if a resolved proposal was selected.
+    pub(crate) fn note_proposal_resolved(&mut self, proposal_id: Option<u64>) {
+        let should_clear = match (self.active_proposal_target, proposal_id) {
+            (Some(_), None) => true,
+            (
+                Some(
+                    ReviewNavTarget::ProposalEdit {
+                        proposal_id: pid, ..
+                    }
+                    | ReviewNavTarget::ProposalFile(pid),
+                ),
+                Some(target),
+            ) => pid == target,
+            _ => false,
+        };
+        if should_clear {
+            self.active_proposal_target = None;
+            self.nav_cursor_visited = false;
+        }
+        self.generation = self.generation.saturating_add(1);
     }
 
     /// Marks `doc_id` as having manual user edits alongside pending Agent hunks so
@@ -626,6 +660,7 @@ impl InlineReviewStore {
 
 mod collision;
 mod conflicts;
+mod proposals;
 mod resolution;
 
 #[cfg(test)]
@@ -635,6 +670,10 @@ pub(crate) use collision::{
     evaluate_collision_alert_at,
 };
 pub(crate) use conflicts::InlineConflictSnapshot;
+pub(crate) use proposals::{
+    InlineProposalHunkSnapshot, clamp_offset_range, proposal_hunks_for_doc,
+    proposals_signature_for_doc, staged_file_proposals,
+};
 
 #[cfg(test)]
 #[path = "agent_inline_review_tests.rs"]

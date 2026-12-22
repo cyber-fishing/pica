@@ -888,3 +888,122 @@ fn open_editorial_review_highlights_only_inserted_words_and_eliminates_duplicate
         live_leaf.rect
     );
 }
+
+#[test]
+fn staged_review_required_proposal_renders_inline_and_jumps_in_virtualized_document() {
+    use crate::state::MAIN_WINDOW_KEY;
+    use crate::test_support::TestWorkbench;
+    use crate::workbench_host::{ActiveSurface, handle_cli_command};
+
+    let mut body = String::from("# Long Proposal Doc\n\n");
+    for i in 1..=85 {
+        body.push_str(&format!(
+            "Paragraph {i} padding content for virtualization.\n\n"
+        ));
+    }
+    body.push_str("## Deep Target\n\nOriginal deep target paragraph.\n");
+
+    let mut rt = TestWorkbench::new()
+        .with_file("deep.md", &body)
+        .enable_all_plugins()
+        .open_markdown("deep.md")
+        .live()
+        .boot_strict((1200.0, 720.0), false);
+    let ws = rt.state.workspace.root().to_path_buf();
+
+    let mut rev0 = 0u64;
+    rt.update(|s, tx| {
+        rev0 = handle_cli_command(
+            s,
+            MAIN_WINDOW_KEY,
+            Some(ws.as_path()),
+            "doc_read",
+            json!({"path": "deep.md"}),
+            Some("claude"),
+            None,
+            tx,
+        )
+        .unwrap()["revision"]
+            .as_u64()
+            .unwrap();
+        let res = handle_cli_command(
+            s,
+            MAIN_WINDOW_KEY,
+            Some(ws.as_path()),
+            "doc_edit_section",
+            json!({
+                "path": "deep.md",
+                "expected_revision": rev0,
+                "section_slug": "deep-target",
+                "mode": "replace",
+                "markdown": "## Deep Target\n\nProposed deep replacement by Claude."
+            }),
+            Some("Claude Code"),
+            Some("review-required"),
+            tx,
+        )
+        .unwrap();
+        assert_eq!(res["status"], "pending_review");
+    });
+    rt.settle();
+
+    // Must stay unified inside the live editor with working `0/1` nav controls.
+    assert_eq!(rt.main_win().sub.active_surface, ActiveSurface::Document);
+    assert!(rt.has_key("agent-inline-review-bar"));
+    assert_eq!(
+        rt.element("agent-inline-nav-counter").text.as_deref(),
+        Some("0/1")
+    );
+
+    // Clicking `↓` must jump straight down into the offscreen virtualized block and
+    // mount the inline proposal card visible inside `document-scroll`.
+    let scroll_rect = rt.element_rect("document-scroll");
+    rt.click("agent-inline-next");
+    for _ in 0..120 {
+        if !rt.frame(1.0 / 60.0) {
+            break;
+        }
+    }
+    let y = rt.main_win().editor_scroll_y.get();
+    assert!(
+        y > 400.0,
+        "clicking ↓ on a staged proposal must scroll deep into virtualized doc, got scroll_y={y}"
+    );
+    assert_eq!(
+        rt.element("agent-inline-nav-counter").text.as_deref(),
+        Some("1/1")
+    );
+    let card = rt
+        .elements()
+        .into_iter()
+        .find(|e| {
+            e.key
+                .as_deref()
+                .is_some_and(|k| k.starts_with("agent-proposal-card-"))
+        })
+        .expect("inline proposal card must be mounted in viewport after ↓");
+    assert!(
+        card.rect[1] + card.rect[3] >= scroll_rect[1]
+            && card.rect[1] <= scroll_rect[1] + scroll_rect[3],
+        "inline proposal card must be visible inside document-scroll: card={:?}, vp={scroll_rect:?}",
+        card.rect
+    );
+
+    // Accepting directly from the inline card applies the edit and clears the queue.
+    let accept_key = rt
+        .keys_with_prefix("agent-proposal-accept-")
+        .into_iter()
+        .next()
+        .expect("inline proposal accept button");
+    rt.click_settle(&accept_key);
+    assert_eq!(rt.state.workspace.mcp().proposals().count(), 0);
+    let doc_id = rt.state.active_doc_id(MAIN_WINDOW_KEY).unwrap();
+    let final_text = rt
+        .state
+        .workspace
+        .document(doc_id)
+        .unwrap()
+        .text()
+        .to_string();
+    assert!(final_text.contains("Proposed deep replacement by Claude."));
+}

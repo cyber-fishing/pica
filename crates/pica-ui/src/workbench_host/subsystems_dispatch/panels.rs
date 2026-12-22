@@ -132,20 +132,62 @@ pub(crate) fn dispatch_review_command(
                     &path,
                     tx,
                     move |state, window_key, tx| {
-                        state.route(window_key, |w| {
-                            w.select_buffer_range(range.clone(), false);
-                            if let Some(id) = w.active_document()
-                                && let Some(doc) = w.workspace.document_mut(id)
-                            {
-                                w.window.sub.agent_decorations.add_ranges_for_doc(
-                                    Some(id),
-                                    doc,
-                                    &client,
-                                    [range],
-                                );
-                            }
-                        });
-                        crate::view::scroll_to_caret_smooth(state, window_key, tx);
+                        let clock = tx.clock();
+                        let clamped = state
+                            .route(window_key, |w| {
+                                let clamped = w
+                                    .active_document()
+                                    .and_then(|id| w.workspace.document(id))
+                                    .map_or_else(
+                                        || range.clone(),
+                                        |doc| {
+                                            crate::agent_inline_review::clamp_offset_range(
+                                                range.clone(),
+                                                doc.text().end(),
+                                            )
+                                        },
+                                    );
+                                w.select_buffer_range(clamped.clone(), false);
+                                if let Some(id) = w.active_document()
+                                    && let Some(doc) = w.workspace.document_mut(id)
+                                {
+                                    w.window.sub.agent_decorations.add_ranges_for_doc(
+                                        Some(id),
+                                        doc,
+                                        &client,
+                                        [clamped.clone()],
+                                    );
+                                }
+                                let is_ro = w
+                                    .active_document()
+                                    .and_then(|id| {
+                                        let pid = w.window.active_pane_id(id)?;
+                                        w.workspace
+                                            .document(id)?
+                                            .pane(pid)
+                                            .map(|p| p.projection().is_read_only())
+                                    })
+                                    .unwrap_or(false);
+                                if !is_ro {
+                                    w.window.editor_focused = true;
+                                    w.touch_caret(clock);
+                                }
+                                (clamped, !is_ro)
+                            })
+                            .unwrap_or((range, false));
+                        if clamped.1 {
+                            tx.focus(state.active_editor_key(window_key), false);
+                        }
+                        crate::view::scroll_to_review_target(
+                            state,
+                            window_key,
+                            Some((
+                                crate::agent_inline_review::ReviewNavTarget::ProposalFile(0),
+                                clamped.0,
+                            )),
+                            None,
+                            tx,
+                        );
                     },
                 );
             }

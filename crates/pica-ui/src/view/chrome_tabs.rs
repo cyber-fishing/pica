@@ -209,6 +209,21 @@ pub(crate) fn scroll_to_review_target<S: WindowHost>(
                     card_keys.push(format!("{prefix}agent-hunk-card-{hid}"));
                     !is_read_only
                 }
+                Some((
+                    crate::agent_inline_review::ReviewNavTarget::ProposalEdit {
+                        proposal_id,
+                        edit_index,
+                    },
+                    _,
+                )) => {
+                    card_keys.push(format!(
+                        "{prefix}agent-proposal-card-{proposal_id}-{edit_index}"
+                    ));
+                    !is_read_only
+                }
+                Some((crate::agent_inline_review::ReviewNavTarget::ProposalFile(_), _)) => {
+                    !is_read_only
+                }
                 None => !is_read_only,
             };
             Some((scroll_key, vrow_key, block_el_key, card_keys, wants_caret))
@@ -564,7 +579,7 @@ pub(super) fn tab_view(
             TAB_ITEM_WIDTH
         })
         .shrink_by(0.0)
-        .h(25.0)
+        .h(26.0)
         .pl(4.0)
         .gap(2.0)
         .items_center()
@@ -613,7 +628,7 @@ pub(super) fn surface_tab_view(
         .key(format!("surface-tab-{}", tab.tab_key()))
         .w(TAB_ITEM_WIDTH)
         .shrink_by(0.0)
-        .h(25.0)
+        .h(26.0)
         .pl(4.0)
         .gap(2.0)
         .items_center()

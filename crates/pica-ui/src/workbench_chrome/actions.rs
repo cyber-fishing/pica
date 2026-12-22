@@ -537,7 +537,7 @@ pub(super) fn panel(
             ),
         ] {
             if commands::availability(v, cmd).is_ok() {
-                let count = w.sub.review.pending_count();
+                let count = host.unified_review_pending_count(w);
                 let hint = if cmd == Cmd::OpenReview && count > 0 {
                     crate::i18n::tr_fmt!("workbench.pending", count => count)
                 } else {

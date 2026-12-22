@@ -200,7 +200,7 @@ impl InlineReviewStore {
 
     fn collect_nav_entries(
         &self,
-        workspace: &WorkspaceSession,
+        workspace: &crate::ipc_mcp_host::LiveWorkspace,
         active_doc: Option<DocumentId>,
     ) -> Vec<ReviewNavDestination> {
         let conflicts = self.all_conflict_snapshots(workspace);
@@ -218,23 +218,29 @@ impl InlineReviewStore {
             })
             .map(|h| ReviewNavDestination {
                 target: ReviewNavTarget::Hunk(h.id),
-                document: h.document,
+                document: Some(h.document),
                 path: h.path,
                 range: h.range,
             })
             .collect();
         all.extend(conflicts.into_iter().map(|c| ReviewNavDestination {
             target: ReviewNavTarget::Conflict(c.id),
-            document: c.document,
+            document: Some(c.document),
             path: c.path,
             range: c.range,
         }));
+        all.extend(proposals::collect_proposal_nav_entries(workspace));
         all.sort_by(|a, b| {
-            let a_cur = active_doc.is_some_and(|cur| a.document != cur);
-            let b_cur = active_doc.is_some_and(|cur| b.document != cur);
+            let a_cur = active_doc.is_some_and(|cur| a.document != Some(cur));
+            let b_cur = active_doc.is_some_and(|cur| b.document != Some(cur));
             let kind_id = |t: ReviewNavTarget| match t {
-                ReviewNavTarget::Conflict(id) => (0u8, id),
-                ReviewNavTarget::Hunk(id) => (1u8, id),
+                ReviewNavTarget::Conflict(id) => (0u8, id, 0usize),
+                ReviewNavTarget::Hunk(id) => (1u8, id, 0usize),
+                ReviewNavTarget::ProposalEdit {
+                    proposal_id,
+                    edit_index,
+                } => (2u8, proposal_id, edit_index),
+                ReviewNavTarget::ProposalFile(id) => (3u8, id, 0usize),
             };
             a_cur
                 .cmp(&b_cur)
@@ -248,6 +254,8 @@ impl InlineReviewStore {
     fn active_nav_target(&self) -> Option<ReviewNavTarget> {
         if let Some(cid) = self.active_conflict_id {
             Some(ReviewNavTarget::Conflict(cid))
+        } else if let Some(prop) = self.active_proposal_target {
+            Some(prop)
         } else {
             self.active_hunk_id.map(ReviewNavTarget::Hunk)
         }
@@ -258,7 +266,7 @@ impl InlineReviewStore {
     #[must_use]
     pub(crate) fn nav_position(
         &self,
-        workspace: &WorkspaceSession,
+        workspace: &crate::ipc_mcp_host::LiveWorkspace,
         active_doc: Option<DocumentId>,
     ) -> Option<(usize, usize)> {
         let all = self.collect_nav_entries(workspace, active_doc);
@@ -279,7 +287,7 @@ impl InlineReviewStore {
     /// inline hunks AND multi-agent merge conflicts across open documents.
     pub(crate) fn navigate(
         &mut self,
-        workspace: &WorkspaceSession,
+        workspace: &crate::ipc_mcp_host::LiveWorkspace,
         active_doc: Option<DocumentId>,
         forward: bool,
     ) -> Option<ReviewNavDestination> {
@@ -287,6 +295,7 @@ impl InlineReviewStore {
         if all.is_empty() {
             self.active_hunk_id = None;
             self.active_conflict_id = None;
+            self.active_proposal_target = None;
             self.nav_cursor_visited = false;
             return None;
         }
@@ -308,10 +317,17 @@ impl InlineReviewStore {
             ReviewNavTarget::Hunk(id) => {
                 self.active_hunk_id = Some(id);
                 self.active_conflict_id = None;
+                self.active_proposal_target = None;
             }
             ReviewNavTarget::Conflict(id) => {
                 self.active_conflict_id = Some(id);
                 self.active_hunk_id = None;
+                self.active_proposal_target = None;
+            }
+            prop @ (ReviewNavTarget::ProposalEdit { .. } | ReviewNavTarget::ProposalFile(_)) => {
+                self.active_proposal_target = Some(prop);
+                self.active_hunk_id = None;
+                self.active_conflict_id = None;
             }
         }
         self.nav_cursor_visited = true;

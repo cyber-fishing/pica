@@ -111,6 +111,15 @@ fn enter_locale(rt: &mut TestRuntime, lang: Language) -> ScopedTestLocale {
     guard
 }
 
+fn open_review_audit_surface(rt: &mut TestRuntime) {
+    rt.update(|s, _tx| {
+        s.with_window_ctx(MAIN_WINDOW_KEY, |ctx| {
+            ctx.enter_singleton_surface(ActiveSurface::Review, crate::dock::PaneTab::Review, false);
+        });
+    });
+    settle_math_and_layout(rt);
+}
+
 fn run_effect(rt: &mut TestRuntime, effect: CommandEffect) {
     rt.update(|s, tx| dispatch_command_effect(s, MAIN_WINDOW_KEY, effect, tx));
     settle_math_and_layout(rt);
@@ -229,7 +238,11 @@ fn risk_first_review_queue_sorts_high_risk_before_notes_with_badges() {
         r.queue_rereview_item("notes/plain.md", "Plain", None, None, "plain", None);
         r.queue_rereview_item(".pica-syntax.toml", "Syntax", None, None, "v=1", None);
     });
+    // Clicking OpenReview while proposals are pending stays unified inside the live editor;
+    // the secondary audit surface can still be opened directly to verify risk-first sorting.
     run_effect(&mut rt, CommandEffect::OpenReview);
+    assert_eq!(rt.main_win().sub.active_surface, ActiveSurface::Document);
+    open_review_audit_surface(&mut rt);
     assert_eq!(rt.main_win().sub.active_surface, ActiveSurface::Review);
     assert!(rt.has_key(REVIEW_PAGE_KEY));
 
@@ -286,7 +299,7 @@ fn revision_pinned_verdict_auto_invalidates_after_one_byte_edit() {
         "Proposed rule.",
     )
     .unwrap();
-    run_effect(&mut rt, CommandEffect::OpenReview);
+    open_review_audit_surface(&mut rt);
 
     // Pin Approved on selected proposal.
     rt.update(|s, tx| {
@@ -658,13 +671,27 @@ fn bilingual_theme_and_narrow_layout_audit_zero_violations() {
                 && !rt.has_key("agent-collision-banner")
         );
         audit_runtime(&rt).assert_clean(&format!("{label}-inline-collision-locked"));
-        // Unified review: while inline hunks exist, OpenReview stays inside the live editor.
+        // Unified review: while inline hunks OR staged proposals exist, OpenReview
+        // stays inside the live editor and navigates directly to the target card.
         run_effect(&mut rt, CommandEffect::OpenReview);
         assert_eq!(rt.main_win().sub.active_surface, ActiveSurface::Document);
-        // Once inline hunks are kept and only legacy proposals remain, OpenReview opens the queue.
         rt.update(|s, _| {
             let _ = crate::workbench_host::inline_review_keep_all(s);
         });
+        settle_math_and_layout(&mut rt);
+        // Staged proposal remains -> still unified inside the live editor with inline card + nav!
+        assert!(rt.has_key("agent-inline-review-bar"));
+        assert!(rt.has_key("agent-inline-next"));
+        assert!(rt.elements().iter().any(|e| {
+            e.key
+                .as_deref()
+                .is_some_and(|k| k.starts_with("agent-proposal-card-"))
+        }));
+        run_effect(&mut rt, CommandEffect::OpenReview);
+        assert_eq!(rt.main_win().sub.active_surface, ActiveSurface::Document);
+        audit_runtime(&rt).assert_clean(&format!("{label}-unified-inline-proposal"));
+        // Once every pending proposal is resolved, OpenReview opens the audit/history surface.
+        rt.click_settle("agent-inline-reject-proposals");
         settle_math_and_layout(&mut rt);
         run_effect(&mut rt, CommandEffect::OpenReview);
         assert!(rt.has_key(REVIEW_PAGE_KEY));
