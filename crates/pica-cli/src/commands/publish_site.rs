@@ -8,6 +8,7 @@
 use std::io::{BufRead, Write};
 use std::path::Path;
 
+use pica_export::{DocsAppearance, dress_file};
 use pica_git::{
     CancelToken, GitConfig, PublishOutcome, PublishPlan, PublishRequest, Publisher, PushCommand,
     Repo, github_pages_url, redact_credentials,
@@ -78,7 +79,7 @@ pub fn run(
         print_unmatched(out, &report.unmatched)?;
     }
 
-    let plan = publisher.plan(
+    let mut plan = publisher.plan(
         &PublishRequest {
             site: &report.output,
             cache: &cache,
@@ -90,6 +91,7 @@ pub fn run(
         &cancel,
         None,
     )?;
+    keep_appearance(&publisher, &mut plan, args.build.title.is_none(), &cancel)?;
     if args.out.dry_run {
         if args.out.json {
             let payload = serde_json::json!({
@@ -244,6 +246,36 @@ fn run_list_sites(
         }
     }
     Ok(Outcome::Success)
+}
+
+/// Applies the theme, and unless `--title` was given the name, chosen for this
+/// site in the GitHub Manager, so publishing again does not reset them.
+fn keep_appearance(
+    publisher: &Publisher,
+    plan: &mut PublishPlan,
+    rename: bool,
+    cancel: &CancelToken,
+) -> Result<(), CliError> {
+    let Some(text) = publisher.appearance(plan)? else {
+        return Ok(());
+    };
+    let Ok(looks) = DocsAppearance::parse(&text) else {
+        return Ok(());
+    };
+    let site = plan.subdir.clone();
+    let title = looks.title_of(site.as_deref()).filter(|_| rename);
+    let css = looks.stylesheet(site.as_deref());
+    publisher.edit_published(
+        plan,
+        None,
+        &mut |folder, path, text| {
+            (folder == site.as_deref())
+                .then(|| dress_file(path, text, title, &css))
+                .flatten()
+        },
+        cancel,
+    )?;
+    Ok(())
 }
 
 fn run_unpublish(

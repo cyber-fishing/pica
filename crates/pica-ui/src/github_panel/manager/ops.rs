@@ -1,10 +1,11 @@
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
+use pica_export::DocsAppearance;
 use pica_git::{
     CancelToken, ConflictResolution, GitConfig, GitError, MergeOutcome, MergePreview,
-    OverwriteDirection, OverwritePreview, OverwriteResult, Publisher, PushCommand,
-    RemotePublishedSite, Repo as GitRepo, Timeouts,
+    OverwriteDirection, OverwritePreview, OverwriteResult, Publisher, PushCommand, Repo as GitRepo,
+    Timeouts,
 };
 use pica_github::{
     BranchSummary, FileCommitResult, FileContent, Pages, PagesSource, Repo, RepoTree,
@@ -15,7 +16,7 @@ use crate::i18n;
 use super::super::PAGES_BRANCH;
 use super::super::repo_link::{describe_git_error, explain_account_error};
 use super::super::service::{AccountError, GitHubService};
-use super::{LocalGitSnapshot, PagesRepoSummary};
+use super::{LocalGitSnapshot, PagesRepoSummary, SiteListing};
 
 const COMMIT_LOG_LIMIT: usize = 25;
 
@@ -41,7 +42,7 @@ pub(super) fn load_sites_for_repo(
     cancel: &CancelToken,
 ) -> (
     Option<PagesRepoSummary>,
-    Result<Vec<RemotePublishedSite>, String>,
+    Result<SiteListing, String>,
     Option<AccountError>,
 ) {
     let pages = match service.repo_pages(owner, name) {
@@ -75,6 +76,13 @@ pub(super) fn load_sites_for_repo(
     let publisher = Publisher::new(git_config(push_command));
     let sites = publisher
         .list_published_sites(cache_dir, clone_url, &branch, auth.as_ref(), cancel)
+        .and_then(|sites| {
+            let looks = match publisher.listed_appearance(cache_dir, clone_url, &branch)? {
+                Some(text) => DocsAppearance::parse(&text).map_err(|err| err.to_string()),
+                None => Ok(DocsAppearance::default()),
+            };
+            Ok(SiteListing { sites, looks })
+        })
         .map_err(|err| describe_git_error(&err));
     (Some(summary), sites, None)
 }

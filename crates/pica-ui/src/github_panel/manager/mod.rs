@@ -5,9 +5,12 @@
 //!    push). Branches, history, and protected overwrites are secondary panels.
 //! 2. **Repository Files** (`ManagerTab::Files`): browse any repository as a
 //!    folder tree and edit a file, with unsaved drafts guarded.
-//! 3. **Published Sites** (`ManagerTab::Sites`): inspect & manage GitHub Pages.
+//! 3. **Published Sites** (`ManagerTab::Sites`): inspect & manage GitHub Pages, and
+//!    choose the name and theme of the docs home and every site.
 
 mod file_tree;
+mod look;
+mod look_view;
 mod ops;
 mod state;
 mod sync_panels;
@@ -20,6 +23,7 @@ mod widgets;
 
 use std::path::PathBuf;
 
+use pica_export::DocsAppearance;
 use pica_git::{
     BranchInfo, CommitSummary, MergeOutcome, MergePreview, OverwritePreview, OverwriteResult,
     PushCommand, RemotePublishedSite, WorkspaceGitStatus,
@@ -29,6 +33,8 @@ use pica_github::{BranchSummary, FileCommitResult, FileContent, Pages, Repo, Rep
 use crate::i18n;
 
 use super::service::AccountError;
+use look::LookOutcome;
+pub(in crate::github_panel) use look::SitePanel;
 pub(crate) use unpublish::OverviewBuilder;
 use unpublish::Unpublished;
 
@@ -150,6 +156,13 @@ pub(super) struct PagesRepoSummary {
     pub branch: String,
 }
 
+/// The published sites of a branch and their names and themes.
+#[derive(Debug)]
+pub(super) struct SiteListing {
+    pub sites: Vec<RemotePublishedSite>,
+    pub looks: Result<DocsAppearance, String>,
+}
+
 /// Snapshot of a local workspace Git repository for the Sync tab.
 #[derive(Clone, Debug)]
 pub(super) struct LocalGitSnapshot {
@@ -224,7 +237,7 @@ pub(super) enum ManagerEvent {
     SitesLoaded {
         generation: u64,
         summary: Option<PagesRepoSummary>,
-        result: Result<Vec<RemotePublishedSite>, String>,
+        result: Result<SiteListing, String>,
         auth_error: Option<AccountError>,
     },
     PagesEnabled {
@@ -234,6 +247,14 @@ pub(super) enum ManagerEvent {
     PagesDisabled {
         generation: u64,
         result: Result<(), AccountError>,
+    },
+    LookApplied {
+        generation: u64,
+        pushed: bool,
+        folder: Option<String>,
+        looks: Box<DocsAppearance>,
+        result: Result<LookOutcome, String>,
+        auth_error: Option<AccountError>,
     },
     SiteDeleted {
         generation: u64,

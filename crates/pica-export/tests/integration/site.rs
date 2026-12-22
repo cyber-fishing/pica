@@ -104,8 +104,8 @@ fn a_multi_folder_workspace_becomes_a_linked_site() {
     );
     assert_eq!(report.pages, 3);
     assert_eq!(
-        report.assets, 3,
-        "the picture, the theme and the site stylesheet"
+        report.assets, 4,
+        "the picture and the base, site and theme stylesheets"
     );
 
     let home = article_urls(&site, "首页.html");

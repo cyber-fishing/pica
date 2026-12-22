@@ -6,6 +6,7 @@ use crate::i18n;
 
 use super::super::super::service::GitHubService;
 use super::super::super::state::GitHubHostAction;
+use super::super::look::LookState;
 use super::super::ops;
 use super::super::{DraftExit, ManagerBanner, ManagerEvent, PendingConfirm};
 use super::GitHubManagerState;
@@ -33,6 +34,13 @@ impl GitHubManagerState {
         if self.busy {
             return;
         }
+        if self.look_dirty() {
+            self.banner = Some(ManagerBanner::Warning(i18n::tr(
+                "github_manager.look_unsaved",
+            )));
+            return;
+        }
+        self.look = LookState::default();
         self.sites_repo_owner = owner;
         self.sites_repo_name = name;
         self.sites_pages = None;
@@ -42,7 +50,7 @@ impl GitHubManagerState {
         self.refresh_sites(service);
     }
 
-    pub(super) fn refresh_sites(&mut self, service: Arc<dyn GitHubService>) {
+    pub(in super::super) fn refresh_sites(&mut self, service: Arc<dyn GitHubService>) {
         let owner = self.sites_repo_owner.clone();
         let name = self.sites_repo_name.clone();
         if owner.is_empty() || name.is_empty() {

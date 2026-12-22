@@ -23,6 +23,7 @@
 //! ([`GitError::PushTransportUnsupported`]), or earlier by
 //! [`Publisher::check_target`].
 
+mod edit;
 mod manage;
 mod pages;
 mod root;

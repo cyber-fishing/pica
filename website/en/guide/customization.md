@@ -35,7 +35,7 @@ Open **Settings → Custom Syntax → Open Syntax Studio** to switch seamlessly 
 
 Open **Settings → Plugins** to toggle built-in capabilities on or off at runtime, grouped clearly by workflow:
 
-- Only `backup_sync` (local deduplicated backup & sync) is enabled by default; all other capabilities—math preview, Mermaid, syntax highlighting, table tools, document export, static site publishing, PDF reader, media preview, Markdown lint, formatter, AI review center, Feishu/Lark sync, etc.—can be toggled in one click.
+- `backup_sync` (local deduplicated backup & sync), `github` (account), and `github_manager` (GitHub Manager) are enabled by default; all other capabilities—math preview, Mermaid, syntax highlighting, table tools, document export, static site publishing, PDF reader, media preview, Markdown lint, formatter, AI review center, Feishu/Lark sync, etc.—can be toggled in one click.
 - Disabling any plugin immediately stops its background work and releases its caches and media players.
 
 ---

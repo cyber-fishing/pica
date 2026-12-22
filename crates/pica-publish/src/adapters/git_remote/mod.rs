@@ -16,6 +16,7 @@ use std::path::PathBuf;
 use pica_git::{GitError, PublishOutcome, PublishRequest, Publisher, Repo};
 use pica_settings::SitePublishRecord;
 
+use crate::appearance::dress_published_site;
 use crate::error::PublishError;
 use crate::schema::{Choice, ConfigSchema, Field, FieldKind, Initial};
 use crate::service::PublishContext;
@@ -116,7 +117,8 @@ fn stage(run: &Run<'_>, destination: Destination) -> Result<Staged, PublishError
         return Err(PublishError::VisibilityChanged);
     }
     run.progress.report(Step::CompareBranch);
-    let plan = publisher.plan(&request, run.cancel.git(), None)?;
+    let mut plan = publisher.plan(&request, run.cancel.git(), None)?;
+    dress_published_site(&publisher, &mut plan, true, run.cancel.git())?;
     Ok(Staged {
         plan,
         destination,

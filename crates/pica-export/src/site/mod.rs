@@ -20,9 +20,11 @@
 //! built in a staging folder and renamed into place; two runs over the same
 //! input write byte-identical files.
 
+mod appearance;
 mod base;
 mod cards;
 mod docs_index;
+mod dress;
 mod generated;
 mod layout;
 mod links;
@@ -56,7 +58,12 @@ use crate::pandoc::CancelToken;
 use crate::portable::{create_staging_dir, directory_size};
 use crate::runtime::ReadyRuntime;
 
+pub use self::appearance::{
+    AppearanceError, CUSTOM_CSS_MAX_BYTES, CUSTOM_THEMES_MAX, CustomTheme, DocsAppearance,
+    SITE_STYLE_PATH, SITE_THEMES, SiteLook, SiteTheme, is_hex_color,
+};
 pub use self::docs_index::{DocsIndexJob, DocsSite};
+pub use self::dress::dress_file;
 pub use self::summary::SITE_SUMMARY;
 pub use self::workspace::{
     collect_listed_files, collect_pages, collect_pages_cancellable, collect_visibility,

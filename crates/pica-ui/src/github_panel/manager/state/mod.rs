@@ -20,6 +20,7 @@ use crate::async_slot::EventChannel;
 use super::super::DOCS_REPO_NAME;
 use super::super::service::{AccountError, GitHubService};
 use super::super::state::GitHubHostAction;
+use super::look::LookState;
 use super::unpublish::OverviewBuilder;
 use super::{
     ManagerBanner, ManagerEvent, ManagerLaunchContext, ManagerTab, PagesRepoSummary,
@@ -58,6 +59,7 @@ pub(crate) struct GitHubManagerState {
     pub(super) sites: Vec<RemotePublishedSite>,
     pub(super) selected_site: Option<usize>,
     pub(super) sites_loading: bool,
+    pub(in crate::github_panel) look: LookState,
 
     // Repository Files.
     pub(in crate::github_panel) selected_repo: Option<usize>,
@@ -134,6 +136,7 @@ impl GitHubManagerState {
             sites: Vec::new(),
             selected_site: None,
             sites_loading: false,
+            look: LookState::default(),
             selected_repo: None,
             branches: Vec::new(),
             selected_branch: None,
@@ -377,19 +380,19 @@ impl GitHubManagerState {
         changed
     }
 
-    fn push_command(&self) -> PushCommand {
+    pub(super) fn push_command(&self) -> PushCommand {
         self.context
             .as_ref()
             .map_or(PushCommand::Push, |c| c.push_command)
     }
 
-    fn overview_builder(&self) -> OverviewBuilder {
+    pub(super) fn overview_builder(&self) -> OverviewBuilder {
         self.context
             .as_ref()
             .map_or_else(OverviewBuilder::bundled, |c| c.overview.clone())
     }
 
-    fn cache_dir(&self) -> PathBuf {
+    pub(super) fn cache_dir(&self) -> PathBuf {
         self.context.as_ref().map_or_else(
             || pica_settings::user_data_dir().join("github-docs"),
             |c| c.cache_dir.clone(),

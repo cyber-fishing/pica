@@ -4302,6 +4302,81 @@ github_manager:
   sites_publish:
     en: "Publish Docs Site…"
     zh-CN: "发布文档站…"
+  look_panel:
+    en: "Appearance"
+    zh-CN: "外观"
+  look_home:
+    en: "Docs home"
+    zh-CN: "文档首页"
+  look_home_meta:
+    en: "%{count} sites"
+    zh-CN: "%{count} 个站点"
+  look_title:
+    en: "Name"
+    zh-CN: "名称"
+  look_theme:
+    en: "Theme"
+    zh-CN: "主题"
+  look_follow_home:
+    en: "Same as home"
+    zh-CN: "跟随首页"
+  look_new_theme:
+    en: "New theme"
+    zh-CN: "新建主题"
+  look_custom_name:
+    en: "My theme %{number}"
+    zh-CN: "我的主题 %{number}"
+  look_theme_name:
+    en: "Theme name"
+    zh-CN: "主题名称"
+  look_background:
+    en: "Background"
+    zh-CN: "背景色"
+  look_accent:
+    en: "Accent"
+    zh-CN: "强调色"
+  look_css:
+    en: "Extra CSS (optional)"
+    zh-CN: "附加 CSS（可不填）"
+  look_delete_theme:
+    en: "Delete theme"
+    zh-CN: "删除主题"
+  look_bad_color:
+    en: "Write colors like #2f6fd0."
+    zh-CN: "颜色请写成 #2f6fd0 这样的格式。"
+  look_bad_background:
+    en: "Text would be hard to read on this background. Light themes need a light one, dark themes a dark one."
+    zh-CN: "这个背景色会让文字看不清：浅色主题请用浅色背景，深色主题请用深色背景。"
+  look_css_too_long:
+    en: "The extra CSS is too long (64 KB at most)."
+    zh-CN: "附加 CSS 太长了（最多 64 KB）。"
+  look_revert:
+    en: "Undo changes"
+    zh-CN: "撤销修改"
+  look_preview:
+    en: "Preview"
+    zh-CN: "生成预览"
+  look_open_preview:
+    en: "Open preview"
+    zh-CN: "打开预览"
+  look_apply:
+    en: "Apply to website"
+    zh-CN: "应用到网站"
+  look_applied:
+    en: "Applied. The website updates in a minute or two."
+    zh-CN: "已应用，网站一两分钟后更新。"
+  look_unsaved:
+    en: "Apply or undo your appearance changes first."
+    zh-CN: "外观有未应用的修改，请先应用或撤销。"
+  look_changed_elsewhere:
+    en: "The appearance was changed elsewhere. The latest version is shown now; please make your changes again."
+    zh-CN: "外观在别处改过了，现已载入最新版本，请重新修改。"
+  look_outdated:
+    en: "These sites were published by an older Pica and need publishing again before a theme shows: %{sites}"
+    zh-CN: "这些站点由旧版 Pica 发布，需要重新发布一次才会显示主题：%{sites}"
+  look_blocked:
+    en: "The appearance cannot be changed: %{reason}"
+    zh-CN: "暂时无法修改外观：%{reason}"
   sites_enable_pages:
     en: "Turn On"
     zh-CN: "开启"

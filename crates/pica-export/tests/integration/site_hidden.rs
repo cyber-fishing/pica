@@ -84,8 +84,8 @@ fn hidden_pages_appear_in_no_output_and_their_resources_stay_behind() {
     }
     assert_eq!((report.pages, report.hidden), (3, 5));
     assert_eq!(
-        report.assets, 3,
-        "the public picture, the theme and the site stylesheet; not the draft's picture"
+        report.assets, 4,
+        "the public picture and the base, site and theme stylesheets; not the draft's picture"
     );
     let text = all_text(&site);
     for secret in ["秘密文", "更深", "不发布", "草稿二", "%E8%8D%89%E7%A8%BF"] {
@@ -261,8 +261,8 @@ fn files_and_images_under_a_hidden_folder_are_never_copied() {
         let (report, assets) = assets_of(&notes);
         assert_eq!(
             assets.len(),
-            3,
-            "{config}: theme, site css and a.pdf only: {assets:?}"
+            4,
+            "{config}: base, site and theme css and a.pdf only: {assets:?}"
         );
         let hidden_targets: Vec<&str> = report
             .issues

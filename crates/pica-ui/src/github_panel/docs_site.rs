@@ -4,15 +4,15 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use pica_export::{
-    CancelToken as ExportCancel, DocsIndexJob, DocsSite, ExportEnvironment, ExportError,
-    ExportTheme, SiteBuildProgress, SiteIssue, SiteReport, require_ready,
+    CancelToken as ExportCancel, DocsAppearance, DocsIndexJob, DocsSite, ExportEnvironment,
+    ExportError, ExportTheme, SiteBuildProgress, SiteIssue, SiteReport, require_ready,
 };
 use pica_git::{
     CancelToken, GitConfig, GitError, HttpsAuth, PlannedSite, PublishPlan as GitPublishPlan,
     PublishRequest, Publisher, PushCommand,
 };
 use pica_github::Repo;
-use pica_publish::SiteRequest;
+use pica_publish::{SiteRequest, dress_published_site};
 use pica_workspace::{ScanCancel, WorkspaceConfig};
 
 use crate::async_slot::lock_mutex as lock_or_recover;
@@ -269,12 +269,17 @@ pub(crate) trait DocsSitePublisher: Send + Sync + 'static {
     fn sites(&self) -> Result<Vec<PlannedSite>, GitError>;
     fn add_root_files(&self, dir: &Path, cancel: &CancelToken)
     -> Result<DocsPlanSummary, GitError>;
+    /// The names and themes stored on the planned branch.
+    fn appearance(&self) -> DocsAppearance {
+        DocsAppearance::default()
+    }
     fn push(&self, auth: Option<&HttpsAuth>, cancel: &CancelToken) -> Result<(), GitError>;
 }
 
 pub(super) struct GitDocsPublisher {
     publisher: Publisher,
     staged: Mutex<Option<GitPublishPlan>>,
+    looks: Mutex<DocsAppearance>,
 }
 
 impl GitDocsPublisher {
@@ -282,6 +287,7 @@ impl GitDocsPublisher {
         Self {
             publisher: Publisher::new(config),
             staged: Mutex::new(None),
+            looks: Mutex::default(),
         }
     }
 
@@ -320,10 +326,16 @@ impl DocsSitePublisher for GitDocsPublisher {
         auth: Option<&HttpsAuth>,
         cancel: &CancelToken,
     ) -> Result<DocsPlanSummary, GitError> {
-        let plan = self.publisher.plan(&Self::request(target), cancel, auth)?;
+        let mut plan = self.publisher.plan(&Self::request(target), cancel, auth)?;
+        let looks = dress_published_site(&self.publisher, &mut plan, true, cancel)?;
+        *lock_or_recover(&self.looks) = looks;
         let summary = Self::summary(&plan);
         *lock_or_recover(&self.staged) = Some(plan);
         Ok(summary)
+    }
+
+    fn appearance(&self) -> DocsAppearance {
+        lock_or_recover(&self.looks).clone()
     }
 
     fn sites(&self) -> Result<Vec<PlannedSite>, GitError> {

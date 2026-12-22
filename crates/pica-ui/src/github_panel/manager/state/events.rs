@@ -9,7 +9,7 @@ use crate::i18n;
 use super::super::super::repo_link::explain_account_error;
 use super::super::super::service::GitHubService;
 use super::super::unpublish::Unpublished;
-use super::super::{ConsumedInput, ManagerBanner, ManagerEvent, SyncPanel};
+use super::super::{ConsumedInput, ManagerBanner, ManagerEvent, SiteListing, SyncPanel};
 use super::GitHubManagerState;
 
 impl GitHubManagerState {
@@ -73,13 +73,20 @@ impl GitHubManagerState {
                     self.sites_pages = Some(summary);
                 }
                 match result {
-                    Ok(sites) => {
+                    Ok(SiteListing { sites, looks }) => {
+                        // Removing a site must not move the selection onto another's name.
+                        let shown = self.look_folder().map(str::to_owned);
                         self.sites = sites;
+                        if shown.is_some() {
+                            self.selected_site =
+                                self.sites.iter().position(|site| site.folder == shown);
+                        }
                         if self.sites.is_empty() {
                             self.selected_site = None;
                         } else if self.selected_site.is_none_or(|idx| idx >= self.sites.len()) {
                             self.selected_site = Some(0);
                         }
+                        self.look_loaded(looks);
                     }
                     Err(err) => {
                         self.sites.clear();
@@ -124,6 +131,24 @@ impl GitHubManagerState {
                         self.banner = Some(ManagerBanner::Error(explain_account_error(&err)));
                         self.auth_errors.push(err);
                     }
+                }
+            }
+            ManagerEvent::LookApplied {
+                generation,
+                pushed,
+                folder,
+                looks,
+                result,
+                auth_error,
+            } => {
+                if generation != self.generation {
+                    return;
+                }
+                self.busy = false;
+                self.auth_errors.extend(auth_error);
+                match result {
+                    Ok(outcome) => self.look_applied(pushed, folder, *looks, outcome, service),
+                    Err(err) => self.banner = Some(ManagerBanner::Error(err)),
                 }
             }
             ManagerEvent::SiteDeleted {

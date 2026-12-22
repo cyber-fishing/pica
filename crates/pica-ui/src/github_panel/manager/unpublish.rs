@@ -8,13 +8,13 @@ use std::path::Path;
 use std::sync::Arc;
 
 use pica_export::{CancelToken as ExportCancel, DocsSite, ExportError};
-use pica_git::{CancelToken, GitError, PublishPlan, Publisher, PushCommand};
+use pica_git::{CancelToken, GitError, Publisher, PushCommand};
+use pica_publish::branch_appearance;
 
-use crate::i18n;
-
-use super::super::docs_site::{TempStagingDir, build_docs_index};
+use super::super::docs_site::build_docs_index;
 use super::super::repo_link::{describe_git_error, explain_account_error};
 use super::super::service::{AccountError, GitHubService};
+use super::look::{HomeError, refresh_home};
 use super::ops::git_config;
 
 type BuildOverview =
@@ -38,6 +38,15 @@ impl OverviewBuilder {
         + 'static,
     ) -> Self {
         Self(Arc::new(build))
+    }
+
+    pub(super) fn build(
+        &self,
+        output: &Path,
+        title: &str,
+        sites: Vec<DocsSite>,
+    ) -> Result<Vec<String>, ExportError> {
+        (self.0)(output, title, sites)
     }
 
     /// The production renderer, using the export runtime bundled with Pica.
@@ -97,19 +106,31 @@ pub(super) fn unpublish(
             auth.as_ref(),
             cancel,
         )?;
+        let mut looks = branch_appearance(&publisher, &plan)?.unwrap_or_default();
+        if let (Some(folder), None) = (request.subdir, request.paths)
+            && looks.sites.remove(folder).is_some()
+        {
+            let text = looks.to_json();
+            publisher.edit_published(&mut plan, Some(&text), &mut |_, _, _| None, cancel)?;
+        }
         let mut outcome = Unpublished::Done;
         // A root-level site has no overview beside it.
         if request.subdir.is_some() && request.paths.is_none() && publisher.has_overview(&plan)? {
             // Taking content offline matters more than the page listing it.
-            match refresh_overview(&publisher, &mut plan, request, cancel) {
+            let refreshed = refresh_home(
+                &publisher,
+                &mut plan,
+                &looks,
+                request.owner,
+                request.overview,
+                cancel,
+            );
+            match refreshed {
                 Ok(()) => {}
-                Err(RefreshError::Git(GitError::Cancelled)) => return Err(GitError::Cancelled),
+                Err(HomeError::Git(GitError::Cancelled)) => return Err(GitError::Cancelled),
                 Err(error) => {
                     outcome = Unpublished::OverviewStale {
-                        reason: match error {
-                            RefreshError::Git(err) => describe_git_error(&err),
-                            RefreshError::Export(err) => err.to_string(),
-                        },
+                        reason: error.describe(),
                     };
                 }
             }
@@ -118,35 +139,6 @@ pub(super) fn unpublish(
         Ok(outcome)
     };
     (run().map_err(|err| describe_git_error(&err)), None)
-}
-
-enum RefreshError {
-    Git(GitError),
-    Export(ExportError),
-}
-
-fn refresh_overview(
-    publisher: &Publisher,
-    plan: &mut PublishPlan,
-    request: &Unpublish<'_>,
-    cancel: &CancelToken,
-) -> Result<(), RefreshError> {
-    let sites = publisher
-        .sites_in_plan(plan)
-        .map_err(RefreshError::Git)?
-        .into_iter()
-        .map(|site| DocsSite {
-            folder: site.folder,
-            summary: site.summary,
-        })
-        .collect();
-    let work = TempStagingDir::create("pica-docs-overview")
-        .map_err(|err| RefreshError::Git(err.into()))?;
-    let title = i18n::tr_fmt!("github.docs_index_title", login => request.owner);
-    (request.overview.0)(work.path(), &title, sites).map_err(RefreshError::Export)?;
-    publisher
-        .add_root_files(plan, work.path(), cancel)
-        .map_err(RefreshError::Git)
 }
 
 #[cfg(test)]

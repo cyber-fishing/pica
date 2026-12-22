@@ -1,0 +1,165 @@
+/* Pica site theme: Swiss Grid */
+/* Editorial black and white: heavy rules, hard edges, one signal red. */
+:root:root:root {
+  color-scheme: light;
+  --bg: #ffffff;
+  --sidebar: #f4f4f2;
+  --ink: #0b0b0b;
+  --muted: #5a5a57;
+  --faint: #8c8c88;
+  --line: rgba(0, 0, 0, 0.16);
+  --hover: rgba(0, 0, 0, 0.06);
+  --active: rgba(0, 0, 0, 0.09);
+  --accent: #cf1f0e;
+  --paper: #ffffff;
+  --surface: var(--paper);
+  --code: #f2f2ef;
+  --callout-bg: #f2f2ef;
+  --callout-border: #0b0b0b;
+  --callout-tip: #11694a;
+  --callout-warning: #8a5700;
+  --callout-danger: #cf1f0e;
+  --mark-bg: rgba(255, 222, 0, 0.55);
+  --back-top: #0b0b0b;
+  --back-bottom: #0b0b0b;
+  --front-top: #ffffff;
+  --front-bottom: #ffffff;
+  --front-edge: #0b0b0b;
+  --front-line: #0b0b0b;
+  --shadow: rgba(0, 0, 0, 0.06);
+  --shadow-deep: rgba(0, 0, 0, 0.12);
+  --radius: 0px;
+  --c-kw: #cf1f0e; --c-st: #1c4fb5; --c-co: #62625e; --c-fu: #0b0b0b;
+  --c-nu: #7a3f00; --c-ty: #6a2c91; --c-op: #4a4a47; --c-va: #0b0b0b; --c-er: #cf1f0e;
+}
+@media (prefers-color-scheme: dark) {
+  :root:root:root {
+    color-scheme: dark;
+    --bg: #0b0b0b;
+    --sidebar: #131313;
+    --ink: #f4f4f1;
+    --muted: #a8a8a3;
+    --faint: #74746f;
+    --line: rgba(255, 255, 255, 0.18);
+    --hover: rgba(255, 255, 255, 0.07);
+    --active: rgba(255, 255, 255, 0.11);
+    --accent: #ff6550;
+    --paper: #151515;
+    --code: #181818;
+    --callout-bg: #181818;
+    --callout-border: #f4f4f1;
+    --callout-tip: #5fd0a4;
+    --callout-warning: #e9b44c;
+    --callout-danger: #ff6550;
+    --mark-bg: rgba(255, 210, 0, 0.30);
+    --back-top: #f4f4f1;
+    --back-bottom: #f4f4f1;
+    --front-top: #151515;
+    --front-bottom: #151515;
+    --front-edge: #f4f4f1;
+    --front-line: #f4f4f1;
+    --shadow: rgba(0, 0, 0, 0.3);
+    --shadow-deep: rgba(0, 0, 0, 0.6);
+    --c-kw: #ff6550; --c-st: #8fb4ff; --c-co: #94948f; --c-fu: #f4f4f1;
+    --c-nu: #e9b44c; --c-ty: #d0a2f2; --c-op: #b6b6b1; --c-va: #f4f4f1; --c-er: #ff6550;
+  }
+}
+html { background: var(--bg); }
+body { font-family: "Helvetica Neue", Helvetica, "Nimbus Sans", "Liberation Sans", Arial, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "Noto Sans SC", sans-serif; line-height: 1.75; }
+::selection { background: var(--accent); color: var(--bg); }
+
+.pica-sidebar { border-right: 2px solid var(--ink); padding-top: 0; }
+.pica-brand { margin: 0 -12px 16px; }
+.pica-brand-link { border-radius: 0; background: var(--ink); color: var(--bg); padding: 24px 22px 18px; font-size: 22px; font-weight: 800; letter-spacing: -0.02em; border-bottom: 8px solid var(--accent); }
+.pica-tree a { border-radius: 0; }
+.pica-tree > ul > li { border-bottom: 1px solid var(--line); padding: 3px 0; }
+.pica-tree a.is-current { background: var(--ink); color: var(--bg); font-weight: 700; }
+
+.pica-crumbs { font-size: 12px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
+.pica-crumb-current { color: var(--accent); }
+
+.pica-docs-head, .pica-folder-head { border-top: 12px solid var(--ink); border-bottom: 1px solid var(--ink); padding: 14px 0 12px; display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 8px 24px; }
+.pica-docs-head h1, .pica-folder-head h1, .pica-article h1 { font-weight: 800; letter-spacing: -0.035em; line-height: 1.06; }
+.pica-docs-head h1 { font-size: clamp(2.6em, 8vw, 5.6em); }
+.pica-folder-head h1 { font-size: clamp(2.4em, 6vw, 4em); }
+.pica-folder-meta { font-size: 12px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: var(--accent); }
+
+.pica-article { counter-reset: part; }
+.pica-article h1 { font-size: 3.5em; margin: 0 0 0.6em; padding: 0.3em 0 0.35em; border-top: 12px solid var(--ink); border-bottom: 1px solid var(--ink); }
+.pica-article h2 { counter-increment: part; font-weight: 800; letter-spacing: -0.02em; font-size: 1.7em; margin-top: 2.2em; border: 0; border-top: 3px solid var(--ink); padding: 0.45em 0 0; }
+.pica-article h2::before { content: counter(part, decimal-leading-zero); display: inline-block; min-width: 2.2em; color: var(--accent); font-variant-numeric: tabular-nums; }
+.pica-article h3 { font-weight: 800; }
+.pica-article h3::before { content: ""; display: inline-block; width: 0.55em; height: 0.55em; margin-right: 0.5em; background: var(--accent); }
+.pica-article a { text-underline-offset: 3px; text-decoration-thickness: 2px; }
+.pica-article a:hover { background: var(--accent); color: var(--bg); }
+.pica-article blockquote { margin: 1.6em 0; padding: 0 0 0 1.2em; border-left: 10px solid var(--accent); color: var(--ink); font-size: 1.35em; line-height: 1.6; font-weight: 500; letter-spacing: -0.01em; }
+.pica-article .callout { border: 0; border-top: 3px solid var(--callout-border); border-radius: 0; line-height: 1.6; }
+.pica-article .callout-tip { border-top-color: var(--callout-tip); }
+.pica-article .callout-warning { border-top-color: var(--callout-warning); }
+.pica-article .callout-title { font-weight: 800; letter-spacing: 0.16em; font-size: 0.85em; }
+.pica-article .callout-title p { margin: 0 0 4px; }
+.pica-article .callout-tip .callout-title { color: var(--callout-tip); }
+.pica-article .callout-warning .callout-title { color: var(--callout-warning); }
+.pica-article code, .pica-article mark, .pica-article .mark, .pica-article img { border-radius: 0; }
+.pica-article pre { border-radius: 0; border-left: 10px solid var(--ink); padding: 18px 20px; line-height: 1.6; }
+.pica-article th, .pica-article td { border-width: 0 0 1px; border-color: var(--line); padding: 9px 28px 9px 0; }
+.pica-article th { background: none; border-bottom: 3px solid var(--ink); font-size: 0.85em; letter-spacing: 0.1em; }
+.pica-article hr { border-top: 1px solid var(--ink); position: relative; margin: 2.6em 0; }
+.pica-article hr::after { content: ""; position: absolute; left: 0; top: -5px; width: 56px; height: 9px; background: var(--ink); }
+.pica-article .footnotes hr::after { content: none; }
+.pica-article ul.task-list { padding-left: 1.7em; }
+.pica-article input[type="checkbox"] { accent-color: var(--accent); }
+.footnotes { color: var(--muted); }
+.pica-pager-link { border: 0; border-radius: 0; border-top: 6px solid var(--ink); padding: 12px 0; }
+.pica-pager-link:hover { background: none; border-top-color: var(--accent); }
+.pica-pager-title { font-size: 1.3em; font-weight: 800; }
+
+.pica-card-folder:nth-child(3n+2) { --back-top: #cf1f0e; --back-bottom: #cf1f0e; }
+.pica-card-folder:nth-child(3n) { --back-top: #b9b9b4; --back-bottom: #b9b9b4; }
+.pica-folder-back { border-radius: 0; box-shadow: none; transition: transform 220ms ease; }
+.pica-folder-back::before { border-radius: 0; }
+.pica-folder-back::after { display: none; }
+.pica-folder-front { border-radius: 0; box-shadow: inset 0 0 0 2px var(--front-line); }
+.pica-folder-front::before { content: ""; position: absolute; left: 18px; top: 18px; width: 30px; height: 8px; background: var(--ink); }
+.pica-card-folder:hover .pica-folder-front::before { background: var(--accent); width: 60px; }
+.pica-card-folder:hover .pica-folder-back { box-shadow: 10px 10px 0 var(--active); }
+.pica-card-name { font-weight: 800; font-size: 20px; letter-spacing: -0.02em; }
+.pica-card-count { font-size: 11.5px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; }
+.pica-paper, .pica-paper-image, .pica-card-link::after { border-radius: 0; }
+.pica-paper { box-shadow: 0 0 0 1px var(--front-line); }
+.is-empty .pica-papers::before { border-radius: 0; }
+.pica-paper-title { font-weight: 800; }
+.pica-card-note .pica-paper { border-top: 14px solid var(--ink); box-shadow: inset 0 0 0 1px var(--ink); }
+.pica-card-note:hover .pica-paper { border-top-color: var(--accent); box-shadow: inset 0 0 0 1px var(--ink), 10px 10px 0 var(--active); }
+
+@media (max-width: 860px) {
+  .pica-shell { align-content: start; }
+  .pica-sidebar { border-right: 0; border-bottom: 2px solid var(--ink); }
+  .pica-brand { margin: 0 -10px 10px; }
+  .pica-brand-link { padding: 14px 20px 10px; font-size: 18px; border-bottom-width: 5px; }
+  .pica-article h1 { font-size: 2.3em; border-top-width: 8px; }
+  .pica-card-name { font-size: 16px; }
+  .pica-card-count { font-size: 10px; letter-spacing: 0.08em; }
+  .pica-folder-front::before { left: 12px; top: 12px; width: 20px; height: 5px; }
+}
+@media (prefers-reduced-motion: reduce) { .pica-folder-back { transition: none; } }
+@media print {
+  :root:root:root {
+    color-scheme: light;
+    --bg: #fff; --sidebar: #fff; --ink: #000; --muted: #444; --faint: #666; --line: #bbb; --hover: #fff; --active: #eee;
+    --accent: #a0170a; --paper: #fff; --code: #f4f4f4; --callout-bg: #f7f7f7; --callout-border: #000; --callout-tip: #11573d;
+    --callout-warning: #6a4300; --callout-danger: #a0170a; --mark-bg: #fff2a8; --back-top: #ddd; --back-bottom: #ddd;
+    --front-top: #fff; --front-bottom: #fff; --front-edge: #000; --front-line: #000; --shadow: transparent; --shadow-deep: transparent;
+    --c-kw: #000; --c-st: #222; --c-co: #555; --c-fu: #000; --c-nu: #222; --c-ty: #222; --c-op: #333; --c-va: #000; --c-er: #000;
+  }
+  .pica-article h1 { border-top-width: 4px; }
+}
+code span.kw, code span.cf, code span.im { color: var(--c-kw); }
+code span.st, code span.ch, code span.sc, code span.vs, code span.ss { color: var(--c-st); }
+code span.co, code span.do, code span.an, code span.cv, code span.in, code span.wa { color: var(--c-co); }
+code span.fu, code span.bu, code span.at, code span.ex { color: var(--c-fu); }
+code span.dv, code span.bn, code span.fl, code span.cn { color: var(--c-nu); }
+code span.dt, code span.pp, code span.ot { color: var(--c-ty); }
+code span.op { color: var(--c-op); }
+code span.va { color: var(--c-va); }
+code span.al, code span.er { color: var(--c-er); }

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use pica_git::RemotePublishedSite;
 use rune::{El, ScrollSpec, Tx, col, row, spacer, text};
-use rune_kit::{Button, ButtonVariant, ComboboxOption, ControlSize};
+use rune_kit::{Button, ButtonVariant, ComboboxOption, ControlSize, SegmentedControl};
 
 use crate::i18n;
 use crate::text_bounds::BoundedElExt;
@@ -12,9 +12,10 @@ use super::super::DOCS_REPO_NAME;
 use super::super::repo_link::docs_site_address;
 use super::super::state::{GitHubHostAction, GitHubHostState};
 use super::super::view::open_site_or_notice;
+use super::look_view::look_view;
 use super::ops::resolve_local_source_for_published_file;
 use super::widgets::{MenuAction, Picker, more_menu, picker_view};
-use super::{PagesRepoSummary, PendingConfirm};
+use super::{PagesRepoSummary, PendingConfirm, SitePanel};
 
 /// The Published Sites tab: repository on top, sites on the left, the files of
 /// one site on the right.
@@ -53,24 +54,38 @@ where
     }
 
     let mut list = col()
-        .w(240.0)
+        .w(210.0)
         .shrink_by(0.0)
         .gap(2.0)
         .max_h(360.0)
         .scroll(ScrollSpec::default());
-    for (idx, site) in mgr.sites.iter().enumerate() {
-        list = list.child(site_row(
-            idx,
-            site,
-            mgr.selected_site == Some(idx),
+    if mgr.has_home_entry() {
+        list = list.child(entry_row(
+            "gh-mgr-site-home".to_owned(),
+            i18n::tr("github_manager.look_home"),
+            i18n::tr_fmt!("github_manager.look_home_meta", count => mgr.sites.len()),
+            mgr.look.home,
+            None,
             theme,
             access,
         ));
     }
-    let detail = mgr
-        .selected_site
-        .and_then(|idx| mgr.sites.get(idx))
-        .map(|site| site_detail(host, site, theme, access));
+    for (idx, site) in mgr.sites.iter().enumerate() {
+        list = list.child(site_row(
+            idx,
+            site,
+            !mgr.look.home && mgr.selected_site == Some(idx),
+            theme,
+            access,
+        ));
+    }
+    let detail = if mgr.look.home {
+        Some(home_detail(host, theme, access))
+    } else {
+        mgr.selected_site
+            .and_then(|idx| mgr.sites.get(idx))
+            .map(|site| site_detail(host, site, theme, access))
+    };
     root.child(
         row()
             .w_full()
@@ -284,7 +299,31 @@ where
         Some(pages) => i18n::tr_fmt!("github_manager.sites_pages_count", count => pages),
         None => i18n::tr_fmt!("github_manager.sites_files_count", count => site.files.len()),
     };
-    crate::ui_kit::button_base(format!("gh-mgr-site-{idx}"), label.clone(), theme)
+    entry_row(
+        format!("gh-mgr-site-{idx}"),
+        label,
+        meta,
+        selected,
+        Some(idx),
+        theme,
+        access,
+    )
+}
+
+/// One line of the list: the docs home (`site` is `None`) or a site.
+fn entry_row<S: 'static, F>(
+    key: String,
+    label: String,
+    meta: String,
+    selected: bool,
+    site: Option<usize>,
+    theme: WorkbenchTheme,
+    access: F,
+) -> El
+where
+    F: Fn(&mut S) -> &mut GitHubHostState + Copy + 'static,
+{
+    crate::ui_kit::button_base(key, label.clone(), theme)
         .w_full()
         .px(10.0)
         .py(7.0)
@@ -295,9 +334,7 @@ where
             rune::Color::TRANSPARENT
         })
         .on_press(move |s: &mut S| {
-            let mgr = &mut access(s).manager;
-            mgr.selected_site = Some(idx);
-            mgr.confirm = None;
+            access(s).manager.show_site(site);
         })
         .child(
             col()
@@ -317,6 +354,52 @@ where
                         .clamp_in_box(1),
                 ),
         )
+}
+
+fn home_detail<S: 'static, F>(host: &GitHubHostState, theme: WorkbenchTheme, access: F) -> El
+where
+    F: Fn(&mut S) -> &mut GitHubHostState + Copy + 'static,
+{
+    let mgr = &host.manager;
+    let url = mgr
+        .sites_pages
+        .as_ref()
+        .and_then(|summary| summary.pages.as_ref())
+        .map(|pages| pages.html_url.clone());
+    let header = row()
+        .w_full()
+        .min_w(0.0)
+        .center_y()
+        .gap(6.0)
+        .child(
+            text(i18n::tr("github_manager.look_home"))
+                .font(theme.heading_sm)
+                .color(theme.ink),
+        )
+        .child(spacer())
+        .children(url.map(|url| open_button(url, theme, access)));
+    let default_title = i18n::tr_fmt!("github.docs_index_title", login => &mgr.sites_repo_owner);
+    detail_column()
+        .child(header)
+        .child(look_view(host, default_title, theme, access))
+}
+
+fn detail_column() -> El {
+    col().grow(1.0).w(0.0).min_w(0.0).gap(8.0)
+}
+
+fn open_button<S: 'static, F>(url: String, theme: WorkbenchTheme, access: F) -> El
+where
+    F: Fn(&mut S) -> &mut GitHubHostState + Copy + 'static,
+{
+    Button::new(i18n::tr("github_manager.sites_open_url"))
+        .variant(ButtonVariant::Outline)
+        .control_size(ControlSize::Small)
+        .on_press(move |s: &mut S, tx: &mut Tx| {
+            open_site_or_notice(access(s), &url, tx);
+        })
+        .build(&theme.kit())
+        .key("gh-mgr-site-open-url")
 }
 
 fn site_detail<S: 'static, F>(
@@ -350,16 +433,7 @@ where
                 Some(folder) => docs_site_address(&pages.html_url, folder),
                 None => pages.html_url.clone(),
             };
-            header = header.child(
-                Button::new(i18n::tr("github_manager.sites_open_url"))
-                    .variant(ButtonVariant::Outline)
-                    .control_size(ControlSize::Small)
-                    .on_press(move |s: &mut S, tx: &mut Tx| {
-                        open_site_or_notice(access(s), &url, tx);
-                    })
-                    .build(&kit)
-                    .key("gh-mgr-site-open-url"),
-            );
+            header = header.child(open_button(url, theme, access));
         }
         let pending = PendingConfirm::DeleteSite {
             repo_url: summary.clone_url.clone(),
@@ -376,6 +450,35 @@ where
                 .build(&kit)
                 .key("gh-mgr-site-delete"),
         );
+    }
+
+    let panels = [
+        i18n::tr("github_manager.look_panel"),
+        i18n::tr_fmt!("github_manager.sites_files_count", count => site.files.len()),
+    ];
+    let panel = mgr.look.panel;
+    let detail = detail_column().child(header).child(
+        row().child(
+            SegmentedControl::new(&panels, Some(usize::from(panel == SitePanel::Files)))
+                .label(i18n::tr("github_manager.look_panel"))
+                .width(Some(200.0))
+                .on_pick(move |s: &mut S, idx: usize, _: &mut Tx| {
+                    access(s).manager.look.panel = if idx == 1 {
+                        SitePanel::Files
+                    } else {
+                        SitePanel::Look
+                    };
+                })
+                .build(&kit)
+                .key("gh-mgr-site-panels"),
+        ),
+    );
+    if panel == SitePanel::Look {
+        let default_title = site
+            .folder
+            .clone()
+            .unwrap_or_else(|| i18n::tr("github_manager.sites_root_site"));
+        return detail.child(look_view(host, default_title, theme, access));
     }
 
     let source_root = mgr
@@ -432,11 +535,5 @@ where
         }
         files = files.child(line);
     }
-    col()
-        .grow(1.0)
-        .w(0.0)
-        .min_w(0.0)
-        .gap(8.0)
-        .child(header)
-        .child(files)
+    detail.child(files)
 }

@@ -944,11 +944,24 @@ fn buttons_beside_text_fields_stay_inside_the_dialog() {
     .init(move || Harness { github })
     .args(Vec::<String>::new())
     .headless_runtime((1080.0, 760.0), Env::new(false, 1.0));
+    runtime.state.github.account = AccountState::SignedIn(pica_github::User {
+        id: 1,
+        login: "octo-cat".to_owned(),
+        name: None,
+    });
     for (panel, key) in [
-        (SyncPanel::Changes, "gh-mgr-sync-primary"),
-        (SyncPanel::Branches, "gh-mgr-create-branch-btn"),
+        (Some(SyncPanel::Changes), "gh-mgr-sync-primary"),
+        (Some(SyncPanel::Branches), "gh-mgr-create-branch-btn"),
+        (None, "gh-mgr-look-apply"),
     ] {
-        runtime.state.github.manager.sync_panel = panel;
+        let mgr = &mut runtime.state.github.manager;
+        match panel {
+            Some(panel) => mgr.sync_panel = panel,
+            None => {
+                mgr.seed_sites();
+                mgr.new_theme();
+            }
+        }
         runtime.invalidate();
         for _ in 0..60 {
             runtime.frame(1.0 / 60.0);
