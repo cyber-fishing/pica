@@ -113,6 +113,16 @@ impl Publisher {
         Ok(sites)
     }
 
+    /// Whether the planned branch has an overview page written by Pica, which
+    /// must be refreshed whenever a site is added or removed.
+    ///
+    /// # Errors
+    ///
+    /// [`GitError::UnsafePublishPath`] for a manifest behind a symbolic link.
+    pub fn has_overview(&self, plan: &PublishPlan) -> Result<bool, GitError> {
+        Ok(read_manifest(&plan.clone)?.contains("index.html"))
+    }
+
     /// Writes the files of `dir` (relative paths, regular files only, no
     /// links) at the branch root of the plan's clone, then refreshes the
     /// plan's change lists, tree and message. Pica owns a root file only if it
@@ -133,11 +143,42 @@ impl Publisher {
         dir: &Path,
         cancel: &CancelToken,
     ) -> Result<(), GitError> {
-        let Some(subdir) = plan.subdir.clone() else {
+        if plan.subdir.is_none() {
             return Err(GitError::InvalidPublishTarget(
                 "root files need a site folder, or they would replace the root site".to_owned(),
             ));
-        };
+        }
+        self.write_root_files(plan, dir, cancel)
+    }
+
+    /// Replaces the overview page Pica already keeps on the branch, for a plan
+    /// that is not about one site folder.
+    ///
+    /// # Errors
+    ///
+    /// [`GitError::RootFileNotOwned`] when the branch has no overview written
+    /// by Pica, and the errors of [`Self::add_root_files`].
+    pub fn refresh_overview(
+        &self,
+        plan: &mut PublishPlan,
+        dir: &Path,
+        cancel: &CancelToken,
+    ) -> Result<(), GitError> {
+        if !self.has_overview(plan)? {
+            return Err(GitError::RootFileNotOwned {
+                path: "index.html".to_owned(),
+            });
+        }
+        self.write_root_files(plan, dir, cancel)
+    }
+
+    fn write_root_files(
+        &self,
+        plan: &mut PublishPlan,
+        dir: &Path,
+        cancel: &CancelToken,
+    ) -> Result<(), GitError> {
+        let subdir = plan.subdir.clone();
         let files = tree::site_files(dir)?;
         if let Some(file) = files.iter().find(|file| !is_root_file(file)) {
             return Err(unsafe_path(file));
@@ -154,7 +195,9 @@ impl Publisher {
         let protected = |path: &str| {
             path == MANIFEST
                 || path == tree::MANIFEST
-                || in_folder(path, &subdir)
+                || subdir
+                    .as_deref()
+                    .is_some_and(|folder| in_folder(path, folder))
                 || site_folders.iter().any(|folder| in_folder(path, folder))
         };
         // Check everything before the first write.
@@ -216,15 +259,26 @@ impl Publisher {
             text.push('\n');
         }
         tree::write_if_changed(&tree::contained(clone, MANIFEST)?, text.as_bytes(), cancel)?;
+        self.restage(&repo, plan, cancel)
+    }
+
+    /// Stages everything in the plan's clone and refreshes the plan's change
+    /// lists, tree and message.
+    pub(super) fn restage(
+        &self,
+        repo: &crate::repo::Repo,
+        plan: &mut PublishPlan,
+        cancel: &CancelToken,
+    ) -> Result<(), GitError> {
         self.git(
-            &repo,
+            repo,
             Kind::Write,
             "add",
             ["add", "--all", "--force", "--", "."],
             cancel,
         )?;
         let diff = self.git(
-            &repo,
+            repo,
             Kind::Read,
             "diff",
             [
@@ -239,7 +293,7 @@ impl Publisher {
         )?;
         let changes = parse_changes(&diff.stdout, plan.subdir.as_deref())?;
         let tree_id = self
-            .git(&repo, Kind::Read, "write-tree", ["write-tree"], cancel)?
+            .git(repo, Kind::Read, "write-tree", ["write-tree"], cancel)?
             .text()
             .trim()
             .to_owned();

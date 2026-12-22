@@ -152,6 +152,8 @@ fn service_for(root: &Path) -> PublishService {
             config: WorkspaceConfig::default(),
             environment: Arc::new(FakeExport),
             git: GitConfig::system().with_push(PushCommand::SendPack),
+            note_css: String::new(),
+            custom_syntax: Default::default(),
         },
     )
 }

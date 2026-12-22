@@ -1,5 +1,6 @@
 //! Writing the pages of a site into its staging folder.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -8,6 +9,7 @@ use pica_markdown::outline;
 use pica_workspace::SiteVisibility;
 use serde_json::Value;
 
+use super::appearance::{DEFAULT_STYLE, SITE_STYLE_PATH};
 use super::base::BaseUrl;
 use super::layout::{self, Here};
 use super::links::LinkRewriter;
@@ -29,6 +31,11 @@ use crate::portable::{
     place_stylesheet_text, place_theme, prepare_portable,
 };
 use crate::runtime::ReadyRuntime;
+
+/// The URL of the theme stylesheet in a page `prefix` below the root.
+pub(super) fn style_url(prefix: &str) -> PathBuf {
+    PathBuf::from(format!("{prefix}{SITE_STYLE_PATH}"))
+}
 
 /// The layout, card and typography stylesheet of every site page.
 pub(super) const SITE_CSS: &str = include_str!("site.css");
@@ -115,7 +122,7 @@ impl Build<'_> {
         let (issues, mut assets) = self.prepare_pages(|_, _| {}, |_| {})?;
         assets.insert(PortableStore::asset_name(
             "pica-site.css",
-            SITE_CSS.as_bytes(),
+            self.stylesheet().as_bytes(),
         ));
         assets.insert(PortableStore::asset_name(
             "pica-theme.css",
@@ -124,6 +131,7 @@ impl Build<'_> {
         let mut paths: Vec<_> = assets
             .into_iter()
             .map(|name| format!("{ASSETS_DIRECTORY}/{name}"))
+            .chain([SITE_STYLE_PATH.to_owned()])
             .collect();
         paths.sort_unstable();
         Ok((issues, paths))
@@ -247,6 +255,7 @@ impl Build<'_> {
         let had_title = document.remove_title();
         if self.writer.is_some() {
             stylesheets.push(self.site_css(&prefix)?);
+            stylesheets.push(style_url(&prefix));
         } else {
             assets.extend(images.asset_names().map(str::to_owned));
         }
@@ -346,6 +355,7 @@ impl Build<'_> {
                 base_path,
             )?,
             self.site_css(base_path)?,
+            style_url(base_path),
         ];
         let mut missing = generated::not_found_document(site_title, base_path, self.job.theme);
         let writer = self.writer()?;
@@ -380,6 +390,7 @@ impl Build<'_> {
         let folders = tree.folders().len() - 1;
         let summary = SiteSummary::new(site_title, tree.pages.len(), folders, papers);
         self.write(SITE_SUMMARY, &summary.to_json())?;
+        self.write(SITE_STYLE_PATH, DEFAULT_STYLE)?;
         if self.job.nojekyll {
             self.write(".nojekyll", "")?;
         }
@@ -414,6 +425,7 @@ impl Build<'_> {
                 &prefix,
             )?,
             self.site_css(&prefix)?,
+            style_url(&prefix),
         ];
         let writer = self.writer()?;
         self.convert(
@@ -432,9 +444,19 @@ impl Build<'_> {
             self.writer()?.directory,
             self.budget,
             "pica-site.css",
-            SITE_CSS,
+            &self.stylesheet(),
             prefix,
         )
+    }
+
+    /// The text of the site stylesheet. Its asset name is a hash of this, so
+    /// the preview and the written file must both read it from here.
+    fn stylesheet(&self) -> Cow<'static, str> {
+        if self.job.note_css.is_empty() {
+            Cow::Borrowed(SITE_CSS)
+        } else {
+            Cow::Owned(format!("{SITE_CSS}\n{}", self.job.note_css))
+        }
     }
 
     fn writer(&self) -> Result<&Writer<'_>, ExportError> {

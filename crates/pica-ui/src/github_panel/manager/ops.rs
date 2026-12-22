@@ -1,10 +1,11 @@
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
+use pica_export::DocsAppearance;
 use pica_git::{
-    CancelToken, ConflictResolution, GitConfig, GitError, MergeOutcome, MergePreview,
-    OverwriteDirection, OverwritePreview, OverwriteResult, Publisher, PushCommand,
-    RemotePublishedSite, Repo as GitRepo, Timeouts,
+    CancelToken, ConflictResolution, FileChange, FileChangeKind, GitConfig, GitError, MergeOutcome,
+    MergePreview, OverwriteDirection, OverwritePreview, OverwriteResult, Publisher, PushCommand,
+    Repo as GitRepo, Timeouts,
 };
 use pica_github::{
     BranchSummary, FileCommitResult, FileContent, Pages, PagesSource, Repo, RepoTree,
@@ -15,7 +16,8 @@ use crate::i18n;
 use super::super::PAGES_BRANCH;
 use super::super::repo_link::{describe_git_error, explain_account_error};
 use super::super::service::{AccountError, GitHubService};
-use super::{LocalGitSnapshot, PagesRepoSummary};
+use super::sync_toolbar::repo_label;
+use super::{LocalGitSnapshot, PagesRepoSummary, SiteListing};
 
 const COMMIT_LOG_LIMIT: usize = 25;
 
@@ -41,7 +43,7 @@ pub(super) fn load_sites_for_repo(
     cancel: &CancelToken,
 ) -> (
     Option<PagesRepoSummary>,
-    Result<Vec<RemotePublishedSite>, String>,
+    Result<SiteListing, String>,
     Option<AccountError>,
 ) {
     let pages = match service.repo_pages(owner, name) {
@@ -75,42 +77,15 @@ pub(super) fn load_sites_for_repo(
     let publisher = Publisher::new(git_config(push_command));
     let sites = publisher
         .list_published_sites(cache_dir, clone_url, &branch, auth.as_ref(), cancel)
+        .and_then(|sites| {
+            let looks = match publisher.listed_appearance(cache_dir, clone_url, &branch)? {
+                Some(text) => DocsAppearance::parse(&text).map_err(|err| err.to_string()),
+                None => Ok(DocsAppearance::default()),
+            };
+            Ok(SiteListing { sites, looks })
+        })
         .map_err(|err| describe_git_error(&err));
     (Some(summary), sites, None)
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn delete_published_site_or_files(
-    service: &dyn GitHubService,
-    cache_dir: &Path,
-    repo_url: &str,
-    branch: &str,
-    subdir: Option<&str>,
-    paths: Option<&[String]>,
-    push_command: PushCommand,
-    cancel: &CancelToken,
-) -> (Result<(), String>, Option<AccountError>) {
-    let auth = match service.git_auth() {
-        Ok(auth) => auth,
-        Err(err) => return (Err(explain_account_error(&err)), Some(err)),
-    };
-    let publisher = Publisher::new(git_config(push_command));
-    let plan = match publisher.plan_delete_published(
-        cache_dir,
-        repo_url,
-        branch,
-        subdir,
-        paths,
-        auth.as_ref(),
-        cancel,
-    ) {
-        Ok(plan) => plan,
-        Err(err) => return (Err(describe_git_error(&err)), None),
-    };
-    match publisher.push(&plan, cancel, auth.as_ref()) {
-        Ok(_) => (Ok(()), None),
-        Err(err) => (Err(describe_git_error(&err)), None),
-    }
 }
 
 pub(super) fn enable_repo_pages(
@@ -273,7 +248,7 @@ pub(super) fn resolve_local_source_for_published_file(
 }
 
 // ---------------------------------------------------------------------------
-// Local Workspace Git Operations (Tab 3 & Tab 4)
+// Local Workspace Git Operations
 // ---------------------------------------------------------------------------
 
 fn open_repo(
@@ -298,7 +273,11 @@ pub(super) fn load_local_git_snapshot(
             log: Vec::new(),
         });
     };
-    let status = repo.status(cancel).map_err(|e| describe_git_error(&e))?;
+    let mut status = repo.status(cancel).map_err(|e| describe_git_error(&e))?;
+    // A merge is committed as a whole, so then everything must stay visible.
+    if !status.is_merging {
+        status.files.retain(|file| !is_clutter(file));
+    }
     let branches = repo
         .list_branches(cancel)
         .map_err(|e| describe_git_error(&e))?;
@@ -311,6 +290,36 @@ pub(super) fn load_local_git_snapshot(
         branches,
         log,
     })
+}
+
+/// New files that are no notes: Finder's folder settings and Pica's own local
+/// records. Once such a file is in the repository its changes do show.
+fn is_clutter(file: &FileChange) -> bool {
+    let new = file.staged.is_none() && file.unstaged == Some(FileChangeKind::Untracked);
+    new && file
+        .path
+        .split('/')
+        .any(|part| matches!(part, ".DS_Store" | ".pica-publish" | ".pica-cache"))
+}
+
+/// Reads where each folder is backed up. A folder that cannot be read is left
+/// out, so it is not shown as "not backed up".
+pub(super) fn load_folder_repos(
+    folders: Vec<PathBuf>,
+    push_command: PushCommand,
+    cancel: &CancelToken,
+) -> Vec<(PathBuf, Option<String>)> {
+    folders
+        .into_iter()
+        .filter(|folder| folder.is_dir())
+        .filter_map(|folder| {
+            let remote = match open_repo(&folder, push_command, cancel).ok()? {
+                Some(repo) => repo.origin_url(cancel).ok()?,
+                None => None,
+            };
+            Some((folder, remote.as_deref().map(repo_label)))
+        })
+        .collect()
 }
 
 pub(super) fn load_file_diff(
@@ -378,15 +387,20 @@ pub(super) fn git_pull(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// A commit to create before pushing. `paths: None` takes every change.
+pub(super) struct CommitRequest {
+    pub message: String,
+    pub paths: Option<Vec<String>>,
+}
+
+/// Commits (when asked) and pushes to `remote` (when given).
 pub(super) fn git_commit_and_push(
     service: &dyn GitHubService,
     root: &Path,
     push_command: PushCommand,
     remote: Option<&str>,
     branch: &str,
-    message: &str,
-    has_changes: bool,
+    commit: Option<&CommitRequest>,
     cancel: &CancelToken,
 ) -> (Result<String, String>, Option<AccountError>) {
     let repo = match open_repo(root, push_command, cancel) {
@@ -394,33 +408,29 @@ pub(super) fn git_commit_and_push(
         Ok(None) => return (Err(i18n::tr("github_manager.sync_not_git_repo")), None),
         Err(err) => return (Err(err), None),
     };
-    let mut summary = String::new();
-    if has_changes {
-        match repo.stage_and_commit(None, message, cancel) {
-            Ok(sha) => {
-                let short: String = sha.chars().take(7).collect();
-                summary = format!("Committed {short}");
-            }
-            Err(err) => return (Err(describe_git_error(&err)), None),
-        }
+    if let Some(request) = commit
+        && let Err(err) = repo.stage_and_commit(request.paths.as_deref(), &request.message, cancel)
+    {
+        return (Err(describe_git_error(&err)), None);
     }
     let Some(remote_name) = remote else {
-        return (Ok(summary), None);
+        return (Ok(i18n::tr("github_manager.done_committed")), None);
+    };
+    // The commit is already safe locally, so a failed push must say so.
+    let push_failed = |reason: String| {
+        if commit.is_some() {
+            i18n::tr_fmt!("github_manager.sync_committed_not_pushed", reason => &reason)
+        } else {
+            reason
+        }
     };
     let auth = match service.git_auth() {
         Ok(auth) => auth,
-        Err(err) => return (Err(explain_account_error(&err)), Some(err)),
+        Err(err) => return (Err(push_failed(explain_account_error(&err))), Some(err)),
     };
     match repo.push_branch(remote_name, branch, None, auth.as_ref(), cancel) {
-        Ok(()) => {
-            let msg = if summary.is_empty() {
-                format!("Pushed {branch} → {remote_name}")
-            } else {
-                format!("{summary} · pushed {branch} → {remote_name}")
-            };
-            (Ok(msg), None)
-        }
-        Err(err) => (Err(describe_git_error(&err)), None),
+        Ok(()) => (Ok(i18n::tr("github_manager.done_pushed")), None),
+        Err(err) => (Err(push_failed(describe_git_error(&err))), None),
     }
 }
 

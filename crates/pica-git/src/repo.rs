@@ -55,7 +55,8 @@ pub struct Repo {
 }
 
 /// The variables that make git use `git_dir` and `work_tree` and nothing
-/// found by walking up from the working directory.
+/// found by walking up from the working directory, and keep published files
+/// byte for byte (Git for Windows converts line endings by default).
 pub(crate) fn pinned_env(
     git_dir: &Path,
     work_tree: &Path,
@@ -65,6 +66,9 @@ pub(crate) fn pinned_env(
         ("GIT_DIR".into(), git_dir.into()),
         ("GIT_WORK_TREE".into(), work_tree.into()),
         ("GIT_CEILING_DIRECTORIES".into(), ceiling.into()),
+        ("GIT_CONFIG_COUNT".into(), "1".into()),
+        ("GIT_CONFIG_KEY_0".into(), "core.autocrlf".into()),
+        ("GIT_CONFIG_VALUE_0".into(), "false".into()),
     ]
 }
 
@@ -129,6 +133,20 @@ impl Repo {
             Some(ceiling) => call.with_env(pinned_env(&self.git_dir, &self.workspace, ceiling)),
             None => call,
         }
+    }
+
+    /// Like [`Self::call`], but runs from the repository root, for arguments that
+    /// are repository-relative paths (as reported by `status`). The workspace may
+    /// be a subfolder, where git would resolve them against the wrong directory.
+    pub(crate) fn call_at_root<I, S>(&self, kind: Kind, args: I) -> Call<'_>
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<std::ffi::OsString>,
+    {
+        if self.ceiling.is_some() {
+            return self.call(kind, args);
+        }
+        Call::new(&self.root, kind, args)
     }
 
     /// Takes the single write slot of this repository.

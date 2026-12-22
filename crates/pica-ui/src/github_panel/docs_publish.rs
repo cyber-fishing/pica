@@ -5,7 +5,9 @@ use std::time::Duration;
 use pica_export::{DocsSite, ExportError, SITE_SUMMARY, SiteBuildProgress};
 use pica_git::{GitConfig, GitError, Timeouts, github_pages_url};
 use pica_github::Repo;
-use pica_publish::{ConfigValues, GITHUB_PAGES_KIND, PublishContext, PublishService, Registry};
+use pica_publish::{
+    ConfigValues, GITHUB_PAGES_KIND, PublishContext, PublishService, Registry, dress_page,
+};
 
 use crate::i18n;
 
@@ -84,6 +86,9 @@ pub(super) fn prepare_docs_site(
             let base_plan = publisher
                 .plan(&target, auth.as_ref(), &cancel.git)
                 .map_err(map_docs_git_err)?;
+            // The local preview shows the theme the site will have.
+            let looks = publisher.appearance();
+            dress_page(&target.site, &looks.stylesheet(Some(&folder))).map_err(DocsRunError::Io)?;
             let (merged, conflict, skipped) = add_docs_root(
                 &DocsRootServices {
                     publisher: publisher.as_ref(),
@@ -170,11 +175,14 @@ fn add_docs_root(
             summary: s.summary,
         })
         .collect();
+    let looks = services.publisher.appearance();
+    let title = looks.home_title().unwrap_or(index_title);
     let root_dir = fresh_dir(&services.work_root.join("root")).map_err(DocsRunError::Io)?;
     services
         .builder
-        .build_index(&root_dir, index_title, sites, &cancel.export)
+        .build_index(&root_dir, title, sites, &cancel.export)
         .map_err(map_docs_export_err)?;
+    dress_page(&root_dir, &looks.stylesheet(None)).map_err(DocsRunError::Io)?;
     if cancel.is_cancelled() {
         return Err(DocsRunError::Cancelled);
     }
@@ -294,6 +302,8 @@ pub(super) fn record_github_pages_publish(context: &DocsPublishContext, url: &st
             config: context.config,
             environment: Arc::clone(&context.environment),
             git,
+            note_css: context.note_css.clone(),
+            custom_syntax: context.custom_syntax.clone(),
         },
     );
     let _ = service.record_published(

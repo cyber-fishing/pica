@@ -1,3 +1,5 @@
 # The export runtime manifest hashes these repository files byte for byte.
 export-runtime/licenses/** -text
 export-runtime/templates/** -text
+# Embedded in published sites, which must not depend on the build machine.
+crates/pica-export/src/site/**/*.css text eol=lf

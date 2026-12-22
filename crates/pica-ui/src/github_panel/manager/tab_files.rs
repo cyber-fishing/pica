@@ -1,26 +1,27 @@
 use std::sync::Arc;
 
 use pica_github::TreeEntryKind;
-use rune::{El, ScrollSpec, Tx, col, row, text, text_input};
+use rune::{El, ScrollSpec, col, icon, row, spacer, text, text_input};
 use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, Callout, ControlSize, SegmentedControl, TextInput,
+    Button, ButtonVariant, Callout, ComboboxOption, ControlSize, IconButton, IconButtonVariant,
+    TextInput, glyphs,
 };
 
 use crate::i18n;
 use crate::text_bounds::BoundedElExt;
 use crate::theme::{WorkbenchTheme, focus_color};
-use crate::ui_kit::{Tone, action_chip};
 
 use super::super::state::GitHubHostState;
-use super::{PendingConfirm, RepoVisibilityFilter};
+use super::PendingConfirm;
+use super::file_tree::{TreeRow, visible_rows};
+use super::widgets::{Picker, beside_button, picker_view};
 
-// ---------------------------------------------------------------------------
-// Tab 2: Account-Wide All-Repos File & Document Manager
-// ---------------------------------------------------------------------------
-
+/// The Repository Files tab: repository and branch on top, folder tree on the
+/// left, one file on the right.
 pub(super) fn tab_files_view<S: 'static, F>(
     host: &GitHubHostState,
     theme: WorkbenchTheme,
+    popups: &mut Vec<El>,
     access: F,
 ) -> El
 where
@@ -29,119 +30,115 @@ where
     let kit = theme.kit();
     let mgr = &host.manager;
 
-    // Column 1: Account-wide repository list with search + visibility filter.
-    let vis_labels = [
-        "*".to_owned(),
-        i18n::tr("github_manager.files_public_badge"),
-        i18n::tr("github_manager.files_private_badge"),
-    ];
-    let mut repo_col = col()
-        .w(210.0)
-        .shrink_by(0.0)
-        .gap(6.0)
-        .child(
-            text(i18n::tr("github_manager.files_select_repo"))
-                .font(theme.label_sm)
-                .color(theme.ink),
-        )
-        .child(
-            TextInput::new(&mgr.repo_filter)
-                .label(i18n::tr("github_manager.files_select_repo"))
-                .placeholder(i18n::tr("github_manager.files_search_placeholder"))
-                .width(None)
-                .on_edit(move |s: &mut S| &mut access(s).manager.repo_filter)
-                .build(&kit)
-                .key("gh-mgr-repo-filter"),
-        )
-        .child(
-            SegmentedControl::new(&vis_labels, Some(mgr.repo_visibility_filter.index()))
-                .label(i18n::tr("github.visibility"))
-                .width(None)
-                .on_pick(move |s: &mut S, idx: usize, _: &mut Tx| {
-                    access(s).manager.repo_visibility_filter =
-                        RepoVisibilityFilter::from_index(idx);
-                })
-                .build(&kit)
-                .key("gh-mgr-repo-vis-filter"),
-        );
-
-    let mut repo_list = col()
-        .w_full()
-        .gap(4.0)
-        .max_h(330.0)
-        .scroll(ScrollSpec::default());
-    for (idx, repo) in mgr.filtered_repos() {
-        let selected = mgr.selected_repo == Some(idx);
-        let badge = if repo.private {
-            i18n::tr("github_manager.files_private_badge")
-        } else {
-            i18n::tr("github_manager.files_public_badge")
-        };
-        let label = format!("{}/{}", repo.owner, repo.name);
-        repo_list = repo_list.child(
-            crate::ui_kit::button_base(format!("gh-mgr-repo-{idx}"), label.clone(), theme)
-                .w_full()
-                .px(8.0)
-                .py(6.0)
-                .radius(5.0)
-                .gap(6.0)
-                .center_y()
-                .fill(if selected { theme.raised } else { theme.sunken })
-                .on_press(move |s: &mut S| {
-                    let gh = access(s);
-                    let svc = Arc::clone(&gh.service);
-                    gh.manager.select_repo(idx, svc);
-                })
-                .child(
-                    text(label)
-                        .font(theme.caption_strong)
-                        .color(theme.ink)
-                        .clamp_in_box(1)
-                        .grow(1.0),
-                )
-                .child(
-                    Badge::new(badge)
-                        .variant(if repo.private {
-                            BadgeVariant::Accent
-                        } else {
-                            BadgeVariant::Subtle
-                        })
-                        .build(&kit),
-                ),
-        );
-    }
-    repo_col = repo_col.child(repo_list);
-
-    // Column 2: Branch selector + file search + New File + file tree.
-    let mut tree_col = col().w(230.0).shrink_by(0.0).gap(6.0);
-    let mut branch_row = row().w_full().gap(4.0).flex_wrap().center_y().child(
-        text(i18n::tr("github_manager.files_select_branch"))
-            .font(theme.caption)
-            .color(theme.muted),
+    let repo_options: Vec<ComboboxOption> = mgr
+        .repos
+        .iter()
+        .map(|repo| {
+            let slug = format!("{}/{}", repo.owner, repo.name);
+            ComboboxOption::new(slug.clone(), slug).detail(if repo.private {
+                i18n::tr("github_manager.files_private_badge")
+            } else {
+                String::new()
+            })
+        })
+        .collect();
+    let current_repo = mgr
+        .selected_repo()
+        .map(|repo| format!("{}/{}", repo.owner, repo.name));
+    let repo_picker = picker_view(
+        Picker {
+            key: "gh-mgr-repo",
+            label: i18n::tr("github_manager.files_select_repo"),
+            placeholder: i18n::tr("github_manager.files_select_repo"),
+            width: 300.0,
+            state: &mgr.repo_picker,
+            options: &repo_options,
+            current: current_repo.as_deref(),
+            disabled: mgr.busy,
+        },
+        &kit,
+        popups,
+        access,
+        |m| &mut m.repo_picker,
+        |h, id| {
+            let found = h
+                .manager
+                .repos
+                .iter()
+                .position(|r| format!("{}/{}", r.owner, r.name) == id);
+            if let Some(index) = found
+                && h.manager.selected_repo != Some(index)
+            {
+                let svc = Arc::clone(&h.service);
+                h.manager.select_repo(index, svc);
+            }
+        },
     );
-    for (bidx, branch) in mgr.branches.iter().take(6).enumerate() {
-        let active = mgr.selected_branch.as_deref() == Some(branch.name.as_str());
-        let bname = branch.name.clone();
-        branch_row = branch_row.child(action_chip(
-            format!("gh-mgr-branch-pick-{bidx}"),
-            branch.name.clone(),
-            if active { Tone::Accent } else { Tone::Subtle },
-            active,
-            mgr.busy,
-            theme,
-            move |s: &mut S| {
-                let gh = access(s);
-                let svc = Arc::clone(&gh.service);
-                gh.manager.select_branch(bname.clone(), svc);
-            },
-        ));
-    }
-    tree_col = tree_col.child(branch_row).child(
+    let branch_options: Vec<ComboboxOption> = mgr
+        .branches
+        .iter()
+        .map(|b| ComboboxOption::new(b.name.clone(), b.name.clone()))
+        .collect();
+    let branch_picker = picker_view(
+        Picker {
+            key: "gh-mgr-repo-branch",
+            label: i18n::tr("github_manager.files_select_branch"),
+            placeholder: i18n::tr("github_manager.files_select_branch"),
+            width: 180.0,
+            state: &mgr.repo_branch_picker,
+            options: &branch_options,
+            current: mgr.selected_branch.as_deref(),
+            disabled: mgr.busy || mgr.branches.is_empty(),
+        },
+        &kit,
+        popups,
+        access,
+        |m| &mut m.repo_branch_picker,
+        |h, id| {
+            if h.manager.selected_branch.as_deref() != Some(id) {
+                let svc = Arc::clone(&h.service);
+                h.manager.select_branch(id.to_owned(), svc);
+            }
+        },
+    );
+
+    col()
+        .w_full()
+        .min_w(0.0)
+        .gap(12.0)
+        .child(
+            row()
+                .w_full()
+                .min_w(0.0)
+                .center_y()
+                .gap(6.0)
+                .child(repo_picker)
+                .child(branch_picker),
+        )
+        .child(
+            row()
+                .w_full()
+                .min_w(0.0)
+                .items_start()
+                .gap(12.0)
+                .child(tree_pane(host, theme, access))
+                .child(file_pane(host, theme, access)),
+        )
+}
+
+fn tree_pane<S: 'static, F>(host: &GitHubHostState, theme: WorkbenchTheme, access: F) -> El
+where
+    F: Fn(&mut S) -> &mut GitHubHostState + Copy + 'static,
+{
+    let kit = theme.kit();
+    let mgr = &host.manager;
+    let new_file = i18n::tr("github_manager.files_new_file");
+    let pane = col().w(280.0).shrink_by(0.0).gap(6.0).child(
         row()
             .w_full()
-            .gap(6.0)
+            .gap(4.0)
             .center_y()
-            .child(
+            .child(beside_button(
                 TextInput::new(&mgr.file_search)
                     .label(i18n::tr("github_manager.files_search_placeholder"))
                     .placeholder(i18n::tr("github_manager.files_search_placeholder"))
@@ -149,211 +146,271 @@ where
                     .on_edit(move |s: &mut S| &mut access(s).manager.file_search)
                     .build(&kit)
                     .key("gh-mgr-file-search"),
-            )
+            ))
             .child(
-                Button::new(i18n::tr("github_manager.files_new_file"))
-                    .variant(ButtonVariant::Outline)
-                    .control_size(ControlSize::Small)
-                    .disabled(mgr.selected_repo.is_none() || mgr.selected_branch.is_none())
+                IconButton::new(&glyphs::PLUS)
+                    .variant(IconButtonVariant::GhostMuted)
+                    .control_size(ControlSize::Regular)
+                    .label(new_file.clone())
+                    .help(new_file)
+                    .disabled(mgr.busy || mgr.selected_branch.is_none())
                     .on_press(move |s: &mut S| access(s).manager.begin_new_file())
                     .build(&kit)
                     .key("gh-mgr-file-new"),
             ),
     );
+    let Some(tree) = &mgr.tree else {
+        let message = if mgr.files_loading || mgr.repos_loading {
+            i18n::tr("github_manager.loading")
+        } else {
+            i18n::tr("github_manager.files_empty")
+        };
+        return pane.child(crate::ui_kit::empty_state(
+            "gh-mgr-tree-pending",
+            message,
+            None,
+            theme,
+        ));
+    };
+    let files = tree
+        .entries
+        .iter()
+        .filter(|e| e.kind == TreeEntryKind::Blob)
+        .map(|e| e.path.as_str());
+    let (rows, hidden) = visible_rows(files, &mgr.expanded_dirs, &mgr.file_search.text);
+    if rows.is_empty() {
+        return pane.child(crate::ui_kit::empty_state(
+            "gh-mgr-tree-empty",
+            i18n::tr("github_manager.files_empty"),
+            None,
+            theme,
+        ));
+    }
+    let mut list = col()
+        .key("gh-mgr-tree")
+        .w_full()
+        .gap(1.0)
+        .max_h(360.0)
+        .scroll(ScrollSpec::default());
+    for entry in rows {
+        let selected =
+            entry.folder.is_none() && mgr.selected_file_path.as_deref() == Some(&entry.path);
+        list = list.child(tree_row(entry, selected, theme, access));
+    }
+    let note = |message: String| {
+        text(message)
+            .font(theme.caption)
+            .color(theme.muted)
+            .wrap_anywhere()
+    };
+    pane.child(list)
+        .children(
+            (hidden > 0).then(|| note(i18n::tr_fmt!("github_manager.files_more", count => hidden))),
+        )
+        .children(
+            tree.truncated
+                .then(|| note(i18n::tr("github_manager.files_truncated"))),
+        )
+}
 
-    let filter = mgr.file_search.text.trim().to_ascii_lowercase();
-    let blobs: Vec<&pica_github::TreeEntry> = mgr
-        .tree
-        .as_ref()
-        .map(|t| {
-            t.entries
-                .iter()
-                .filter(|e| {
-                    e.kind == TreeEntryKind::Blob
-                        && (filter.is_empty() || e.path.to_ascii_lowercase().contains(&filter))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-
-    if blobs.is_empty() {
-        tree_col = tree_col.child(
-            crate::ui_kit::sunken_card(theme).child(
-                text(i18n::tr("github_manager.files_empty"))
-                    .font(theme.detail)
-                    .color(theme.muted),
-            ),
-        );
-    } else {
-        let mut file_list = col()
+fn tree_row<S: 'static, F>(entry: TreeRow, selected: bool, theme: WorkbenchTheme, access: F) -> El
+where
+    F: Fn(&mut S) -> &mut GitHubHostState + Copy + 'static,
+{
+    let glyph = match entry.folder {
+        Some(true) => &glyphs::FOLDER_OPEN,
+        Some(false) => &glyphs::FOLDER,
+        None => &glyphs::FILE_TEXT,
+    };
+    let is_folder = entry.folder.is_some();
+    let path = entry.path.clone();
+    let mut line =
+        crate::ui_kit::button_base(format!("gh-mgr-tree-{}", entry.path), entry.path, theme)
             .w_full()
-            .gap(3.0)
-            .max_h(330.0)
-            .scroll(ScrollSpec::default());
-        for (fidx, entry) in blobs.iter().take(200).enumerate() {
-            let selected = mgr.selected_file_path.as_deref() == Some(entry.path.as_str());
-            let path = entry.path.clone();
-            file_list = file_list.child(
-                crate::ui_kit::button_base(format!("gh-mgr-tree-{fidx}"), path.clone(), theme)
-                    .w_full()
-                    .px(8.0)
-                    .py(5.0)
-                    .radius(5.0)
-                    .fill(if selected { theme.raised } else { theme.sunken })
-                    .on_press(move |s: &mut S| {
-                        let gh = access(s);
-                        let svc = Arc::clone(&gh.service);
-                        gh.manager.open_remote_file(path.clone(), svc);
-                    })
-                    .child(
-                        text(entry.path.clone())
-                            .font(theme.mono_sm)
-                            .color(theme.ink)
-                            .clamp_in_box(1),
-                    ),
-            );
-        }
-        tree_col = tree_col.child(file_list);
+            .min_w(0.0)
+            .pl(8.0 + entry.depth as f32 * 14.0)
+            .pr(8.0)
+            .py(4.0)
+            .radius(5.0)
+            .gap(6.0)
+            .center_y()
+            .fill(if selected {
+                theme.selection
+            } else {
+                rune::Color::TRANSPARENT
+            })
+            .on_press(move |s: &mut S| {
+                let gh = access(s);
+                if is_folder {
+                    gh.manager.toggle_dir(&path);
+                } else {
+                    let svc = Arc::clone(&gh.service);
+                    gh.manager.open_remote_file(path.clone(), svc);
+                }
+            });
+    if let Some(open) = entry.folder {
+        line = line.expanded(open);
+    }
+    line.child(icon(glyph, 14.0).color(theme.muted)).child(
+        text(entry.name)
+            .font(theme.detail)
+            .color(theme.ink)
+            .clamp_in_box(1)
+            .grow(1.0),
+    )
+}
+
+fn file_pane<S: 'static, F>(host: &GitHubHostState, theme: WorkbenchTheme, access: F) -> El
+where
+    F: Fn(&mut S) -> &mut GitHubHostState + Copy + 'static,
+{
+    let kit = theme.kit();
+    let mgr = &host.manager;
+    let mut pane = col().grow(1.0).w(0.0).min_w(0.0).gap(8.0);
+
+    if !mgr.new_file_mode && mgr.loaded_file.is_none() {
+        let message = if mgr.selected_file_path.is_some() && mgr.files_loading {
+            i18n::tr("github_manager.loading")
+        } else {
+            i18n::tr("github_manager.files_pick")
+        };
+        return pane.child(crate::ui_kit::empty_state(
+            "gh-mgr-file-none",
+            message,
+            None,
+            theme,
+        ));
     }
 
-    // Column 3: File editor / binary notice / commit controls.
-    let mut editor_col = crate::ui_kit::sunken_card(theme)
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(8.0);
+    let dirty = mgr.draft_dirty();
     if mgr.new_file_mode {
-        editor_col = editor_col.child(
+        pane = pane.child(
             TextInput::new(&mgr.new_file_path)
-                .label(i18n::tr("github_manager.files_new_file"))
+                .label(i18n::tr("github_manager.files_path_label"))
                 .placeholder(i18n::tr("github_manager.files_path_placeholder"))
                 .width(None)
                 .on_edit(move |s: &mut S| &mut access(s).manager.new_file_path)
                 .build(&kit)
                 .key("gh-mgr-new-file-path"),
         );
-    } else if let Some(path) = &mgr.selected_file_path {
-        editor_col = editor_col.child(
-            text(path.clone())
-                .font(theme.mono_sm)
-                .color(theme.ink)
-                .wrap_anywhere(),
-        );
+    }
+    if let Some(loaded) = &mgr.loaded_file {
+        pane = pane.child(loaded_file_header(host, loaded, dirty, theme, access));
     }
 
     let is_binary = mgr.loaded_file.as_ref().is_some_and(|f| f.text().is_none());
-    let editable = mgr.new_file_mode || (mgr.loaded_file.is_some() && !is_binary);
-
     if is_binary {
-        editor_col = editor_col.child(
+        return pane.child(
             Callout::info()
                 .description(i18n::tr("github_manager.files_binary_notice"))
                 .build(&kit),
         );
-    } else if editable {
-        let editor = text_input(&mgr.file_editor, theme.mono_sm)
-            .key("gh-mgr-file-editor")
-            .role("textbox")
-            .label(i18n::tr("github_manager.tab_files"))
-            .color(theme.ink)
-            .caret(theme.accent, theme.selection)
-            .w_full()
-            .h(230.0)
-            .px(10.0)
-            .py(8.0)
-            .radius(6.0)
-            .fill(theme.canvas)
-            .outline(1.0, 0.0, theme.rule)
-            .focus_ring(1.5, 1.0, focus_color(theme))
-            .scroll(ScrollSpec::default())
-            .on_edit(move |s: &mut S| &mut access(s).manager.file_editor);
-        editor_col = editor_col.child(editor).child(
-            col()
-                .gap(4.0)
-                .child(
-                    text(i18n::tr("github_manager.files_commit_message"))
-                        .font(theme.caption)
-                        .color(theme.muted),
-                )
-                .child(
-                    TextInput::new(&mgr.file_commit_msg)
-                        .label(i18n::tr("github_manager.files_commit_message"))
-                        .placeholder(i18n::tr("github_manager.files_commit_placeholder"))
-                        .width(None)
-                        .on_edit(move |s: &mut S| &mut access(s).manager.file_commit_msg)
-                        .build(&kit)
-                        .key("gh-mgr-file-commit-msg"),
-                ),
-        );
-    } else {
-        editor_col = editor_col.child(
-            text(i18n::tr("github_manager.files_empty"))
-                .font(theme.detail)
-                .color(theme.muted),
-        );
     }
+    let editor = text_input(&mgr.file_editor, theme.mono_sm)
+        .key("gh-mgr-file-editor")
+        .role("textbox")
+        .label(i18n::tr("github_manager.files_content"))
+        .color(theme.ink)
+        .caret(theme.accent, theme.selection)
+        .w_full()
+        .h(290.0)
+        .px(10.0)
+        .py(8.0)
+        .radius(6.0)
+        .fill(theme.canvas)
+        .outline(1.0, 0.0, theme.rule)
+        .focus_ring(1.5, 1.0, focus_color(theme))
+        .scroll(ScrollSpec::default())
+        .on_edit(move |s: &mut S| &mut access(s).manager.file_editor);
+    pane.child(editor).child(
+        row()
+            .w_full()
+            .min_w(0.0)
+            .gap(8.0)
+            .center_y()
+            .child(beside_button(
+                TextInput::new(&mgr.file_commit_msg)
+                    .label(i18n::tr("github_manager.files_commit_message"))
+                    .placeholder(i18n::tr("github_manager.files_commit_placeholder"))
+                    .width(None)
+                    .on_edit(move |s: &mut S| &mut access(s).manager.file_commit_msg)
+                    .build(&kit)
+                    .key("gh-mgr-file-commit-msg"),
+            ))
+            .child(
+                Button::new(i18n::tr("github_manager.files_save"))
+                    .variant(ButtonVariant::Submit)
+                    .disabled(mgr.busy || !dirty)
+                    .on_press(move |s: &mut S| {
+                        let gh = access(s);
+                        let svc = Arc::clone(&gh.service);
+                        gh.manager.save_remote_file(svc);
+                    })
+                    .build(&kit)
+                    .key("gh-mgr-file-save"),
+            ),
+    )
+}
 
-    let mut actions = row().w_full().gap(6.0).flex_wrap();
-    if editable {
-        actions = actions.child(
-            Button::new(i18n::tr("github_manager.files_save"))
-                .variant(ButtonVariant::Submit)
+fn loaded_file_header<S: 'static, F>(
+    host: &GitHubHostState,
+    loaded: &pica_github::FileContent,
+    dirty: bool,
+    theme: WorkbenchTheme,
+    access: F,
+) -> El
+where
+    F: Fn(&mut S) -> &mut GitHubHostState + Copy + 'static,
+{
+    let kit = theme.kit();
+    let mgr = &host.manager;
+    let mut header = row()
+        .w_full()
+        .min_w(0.0)
+        .center_y()
+        .gap(6.0)
+        .child(
+            text(loaded.path.clone())
+                .font(theme.label_sm)
+                .color(theme.ink)
+                .truncate()
+                .shrink(),
+        )
+        .children(dirty.then(|| {
+            text(i18n::tr("github_manager.files_unsaved"))
+                .font(theme.caption)
+                .color(theme.warning)
+                .shrink_by(0.0)
+        }))
+        .child(spacer());
+    if mgr.local_target.is_some() {
+        header = header.child(
+            Button::new(i18n::tr("github_manager.files_download"))
+                .variant(ButtonVariant::Ghost)
                 .control_size(ControlSize::Small)
                 .disabled(mgr.busy)
-                .on_press(move |s: &mut S| {
-                    let gh = access(s);
-                    let svc = Arc::clone(&gh.service);
-                    gh.manager.save_remote_file(svc);
-                })
-                .build(&kit)
-                .key("gh-mgr-file-save"),
-        );
-    }
-    if mgr.loaded_file.is_some() {
-        actions = actions.child(
-            Button::new(i18n::tr("github_manager.files_download"))
-                .variant(ButtonVariant::Outline)
-                .control_size(ControlSize::Small)
-                .disabled(mgr.busy || mgr.local_target.is_none())
-                .on_press(move |s: &mut S| access(s).manager.download_loaded_file())
+                .on_press(move |s: &mut S| access(s).manager.request_download())
                 .build(&kit)
                 .key("gh-mgr-file-download"),
         );
-        if let (Some(repo), Some(branch), Some(loaded)) = (
-            mgr.selected_repo(),
-            mgr.selected_branch.as_ref(),
-            mgr.loaded_file.as_ref(),
-        ) {
-            let owner = repo.owner.clone();
-            let name = repo.name.clone();
-            let branch = branch.clone();
-            let path = loaded.path.clone();
-            let sha = loaded.sha.clone();
-            actions = actions.child(
-                Button::new(i18n::tr("github_manager.files_delete"))
-                    .variant(ButtonVariant::Danger)
-                    .control_size(ControlSize::Small)
-                    .disabled(mgr.busy)
-                    .on_press(move |s: &mut S| {
-                        access(s).manager.confirm = Some(PendingConfirm::DeleteRepoFile {
-                            owner: owner.clone(),
-                            name: name.clone(),
-                            branch: branch.clone(),
-                            path: path.clone(),
-                            sha: sha.clone(),
-                        });
-                    })
-                    .build(&kit)
-                    .key("gh-mgr-file-delete"),
-            );
-        }
     }
-    editor_col = editor_col.child(actions);
-
-    row()
-        .w_full()
-        .min_w(0.0)
-        .gap(10.0)
-        .child(repo_col)
-        .child(tree_col)
-        .child(editor_col)
+    let (Some(repo), Some(branch)) = (mgr.selected_repo(), &mgr.selected_branch) else {
+        return header;
+    };
+    let pending = PendingConfirm::DeleteRepoFile {
+        owner: repo.owner.clone(),
+        name: repo.name.clone(),
+        branch: branch.clone(),
+        path: loaded.path.clone(),
+        sha: loaded.sha.clone(),
+    };
+    header.child(
+        Button::new(i18n::tr("github_manager.files_delete"))
+            .variant(ButtonVariant::Ghost)
+            .control_size(ControlSize::Small)
+            .disabled(mgr.busy)
+            .on_press(move |s: &mut S| access(s).manager.confirm = Some(pending.clone()))
+            .build(&kit)
+            .key("gh-mgr-file-delete"),
+    )
 }

@@ -37,6 +37,8 @@ pub fn context(root: &Path) -> PublishContext {
         config: WorkspaceConfig::default(),
         environment: Arc::new(FakeExport),
         git: GitConfig::system().with_push(pica_git::PushCommand::SendPack),
+        note_css: String::new(),
+        custom_syntax: Default::default(),
     }
 }
 

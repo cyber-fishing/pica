@@ -648,11 +648,11 @@ impl PluginSettings {
         Self(BTreeMap::new())
     }
 
-    /// Built-in local backup (`backup_sync`) is enabled by default; other
-    /// optional plugins without an explicit preference default to disabled.
+    /// Without an explicit preference, the official catalog decides.
     #[must_use]
     pub fn enabled(&self, id: &str) -> bool {
-        self.0.get(id).copied().unwrap_or(id == "backup_sync")
+        self.explicit_enabled(id)
+            .unwrap_or_else(|| crate::default_enabled_for_plugin(id))
     }
 
     /// Returns the user's explicit preference for `id`, or `None` when not

@@ -60,8 +60,10 @@ pub use runtime::{
     ExportRuntime, PANDOC_VERSION, ReadyRuntime, RuntimeStatus, TYPST_VERSION, ToolInfo,
 };
 pub use site::{
-    DocsIndexJob, DocsSite, PlannedPage, SITE_SUMMARY, SiteBuildProgress, SiteFile, SiteIssue,
-    SiteIssueKind, SiteJob, SitePage, SitePlan, SitePreview, SiteProgress, SiteReport,
-    collect_listed_files, collect_pages, collect_pages_cancellable, collect_visibility,
+    AppearanceError, CUSTOM_CSS_MAX_BYTES, CUSTOM_THEMES_MAX, CustomTheme, DocsAppearance,
+    DocsIndexJob, DocsSite, PlannedPage, SITE_STYLE_PATH, SITE_SUMMARY, SITE_THEMES,
+    SiteBuildProgress, SiteFile, SiteIssue, SiteIssueKind, SiteJob, SiteLook, SitePage, SitePlan,
+    SitePreview, SiteProgress, SiteReport, SiteTheme, collect_listed_files, collect_pages,
+    collect_pages_cancellable, collect_visibility, dress_file, is_hex_color, link_style,
     visibility_digest,
 };

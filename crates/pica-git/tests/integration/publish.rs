@@ -323,6 +323,29 @@ fn publishing_the_same_site_again_has_nothing_to_do() {
 }
 
 #[test]
+fn published_files_keep_their_line_endings_when_git_converts_them() {
+    let fixture = Fixture::new();
+    write(
+        &fixture.sandbox.home,
+        ".gitconfig",
+        "[core]\n\tautocrlf = true\n",
+    );
+    write(fixture.site.path(), "页 😀.html", "一\r\n二\n三");
+    let plan = fixture.plan("gh-pages");
+    published(
+        fixture
+            .publisher()
+            .push(&plan, &never_cancelled(), None)
+            .unwrap(),
+    );
+    let page = fixture
+        .sandbox
+        .raw(&fixture.sandbox.remote, &["show", "gh-pages:页 😀.html"]);
+    assert_eq!(page, "一\r\n二\n三");
+    assert!(fixture.plan("gh-pages").is_empty());
+}
+
+#[test]
 fn a_branch_that_moved_after_the_plan_is_rejected_and_replanning_works() {
     let fixture = Fixture::new();
     write(fixture.site.path(), "a.html", "a");

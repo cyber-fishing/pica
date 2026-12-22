@@ -95,6 +95,8 @@ impl GitHubHostState {
             config: context.config,
             environment: Arc::clone(&context.environment),
             title,
+            note_css: context.note_css.clone(),
+            custom_syntax: context.custom_syntax.clone(),
         });
         let publisher: Arc<dyn DocsSitePublisher> = Arc::new(GitDocsPublisher::new(
             GitConfig::system()
@@ -247,6 +249,8 @@ impl GitHubHostState {
         match event {
             GitHubEvent::Restored { startup, result } => match result {
                 Ok(Some(user)) => {
+                    self.manager
+                        .on_signed_in(&user.login, Arc::clone(&self.service));
                     self.account = Self::signed_in_variant(self.service.as_ref(), user);
                 }
                 Ok(None) => {
@@ -315,6 +319,7 @@ impl GitHubHostState {
                         let continuation = self.sign_in_dialog.take().and_then(|d| d.continuation);
                         let login = saved.user.login.clone();
                         self.account = Self::signed_in_variant(self.service.as_ref(), saved.user);
+                        self.manager.on_signed_in(&login, Arc::clone(&self.service));
                         self.notices.push(GitHubNotice {
                             kind: GitHubNoticeKind::Success,
                             message: i18n::tr_fmt!("github.signed_in_toast", login => &login),
@@ -371,6 +376,8 @@ impl GitHubHostState {
                             message: i18n::tr_fmt!("github.repository_created", repository => &repo_name),
                             action: None,
                         });
+                        self.manager
+                            .on_repository_created(Arc::clone(&self.service));
                         self.actions
                             .push(GitHubHostAction::RepositoryCreated(created));
                     }
@@ -443,12 +450,12 @@ impl GitHubHostState {
                     Ok(boxed) => {
                         let (preview, staged) = *boxed;
                         self.check_persist_warning();
-                        let local_preview_url = staged.local_preview_url();
+                        let local_preview = staged.local_preview();
                         if let Some(dialog) = self.docs_dialog.as_mut() {
                             dialog.stage = DocsSiteStage::Review(Box::new(DocsReviewState {
                                 preview,
                                 staged,
-                                local_preview_url,
+                                local_preview,
                                 error: None,
                             }));
                         }

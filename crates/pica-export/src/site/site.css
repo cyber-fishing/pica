@@ -22,11 +22,14 @@
   --callout-warning: #c98a12;
   --callout-danger: #c8453b;
   --mark-bg: rgba(250, 204, 21, 0.36);
-  --back-top: #dfddd8;
-  --back-bottom: #e8e6e1;
-  --glass: 250, 249, 246;
-  --glass-edge: rgba(255, 255, 255, 0.85);
-  --shadow: rgba(20, 18, 14, 0.07);
+  --back-top: #e2dac9;
+  --back-bottom: #d9d0bd;
+  --front-top: #fdfbf6;
+  --front-bottom: #f5f0e5;
+  --front-edge: rgba(255, 255, 255, 0.9);
+  --front-line: rgba(84, 66, 30, 0.08);
+  --shadow: rgba(62, 48, 20, 0.09);
+  --shadow-deep: rgba(62, 48, 20, 0.22);
   --radius: 18px;
 }
 
@@ -51,11 +54,14 @@
     --callout-warning: #e0aa3e;
     --callout-danger: #e56b60;
     --mark-bg: rgba(234, 179, 8, 0.28);
-    --back-top: #31302d;
-    --back-bottom: #282725;
-    --glass: 37, 36, 34;
-    --glass-edge: rgba(255, 255, 255, 0.10);
-    --shadow: rgba(0, 0, 0, 0.32);
+    --back-top: #4a453b;
+    --back-bottom: #3d3931;
+    --front-top: #34322d;
+    --front-bottom: #2b2926;
+    --front-edge: rgba(255, 255, 255, 0.09);
+    --front-line: rgba(255, 255, 255, 0.05);
+    --shadow: rgba(0, 0, 0, 0.30);
+    --shadow-deep: rgba(0, 0, 0, 0.55);
   }
 }
 
@@ -79,11 +85,14 @@
   --callout-warning: #e0aa3e;
   --callout-danger: #e56b60;
   --mark-bg: rgba(234, 179, 8, 0.28);
-  --back-top: #31302d;
-  --back-bottom: #282725;
-  --glass: 37, 36, 34;
-  --glass-edge: rgba(255, 255, 255, 0.10);
-  --shadow: rgba(0, 0, 0, 0.32);
+  --back-top: #4a453b;
+  --back-bottom: #3d3931;
+  --front-top: #34322d;
+  --front-bottom: #2b2926;
+  --front-edge: rgba(255, 255, 255, 0.09);
+  --front-line: rgba(255, 255, 255, 0.05);
+  --shadow: rgba(0, 0, 0, 0.30);
+  --shadow-deep: rgba(0, 0, 0, 0.55);
 }
 
 html { background: var(--bg); color: var(--ink); }
@@ -252,22 +261,38 @@ a { color: var(--accent); }
 .pica-card-link:focus-visible { outline: none; }
 .pica-card-link:focus-visible::after { outline: 2px solid var(--accent); outline-offset: 3px; }
 
-/* the folder: back plate with a tab, papers, frosted front */
+/* the folder: back plate with a tab, papers, front. The shadow belongs to the
+   back plate, so the whole folder casts one shadow. */
 .pica-folder-back {
   position: absolute;
-  inset: 6% 0 0 0;
-  border-radius: var(--radius);
+  inset: 7% 0 0 0;
+  border-radius: 0 var(--radius) var(--radius) var(--radius);
   background: linear-gradient(180deg, var(--back-top), var(--back-bottom));
+  box-shadow: 0 1px 2px var(--shadow), 0 6px 14px -4px var(--shadow), 0 18px 32px -16px var(--shadow-deep);
+  transition: box-shadow 260ms cubic-bezier(.2, .8, .2, 1);
 }
-.pica-folder-back::before {
+.pica-folder-back::before, .pica-folder-back::after {
   content: "";
   position: absolute;
+  bottom: calc(100% - 0.5px);
+  pointer-events: none;
+}
+.pica-folder-back::before {
   left: 0;
-  bottom: calc(100% - 1px);
-  width: 40%;
-  height: 7.2%;
-  border-radius: 14px 22px 0 0;
+  width: 38%;
+  height: 7.6%;
+  border-radius: 12px 12px 0 0;
   background: var(--back-top);
+}
+/* the curve from the tab down to the plate */
+.pica-folder-back::after {
+  left: calc(38% - 0.5px);
+  width: 12px;
+  height: 12px;
+  background: radial-gradient(circle at 100% 0, transparent 11.5px, var(--back-top) 12px);
+}
+.pica-card-folder:hover .pica-folder-back {
+  box-shadow: 0 1px 2px var(--shadow), 0 10px 20px -4px var(--shadow), 0 26px 40px -16px var(--shadow-deep);
 }
 .pica-papers { position: absolute; left: 8%; right: 8%; top: 12%; height: 60%; }
 .pica-papers .pica-paper {
@@ -285,6 +310,19 @@ a { color: var(--accent); }
     linear-gradient(var(--line), var(--line)) 14px 16px / 46% 6px no-repeat,
     var(--paper);
 }
+/* an empty folder still shows one blank sheet */
+.is-empty .pica-papers::before {
+  content: "";
+  position: absolute;
+  inset: 9% 6% 0 6%;
+  border-radius: 10px;
+  background:
+    linear-gradient(var(--line), var(--line)) 14px 18px / 38% 6px no-repeat,
+    repeating-linear-gradient(180deg, transparent 0 15px, var(--line) 15px 16px) 14px 38px / calc(100% - 28px) 50% no-repeat,
+    var(--paper);
+  box-shadow: 0 3px 10px var(--shadow), 0 0 0 1px var(--line);
+  opacity: 0.6;
+}
 .pica-card-folder:hover .pica-paper-1 { transform: translateY(-10%); }
 .pica-card-folder:hover .pica-paper-2 { transform: translateY(-7%) rotate(-5.4deg); }
 .pica-card-folder:hover .pica-paper-3 { transform: translateY(-5%) rotate(4.8deg); }
@@ -294,30 +332,17 @@ a { color: var(--accent); }
   left: 0;
   right: 0;
   bottom: 0;
-  height: 47%;
+  height: 48%;
   z-index: 5;
-  border-radius: var(--radius);
-  background: linear-gradient(180deg, rgba(var(--glass), 0.78) 0%, rgba(var(--glass), 0.97) 44%);
-  -webkit-backdrop-filter: blur(14px) saturate(1.15);
-  backdrop-filter: blur(14px) saturate(1.15);
-  box-shadow: 0 10px 26px -6px var(--shadow), inset 0 1px 0 var(--glass-edge);
+  border-radius: 14px 14px var(--radius) var(--radius);
+  background: linear-gradient(180deg, var(--front-top), var(--front-bottom));
+  box-shadow: 0 -2px 8px -2px var(--shadow), inset 0 1px 0 var(--front-edge), inset 0 0 0 1px var(--front-line);
+  transform-origin: 50% 100%;
   transition: transform 260ms cubic-bezier(.2, .8, .2, 1);
 }
-.pica-folder-front::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  bottom: calc(100% - 1px);
-  width: 44%;
-  height: 7%;
-  border-radius: 16px 26px 0 0;
-  background: rgba(var(--glass), 0.8);
-  -webkit-backdrop-filter: blur(14px) saturate(1.15);
-  backdrop-filter: blur(14px) saturate(1.15);
-  box-shadow: inset 0 1px 0 var(--glass-edge);
-}
-.pica-card-folder:hover .pica-folder-front { transform: translateY(2%); }
-.pica-folder-front .pica-card-label { position: absolute; left: 18px; right: 16px; bottom: 15px; }
+.pica-card-folder:hover .pica-folder-front { transform: scaleY(0.96); }
+.pica-card-folder:hover .pica-folder-front .pica-card-label { transform: scaleY(1.0417); transform-origin: 50% 100%; }
+.pica-folder-front .pica-card-label { position: absolute; left: 18px; right: 16px; bottom: 15px; transition: transform 260ms cubic-bezier(.2, .8, .2, 1); }
 
 /* a paper */
 .pica-paper {
@@ -399,6 +424,10 @@ a { color: var(--accent); }
   .pica-card-name { font-size: 14.5px; }
   .pica-card-count { font-size: 12px; }
   .pica-docs-home { padding: 32px 16px 56px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pica-card *, .pica-card *::before { transition: none !important; }
 }
 
 @media print {

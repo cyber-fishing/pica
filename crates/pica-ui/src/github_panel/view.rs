@@ -395,6 +395,17 @@ fn open_https_or_notice(state: &mut GitHubHostState, url: &str, tx: &mut Tx) {
     }
 }
 
+/// Opens a page stored on this computer. `Tx::open_url` refuses `file:` links.
+pub(super) fn open_preview(state: &mut GitHubHostState, page: &std::path::Path, tx: &mut Tx) {
+    if let Err(error) = tx.open_path(page) {
+        state.notices.push(GitHubNotice {
+            kind: GitHubNoticeKind::Error,
+            message: error.to_string(),
+            action: None,
+        });
+    }
+}
+
 pub(super) fn open_site_or_notice(state: &mut GitHubHostState, url: &str, tx: &mut Tx) {
     if is_site_link(url) {
         let _ = tx.open_url(url);

@@ -1,0 +1,173 @@
+/* Pica site theme: Sunset Glow */
+/* A warm dusk: low sun, soft dunes, rounded sheets of light. */
+:root:root:root {
+  color-scheme: light;
+  --bg: #fff1e6;
+  --sidebar: rgba(255, 250, 246, 0.62);
+  --ink: #33203a;
+  --muted: #573b52;
+  --faint: #a0859a;
+  --line: rgba(120, 50, 90, 0.14);
+  --hover: rgba(220, 80, 110, 0.08);
+  --active: rgba(232, 92, 110, 0.15);
+  --accent: #931c4e;
+  --paper: #fffaf6;
+  --surface: var(--paper);
+  --code: #fdece4;
+  --callout-bg: #fdeee8;
+  --callout-border: #d5487c;
+  --callout-tip: #217a62;
+  --callout-warning: #a35a00;
+  --callout-danger: #bd2f43;
+  --mark-bg: rgba(255, 170, 60, 0.38);
+  --back-top: #ff9a76;
+  --back-bottom: #f2688a;
+  --front-top: #ffd9b8;
+  --front-bottom: #ffb3a7;
+  --front-edge: rgba(255, 255, 255, 0.85);
+  --front-line: rgba(255, 255, 255, 0.35);
+  --shadow: rgba(190, 70, 80, 0.14);
+  --shadow-deep: rgba(170, 50, 100, 0.34);
+  --radius: 24px;
+  --panel: rgba(255, 251, 248, 0.84);
+  --sky: linear-gradient(180deg, #ffe3cc 0%, #ffece2 38%, #fbe6ee 68%, #efe2fa 100%);
+  --sun: radial-gradient(circle, rgba(255, 214, 120, 0.95) 0 14%, rgba(255, 150, 90, 0.55) 15%, rgba(255, 130, 120, 0.20) 38%, transparent 68%);
+  --title: linear-gradient(95deg, #b83c14 0%, #b42a63 50%, #6b35b0 100%);
+  --c-kw: #a3215e; --c-st: #1f6f5c; --c-co: #82606f; --c-fu: #5b34a8;
+  --c-nu: #9c4a00; --c-ty: #a33a12; --c-op: #6f5269; --c-va: #33203a; --c-er: #bd2f43;
+}
+@media (prefers-color-scheme: dark) {
+  :root:root:root {
+    color-scheme: dark;
+    --bg: #1c1024;
+    --sidebar: rgba(34, 18, 44, 0.7);
+    --ink: #fbeaf0;
+    --muted: #cbaabf;
+    --faint: #947790;
+    --line: rgba(255, 190, 210, 0.15);
+    --hover: rgba(255, 150, 160, 0.09);
+    --active: rgba(255, 130, 140, 0.18);
+    --accent: #ff9fae;
+    --paper: #33203f;
+    --code: #1f1229;
+    --callout-bg: #34203d;
+    --callout-border: #ff7fa6;
+    --callout-tip: #6fd8b8;
+    --callout-warning: #ffc36b;
+    --callout-danger: #ff8a92;
+    --mark-bg: rgba(255, 150, 60, 0.32);
+    --back-top: #b0465f;
+    --back-bottom: #5e2a66;
+    --front-top: #6a3161;
+    --front-bottom: #43204f;
+    --front-edge: rgba(255, 200, 190, 0.3);
+    --front-line: rgba(255, 180, 190, 0.1);
+    --shadow: rgba(0, 0, 0, 0.3);
+    --shadow-deep: rgba(0, 0, 0, 0.6);
+    --panel: rgba(42, 24, 52, 0.84);
+    --sky: linear-gradient(180deg, #150c22 0%, #24122f 45%, #3d1838 78%, #54202f 100%);
+    --sun: radial-gradient(circle, rgba(255, 170, 90, 0.34) 0 12%, rgba(240, 90, 90, 0.18) 13%, rgba(200, 60, 120, 0.16) 40%, transparent 68%);
+    --title: linear-gradient(95deg, #ffc48a 0%, #ff94ac 50%, #cba6ff 100%);
+    --c-kw: #ff94b8; --c-st: #8fe0c2; --c-co: #a8899f; --c-fu: #c9adff;
+    --c-nu: #ffb87a; --c-ty: #ffc99a; --c-op: #cbaabf; --c-va: #fbeaf0; --c-er: #ff8a92;
+  }
+}
+html { background: var(--bg); }
+body {
+  background: transparent;
+  font-family: ui-rounded, "SF Pro Rounded", "Nunito", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "Noto Sans SC", system-ui, sans-serif;
+  line-height: 1.8;
+}
+body::before, body::after { content: ""; position: fixed; z-index: -1; pointer-events: none; }
+body::before { inset: 0; background: var(--sun) right -200px top -220px / 640px 640px no-repeat, var(--sky); }
+body::after {
+  left: 0; right: 0; bottom: 0; height: 32vh;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1440 320' preserveAspectRatio='none'%3E%3Cpath fill='%23ff8a6b' opacity='.13' d='M0 170C180 80 340 110 520 170s360 70 540 0 280-80 380-40V320H0Z'/%3E%3Cpath fill='%23d9509a' opacity='.09' d='M0 250C200 180 380 190 600 240s420 30 580-30 200-30 260-10V320H0Z'/%3E%3Cpath fill='%237a48c8' opacity='.08' d='M0 300C260 240 460 270 720 295s500-20 720-55V320H0Z'/%3E%3C/svg%3E") bottom / 100% 100% no-repeat;
+}
+::selection { background: rgba(255, 140, 110, 0.35); }
+
+.pica-sidebar { -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); }
+.pica-brand-link { border-radius: 999px; padding: 10px 18px; color: #fff; background: linear-gradient(95deg, #c2461d, #b42a63 55%, #6b35b0); box-shadow: 0 8px 20px -10px var(--shadow-deep); }
+.pica-tree a { border-radius: 999px; padding-left: 12px; }
+.pica-tree a.is-current { color: var(--accent); }
+
+.pica-docs-head h1, .pica-folder-head h1, .pica-article h1 {
+  width: fit-content; max-width: 100%; font-weight: 800; letter-spacing: -0.01em;
+  background: var(--title); -webkit-background-clip: text; background-clip: text; color: transparent;
+}
+.pica-docs-head h1 { font-size: clamp(2.1em, 5.4vw, 3.4em); line-height: 1.2; }
+.pica-folder-head h1 { font-size: 2.4em; }
+.pica-article h1 { font-size: 2.5em; }
+
+.pica-article, .pica-pager { max-width: 824px; box-sizing: border-box; }
+.pica-article { padding: 38px 46px 30px; border-radius: 32px; background: var(--panel); box-shadow: inset 0 1px 0 var(--front-edge), 0 30px 60px -34px var(--shadow-deep), 0 0 0 1px var(--line); }
+.pica-article h2 { border: 0; display: flex; align-items: center; gap: 12px; }
+.pica-article h2::before { content: ""; flex: none; width: 18px; height: 9px; border-radius: 18px 18px 0 0; background: linear-gradient(180deg, #ffb04d, #ee4f7c); }
+.pica-article h3 { color: var(--accent); }
+.pica-article a { text-decoration-thickness: 2px; text-underline-offset: 3px; text-decoration-color: rgba(238, 100, 130, 0.45); }
+.pica-article blockquote { margin: 1.3em 0; padding: 0.6em 1.4em; border: 0; border-radius: 22px 22px 22px 6px; background: linear-gradient(110deg, rgba(255, 160, 90, 0.20), rgba(170, 90, 220, 0.12)); color: var(--muted); font-size: 1.04em; }
+.pica-article .callout { border: 0; border-radius: 20px; padding: 14px 20px; }
+.pica-article .callout-title { color: var(--callout-border); }
+.pica-article .callout-title p { margin: 0 0 2px; }
+.pica-article .callout-tip { background: rgba(60, 190, 150, 0.13); }
+.pica-article .callout-tip .callout-title { color: var(--callout-tip); }
+.pica-article .callout-warning { background: rgba(255, 165, 40, 0.15); }
+.pica-article .callout-warning .callout-title { color: var(--callout-warning); }
+.pica-article pre { border-radius: 20px; padding: 18px 20px; box-shadow: inset 0 0 0 1px var(--line); }
+.pica-article code { border-radius: 7px; }
+.pica-article table { border-collapse: separate; border-spacing: 0; }
+.pica-article th, .pica-article td { border: 0; border-bottom: 1px solid var(--line); padding: 8px 18px; }
+.pica-article th { background: var(--active); }
+.pica-article th:first-child { border-radius: 14px 0 0 14px; }
+.pica-article th:last-child { border-radius: 0 14px 14px 0; }
+.pica-article hr { border: 0; height: 5px; width: 96px; margin: 2.4em auto; border-radius: 5px; background: linear-gradient(90deg, #ffb04d, #ee4f7c, #8d55d6); }
+.pica-article ul.task-list { padding-left: 1.7em; }
+.pica-article input[type="checkbox"] { accent-color: #d5487c; }
+.pica-article .footnotes hr { width: auto; height: 1px; margin: 1em 0; background: var(--line); }
+.footnotes { color: var(--muted); }
+.pica-pager-link { border: 0; border-radius: 22px; background: var(--panel); box-shadow: 0 0 0 1px var(--line), 0 14px 28px -20px var(--shadow-deep); }
+.pica-pager-link:hover { background: var(--paper); }
+
+.pica-card-folder:nth-child(3n+2) { --back-top: #e86da6; --back-bottom: #a44fc0; --front-top: #ffcede; --front-bottom: #f5b0d8; }
+.pica-card-folder:nth-child(3n) { --back-top: #9b78e8; --back-bottom: #5f62c8; --front-top: #e4d6ff; --front-bottom: #c9bdf8; }
+@media (prefers-color-scheme: dark) {
+  .pica-card-folder:nth-child(3n+2) { --back-top: #93397a; --back-bottom: #47256b; --front-top: #5c2a64; --front-bottom: #381d52; }
+  .pica-card-folder:nth-child(3n) { --back-top: #5a48a8; --back-bottom: #2a2a66; --front-top: #3f3474; --front-bottom: #272250; }
+}
+.pica-folder-front { border-radius: 20px 20px var(--radius) var(--radius); }
+.pica-folder-front::before { content: ""; position: absolute; right: 18px; top: 18px; width: 44px; height: 22px; border-radius: 44px 44px 0 0; background: repeating-linear-gradient(0deg, transparent 0 2px, var(--front-edge) 2px 7px); box-shadow: 0 2px 0 var(--front-edge); }
+.pica-folder-front .pica-card-count { color: var(--ink); opacity: 0.85; }
+.pica-paper { border-radius: 16px; }
+.pica-card-note .pica-paper { border-top: 6px solid transparent; background: linear-gradient(var(--paper), var(--paper)) padding-box, linear-gradient(95deg, #ffb04d, #ee4f7c, #8d55d6) border-box; border-radius: 22px; }
+
+@media (max-width: 860px) {
+  .pica-shell { align-content: start; }
+  .pica-folder-back::before { border-radius: 8px 8px 0 0; }
+  .pica-folder-back::after { width: 8px; height: 8px; background: radial-gradient(circle at 100% 0, transparent 7.5px, var(--back-top) 8px); }
+  .pica-article { padding: 22px 18px; border-radius: 24px; }
+  .pica-folder-front::before { right: 10px; top: 10px; width: 28px; height: 14px; }
+}
+@media print {
+  :root:root:root {
+    color-scheme: light;
+    --bg: #fff; --sidebar: #fff; --ink: #111; --muted: #444; --faint: #666; --line: #bbb; --hover: #fff; --active: #eee;
+    --accent: #8c1d4f; --paper: #fff; --code: #f4f4f4; --callout-bg: #f7f7f7; --callout-border: #444; --callout-tip: #256b43;
+    --callout-warning: #7a5200; --callout-danger: #9b1c1c; --mark-bg: #fff2a8; --back-top: #ddd; --back-bottom: #ddd;
+    --front-top: #fff; --front-bottom: #fff; --front-edge: #fff; --front-line: #bbb; --shadow: transparent; --shadow-deep: transparent; --panel: #fff;
+    --c-kw: #000; --c-st: #222; --c-co: #555; --c-fu: #000; --c-nu: #222; --c-ty: #222; --c-op: #333; --c-va: #000; --c-er: #000;
+  }
+  html { background: #fff; }
+  body::before, body::after { display: none; }
+  .pica-article { padding: 0; box-shadow: none; }
+  .pica-article h1 { background: none; color: #000; }
+  .pica-article blockquote, .pica-article .callout { background: #f7f7f7; }
+}
+code span.kw, code span.cf, code span.im { color: var(--c-kw); }
+code span.st, code span.ch, code span.sc, code span.vs, code span.ss { color: var(--c-st); }
+code span.co, code span.do, code span.an, code span.cv, code span.in, code span.wa { color: var(--c-co); }
+code span.fu, code span.bu, code span.at, code span.ex { color: var(--c-fu); }
+code span.dv, code span.bn, code span.fl, code span.cn { color: var(--c-nu); }
+code span.dt, code span.pp, code span.ot { color: var(--c-ty); }
+code span.op { color: var(--c-op); }
+code span.va { color: var(--c-va); }
+code span.al, code span.er { color: var(--c-er); }

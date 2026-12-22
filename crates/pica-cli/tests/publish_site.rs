@@ -113,7 +113,7 @@ fn nothing_is_pushed_without_confirmation_and_the_plan_shows_remote_branch_and_c
     assert!(stdout.contains("branch:  gh-pages"), "{stdout}");
     assert!(stdout.contains("remote:  "), "{stdout}");
     assert!(
-        stdout.contains("files:   9 to add, 0 to change, 0 to remove"),
+        stdout.contains("files:   10 to add, 0 to change, 0 to remove"),
         "{stdout}"
     );
     assert!(stdout.contains("push this? [y/N]"), "{stdout}");

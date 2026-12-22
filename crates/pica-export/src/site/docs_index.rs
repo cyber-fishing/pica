@@ -7,9 +7,10 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use super::appearance::{DEFAULT_STYLE, SITE_STYLE_PATH};
 use super::cards;
 use super::generated::document;
-use super::pages::SITE_CSS;
+use super::pages::{SITE_CSS, style_url};
 use super::render_cache::{self, RenderCache};
 use super::summary::{Paper, SiteSummary};
 use crate::assets::ExportTheme;
@@ -108,7 +109,10 @@ impl DocsIndexJob {
         let stylesheets = vec![
             place_theme(&self.output, &budget, self.theme, "")?,
             place_stylesheet_text(&self.output, &budget, "pica-site.css", SITE_CSS, "")?,
+            style_url(""),
         ];
+        std::fs::write(self.output.join(SITE_STYLE_PATH), DEFAULT_STYLE)
+            .map_err(|error| ExportError::io("writing the site theme", error))?;
         render_cache::render(
             cache,
             environment,

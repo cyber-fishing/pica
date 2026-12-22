@@ -4,15 +4,15 @@
 
 ---
 
-## 第一部分：当前已落地的 16 个官方内置插件
+## 第一部分：当前已落地的 17 个官方内置插件
 
 ### 1. 注册位置与默认策略
 所有官方插件在无 UI 依赖的 `crates/pica-workbench/src/plugins.rs`（`OFFICIAL_PLUGINS`）集中声明，配置持久化在 `settings.toml` 的 `[plugins]` 下：
 
-- **默认开启（1 个）**：`backup_sync`（嵌入式本地/S3/WebDAV 内容寻址去重备份，直接呈现在「设置 → 备份与同步」）。
-- **默认关闭（15 个）**：由用户在「设置 → 官方插件」按需一键启停，停用时 `PluginTransition`（`crates/pica-ui/src/plugins.rs`）立即回收对应缓存、关闭专属页面并停止媒体播放器，无需重启软件。
+- **默认开启（3 个）**：`backup_sync`（嵌入式本地/S3/WebDAV 内容寻址去重备份，直接呈现在「设置 → 备份与同步」）、`github`（账号入口）与 `github_manager`（GitHub 管理中心，依赖账号入口）。用户已明确开关过的插件保持原选择。
+- **默认关闭（14 个）**：由用户在「设置 → 官方插件」按需一键启停，停用时 `PluginTransition`（`crates/pica-ui/src/plugins.rs`）立即回收对应缓存、关闭专属页面并停止媒体播放器，无需重启软件。
 
-### 2. 16 个官方插件分组清单
+### 2. 17 个官方插件分组清单
 
 | 分组 | 插件 ID | 职责 |
 | --- | --- | --- |
@@ -29,7 +29,8 @@
 | **导出与发布** | `document_export` | 桌面多格式单篇导出面板（含随包 Pandoc/Typst 与便携 Markdown） |
 | | `site_publishing` | 静态站点构建、本地预览、发布范围隐藏与内部 Git / GitHub 文档站发布 |
 | **备份与外部连接** | `backup_sync` *(默认开启)* | `pica-sync` 内容寻址本地/S3/WebDAV 备份与定时快照 |
-| | `github` | GitHub 设备码登录、仓库创建与发布凭据桥 |
+| | `github` *(默认开启)* | GitHub 设备码登录、仓库创建与发布凭据桥 |
+| | `github_manager` *(默认开启)* | GitHub 管理中心：备份笔记、仓库文件与已发布站点 |
 | | `feishu` | 飞书原生 `.md` 与在线 Docx 双向三方合并同步 |
 | **Agent 协作** | `agent_review` | Agent 审阅中心与提案队列界面 |
 

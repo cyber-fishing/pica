@@ -13,6 +13,7 @@
 //! site.
 
 mod adapters;
+mod appearance;
 mod cancel;
 mod error;
 mod registry;
@@ -24,6 +25,7 @@ mod target;
 mod values;
 
 pub use adapters::{GIT_REMOTE_KIND, GITHUB_PAGES_KIND, GitRemoteTarget, GithubPagesTarget};
+pub use appearance::{branch_appearance, change_appearance, dress_page, dress_published_site};
 pub use cancel::Cancellation;
 pub use error::{FailureKind, PublishError};
 pub use registry::{DuplicateKind, Registry, Restored};

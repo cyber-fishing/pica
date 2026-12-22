@@ -8,7 +8,9 @@ use crate::i18n;
 
 use super::super::super::repo_link::explain_account_error;
 use super::super::super::service::GitHubService;
-use super::super::{ManagerBanner, ManagerEvent};
+use super::super::sync_toolbar::repo_label;
+use super::super::unpublish::Unpublished;
+use super::super::{ConsumedInput, ManagerBanner, ManagerEvent, SiteListing, SyncPanel};
 use super::GitHubManagerState;
 
 impl GitHubManagerState {
@@ -21,7 +23,24 @@ impl GitHubManagerState {
                 self.repos_loading = false;
                 match result {
                     Ok(repos) => {
+                        // The list is ordered by activity, so the selection has to follow
+                        // the repository, not its position.
+                        let selected = self
+                            .selected_repo()
+                            .map(|r| (r.owner.clone(), r.name.clone()));
                         self.repos = repos;
+                        if let Some((owner, name)) = selected {
+                            self.selected_repo = self
+                                .repos
+                                .iter()
+                                .position(|r| r.owner == owner && r.name == name);
+                            if self.selected_repo.is_none() {
+                                self.branches.clear();
+                                self.selected_branch = None;
+                                self.tree = None;
+                                self.clear_editor();
+                            }
+                        }
                         self.repos_loaded = true;
                         if self.selected_repo.is_none() && !self.repos.is_empty() {
                             self.select_repo(0, Arc::clone(service));
@@ -42,6 +61,11 @@ impl GitHubManagerState {
                 if generation != self.generation {
                     return;
                 }
+                if summary.as_ref().is_some_and(|s| {
+                    s.owner != self.sites_repo_owner || s.name != self.sites_repo_name
+                }) {
+                    return;
+                }
                 self.sites_loading = false;
                 if let Some(err) = auth_error {
                     self.auth_errors.push(err);
@@ -50,13 +74,20 @@ impl GitHubManagerState {
                     self.sites_pages = Some(summary);
                 }
                 match result {
-                    Ok(sites) => {
+                    Ok(SiteListing { sites, looks }) => {
+                        // Removing a site must not move the selection onto another's name.
+                        let shown = self.look_folder().map(str::to_owned);
                         self.sites = sites;
+                        if shown.is_some() {
+                            self.selected_site =
+                                self.sites.iter().position(|site| site.folder == shown);
+                        }
                         if self.sites.is_empty() {
                             self.selected_site = None;
                         } else if self.selected_site.is_none_or(|idx| idx >= self.sites.len()) {
                             self.selected_site = Some(0);
                         }
+                        self.look_loaded(looks);
                     }
                     Err(err) => {
                         self.sites.clear();
@@ -103,6 +134,24 @@ impl GitHubManagerState {
                     }
                 }
             }
+            ManagerEvent::LookApplied {
+                generation,
+                pushed,
+                folder,
+                looks,
+                result,
+                auth_error,
+            } => {
+                if generation != self.generation {
+                    return;
+                }
+                self.busy = false;
+                self.auth_errors.extend(auth_error);
+                match result {
+                    Ok(outcome) => self.look_applied(pushed, folder, *looks, outcome, service),
+                    Err(err) => self.banner = Some(ManagerBanner::Error(err)),
+                }
+            }
             ManagerEvent::SiteDeleted {
                 generation,
                 result,
@@ -116,10 +165,18 @@ impl GitHubManagerState {
                     self.auth_errors.push(err);
                 }
                 match result {
-                    Ok(()) => {
-                        self.banner = Some(ManagerBanner::Success(i18n::tr(
-                            "github_manager.files_deleted",
-                        )));
+                    Ok(outcome) => {
+                        self.banner = Some(match outcome {
+                            Unpublished::Done => {
+                                ManagerBanner::Success(i18n::tr("github_manager.sites_deleted"))
+                            }
+                            Unpublished::OverviewStale { reason } => {
+                                ManagerBanner::Warning(i18n::tr_fmt!(
+                                    "github_manager.sites_overview_stale",
+                                    reason => reason
+                                ))
+                            }
+                        });
                         self.refresh_sites(Arc::clone(service));
                     }
                     Err(err) => {
@@ -209,6 +266,7 @@ impl GitHubManagerState {
                         } else {
                             self.file_editor = TextEdit::default();
                         }
+                        self.editor_baseline = self.file_editor.text.to_string();
                         self.loaded_file = Some(file);
                     }
                     Err(err) => {
@@ -222,12 +280,17 @@ impl GitHubManagerState {
                     return;
                 }
                 self.busy = false;
+                let saved_text = self.saving_text.take();
                 match result {
                     Ok(committed) => {
                         self.new_file_mode = false;
                         self.file_commit_msg = TextEdit::default();
                         self.selected_file_path = Some(committed.path.clone());
-                        let bytes = self.file_editor.text.as_bytes().to_vec();
+                        self.reveal_in_tree(&committed.path);
+                        // Text typed while the save was running stays an unsaved draft.
+                        self.editor_baseline =
+                            saved_text.unwrap_or_else(|| self.file_editor.text.to_string());
+                        let bytes = self.editor_baseline.as_bytes().to_vec();
                         let sha = committed.content_sha.unwrap_or_else(|| {
                             self.loaded_file
                                 .as_ref()
@@ -267,9 +330,7 @@ impl GitHubManagerState {
                 match result {
                     Ok(_) => {
                         if self.selected_file_path.as_deref() == Some(path.as_str()) {
-                            self.selected_file_path = None;
-                            self.loaded_file = None;
-                            self.file_editor = TextEdit::default();
+                            self.clear_editor();
                         }
                         self.banner = Some(ManagerBanner::Success(i18n::tr(
                             "github_manager.files_deleted",
@@ -319,11 +380,25 @@ impl GitHubManagerState {
                         self.git_status = snap.status;
                         self.git_branches = snap.branches;
                         self.git_log = snap.log;
+                        let remote = self
+                            .git_status
+                            .as_ref()
+                            .and_then(|s| s.remote_url.as_deref())
+                            .map(repo_label);
+                        self.folder_repos.insert(target, remote);
+                        self.settle_after_status();
                     }
                     Err(err) => {
-                        self.is_git_repo = Some(false);
+                        // Unreadable is not the same as "not a repository".
+                        self.is_git_repo = None;
+                        self.git_status = None;
                         self.banner = Some(ManagerBanner::Error(err));
                     }
+                }
+            }
+            ManagerEvent::FolderReposLoaded { generation, repos } => {
+                if generation == self.generation {
+                    self.folder_repos.extend(repos);
                 }
             }
             ManagerEvent::DiffLoaded {
@@ -344,7 +419,7 @@ impl GitHubManagerState {
             ManagerEvent::GitActionDone {
                 generation,
                 banner,
-                refresh_local,
+                consumed,
                 auth_error,
             } => {
                 if generation != self.generation {
@@ -355,13 +430,18 @@ impl GitHubManagerState {
                     self.auth_errors.push(err);
                 }
                 if matches!(banner, ManagerBanner::Success(_)) {
-                    self.sync_commit_msg = TextEdit::default();
-                    self.new_branch_name = TextEdit::default();
+                    match consumed {
+                        ConsumedInput::None => {}
+                        ConsumedInput::CommitMessage => {
+                            self.sync_commit_msg = TextEdit::default();
+                        }
+                        ConsumedInput::BranchName => {
+                            self.new_branch_name = TextEdit::default();
+                        }
+                    }
                 }
                 self.banner = Some(banner);
-                if refresh_local {
-                    self.refresh_local_git();
-                }
+                self.refresh_local_git();
             }
             ManagerEvent::OverwritePreviewed {
                 generation,
@@ -399,15 +479,11 @@ impl GitHubManagerState {
                 }
                 match result {
                     Ok(applied) => {
-                        self.overwrite_preview = None;
-                        self.overwrite_confirm_branch = TextEdit::default();
+                        self.show_sync_panel(SyncPanel::Changes);
                         let msg = if let Some(backup) = applied.backup_ref {
                             i18n::tr_fmt!("github_manager.sync_backup_created", backup => &backup)
                         } else {
-                            format!(
-                                "Updated → {}",
-                                &applied.target_sha[..applied.target_sha.len().min(7)]
-                            )
+                            i18n::tr("github_manager.done_overwritten")
                         };
                         self.banner = Some(ManagerBanner::Success(msg));
                         self.refresh_local_git();
@@ -432,7 +508,7 @@ impl GitHubManagerState {
                     return;
                 }
                 self.busy = false;
-                self.merge_preview = None;
+                self.show_sync_panel(SyncPanel::Changes);
                 match result {
                     Ok(MergeOutcome::AlreadyUpToDate) => {
                         self.banner = Some(ManagerBanner::Info(i18n::tr(
@@ -441,7 +517,7 @@ impl GitHubManagerState {
                     }
                     Ok(MergeOutcome::FastForward { .. } | MergeOutcome::Merged { .. }) => {
                         self.banner = Some(ManagerBanner::Success(i18n::tr(
-                            "github_manager.git_merge_clean",
+                            "github_manager.done_merged",
                         )));
                     }
                     Ok(MergeOutcome::Conflicts { files }) => {

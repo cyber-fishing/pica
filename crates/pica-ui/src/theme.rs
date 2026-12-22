@@ -5,9 +5,9 @@
 //! interpolation transitions smoothly across Light/Dark theme previews and
 //! hover/press states while maintaining WCAG 4.5:1 contrast for readable copy.
 
-use pica_settings::AccentPalette;
 #[cfg(test)]
 use pica_settings::TypographySettings;
+use pica_settings::{AccentPalette, rose_oklch};
 use rune::{
     Color, Cursor, El, Key, KeyEvent, Shadow, Spring, TextStyle, Tx, el, oklch, oklcha, row, text,
 };
@@ -722,20 +722,8 @@ pub(crate) fn frosted_surface(element: El, theme: WorkbenchTheme, radius: f32) -
 /// for dark or light mode.
 #[must_use]
 pub(crate) fn accent_color(palette: AccentPalette, dark: bool) -> Color {
-    match (palette, dark) {
-        (AccentPalette::Indigo, true) => oklch(0.71, 0.115, 258.0),
-        (AccentPalette::Indigo, false) => oklch(0.49, 0.145, 258.0),
-        (AccentPalette::Amber, true) => oklch(0.79, 0.115, 70.0),
-        (AccentPalette::Amber, false) => oklch(0.52, 0.135, 60.0),
-        (AccentPalette::Coral, true) => oklch(0.73, 0.125, 26.0),
-        (AccentPalette::Coral, false) => oklch(0.52, 0.150, 24.0),
-        (AccentPalette::Violet, true) => oklch(0.73, 0.125, 294.0),
-        (AccentPalette::Violet, false) => oklch(0.49, 0.155, 292.0),
-        (AccentPalette::Cyan, true) => oklch(0.75, 0.105, 214.0),
-        (AccentPalette::Cyan, false) => oklch(0.48, 0.125, 216.0),
-        (AccentPalette::Graphite, true) => oklch(0.78, 0.014, 255.0),
-        (AccentPalette::Graphite, false) => oklch(0.36, 0.016, 255.0),
-    }
+    let (l, c, h) = palette.oklch(dark);
+    oklch(l, c, h)
 }
 
 /// Resolves a persisted color spec (`#RGB`, `#RRGGBB`, or semantic token name)
@@ -768,11 +756,8 @@ pub(crate) fn resolve_color_spec(raw: &str, theme: WorkbenchTheme) -> Option<Col
         return Some(accent_color(AccentPalette::Cyan, theme.dark));
     }
     if s.eq_ignore_ascii_case("rose") {
-        return Some(if theme.dark {
-            oklch(0.75, 0.12, 355.0)
-        } else {
-            oklch(0.50, 0.15, 355.0)
-        });
+        let (l, c, h) = rose_oklch(theme.dark);
+        return Some(oklch(l, c, h));
     }
     parse_hex_color(s)
 }

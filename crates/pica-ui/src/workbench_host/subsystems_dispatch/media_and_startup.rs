@@ -11,7 +11,7 @@ use pica_workspace::{DocumentId, OpenStart, WorkspacePath};
 use rune::Tx;
 
 use crate::comparison::ComparisonKind;
-use crate::github_panel::{DocsPublishContext, ManagerLaunchContext};
+use crate::github_panel::{DocsPublishContext, ManagerLaunchContext, OverviewBuilder};
 use crate::media_import::partition_dropped_files;
 use crate::persistence::{SaveFlow, capped_session_tabs};
 use crate::publish_panel::WizardLaunch;
@@ -273,8 +273,12 @@ pub(in crate::workbench_host) fn start_site_export(
     window_key: &str,
     tx: &mut Tx,
 ) {
+    let applied = state.applied_settings(window_key);
     let cmd = state
-        .with_window_mut(window_key, |w| w.sub.site_export.begin())
+        .with_window_mut(window_key, |w| {
+            w.sub.site_export.set_styles(&applied);
+            w.sub.site_export.begin()
+        })
         .flatten();
     if let Some(SiteExportCommand::SaveAllFirst) = cmd {
         let _ = state
@@ -309,7 +313,8 @@ pub(in crate::workbench_host) fn open_publish_wizard(
 ) {
     let root = state.workspace.root().to_path_buf();
     let config = *state.workspace.config();
-    let push_command = map_push_command(state.applied_settings(window_key).git.push_command);
+    let applied = state.applied_settings(window_key);
+    let push_command = map_push_command(applied.git.push_command);
     let service = PublishService::new(
         Arc::new(PublishRegistry::builtin()),
         PublishContext {
@@ -317,6 +322,8 @@ pub(in crate::workbench_host) fn open_publish_wizard(
             config,
             environment: Arc::new(pica_export::BundledEnvironment::installed()),
             git: pica_git::GitConfig::system().with_push(push_command),
+            note_css: applied.site_css(),
+            custom_syntax: applied.custom_syntax.clone(),
         },
     );
     state.with_window_ctx(window_key, |ctx| {
@@ -348,7 +355,8 @@ pub(in crate::workbench_host) fn start_github_docs_publish(
         config,
         Arc::new(pica_export::BundledEnvironment::installed()),
         map_push_command(applied.git.push_command),
-    );
+    )
+    .with_styles(&applied);
     state.with_window_ctx(window_key, |ctx| {
         ctx.prepare_modal_mount(
             crate::ui_layers::ActiveModalLayer::GitHubDialog,
@@ -387,6 +395,7 @@ pub(in crate::workbench_host) fn open_github_manager(state: &mut WorkbenchState,
         push_command: map_push_command(applied.git.push_command),
         site_publishing_enabled: applied.plugins.enabled(plugin_ids::SITE_PUBLISHING),
         cache_dir: pica_settings::user_data_dir().join("github-docs"),
+        overview: OverviewBuilder::bundled(),
     };
     state.with_window_ctx(window_key, |ctx| {
         ctx.prepare_modal_mount(

@@ -6,6 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use pica_export::ExportEnvironment;
 use pica_git::GitConfig;
+use pica_settings::CustomSyntaxSettings;
 use pica_workspace::WorkspaceConfig;
 
 use crate::cancel::Cancellation;
@@ -26,6 +27,10 @@ pub struct PublishContext {
     pub environment: Arc<dyn ExportEnvironment>,
     /// How git runs, push command and timeouts included.
     pub git: GitConfig,
+    /// CSS of the styles the user chose in Pica; empty when there is none.
+    pub note_css: String,
+    /// The user's global custom syntax rules.
+    pub custom_syntax: CustomSyntaxSettings,
 }
 
 /// Runs the registered targets against one workspace and keeps their state.

@@ -115,7 +115,7 @@ pub(super) struct CreateRepoDialogState {
 pub(super) struct DocsReviewState {
     pub(super) preview: DocsSitePreview,
     pub(super) staged: StagedDocsSession,
-    pub(super) local_preview_url: Option<String>,
+    pub(super) local_preview: Option<PathBuf>,
     pub(super) error: Option<String>,
 }
 
@@ -198,7 +198,9 @@ pub(crate) struct GitHubHostState {
     pub(super) owner_window: Option<String>,
     pub(super) site_publishing_enabled: bool,
     pub(super) github_manager_enabled: bool,
-    pub(super) manager: GitHubManagerState,
+    /// Boxed: several pickers and editors make it large, and the host state is
+    /// moved by value through deep call stacks.
+    pub(super) manager: Box<GitHubManagerState>,
     pub(super) sign_in_attempt: u64,
     pub(super) sign_in_dialog: Option<SignInDialogState>,
     pub(super) create_repo_dialog: Option<CreateRepoDialogState>,
@@ -239,7 +241,7 @@ impl GitHubHostState {
             owner_window: None,
             site_publishing_enabled: true,
             github_manager_enabled: false,
-            manager: GitHubManagerState::new(),
+            manager: Box::new(GitHubManagerState::new()),
             sign_in_attempt: 0,
             sign_in_dialog: None,
             create_repo_dialog: None,
@@ -305,7 +307,7 @@ impl GitHubHostState {
         }
     }
 
-    /// Opens the unified 4-tab GitHub Manager dialog when the plugin is enabled.
+    /// Opens the unified GitHub Manager dialog when the plugin is enabled.
     pub(crate) fn open_manager(&mut self, context: ManagerLaunchContext) {
         self.menu_open = false;
         if !self.github_manager_enabled {

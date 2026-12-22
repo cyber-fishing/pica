@@ -23,9 +23,11 @@ fn plugin_migrations_preserve_opt_in_defaults_and_explicit_choices() {
     assert!(!defaults.enabled("feishu"));
     for &(_, ids) in PLUGIN_MIGRATIONS {
         for &id in ids {
-            assert!(
-                !defaults.enabled(id),
-                "{id} should be opt-in on fresh install"
+            // `github` later became default-on together with the GitHub Manager.
+            assert_eq!(
+                defaults.enabled(id),
+                id == "github",
+                "{id} default on fresh install"
             );
         }
     }

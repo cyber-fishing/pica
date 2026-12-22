@@ -86,6 +86,8 @@ fn the_offline_preview_needs_no_remote_and_reads_the_same_site_model() {
             base_url: Some("https://example.org/notes/".to_owned()),
             theme: pica_export::ExportTheme::Dark,
             strict: false,
+            note_css: String::new(),
+            custom_syntax: Default::default(),
         }
         .preview_content(cancellation().export())
         .expect("same read-only export preview");

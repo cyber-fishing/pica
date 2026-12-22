@@ -9,7 +9,7 @@ use crate::theme::WorkbenchTheme;
 use crate::ui_kit::issue_line;
 
 use super::state::{CreateRepoPending, DocsSiteStage, GitHubHostAction, GitHubHostState};
-use super::view::open_site_or_notice;
+use super::view::{open_preview, open_site_or_notice};
 use super::{CREATE_REPO_DIALOG_KEY, DOCS_SITE_DIALOG_KEY, LISTED_ISSUES};
 
 impl GitHubHostState {
@@ -184,7 +184,7 @@ impl GitHubHostState {
             }
             DocsSiteStage::Review(review) => {
                 let preview = &review.preview;
-                let local_preview_url = &review.local_preview_url;
+                let local_preview = &review.local_preview;
                 let error = &review.error;
                 let mut body = col().gap(10.0);
                 if preview.plan.removed > 0 {
@@ -284,14 +284,15 @@ impl GitHubHostState {
                 }
 
                 let mut footer = row().gap(8.0);
-                if let Some(local_url) = local_preview_url.clone() {
+                if let Some(page) = local_preview.clone() {
                     footer = footer.child(
                         Button::new(i18n::tr("github.docs_preview_local"))
                             .variant(ButtonVariant::Ghost)
-                            .on_press(move |_: &mut S, tx: &mut Tx| {
-                                let _ = tx.open_url(&local_url);
+                            .on_press(move |s: &mut S, tx: &mut Tx| {
+                                open_preview(access(s), &page, tx);
                             })
-                            .build(&kit),
+                            .build(&kit)
+                            .key("github-docs-preview"),
                     );
                 }
                 footer = footer

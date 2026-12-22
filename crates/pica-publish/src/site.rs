@@ -9,6 +9,7 @@ use pica_export::{
     SiteBuildProgress, SiteJob, SitePreview, SiteReport, collect_listed_files,
     collect_pages_cancellable, collect_visibility, load_workspace_custom_syntax, require_ready,
 };
+use pica_settings::CustomSyntaxSettings;
 use pica_workspace::{GlossaryVault, WorkspaceConfig, WorkspaceSession};
 
 /// The longest a site export may run before its converters are killed.
@@ -32,6 +33,11 @@ pub struct SiteRequest {
     pub theme: ExportTheme,
     /// Refuse to build a site with broken links.
     pub strict: bool,
+    /// CSS of the styles the user chose in Pica; empty when there is none.
+    pub note_css: String,
+    /// The user's global custom syntax rules; the workspace's own rules are
+    /// merged over them.
+    pub custom_syntax: CustomSyntaxSettings,
 }
 
 impl SiteRequest {
@@ -43,10 +49,10 @@ impl SiteRequest {
     }
 
     /// Collects the current saved pages for either preview or export.
-    fn job(&self, cancel: &CancelToken) -> Result<SiteJob, ExportError> {
+    pub(crate) fn job(&self, cancel: &CancelToken) -> Result<SiteJob, ExportError> {
         let session = self.session()?;
-        let custom_syntax =
-            load_workspace_custom_syntax(session.root(), &Default::default()).unwrap_or_default();
+        let custom_syntax = load_workspace_custom_syntax(session.root(), &self.custom_syntax)
+            .unwrap_or_else(|_| self.custom_syntax.active_safe_subset());
         let workspace_glossary = GlossaryVault::load(session.root(), None).to_entries();
         Ok(SiteJob {
             root: session.root().to_path_buf(),
@@ -60,6 +66,7 @@ impl SiteRequest {
             nojekyll: true,
             strict: self.strict,
             timeout: DEADLINE,
+            note_css: self.note_css.clone(),
             custom_syntax,
             workspace_glossary,
             glossary_mode: GlossaryExportMode::default(),

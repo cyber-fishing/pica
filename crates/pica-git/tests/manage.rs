@@ -783,3 +783,58 @@ fn branches_merge_preview_conflict_resolution_abort_log_and_revert() {
 
     assert_never_called_git_push(&sandbox);
 }
+
+#[test]
+fn partial_commit_holds_only_chosen_paths_even_from_a_subfolder_workspace() {
+    let sandbox = Sandbox::new();
+    let root = sandbox.seeded_clone("partial");
+    let cancel = never_cancelled();
+    write(&root, "笔记/保留.md", "a\n");
+    write(&root, "笔记/删除.md", "b\n");
+    write(&root, "笔记/旧名.md", "one\ntwo\nthree\nfour\n");
+    let whole = sandbox.repo(&root);
+    whole.stage_and_commit(None, "seed", &cancel).unwrap();
+
+    // Staged by the user elsewhere, but not chosen for this commit.
+    write(&root, "readme.md", "staged but unchecked\n");
+    sandbox.raw(&root, &["add", "readme.md"]);
+    // Chosen: a modification, a staged deletion, a staged rename, a new file.
+    write(&root, "笔记/保留.md", "a 😀\r\n");
+    sandbox.raw(&root, &["rm", "-q", "笔记/删除.md"]);
+    sandbox.raw(&root, &["mv", "笔记/旧名.md", "笔记/新名.md"]);
+    write(&root, "笔记/新增.md", "new\n");
+
+    let repo = sandbox.repo(&root.join("笔记"));
+    let status = repo.status(&cancel).unwrap();
+    let diff = repo.diff(Some("笔记/保留.md"), false, &cancel).unwrap();
+    assert!(diff.contains("+a 😀"), "{diff}");
+
+    let mut chosen = Vec::new();
+    for file in status.files.iter().filter(|f| f.path != "readme.md") {
+        chosen.push(file.path.clone());
+        chosen.extend(file.orig_path.clone());
+    }
+    assert!(chosen.contains(&"笔记/旧名.md".to_owned()), "{chosen:?}");
+    repo.stage_and_commit(Some(&chosen), "only notes", &cancel)
+        .unwrap();
+
+    let left = repo.status(&cancel).unwrap();
+    assert_eq!(left.files.len(), 1, "{:?}", left.files);
+    assert_eq!(left.files[0].path, "readme.md");
+    assert_eq!(left.files[0].staged, Some(FileChangeKind::Modified));
+    assert_eq!(
+        head_tree_files(&sandbox, &root),
+        ["readme.md", "笔记/保留.md", "笔记/新名.md", "笔记/新增.md"]
+    );
+}
+
+fn head_tree_files(sandbox: &Sandbox, repo: &Path) -> Vec<String> {
+    let mut names: Vec<String> = sandbox
+        .raw(repo, &["ls-tree", "-r", "--name-only", "-z", "HEAD"])
+        .split('\0')
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect();
+    names.sort();
+    names
+}

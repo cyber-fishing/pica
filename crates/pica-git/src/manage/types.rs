@@ -22,6 +22,8 @@ pub enum FileChangeKind {
 pub struct FileChange {
     /// Repository-relative file path.
     pub path: String,
+    /// Previous path when git reports the change as a rename or copy.
+    pub orig_path: Option<String>,
     /// Change in the index (staged), if any.
     pub staged: Option<FileChangeKind>,
     /// Change in the working tree (unstaged), if any.

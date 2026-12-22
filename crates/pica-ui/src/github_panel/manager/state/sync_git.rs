@@ -1,18 +1,20 @@
 use std::sync::Arc;
 
 use pica_git::{ConflictResolution, MergeOutcome, OverwriteDirection};
-use rune::TextEdit;
 
 use crate::i18n;
 
 use super::super::super::service::GitHubService;
 use super::super::ops;
-use super::super::{ManagerBanner, ManagerEvent, PendingConfirm};
+use super::super::unpublish::{Unpublish, unpublish};
+use super::super::{
+    ConsumedInput, ManagerBanner, ManagerEvent, PendingConfirm, SyncPanel, SyncPrimary,
+};
 use super::GitHubManagerState;
 
 impl GitHubManagerState {
     // -----------------------------------------------------------------------
-    // Tab 3 & Tab 4: Multi-Workspace Local Git Operations
+    // Local Git Operations
     // -----------------------------------------------------------------------
 
     pub(super) fn refresh_local_git(&mut self) {
@@ -33,6 +35,22 @@ impl GitHubManagerState {
                 generation,
                 target,
                 result,
+            }
+        });
+    }
+
+    pub(super) fn load_folder_repos(&mut self) {
+        let Some(context) = &self.context else {
+            return;
+        };
+        let folders = context.known_workspaces.clone();
+        let generation = self.generation;
+        let push_command = self.push_command();
+        let cancel = self.cancel.clone();
+        let _ = self.events.spawn_send("gh-mgr-folder-repos", move || {
+            ManagerEvent::FolderReposLoaded {
+                generation,
+                repos: ops::load_folder_repos(folders, push_command, &cancel),
             }
         });
     }
@@ -76,13 +94,13 @@ impl GitHubManagerState {
             let (res, auth_error) =
                 ops::git_fetch(service.as_ref(), &target, push_command, &remote, &cancel);
             let banner = match res {
-                Ok(()) => ManagerBanner::Success(format!("Fetched {remote}")),
+                Ok(()) => ManagerBanner::Info(i18n::tr("github_manager.done_fetched")),
                 Err(err) => ManagerBanner::Error(err),
             };
             ManagerEvent::GitActionDone {
                 generation,
                 banner,
-                refresh_local: true,
+                consumed: ConsumedInput::None,
                 auth_error,
             }
         });
@@ -123,7 +141,7 @@ impl GitHubManagerState {
                     ManagerBanner::Info(i18n::tr("github_manager.git_merge_up_to_date"))
                 }
                 Ok(MergeOutcome::FastForward { .. } | MergeOutcome::Merged { .. }) => {
-                    ManagerBanner::Success(format!("Pulled {remote}/{branch}"))
+                    ManagerBanner::Success(i18n::tr("github_manager.done_pulled"))
                 }
                 Ok(MergeOutcome::Conflicts { files }) => ManagerBanner::Warning(
                     i18n::tr_fmt!("github_manager.git_merge_conflicts", count => files.len()),
@@ -133,13 +151,25 @@ impl GitHubManagerState {
             ManagerEvent::GitActionDone {
                 generation,
                 banner,
-                refresh_local: true,
+                consumed: ConsumedInput::None,
                 auth_error,
             }
         });
     }
 
-    pub(in super::super) fn commit_and_push_local(&mut self, service: Arc<dyn GitHubService>) {
+    pub(in crate::github_panel) fn run_sync_primary(&mut self, service: Arc<dyn GitHubService>) {
+        match self.sync_primary() {
+            SyncPrimary::Commit { push } => self.commit_and_push_local(true, push, service),
+            SyncPrimary::Push => self.commit_and_push_local(false, true, service),
+            SyncPrimary::Pull => self.pull_local(service),
+            SyncPrimary::UpToDate
+            | SyncPrimary::ResolveConflicts
+            | SyncPrimary::NoRemote
+            | SyncPrimary::NoBranch => {}
+        }
+    }
+
+    fn commit_and_push_local(&mut self, commit: bool, push: bool, service: Arc<dyn GitHubService>) {
         if self.busy {
             return;
         }
@@ -152,15 +182,27 @@ impl GitHubManagerState {
         let Some(branch) = status.branch.clone() else {
             return;
         };
-        let remote = status.remote_name.clone();
-        let has_changes = !status.files.is_empty();
-        let msg = self.sync_commit_msg.text.trim().to_owned();
-        if has_changes && msg.is_empty() {
-            self.banner = Some(ManagerBanner::Warning(i18n::tr(
-                "github_manager.sync_commit_placeholder",
-            )));
-            return;
-        }
+        let remote = status.remote_name.clone().filter(|_| push);
+        let commit = commit.then(|| {
+            let typed = self.sync_commit_msg.text.trim();
+            let message = if typed.is_empty() {
+                self.default_commit_message()
+            } else {
+                typed.to_owned()
+            };
+            // Git concludes a merge only as a whole.
+            let paths = (!status.is_merging).then(|| {
+                self.included_files()
+                    .flat_map(|f| std::iter::once(f.path.clone()).chain(f.orig_path.clone()))
+                    .collect::<Vec<_>>()
+            });
+            ops::CommitRequest { message, paths }
+        });
+        let consumed = if commit.is_some() {
+            ConsumedInput::CommitMessage
+        } else {
+            ConsumedInput::None
+        };
         self.busy = true;
         let generation = self.generation;
         let push_command = self.push_command();
@@ -172,8 +214,7 @@ impl GitHubManagerState {
                 push_command,
                 remote.as_deref(),
                 &branch,
-                &msg,
-                has_changes,
+                commit.as_ref(),
                 &cancel,
             );
             let banner = match res {
@@ -183,7 +224,7 @@ impl GitHubManagerState {
             ManagerEvent::GitActionDone {
                 generation,
                 banner,
-                refresh_local: true,
+                consumed,
                 auth_error,
             }
         });
@@ -211,8 +252,7 @@ impl GitHubManagerState {
             return;
         };
         self.busy = true;
-        self.overwrite_preview = None;
-        self.overwrite_confirm_branch = TextEdit::default();
+        self.show_sync_panel(SyncPanel::Overwrite);
         let generation = self.generation;
         let push_command = self.push_command();
         let cancel = self.cancel.clone();
@@ -320,13 +360,15 @@ impl GitHubManagerState {
         let cancel = self.cancel.clone();
         let _ = self.events.spawn_send("gh-mgr-branch-create", move || {
             let banner = match ops::git_create_branch(&target, push_command, &name, &cancel) {
-                Ok(()) => ManagerBanner::Success(format!("Created & switched to {name}")),
+                Ok(()) => ManagerBanner::Success(
+                    i18n::tr_fmt!("github_manager.done_branch_created", branch => &name),
+                ),
                 Err(err) => ManagerBanner::Error(err),
             };
             ManagerEvent::GitActionDone {
                 generation,
                 banner,
-                refresh_local: true,
+                consumed: ConsumedInput::BranchName,
                 auth_error: None,
             }
         });
@@ -345,19 +387,21 @@ impl GitHubManagerState {
         let cancel = self.cancel.clone();
         let _ = self.events.spawn_send("gh-mgr-branch-checkout", move || {
             let banner = match ops::git_checkout_branch(&target, push_command, &name, &cancel) {
-                Ok(()) => ManagerBanner::Success(format!("Switched to {name}")),
+                Ok(()) => ManagerBanner::Success(
+                    i18n::tr_fmt!("github_manager.done_branch_switched", branch => &name),
+                ),
                 Err(err) => ManagerBanner::Error(err),
             };
             ManagerEvent::GitActionDone {
                 generation,
                 banner,
-                refresh_local: true,
+                consumed: ConsumedInput::None,
                 auth_error: None,
             }
         });
     }
 
-    pub(in super::super) fn preview_local_merge(&mut self, source: String) {
+    pub(in crate::github_panel) fn preview_local_merge(&mut self, source: String) {
         if self.busy {
             return;
         }
@@ -414,13 +458,15 @@ impl GitHubManagerState {
                 resolution,
                 &cancel,
             ) {
-                Ok(()) => ManagerBanner::Success(format!("Resolved {path}")),
+                Ok(()) => ManagerBanner::Success(
+                    i18n::tr_fmt!("github_manager.done_resolved", path => &path),
+                ),
                 Err(err) => ManagerBanner::Error(err),
             };
             ManagerEvent::GitActionDone {
                 generation,
                 banner,
-                refresh_local: true,
+                consumed: ConsumedInput::None,
                 auth_error: None,
             }
         });
@@ -439,13 +485,13 @@ impl GitHubManagerState {
         let cancel = self.cancel.clone();
         let _ = self.events.spawn_send("gh-mgr-abort-merge", move || {
             let banner = match ops::git_abort_merge(&target, push_command, &cancel) {
-                Ok(()) => ManagerBanner::Info(i18n::tr("github_manager.git_abort_merge")),
+                Ok(()) => ManagerBanner::Info(i18n::tr("github_manager.done_merge_aborted")),
                 Err(err) => ManagerBanner::Error(err),
             };
             ManagerEvent::GitActionDone {
                 generation,
                 banner,
-                refresh_local: true,
+                consumed: ConsumedInput::None,
                 auth_error: None,
             }
         });
@@ -455,7 +501,7 @@ impl GitHubManagerState {
     // Inline Confirmation Execution
     // -----------------------------------------------------------------------
 
-    pub(in super::super) fn confirm_pending(&mut self, service: Arc<dyn GitHubService>) {
+    pub(in crate::github_panel) fn confirm_pending(&mut self, service: Arc<dyn GitHubService>) {
         if self.busy {
             return;
         }
@@ -468,6 +514,8 @@ impl GitHubManagerState {
         let cancel = self.cancel.clone();
 
         match pending {
+            PendingConfirm::DiscardDraft(exit) => self.discard_draft(exit, service),
+            PendingConfirm::ReplaceLocalFile { .. } => self.download_loaded_file(),
             PendingConfirm::DisablePages { owner, name } => {
                 self.busy = true;
                 let _ = self.events.spawn_send("gh-mgr-disable-pages", move || {
@@ -482,15 +530,21 @@ impl GitHubManagerState {
                 ..
             } => {
                 self.busy = true;
+                let owner = self.sites_repo_owner.clone();
+                let overview = self.overview_builder();
                 let _ = self.events.spawn_send("gh-mgr-delete-site", move || {
-                    let (result, auth_error) = ops::delete_published_site_or_files(
+                    let (result, auth_error) = unpublish(
                         service.as_ref(),
-                        &cache_dir,
-                        &repo_url,
-                        &branch,
-                        subdir.as_deref(),
-                        None,
-                        push_command,
+                        &Unpublish {
+                            cache_dir: &cache_dir,
+                            repo_url: &repo_url,
+                            owner: &owner,
+                            branch: &branch,
+                            subdir: subdir.as_deref(),
+                            paths: None,
+                            push_command,
+                            overview: &overview,
+                        },
                         &cancel,
                     );
                     ManagerEvent::SiteDeleted {
@@ -507,16 +561,22 @@ impl GitHubManagerState {
                 path,
             } => {
                 self.busy = true;
+                let owner = self.sites_repo_owner.clone();
+                let overview = self.overview_builder();
                 let _ = self.events.spawn_send("gh-mgr-delete-site-file", move || {
                     let list = [path];
-                    let (result, auth_error) = ops::delete_published_site_or_files(
+                    let (result, auth_error) = unpublish(
                         service.as_ref(),
-                        &cache_dir,
-                        &repo_url,
-                        &branch,
-                        subdir.as_deref(),
-                        Some(&list),
-                        push_command,
+                        &Unpublish {
+                            cache_dir: &cache_dir,
+                            repo_url: &repo_url,
+                            owner: &owner,
+                            branch: &branch,
+                            subdir: subdir.as_deref(),
+                            paths: Some(&list),
+                            push_command,
+                            overview: &overview,
+                        },
                         &cancel,
                     );
                     ManagerEvent::SiteDeleted {
@@ -560,13 +620,15 @@ impl GitHubManagerState {
                 let _ = self.events.spawn_send("gh-mgr-delete-branch", move || {
                     let banner = match ops::git_delete_branch(&target, push_command, &name, &cancel)
                     {
-                        Ok(()) => ManagerBanner::Success(format!("Deleted branch {name}")),
+                        Ok(()) => ManagerBanner::Success(
+                            i18n::tr_fmt!("github_manager.done_branch_deleted", branch => &name),
+                        ),
                         Err(err) => ManagerBanner::Error(err),
                     };
                     ManagerEvent::GitActionDone {
                         generation,
                         banner,
-                        refresh_local: true,
+                        consumed: ConsumedInput::None,
                         auth_error: None,
                     }
                 });
@@ -579,13 +641,15 @@ impl GitHubManagerState {
                 let _ = self.events.spawn_send("gh-mgr-revert", move || {
                     let banner = match ops::git_revert_commit(&target, push_command, &sha, &cancel)
                     {
-                        Ok(_) => ManagerBanner::Success(format!("Reverted {short_sha}")),
+                        Ok(_) => ManagerBanner::Success(
+                            i18n::tr_fmt!("github_manager.done_reverted", commit => &short_sha),
+                        ),
                         Err(err) => ManagerBanner::Error(err),
                     };
                     ManagerEvent::GitActionDone {
                         generation,
                         banner,
-                        refresh_local: true,
+                        consumed: ConsumedInput::None,
                         auth_error: None,
                     }
                 });

@@ -1,0 +1,158 @@
+/* Pica site theme: Botanic Journal */
+/* A field journal: forest binding, sage paper, leaves and editorial serifs. */
+:root:root:root {
+  color-scheme: light;
+  --bg: #f2f1e6;
+  --sidebar: #1f3d2f;
+  --ink: #1f2b22;
+  --muted: #44513c;
+  --faint: #879180;
+  --line: rgba(31, 61, 47, 0.18);
+  --hover: rgba(31, 61, 47, 0.07);
+  --active: rgba(31, 61, 47, 0.11);
+  --accent: #1f5537;
+  --paper: #fcfbf3;
+  --surface: var(--paper);
+  --code: #e6e8d8;
+  --callout-bg: #e8ead9;
+  --callout-border: #4d7c5c;
+  --callout-tip: #2c6b45;
+  --callout-warning: #8a5a0c;
+  --callout-danger: #a33b2c;
+  --mark-bg: rgba(206, 190, 60, 0.36);
+  --back-top: #3f6b4c;
+  --back-bottom: #2c5039;
+  --front-top: #d9e2c6;
+  --front-bottom: #c3d1ac;
+  --front-edge: rgba(255, 255, 255, 0.75);
+  --front-line: rgba(31, 61, 47, 0.14);
+  --shadow: rgba(36, 52, 28, 0.13);
+  --shadow-deep: rgba(30, 48, 22, 0.34);
+  --radius: 22px;
+  --leaf: #4c7a52;
+  --side-ink: #e9eedc;
+  --clay: #a4532c;
+  --c-kw: #1f6340; --c-st: #8a4a22; --c-co: #5d6a55; --c-fu: #24566a;
+  --c-nu: #7a5200; --c-ty: #6a4a78; --c-op: #4c5a47; --c-va: #1f2b22; --c-er: #a33b2c;
+}
+@media (prefers-color-scheme: dark) {
+  :root:root:root {
+    color-scheme: dark;
+    --bg: #0f1913;
+    --sidebar: #0a120d;
+    --ink: #e4ead9;
+    --muted: #a4b29d;
+    --faint: #728069;
+    --line: rgba(190, 220, 180, 0.15);
+    --hover: rgba(190, 220, 180, 0.07);
+    --active: rgba(160, 215, 160, 0.14);
+    --accent: #93d3a0;
+    --paper: #1c2b21;
+    --code: #16231a;
+    --callout-bg: #18271d;
+    --callout-border: #6fae7f;
+    --callout-tip: #93d3a0;
+    --callout-warning: #dfb35c;
+    --callout-danger: #ee8b78;
+    --mark-bg: rgba(200, 180, 60, 0.30);
+    --back-top: #2f523a;
+    --back-bottom: #1d3626;
+    --front-top: #2a4431;
+    --front-bottom: #1e3326;
+    --front-edge: rgba(210, 240, 200, 0.14);
+    --front-line: rgba(210, 240, 200, 0.07);
+    --shadow: rgba(0, 0, 0, 0.32);
+    --shadow-deep: rgba(0, 0, 0, 0.6);
+    --leaf: #6ca876;
+    --clay: #e29a72;
+    --c-kw: #93d3a0; --c-st: #e8ad83; --c-co: #8f9d87; --c-fu: #8cc7da;
+    --c-nu: #dfbd6c; --c-ty: #c6a9d6; --c-op: #a4b29d; --c-va: #e4ead9; --c-er: #ee8b78;
+  }
+}
+:root { --sprig: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M3 21C3 9 10 3 22 2c0 12-7 19-19 19Z'/%3E%3C/svg%3E"); --rule: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 140 16'%3E%3Cpath d='M0 7.5h52v1H0zM88 7.5h52v1H88z'/%3E%3Cpath d='M69 8C64 1 58 1 54 8c4 7 10 7 15 0ZM71 8c5-7 11-7 15 0-4 7-10 7-15 0Z'/%3E%3C/svg%3E"); }
+html { background: var(--bg); }
+body {
+  background: transparent;
+  font-family: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, "Source Han Serif SC", "Noto Serif CJK SC", "Noto Serif SC", "Songti SC", "STSong", "SimSun", serif;
+  line-height: 1.85;
+}
+body::before, body::after { content: ""; position: fixed; z-index: -1; pointer-events: none; width: min(46vw, 540px); aspect-ratio: 1; background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 520 520' fill='%235f8a5c' stroke='%235f8a5c'%3E%3Cpath d='M520 40C360 80 240 190 160 440' stroke-width='4' fill='none' opacity='.34'/%3E%3Cdefs%3E%3Cg id='l'%3E%3Cpath stroke='none' d='M0 0C30-34 90-38 130 0 90 38 30 34 0 0Z'/%3E%3Cpath stroke-width='2' d='M-14 0H118'/%3E%3C/g%3E%3C/defs%3E%3Cuse href='%23l' opacity='0.22' transform='translate(430 70) rotate(150) scale(1)'/%3E%3Cuse href='%23l' opacity='0.3' transform='translate(418 82) rotate(35) scale(0.9)'/%3E%3Cuse href='%23l' opacity='0.28' transform='translate(340 125) rotate(175) scale(1.05)'/%3E%3Cuse href='%23l' opacity='0.2' transform='translate(330 135) rotate(55) scale(0.85)'/%3E%3Cuse href='%23l' opacity='0.22' transform='translate(262 200) rotate(195) scale(1)'/%3E%3Cuse href='%23l' opacity='0.3' transform='translate(258 205) rotate(80) scale(0.95)'/%3E%3Cuse href='%23l' opacity='0.3' transform='translate(205 290) rotate(215) scale(0.85)'/%3E%3Cuse href='%23l' opacity='0.2' transform='translate(205 292) rotate(100) scale(0.9)'/%3E%3Cuse href='%23l' opacity='0.26' transform='translate(172 385) rotate(250) scale(0.7)'/%3E%3Cuse href='%23l' opacity='0.22' transform='translate(172 385) rotate(130) scale(0.7)'/%3E%3C/svg%3E") center / contain no-repeat; }
+body::before { top: -40px; right: -30px; opacity: 0.55; }
+body::after { bottom: -60px; right: -90px; transform: scaleY(-1) rotate(8deg); opacity: 0.55; }
+::selection { background: rgba(110, 160, 90, 0.34); }
+
+/* the binding */
+.pica-sidebar { --ink: var(--side-ink); --hover: rgba(230, 240, 215, 0.09); --active: rgba(230, 240, 215, 0.16); color: var(--side-ink); border-right: 0; box-shadow: inset -10px 0 18px -14px #000; }
+.pica-brand-link { background: none; border-radius: 0; border-bottom: 1px solid rgba(230, 240, 215, 0.25); padding: 8px 10px 14px; font-size: 19px; font-style: italic; letter-spacing: 0.04em; }
+.pica-tree a:focus-visible, .pica-brand-link:focus-visible { outline-color: var(--side-ink); }
+.pica-tree a { border-radius: 4px 14px; }
+
+.pica-docs-head h1, .pica-folder-head h1, .pica-article h1 { font-weight: 700; letter-spacing: 0.01em; }
+.pica-docs-head h1 { font-size: clamp(2.2em, 5.4vw, 3.5em); line-height: 1.2; }
+.pica-folder-head h1 { font-size: 2.5em; }
+.pica-docs-head, .pica-folder-head { border-top: 3px solid var(--ink); border-bottom: 1px solid var(--line); padding: 16px 0 14px; }
+.pica-folder-meta { font-style: italic; }
+.pica-article h1 { font-size: 2.7em; line-height: 1.18; }
+.pica-article h1::after { content: ""; display: block; height: 14px; margin-top: 14px; background: var(--leaf);
+  -webkit-mask: var(--rule) left / auto 100% no-repeat; mask: var(--rule) left / auto 100% no-repeat; }
+.pica-article h2 { border: 0; display: flex; align-items: center; gap: 12px; }
+.pica-article h2::before { content: ""; flex: none; width: 17px; height: 17px; background: var(--leaf); -webkit-mask: var(--sprig) center / contain no-repeat; mask: var(--sprig) center / contain no-repeat; }
+.pica-article h2::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
+.pica-article h3 { font-style: italic; color: var(--accent); }
+.pica-article a { text-underline-offset: 3px; text-decoration-thickness: 1px; }
+.pica-article blockquote { margin: 1.4em 0; padding: 0.2em 0 0.2em 3.2em; border: 0; position: relative; color: var(--muted); font-size: 1.12em; font-style: italic; }
+.pica-article blockquote::before { content: "\201C"; position: absolute; left: 0; top: -0.08em; font: 700 4.2em/1 Georgia, serif; color: var(--clay); }
+.pica-article .callout { border: 0; border-radius: 6px 26px; padding: 14px 22px; line-height: 1.7; }
+.pica-article .callout-title { font-style: italic; color: var(--callout-tip); font-size: 1.05em; }
+.pica-article .callout-title p { margin: 0 0 2px; }
+.pica-article .callout-warning { background: rgba(196, 140, 30, 0.14); }
+.pica-article .callout-warning .callout-title { color: var(--callout-warning); }
+.pica-article pre { border-radius: 6px 24px; border-left: 4px solid var(--leaf); line-height: 1.6; }
+.pica-article th, .pica-article td { border-width: 0 0 1px; padding: 8px 18px; }
+.pica-article th { background: none; border-bottom: 2px solid var(--leaf); font-style: italic; }
+.pica-article hr { border: 0; height: 18px; margin: 2.4em 0; background: var(--leaf); -webkit-mask: var(--rule) center / auto 100% no-repeat; mask: var(--rule) center / auto 100% no-repeat; }
+.pica-article .footnotes hr { -webkit-mask: none; mask: none; height: 1px; margin: 1em 0; background: var(--line); }
+.pica-article ul.task-list { padding-left: 1.7em; }
+.pica-article input[type="checkbox"] { accent-color: #3f7a4e; }
+.footnotes { color: var(--muted); }
+.pica-pager-link { border-radius: 6px 24px; background: var(--paper); }
+.pica-pager-link:hover { background: var(--callout-bg); }
+
+.pica-card-folder:nth-child(3n+2) { --back-top: #a4603a; --back-bottom: #7d4328; }
+.pica-card-folder:nth-child(3n) { --back-top: #6d7a35; --back-bottom: #4d5a22; }
+.pica-folder-front { border-radius: 12px 52px var(--radius) var(--radius); }
+.pica-folder-front::after { content: ""; position: absolute; right: 18px; top: 18px; width: 34px; height: 34px; background: var(--leaf); opacity: 0.6; -webkit-mask: var(--sprig) center / contain no-repeat; mask: var(--sprig) center / contain no-repeat; }
+.pica-paper { border-radius: 6px 18px; }
+.pica-card-note .pica-paper { border-radius: 8px 48px; border-top: 0; padding: 18px; box-shadow: inset 4px 0 0 var(--leaf), 0 14px 28px -16px var(--shadow-deep), 0 0 0 1px var(--line); }
+
+@media (max-width: 860px) {
+  .pica-shell { align-content: start; }
+  .pica-folder-back::before { border-radius: 8px 8px 0 0; }
+  .pica-folder-back::after { width: 8px; height: 8px; background: radial-gradient(circle at 100% 0, transparent 7.5px, var(--back-top) 8px); }
+  body::before { width: 260px; opacity: 0.5; }
+  body::after { display: none; }
+  .pica-article h1 { font-size: 2em; }
+  .pica-folder-front::after { right: 10px; top: 10px; width: 22px; height: 22px; }
+}
+@media print {
+  :root:root:root {
+    color-scheme: light;
+    --bg: #fff; --sidebar: #fff; --ink: #111; --muted: #444; --faint: #666; --line: #bbb; --hover: #fff; --active: #eee;
+    --accent: #1f5234; --paper: #fff; --code: #f4f4f4; --callout-bg: #f7f7f7; --callout-border: #444; --callout-tip: #256b43;
+    --callout-warning: #7a5200; --callout-danger: #9b1c1c; --mark-bg: #fff2a8; --back-top: #ddd; --back-bottom: #ddd;
+    --front-top: #fff; --front-bottom: #fff; --front-edge: #fff; --front-line: #bbb; --shadow: transparent; --shadow-deep: transparent; --leaf: #444; --clay: #444; --side-ink: #111;
+    --c-kw: #000; --c-st: #222; --c-co: #555; --c-fu: #000; --c-nu: #222; --c-ty: #222; --c-op: #333; --c-va: #000; --c-er: #000;
+  }
+  html { background: #fff; }
+  body::before, body::after { display: none; }
+  .pica-article blockquote::before { color: #555; }
+}
+code span.kw, code span.cf, code span.im { color: var(--c-kw); }
+code span.st, code span.ch, code span.sc, code span.vs, code span.ss { color: var(--c-st); }
+code span.co, code span.do, code span.an, code span.cv, code span.in, code span.wa { color: var(--c-co); }
+code span.fu, code span.bu, code span.at, code span.ex { color: var(--c-fu); }
+code span.dv, code span.bn, code span.fl, code span.cn { color: var(--c-nu); }
+code span.dt, code span.pp, code span.ot { color: var(--c-ty); }
+code span.op { color: var(--c-op); }
+code span.va { color: var(--c-va); }
+code span.al, code span.er { color: var(--c-er); }

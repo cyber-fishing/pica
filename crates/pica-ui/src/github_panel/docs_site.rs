@@ -1,18 +1,20 @@
+use pica_markdown::CustomSyntaxRuleSet;
+use pica_settings::Settings;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use pica_export::{
-    CancelToken as ExportCancel, DocsIndexJob, DocsSite, ExportEnvironment, ExportError,
-    ExportTheme, SiteBuildProgress, SiteIssue, SiteReport, require_ready,
+    CancelToken as ExportCancel, DocsAppearance, DocsIndexJob, DocsSite, ExportEnvironment,
+    ExportError, ExportTheme, SiteBuildProgress, SiteIssue, SiteReport, require_ready,
 };
 use pica_git::{
     CancelToken, GitConfig, GitError, HttpsAuth, PlannedSite, PublishPlan as GitPublishPlan,
     PublishRequest, Publisher, PushCommand,
 };
 use pica_github::Repo;
-use pica_publish::SiteRequest;
+use pica_publish::{SiteRequest, dress_published_site};
 use pica_workspace::{ScanCancel, WorkspaceConfig};
 
 use crate::async_slot::lock_mutex as lock_or_recover;
@@ -81,6 +83,8 @@ pub(crate) struct DocsPublishContext {
     pub environment: Arc<dyn ExportEnvironment>,
     pub push_command: PushCommand,
     pub cache_dir: PathBuf,
+    pub note_css: String,
+    pub custom_syntax: CustomSyntaxRuleSet,
 }
 
 impl DocsPublishContext {
@@ -98,7 +102,17 @@ impl DocsPublishContext {
             environment,
             push_command,
             cache_dir: pica_settings::user_data_dir().join("github-docs"),
+            note_css: String::new(),
+            custom_syntax: CustomSyntaxRuleSet::default(),
         }
+    }
+
+    /// Publishes with the document styles and syntax rules of `settings`.
+    #[must_use]
+    pub(crate) fn with_styles(mut self, settings: &Settings) -> Self {
+        self.note_css = settings.site_css();
+        self.custom_syntax = settings.custom_syntax.clone();
+        self
     }
 }
 
@@ -158,6 +172,8 @@ pub(super) struct WorkspaceSiteBuilder {
     pub(super) config: WorkspaceConfig,
     pub(super) environment: Arc<dyn ExportEnvironment>,
     pub(super) title: String,
+    pub(super) note_css: String,
+    pub(super) custom_syntax: CustomSyntaxRuleSet,
 }
 
 impl WorkspaceSiteBuilder {
@@ -171,6 +187,8 @@ impl WorkspaceSiteBuilder {
             base_url: base_url.map(str::to_owned),
             theme: ExportTheme::Light,
             strict: false,
+            note_css: self.note_css.clone(),
+            custom_syntax: self.custom_syntax.clone(),
         }
     }
 }
@@ -214,22 +232,33 @@ impl DocsSiteBuilder for WorkspaceSiteBuilder {
         sites: Vec<DocsSite>,
         cancel: &ExportCancel,
     ) -> Result<Vec<String>, ExportError> {
-        let status = self.environment.status();
-        let runtime = require_ready(&status)?;
-        DocsIndexJob {
-            output: output.to_path_buf(),
-            title: title.to_owned(),
-            sites,
-            theme: ExportTheme::Light,
-            timeout: INDEX_DEADLINE,
-        }
-        .run_cached(
-            self.environment.as_ref(),
-            runtime,
-            cancel,
-            &pica_settings::site_render_cache_dir(),
-        )
+        build_docs_index(self.environment.as_ref(), output, title, sites, cancel)
     }
+}
+
+/// Renders the overview page listing every site of a docs branch.
+pub(super) fn build_docs_index(
+    environment: &dyn ExportEnvironment,
+    output: &Path,
+    title: &str,
+    sites: Vec<DocsSite>,
+    cancel: &ExportCancel,
+) -> Result<Vec<String>, ExportError> {
+    let status = environment.status();
+    let runtime = require_ready(&status)?;
+    DocsIndexJob {
+        output: output.to_path_buf(),
+        title: title.to_owned(),
+        sites,
+        theme: ExportTheme::Light,
+        timeout: INDEX_DEADLINE,
+    }
+    .run_cached(
+        environment,
+        runtime,
+        cancel,
+        &pica_settings::site_render_cache_dir(),
+    )
 }
 
 /// Target parameters for staging a docs site onto `gh-pages`.
@@ -258,12 +287,17 @@ pub(crate) trait DocsSitePublisher: Send + Sync + 'static {
     fn sites(&self) -> Result<Vec<PlannedSite>, GitError>;
     fn add_root_files(&self, dir: &Path, cancel: &CancelToken)
     -> Result<DocsPlanSummary, GitError>;
+    /// The names and themes stored on the planned branch.
+    fn appearance(&self) -> DocsAppearance {
+        DocsAppearance::default()
+    }
     fn push(&self, auth: Option<&HttpsAuth>, cancel: &CancelToken) -> Result<(), GitError>;
 }
 
 pub(super) struct GitDocsPublisher {
     publisher: Publisher,
     staged: Mutex<Option<GitPublishPlan>>,
+    looks: Mutex<DocsAppearance>,
 }
 
 impl GitDocsPublisher {
@@ -271,6 +305,7 @@ impl GitDocsPublisher {
         Self {
             publisher: Publisher::new(config),
             staged: Mutex::new(None),
+            looks: Mutex::default(),
         }
     }
 
@@ -309,10 +344,16 @@ impl DocsSitePublisher for GitDocsPublisher {
         auth: Option<&HttpsAuth>,
         cancel: &CancelToken,
     ) -> Result<DocsPlanSummary, GitError> {
-        let plan = self.publisher.plan(&Self::request(target), cancel, auth)?;
+        let mut plan = self.publisher.plan(&Self::request(target), cancel, auth)?;
+        let looks = dress_published_site(&self.publisher, &mut plan, true, cancel)?;
+        *lock_or_recover(&self.looks) = looks;
         let summary = Self::summary(&plan);
         *lock_or_recover(&self.staged) = Some(plan);
         Ok(summary)
+    }
+
+    fn appearance(&self) -> DocsAppearance {
+        lock_or_recover(&self.looks).clone()
     }
 
     fn sites(&self) -> Result<Vec<PlannedSite>, GitError> {
@@ -356,12 +397,9 @@ impl StagedDocsSession {
         self.work.path().join("site")
     }
 
-    pub(super) fn local_preview_url(&self) -> Option<String> {
+    pub(super) fn local_preview(&self) -> Option<PathBuf> {
         let index = self.site_dir().join("index.html");
-        index
-            .is_file()
-            .then(|| url::Url::from_file_path(index).ok().map(String::from))
-            .flatten()
+        index.is_file().then_some(index)
     }
 }
 

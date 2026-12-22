@@ -104,8 +104,8 @@ fn a_multi_folder_workspace_becomes_a_linked_site() {
     );
     assert_eq!(report.pages, 3);
     assert_eq!(
-        report.assets, 3,
-        "the picture, the theme and the site stylesheet"
+        report.assets, 4,
+        "the picture and the base, site and theme stylesheets"
     );
 
     let home = article_urls(&site, "首页.html");
@@ -882,4 +882,41 @@ fn cached_article_tracks_changed_asset_bytes_without_a_markdown_edit() {
     let clean = output.path().join("clean");
     run(&job(notes.path(), &clean)).unwrap();
     assert_eq!(snapshot(&changed), snapshot(&clean));
+}
+
+#[test]
+fn note_styles_end_the_linked_stylesheet_and_rename_it() {
+    let base = include_str!("../../src/site/site.css");
+    let notes = workspace(&[("子/笔记 🌱.md", "# 标题\r\n".as_bytes())]);
+    let out = tempfile::tempdir().unwrap();
+    let build = |name: &str, css: &str| {
+        let mut job = job(notes.path(), &out.path().join(name));
+        job.note_css = css.to_owned();
+        let preview = job.preview(&CancelToken::new()).unwrap();
+        let report = run(&job).unwrap();
+        let written: Vec<_> = report
+            .files
+            .iter()
+            .filter(|file| file.path.starts_with("assets/"))
+            .map(|file| file.path.clone())
+            .collect();
+        assert_eq!(preview.asset_paths, written);
+        let sheets: Vec<_> = written
+            .iter()
+            .filter_map(|path| {
+                let text = std::fs::read_to_string(job.output.join(path)).unwrap();
+                text.starts_with(base).then(|| (path.clone(), text))
+            })
+            .collect();
+        assert_eq!(sheets.len(), 1, "one site stylesheet: {written:?}");
+        (sheets[0].clone(), report.assets)
+    };
+    let ((plain_name, plain), plain_assets) = build("plain", "");
+    let ((red_name, red), red_assets) = build("red", "h1 { color: #c00; }");
+    let ((blue_name, _), _) = build("blue", "h1 { color: #00c; }");
+    assert_eq!(plain, base);
+    assert_eq!(red, format!("{base}\nh1 {{ color: #c00; }}"));
+    assert_ne!(plain_name, red_name);
+    assert_ne!(red_name, blue_name);
+    assert_eq!(plain_assets, red_assets);
 }

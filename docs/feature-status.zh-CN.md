@@ -64,7 +64,7 @@
 | 免 Pandoc 无损便携 Markdown 导出 | 已实装 | 桌面导出面板与 `pica export --to markdown --portable --assets-dir <DIR> [--split-media-by-kind] [--media-base-url <URL>] [--glossary-mode <MODE>]` 直接通过 CST 降级自定义语法、展开词库、复制引用媒体并改写路径，无需外部工具 |
 | 批量笔记导出引擎与统一 `--dry-run` / `--json` | 已实装 | 零 UI 依赖的 `pica-export::batch` 与 `pica export` 批量模式支持多路径/目录递归/`--workspace --all`、`.gitignore`/`.picaignore`/草稿/标签/Glob 筛选、目录镜像与 `--flat [--collision suffix]`、`--shared-assets-dir` 跨笔记哈希去重媒体、跨笔记链接策略（`rewrite`/`plain`/`strict`）、`--jobs` 并发、`--incremental` 增量跳过、`--continue-on-error`/`--fail-fast`、输出目录安全守卫与 staging 原子发布；单篇与批量统一支持零写盘 `--dry-run` 与机器可读 `--json` |
 | 多格式文档导出（HTML/PDF/DOCX/EPUB/Typst/LaTeX/PPTX 等） | 已实装 | 统一由 `pica-markdown` CST 转 Pandoc JSON AST 交给随包 Pandoc / Typst 运行时执行（不解析 Markdown）；导出完成后在屏幕中上方胶囊提示并附带「在文件管理器中显示」 |
-| 静态站点构建、渲染缓存与发布范围隐藏 | 已实装 | `pica export-site` 与桌面入口生成带目录树/卡片/面包屑/暗浅色支持的静态站，共用 `.pica-cache/site-html/` 缓存，支持 `.pica-site.toml` 与 Frontmatter `draft: true` / `publish: false` 精确隐藏 |
+| 静态站点构建、渲染缓存与发布范围隐藏 | 已实装 | `pica export-site` 与桌面入口生成带目录树/卡片/面包屑/暗浅色支持的静态站，共用 `.pica-cache/site-html/` 缓存，支持 `.pica-site.toml` 与 Frontmatter `draft: true` / `publish: false` 精确隐藏；样式工坊样式与字号、行高随各发布/导出路径写入站点样式表（优先于站点主题，改后需重新发布），自定义语法按规则的导出策略处理 |
 | 内部 Git 站点发布与 GitHub 文档站发布 | 部分实装 | `pica publish-site`、通用发布向导与 GitHub 设备码登录均在本地裸仓库与假服务全链路验证；真机 GitHub Pages 实测持续补充中 |
 | 飞书云空间原生 `.md` 与在线 Docx 双向同步 | 部分实装 | `pica-lark` 核心、Docx 转换、三方合并与桌面面板已落地，依赖真实飞书账号的环境待手工实测 |
 
@@ -76,7 +76,7 @@
 | --- | --- | --- |
 | 三层粒度通知体系与紧凑带执行方任务中心 | 已实装 | 屏幕中上方单槽胶囊承接瞬时完成提示；右下角仅展示长耗时进度卡与错误/警告；紧凑任务中心单行标注 `核心 / 格式化 / 导出 / 发布 / 备份 / 媒体库 / 飞书 / Agent` 来源，阅后关闭自动清理 |
 | 字数与「设置 → 数据统计」 | 已实装 | 状态栏显示当前笔记字数与预计阅读时间，选中时显示选区和全文字数。统计页区分当前文档、近期使用和工作区存储。当前文档含未保存的编辑，工作区字数以磁盘文件为准，未能统计的条目单独提示。使用记录只保存在本机 |
-| 16 个官方内置插件与运行时热启停 | 已实装 | 在「设置 → 官方插件」按场景分组管理，启停立即生效并回收对应缓存/播放器；`backup_sync` 默认开启，其余 15 项默认关闭 |
+| 17 个官方内置插件与运行时热启停 | 已实装 | 在「设置 → 官方插件」按场景分组管理，启停立即生效并回收对应缓存/播放器；`backup_sync`、`github` 与 `github_manager` 默认开启，其余 14 项默认关闭 |
 | 将选区交给 Agent | 已实装 | 右侧「操作」可预览选区、补充指令并复制。长选区按需显示，复制前校验当前文档、版本与选区，实际复制完整内容。粘贴给哪个 Agent 由用户决定。需要直接读取实时上下文的 Agent 可参考 [Pica Skill](../skills/pica/SKILL.md) |
 | `pica` CLI 控制面、多模态阅读与行内审阅 | 已实装 | 16 组顶层命令（`status / open / ui / style / doc / proposal / call / check / format / search / export / export-site / publish-site / backup / media / clean`）；桌面在线直连本地 Unix IPC，默认 `inline-review` 行内逐处保留/撤销；`pica doc read --multimodal` 严格按原文顺序输出图文；配套单一 [`skills/pica/SKILL.md`](../skills/pica/SKILL.md) |
 | 独立 `pica daemon` 与 Windows IPC | 规划中 | 详见 [#420](https://github.com/cyber-fishing/pica/issues/420) |

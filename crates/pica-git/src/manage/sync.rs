@@ -110,7 +110,7 @@ impl Repo {
         }
         self.ensure_safe_config(cancel)?;
         let mut call = self
-            .call(Kind::Read, ["diff", "--no-ext-diff", "--no-color"])
+            .call_at_root(Kind::Read, ["diff", "--no-ext-diff", "--no-color"])
             .limit(DIFF_MAX_BYTES);
         if staged {
             call.args.push("--cached".into());
@@ -154,6 +154,10 @@ impl Repo {
     /// `Pica <pica@localhost>` when `user.name` / `user.email` are unset.
     /// Returns the resulting commit SHA.
     ///
+    /// With `paths`, the commit holds exactly those repository-relative paths:
+    /// changes staged elsewhere stay staged and are left out. Git does not allow
+    /// that while a merge is in progress, so pass `None` to conclude a merge.
+    ///
     /// # Errors
     ///
     /// [`GitError::InvalidArgument`], [`GitError::UnsafeRepoConfig`],
@@ -180,11 +184,18 @@ impl Repo {
 
         match paths {
             Some(list) => {
-                let mut add = self.call(Kind::Write, ["add", "-A", "--"]);
+                // `add` rejects a path that is gone from both the index and the disk (an
+                // already staged deletion); `commit --only` below records those itself.
+                let mut add = self.call_at_root(Kind::Write, ["add", "-A", "--"]);
+                let fixed = add.args.len();
                 for path in list {
-                    add.args.push(path.into());
+                    if self.root.join(path).symlink_metadata().is_ok() {
+                        add.args.push(path.into());
+                    }
                 }
-                self.config.run_ok("add", &add, cancel)?;
+                if add.args.len() > fixed {
+                    self.config.run_ok("add", &add, cancel)?;
+                }
             }
             None => {
                 let add = self.call(Kind::Write, ["add", "-A"]);
@@ -193,7 +204,7 @@ impl Repo {
         }
 
         let (name, email) = self.identity_with_fallback(cancel)?;
-        let commit = self.call(
+        let mut commit = self.call_at_root(
             Kind::Write,
             [
                 "-c",
@@ -206,6 +217,11 @@ impl Repo {
                 message,
             ],
         );
+        if let Some(list) = paths {
+            commit.args.push("--only".into());
+            commit.args.push("--".into());
+            commit.args.extend(list.iter().map(Into::into));
+        }
         self.config.run_ok("commit", &commit, cancel)?;
         self.head_sha_required(cancel)
     }

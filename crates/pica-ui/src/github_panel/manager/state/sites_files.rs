@@ -6,13 +6,14 @@ use crate::i18n;
 
 use super::super::super::service::GitHubService;
 use super::super::super::state::GitHubHostAction;
+use super::super::look::LookState;
 use super::super::ops;
-use super::super::{ManagerBanner, ManagerEvent};
+use super::super::{DraftExit, ManagerBanner, ManagerEvent, PendingConfirm};
 use super::GitHubManagerState;
 
 impl GitHubManagerState {
     // -----------------------------------------------------------------------
-    // Tab 1: Account-Wide Published Sites
+    // Account-Wide Published Sites
     // -----------------------------------------------------------------------
 
     pub(super) fn refresh_repos(&mut self, service: Arc<dyn GitHubService>) {
@@ -30,14 +31,26 @@ impl GitHubManagerState {
         name: String,
         service: Arc<dyn GitHubService>,
     ) {
+        if self.busy {
+            return;
+        }
+        if self.look_dirty() {
+            self.banner = Some(ManagerBanner::Warning(i18n::tr(
+                "github_manager.look_unsaved",
+            )));
+            return;
+        }
+        self.look = LookState::default();
         self.sites_repo_owner = owner;
         self.sites_repo_name = name;
+        self.sites_pages = None;
+        self.sites.clear();
         self.selected_site = None;
         self.confirm = None;
         self.refresh_sites(service);
     }
 
-    pub(super) fn refresh_sites(&mut self, service: Arc<dyn GitHubService>) {
+    pub(in super::super) fn refresh_sites(&mut self, service: Arc<dyn GitHubService>) {
         let owner = self.sites_repo_owner.clone();
         let name = self.sites_repo_name.clone();
         if owner.is_empty() || name.is_empty() {
@@ -113,21 +126,99 @@ impl GitHubManagerState {
     }
 
     // -----------------------------------------------------------------------
-    // Tab 2: All-Repos File & Document Manager
+    // All-Repos File & Document Manager
     // -----------------------------------------------------------------------
 
-    pub(in super::super) fn select_repo(&mut self, index: usize, service: Arc<dyn GitHubService>) {
+    /// Whether the remote-file editor holds text that is not on GitHub.
+    #[must_use]
+    pub(in crate::github_panel) fn draft_dirty(&self) -> bool {
+        if self.new_file_mode {
+            !self.new_file_path.text.trim().is_empty() || !self.file_editor.text.is_empty()
+        } else {
+            self.loaded_file
+                .as_ref()
+                .is_some_and(|f| f.text().is_some())
+                && self.file_editor.text != self.editor_baseline
+        }
+    }
+
+    /// Returns `true` when navigation has to wait: a save is running, or an
+    /// unsaved draft needs the user's answer first.
+    fn hold_for_draft(&mut self, exit: DraftExit) -> bool {
+        if self.busy {
+            return true;
+        }
+        if self.draft_dirty() {
+            self.confirm = Some(PendingConfirm::DiscardDraft(exit));
+            return true;
+        }
+        false
+    }
+
+    /// Drops the draft and continues to where the user was heading.
+    pub(super) fn discard_draft(&mut self, exit: DraftExit, service: Arc<dyn GitHubService>) {
+        self.clear_editor();
+        match exit {
+            DraftExit::Repo { owner, name } => {
+                if let Some(index) = self
+                    .repos
+                    .iter()
+                    .position(|r| r.owner == owner && r.name == name)
+                {
+                    self.select_repo(index, service);
+                }
+            }
+            DraftExit::Branch(branch) => self.select_branch(branch, service),
+            DraftExit::File(path) => self.open_remote_file(path, service),
+            DraftExit::NewFile => self.begin_new_file(),
+        }
+    }
+
+    pub(super) fn clear_editor(&mut self) {
+        self.selected_file_path = None;
+        self.loaded_file = None;
+        self.new_file_mode = false;
+        self.new_file_path = TextEdit::default();
+        self.file_editor = TextEdit::default();
+        self.editor_baseline = String::new();
+        self.file_commit_msg = TextEdit::default();
+        self.confirm = None;
+    }
+
+    pub(in super::super) fn toggle_dir(&mut self, path: &str) {
+        if !self.expanded_dirs.remove(path) {
+            self.expanded_dirs.insert(path.to_owned());
+        }
+    }
+
+    /// Opens every folder above `path` so the file is visible in the tree.
+    pub(super) fn reveal_in_tree(&mut self, path: &str) {
+        for (idx, _) in path.match_indices('/') {
+            self.expanded_dirs.insert(path[..idx].to_owned());
+        }
+    }
+
+    pub(in crate::github_panel) fn select_repo(
+        &mut self,
+        index: usize,
+        service: Arc<dyn GitHubService>,
+    ) {
         let Some(repo) = self.repos.get(index).cloned() else {
             return;
         };
+        if self.hold_for_draft(DraftExit::Repo {
+            owner: repo.owner.clone(),
+            name: repo.name.clone(),
+        }) {
+            return;
+        }
+        self.clear_editor();
         self.selected_repo = Some(index);
         self.branches.clear();
         self.selected_branch = repo.default_branch.clone();
         self.tree = None;
-        self.selected_file_path = None;
-        self.loaded_file = None;
-        self.new_file_mode = false;
-        self.confirm = None;
+        self.expanded_dirs.clear();
+        self.file_search = TextEdit::default();
         self.load_branches(service, repo.owner, repo.name);
     }
 
@@ -158,11 +249,12 @@ impl GitHubManagerState {
         let Some(repo) = self.selected_repo().cloned() else {
             return;
         };
+        if self.hold_for_draft(DraftExit::Branch(branch.clone())) {
+            return;
+        }
+        self.clear_editor();
         self.selected_branch = Some(branch.clone());
         self.tree = None;
-        self.selected_file_path = None;
-        self.loaded_file = None;
-        self.new_file_mode = false;
         self.load_tree(service, repo.owner, repo.name, branch);
     }
 
@@ -195,12 +287,18 @@ impl GitHubManagerState {
         let Some(repo) = self.selected_repo().cloned() else {
             return;
         };
+        if self.selected_file_path.as_deref() == Some(path.as_str())
+            && (self.loaded_file.is_some() || self.files_loading)
+        {
+            return;
+        }
+        if self.hold_for_draft(DraftExit::File(path.clone())) {
+            return;
+        }
         let branch = self.selected_branch.clone();
+        self.clear_editor();
         self.selected_file_path = Some(path.clone());
-        self.new_file_mode = false;
-        self.loaded_file = None;
         self.files_loading = true;
-        self.confirm = None;
         let generation = self.generation;
         let _ = self.events.spawn_send("gh-mgr-file", move || {
             let result = ops::load_file_content(
@@ -219,13 +317,11 @@ impl GitHubManagerState {
     }
 
     pub(in super::super) fn begin_new_file(&mut self) {
+        if self.hold_for_draft(DraftExit::NewFile) {
+            return;
+        }
+        self.clear_editor();
         self.new_file_mode = true;
-        self.selected_file_path = None;
-        self.loaded_file = None;
-        self.new_file_path = TextEdit::default();
-        self.file_editor = TextEdit::default();
-        self.file_commit_msg = TextEdit::default();
-        self.confirm = None;
     }
 
     pub(in crate::github_panel) fn save_remote_file(&mut self, service: Arc<dyn GitHubService>) {
@@ -242,7 +338,7 @@ impl GitHubManagerState {
             let p = self.new_file_path.text.trim().to_owned();
             if p.is_empty() {
                 self.banner = Some(ManagerBanner::Warning(i18n::tr(
-                    "github_manager.files_path_placeholder",
+                    "github_manager.files_path_required",
                 )));
                 return;
             }
@@ -260,7 +356,9 @@ impl GitHubManagerState {
                 raw.to_owned()
             }
         };
-        let bytes = self.file_editor.text.as_bytes().to_vec();
+        let text = self.file_editor.text.to_string();
+        let bytes = text.as_bytes().to_vec();
+        self.saving_text = Some(text);
         self.busy = true;
         let generation = self.generation;
         let _ = self.events.spawn_send("gh-mgr-upsert", move || {
@@ -276,6 +374,20 @@ impl GitHubManagerState {
             );
             ManagerEvent::FileSaved { generation, result }
         });
+    }
+
+    /// Downloads right away, or asks first when a local file would be replaced.
+    pub(in crate::github_panel) fn request_download(&mut self) {
+        let (Some(root), Some(loaded)) = (&self.local_target, &self.loaded_file) else {
+            return;
+        };
+        if root.join(&loaded.path).symlink_metadata().is_ok() {
+            self.confirm = Some(PendingConfirm::ReplaceLocalFile {
+                path: loaded.path.clone(),
+            });
+        } else {
+            self.download_loaded_file();
+        }
     }
 
     pub(in crate::github_panel) fn download_loaded_file(&mut self) {

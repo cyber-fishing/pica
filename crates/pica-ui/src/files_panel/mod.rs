@@ -95,7 +95,7 @@ static ICON_FILE_PLUS: Icon = Icon {
     ),
 };
 
-static ICON_ELLIPSIS: Icon = Icon {
+pub(crate) static ICON_ELLIPSIS: Icon = Icon {
     name: "pica-ellipsis",
     view: 16.0,
     body: concat!(

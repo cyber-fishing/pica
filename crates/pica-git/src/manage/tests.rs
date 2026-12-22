@@ -49,6 +49,7 @@ fn porcelain_v2_parses_branch_headers_renames_untracked_and_conflicts() {
         status.files[0],
         FileChange {
             path: "conflict.md".to_owned(),
+            orig_path: None,
             staged: Some(FileChangeKind::Conflicted),
             unstaged: Some(FileChangeKind::Conflicted),
             conflicted: true,
@@ -58,6 +59,7 @@ fn porcelain_v2_parses_branch_headers_renames_untracked_and_conflicts() {
     assert_eq!(status.files[1].unstaged, Some(FileChangeKind::Modified));
     assert_eq!(status.files[2].path, "new.md");
     assert_eq!(status.files[2].staged, Some(FileChangeKind::Renamed));
+    assert_eq!(status.files[2].orig_path.as_deref(), Some("old.md"));
     assert_eq!(status.files[3].path, "staged.md");
     assert_eq!(status.files[3].staged, Some(FileChangeKind::Modified));
     assert_eq!(status.files[4].path, "untracked.md");

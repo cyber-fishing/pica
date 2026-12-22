@@ -1,26 +1,30 @@
 //! Unified account-wide GitHub Manager (`github_manager` plugin):
 //!
-//! 1. **Published Sites** (`ManagerTab::Sites`): inspect & manage all GitHub Pages
-//!    sites across `<login>/docs` or any repository in the user's account.
-//! 2. **Repository Files** (`ManagerTab::Files`): browse, search, create, edit,
-//!    commit, download, and delete files across all public & private repositories.
-//! 3. **Sync & Overwrite** (`ManagerTab::Sync`): inspect local Git status & diffs
-//!    across any selected local workspace folder, fetch/pull/commit+push, and run
-//!    protected remote-to-local (with auto backup & artifact-branch refusal) or
-//!    local-to-remote (with lease & branch-name confirmation) overwrites.
-//! 4. **Branches & Git** (`ManagerTab::Git`): branch CRUD, dry-run merge preview,
-//!    merge & conflict resolution, and commit history with revert.
+//! 1. **Sync** (`ManagerTab::Sync`, default): pick a local folder, choose changed
+//!    files, and follow one state-driven primary action (commit & push / pull /
+//!    push). Branches, history, and protected overwrites are secondary panels.
+//! 2. **Repository Files** (`ManagerTab::Files`): browse any repository as a
+//!    folder tree and edit a file, with unsaved drafts guarded.
+//! 3. **Published Sites** (`ManagerTab::Sites`): inspect & manage GitHub Pages, and
+//!    choose the name and theme of the docs home and every site.
 
+mod file_tree;
+mod look;
+mod look_view;
 mod ops;
 mod state;
+mod sync_panels;
+mod sync_toolbar;
 mod tab_files;
-mod tab_git;
 mod tab_sites;
 mod tab_sync;
+mod unpublish;
 mod view;
+mod widgets;
 
 use std::path::PathBuf;
 
+use pica_export::DocsAppearance;
 use pica_git::{
     BranchInfo, CommitSummary, MergeOutcome, MergePreview, OverwritePreview, OverwriteResult,
     PushCommand, RemotePublishedSite, WorkspaceGitStatus,
@@ -30,88 +34,82 @@ use pica_github::{BranchSummary, FileCommitResult, FileContent, Pages, Repo, Rep
 use crate::i18n;
 
 use super::service::AccountError;
+use look::LookOutcome;
+pub(in crate::github_panel) use look::SitePanel;
+pub(crate) use unpublish::OverviewBuilder;
+use unpublish::Unpublished;
 
 /// Overlay dialog key exposed for focus, accessibility, and headless tests.
 pub(crate) const GITHUB_MANAGER_DIALOG_KEY: &str = "github-manager-dialog";
 
-/// The 4 primary views inside the unified GitHub Manager.
+/// The primary views inside the unified GitHub Manager, most used first.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum ManagerTab {
     #[default]
-    Sites,
-    Files,
     Sync,
-    Git,
+    Files,
+    Sites,
 }
 
 impl ManagerTab {
-    pub(crate) const ALL: [Self; 4] = [Self::Sites, Self::Files, Self::Sync, Self::Git];
+    pub(crate) const ALL: [Self; 3] = [Self::Sync, Self::Files, Self::Sites];
 
     #[must_use]
-    pub(crate) const fn index(self) -> usize {
-        match self {
-            Self::Sites => 0,
-            Self::Files => 1,
-            Self::Sync => 2,
-            Self::Git => 3,
-        }
+    pub(crate) fn index(self) -> usize {
+        Self::ALL.iter().position(|tab| *tab == self).unwrap_or(0)
     }
 
     #[must_use]
-    pub(crate) const fn from_index(index: usize) -> Self {
-        match index {
-            0 => Self::Sites,
-            1 => Self::Files,
-            2 => Self::Sync,
-            3 => Self::Git,
-            _ => Self::Sites,
-        }
+    pub(crate) fn from_index(index: usize) -> Self {
+        Self::ALL.get(index).copied().unwrap_or_default()
     }
 
     #[must_use]
     pub(crate) fn label(self) -> String {
         match self {
-            Self::Sites => i18n::tr("github_manager.tab_sites"),
-            Self::Files => i18n::tr("github_manager.tab_files"),
             Self::Sync => i18n::tr("github_manager.tab_sync"),
-            Self::Git => i18n::tr("github_manager.tab_git"),
+            Self::Files => i18n::tr("github_manager.tab_files"),
+            Self::Sites => i18n::tr("github_manager.tab_sites"),
         }
     }
 }
 
-/// Visibility filter for the account-wide repository list.
+/// What the Sync tab shows below its toolbar. Everything except `Changes` is
+/// reached from the "more" menu and has a back button.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum RepoVisibilityFilter {
+pub(in crate::github_panel) enum SyncPanel {
     #[default]
-    All,
-    Public,
-    Private,
+    Changes,
+    Branches,
+    History,
+    Overwrite,
 }
 
-impl RepoVisibilityFilter {
-    pub(super) const fn index(self) -> usize {
-        match self {
-            Self::All => 0,
-            Self::Public => 1,
-            Self::Private => 2,
-        }
-    }
+/// The single next step offered by the Sync tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::github_panel) enum SyncPrimary {
+    /// Commit the chosen files; also push when nothing has to be pulled first.
+    Commit {
+        push: bool,
+    },
+    Pull,
+    Push,
+    UpToDate,
+    /// Conflicts must be resolved before anything else.
+    ResolveConflicts,
+    /// The repository has no GitHub remote yet.
+    NoRemote,
+    /// HEAD is detached, so there is no branch to sync.
+    NoBranch,
+}
 
-    pub(super) const fn from_index(index: usize) -> Self {
-        match index {
-            1 => Self::Public,
-            2 => Self::Private,
-            _ => Self::All,
-        }
-    }
-
-    pub(super) fn matches(self, repo: &Repo) -> bool {
-        match self {
-            Self::All => true,
-            Self::Public => !repo.private,
-            Self::Private => repo.private,
-        }
-    }
+/// Where the user was heading when an unsaved remote-file draft stopped them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::github_panel) enum DraftExit {
+    Repo { owner: String, name: String },
+    Branch(String),
+    File(String),
+    NewFile,
 }
 
 /// Launch context provided by the workbench when opening the GitHub Manager.
@@ -128,6 +126,8 @@ pub(crate) struct ManagerLaunchContext {
     pub site_publishing_enabled: bool,
     /// Private Git cache directory used by `pica_git::Publisher`.
     pub cache_dir: PathBuf,
+    /// Renders the docs overview page again after a site is removed.
+    pub overview: OverviewBuilder,
 }
 
 impl ManagerLaunchContext {
@@ -141,6 +141,7 @@ impl ManagerLaunchContext {
             push_command: PushCommand::Push,
             site_publishing_enabled: true,
             cache_dir,
+            overview: OverviewBuilder::new(|_, _, _| Ok(Vec::new())),
         }
     }
 }
@@ -156,7 +157,14 @@ pub(super) struct PagesRepoSummary {
     pub branch: String,
 }
 
-/// Snapshot of a local workspace Git repository for Tab 3 & Tab 4.
+/// The published sites of a branch and their names and themes.
+#[derive(Debug)]
+pub(super) struct SiteListing {
+    pub sites: Vec<RemotePublishedSite>,
+    pub looks: Result<DocsAppearance, String>,
+}
+
+/// Snapshot of a local workspace Git repository for the Sync tab.
 #[derive(Clone, Debug)]
 pub(super) struct LocalGitSnapshot {
     pub is_git_repo: bool,
@@ -165,9 +173,13 @@ pub(super) struct LocalGitSnapshot {
     pub log: Vec<CommitSummary>,
 }
 
-/// Inline destructive confirmation banner displayed inside the Manager dialog.
+/// Confirmation shown in the dialog footer, where it stays visible while scrolling.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum PendingConfirm {
+pub(in crate::github_panel) enum PendingConfirm {
+    DiscardDraft(DraftExit),
+    ReplaceLocalFile {
+        path: String,
+    },
     DisablePages {
         owner: String,
         name: String,
@@ -209,6 +221,14 @@ pub(in crate::github_panel) enum ManagerBanner {
     Error(String),
 }
 
+/// Text field that a finished Git action has consumed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ConsumedInput {
+    None,
+    CommitMessage,
+    BranchName,
+}
+
 /// Background completions delivered into [`GitHubManagerState`].
 pub(super) enum ManagerEvent {
     ReposLoaded {
@@ -218,7 +238,7 @@ pub(super) enum ManagerEvent {
     SitesLoaded {
         generation: u64,
         summary: Option<PagesRepoSummary>,
-        result: Result<Vec<RemotePublishedSite>, String>,
+        result: Result<SiteListing, String>,
         auth_error: Option<AccountError>,
     },
     PagesEnabled {
@@ -229,9 +249,17 @@ pub(super) enum ManagerEvent {
         generation: u64,
         result: Result<(), AccountError>,
     },
+    LookApplied {
+        generation: u64,
+        pushed: bool,
+        folder: Option<String>,
+        looks: Box<DocsAppearance>,
+        result: Result<LookOutcome, String>,
+        auth_error: Option<AccountError>,
+    },
     SiteDeleted {
         generation: u64,
-        result: Result<(), String>,
+        result: Result<Unpublished, String>,
         auth_error: Option<AccountError>,
     },
     BranchesLoaded {
@@ -270,6 +298,11 @@ pub(super) enum ManagerEvent {
         target: PathBuf,
         result: Result<LocalGitSnapshot, String>,
     },
+    /// Where each known folder is backed up; `None` when it is not.
+    FolderReposLoaded {
+        generation: u64,
+        repos: Vec<(PathBuf, Option<String>)>,
+    },
     DiffLoaded {
         generation: u64,
         path: String,
@@ -278,7 +311,7 @@ pub(super) enum ManagerEvent {
     GitActionDone {
         generation: u64,
         banner: ManagerBanner,
-        refresh_local: bool,
+        consumed: ConsumedInput,
         auth_error: Option<AccountError>,
     },
     OverwritePreviewed {
