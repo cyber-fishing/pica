@@ -3,12 +3,15 @@ use std::rc::Rc;
 use pica_workbench::review_engine::{
     AgentAttribution, EffectiveVerdict, RiskLevel, classify_paths,
 };
-use rune::{Color, El, ScrollSpec, Tx, col, row, spacer, text};
-use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Kit, ScrollBar as _};
+use rune::{Color, El, ScrollSpec, Tx, col, row, text};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBar as _};
 
 use crate::i18n::{tr, tr_fmt};
 use crate::theme::WorkbenchTheme;
 use crate::ui_kit::button_base;
+use crate::workbench_editorial::{
+    editorial_empty_state, editorial_page_header, editorial_status_dot,
+};
 
 use super::state::ReviewState;
 use super::types::{RenameUpdateSummary, ReviewCommand};
@@ -31,23 +34,11 @@ pub(crate) fn view<S: 'static>(
     let pending = panel.pending_count();
     let title = tr("status.agent_review");
 
-    let mut header_row = row()
-        .w_full()
-        .items_center()
-        .gap(8.0)
-        .child(text(title).font(theme.heading_md).color(theme.ink))
-        .children((pending > 0).then(|| {
-            Badge::new(pending.to_string())
-                .variant(BadgeVariant::Accent)
-                .mono()
-                .build(&kit)
-                .key("agent-review-pending-badge")
-        }))
-        .child(spacer());
+    let mut header_actions = row().items_center().gap(8.0);
     if pending > 0 {
         let on_reject_all = on_command.clone();
         let on_accept_all = on_command.clone();
-        header_row = header_row
+        header_actions = header_actions
             .child(
                 Button::new(tr("review.reject_all"))
                     .variant(ButtonVariant::Ghost)
@@ -70,20 +61,23 @@ pub(crate) fn view<S: 'static>(
             );
     }
 
-    let header = col()
-        .key("agent-review-header")
-        .w_full()
-        .px(20.0)
-        .py(14.0)
-        .gap(6.0)
-        .fill(theme.paper)
-        .child(header_row)
-        .children((!panel.manifests.is_empty()).then(|| {
-            text(tr("review.page_description"))
-                .font(theme.detail)
-                .color(theme.muted)
-                .wrap_anywhere()
-        }));
+    let counter = (pending > 0).then(|| {
+        (
+            tr_fmt!("review.pending_counter", count => pending),
+            Some("agent-review-pending-badge"),
+            theme.accent,
+        )
+    });
+    let header = editorial_page_header(
+        "agent-review-header",
+        tr("review.eyebrow"),
+        title,
+        counter,
+        (!panel.manifests.is_empty()).then(|| tr("review.page_description")),
+        header_actions,
+        panel.manifests.is_empty().then_some(860.0),
+        theme,
+    );
 
     let mut page = col()
         .key(REVIEW_PAGE_KEY)
@@ -91,11 +85,7 @@ pub(crate) fn view<S: 'static>(
         .h_full()
         .min_w(0.0)
         .min_h(0.0)
-        .fill(if panel.manifests.is_empty() {
-            theme.paper
-        } else {
-            theme.canvas
-        })
+        .fill(theme.paper)
         .child(header);
 
     if let Some(error) = panel.error() {
@@ -127,38 +117,40 @@ pub(crate) fn view<S: 'static>(
     }
 
     if panel.manifests.is_empty() {
-        let mut empty = col()
-            .key("agent-review-empty")
+        let mut inner = col()
             .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .px(20.0)
+            .max_w(860.0)
+            .min_w(0.0)
+            .px(24.0)
             .py(20.0)
-            .gap(16.0)
-            .scroll(ScrollSpec {
-                stick_bottom: false,
-            });
-        if panel.recent_decisions.is_empty() && panel.rereview_queue.is_empty() {
-            empty = empty.center();
-        }
+            .gap(20.0);
         if !panel.rereview_queue.is_empty() {
-            empty = empty.child(render_rereview_queue(
+            inner = inner.child(render_rereview_queue(
                 panel,
                 theme,
                 &kit,
                 on_command.clone(),
             ));
         }
-        empty = empty.child(
-            text(tr("review.empty"))
-                .font(theme.ui)
-                .color(theme.muted)
-                .wrap_anywhere(),
-        );
+        inner = inner.child(editorial_empty_state(
+            "agent-review-empty",
+            tr("review.empty"),
+            tr("review.empty_hint"),
+            theme,
+        ));
         if !panel.recent_decisions.is_empty() {
-            empty = empty.child(render_decisions(&panel.recent_decisions, theme, &kit));
+            inner = inner.child(render_decisions(&panel.recent_decisions, theme, &kit));
         }
-        return page.child(empty.scroll_bar(&kit));
+        let scroll = col()
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .items_center()
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .child(inner);
+        return page.child(scroll.scroll_bar(&kit));
     }
 
     let list_col = render_proposal_list(panel, theme, &kit, on_command.clone());
@@ -260,15 +252,14 @@ fn render_proposal_list<S: 'static>(
 ) -> El {
     let mut list = col()
         .key(REVIEW_LIST_KEY)
-        .w(300.0)
+        .w(312.0)
         .h_full()
         .min_h(0.0)
-        .pl(10.0)
-        .pr(14.0)
-        .py(10.0)
-        .gap(8.0)
-        .fill(theme.canvas)
-        .border_sides([0.0, 1.0, 0.0, 0.0], theme.rule)
+        .px(12.0)
+        .py(12.0)
+        .gap(2.0)
+        .fill(theme.paper)
+        .border_sides([0.0, 1.0, 0.0, 0.0], theme.rule.alpha(0.55))
         .scroll(ScrollSpec {
             stick_bottom: false,
         });
@@ -277,6 +268,11 @@ fn render_proposal_list<S: 'static>(
         let id = manifest.id;
         let active = panel.selected == Some(id);
         let (status_label, status_var) = status_badge(&manifest.status);
+        let status_color = match status_var {
+            rune_kit::BadgeVariant::Warning => theme.warning,
+            rune_kit::BadgeVariant::Success => theme.saved,
+            _ => theme.muted,
+        };
         let cmd = on_command.clone();
         let display_client = AgentAttribution::from_client(&manifest.client).display_name;
         let client_kind =
@@ -297,13 +293,25 @@ fn render_proposal_list<S: 'static>(
                     .gap(6.0)
                     .child(
                         text(client_kind)
-                            .font(theme.detail)
+                            .font(theme.caption)
                             .color(theme.muted)
                             .truncate()
                             .min_w(0.0)
                             .shrink(),
                     )
-                    .child(Badge::new(status_label).variant(status_var).build(kit)),
+                    .child(
+                        row()
+                            .items_center()
+                            .gap(5.0)
+                            .shrink_by(0.0)
+                            .child(editorial_status_dot(status_color))
+                            .child(
+                                text(status_label)
+                                    .font(theme.caption)
+                                    .color(status_color)
+                                    .single_line(),
+                            ),
+                    ),
             )
             .child(
                 text(manifest.paths.join(", "))

@@ -118,6 +118,7 @@ mod usage_stats;
 mod view;
 mod window;
 mod workbench_chrome;
+mod workbench_editorial;
 mod workbench_host;
 mod workspace_search;
 

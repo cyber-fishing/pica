@@ -54,7 +54,12 @@ pub(super) fn render_detail_pane<S: 'static>(
         on_command.clone(),
     );
 
-    let mut header_meta = row()
+    let status_color = match status_var {
+        BadgeVariant::Warning => theme.warning,
+        BadgeVariant::Success => theme.saved,
+        _ => theme.muted,
+    };
+    let mut title_row = row()
         .w_full()
         .min_w(0.0)
         .flex_wrap()
@@ -62,25 +67,26 @@ pub(super) fn render_detail_pane<S: 'static>(
         .gap(8.0)
         .child(
             text(tr_fmt!("review.paths", paths => manifest.paths.join(", ")))
-                .font(theme.ui)
+                .font(theme.ui_strong)
                 .color(theme.ink)
                 .truncate()
                 .min_w(0.0)
                 .shrink(),
         )
         .child(
-            Badge::new(display_client)
-                .variant(BadgeVariant::Subtle)
-                .build(kit),
-        )
-        .child(Badge::new(status_label).variant(status_var).build(kit));
+            text(format!("{display_client} · {status_label}"))
+                .font(theme.caption)
+                .color(status_color)
+                .single_line()
+                .shrink_by(0.0),
+        );
     if let Some(rb) = risk_badge_el(risk, theme, kit) {
-        header_meta = header_meta.child(rb);
+        title_row = title_row.child(rb);
     }
     if let Some(vb) = verdict_badge_el(&verdict, kit) {
-        header_meta = header_meta.child(vb);
+        title_row = title_row.child(vb);
     }
-    header_meta = header_meta
+    title_row = title_row
         .child(spacer())
         .child(
             Button::new(tr("review.mark_reviewed"))
@@ -125,7 +131,16 @@ pub(super) fn render_detail_pane<S: 'static>(
                 })
                 .build(kit)
                 .key("agent-verdict-dismiss"),
-        )
+        );
+
+    let controls_row = row()
+        .w_full()
+        .min_w(0.0)
+        .flex_wrap()
+        .items_center()
+        .gap(6.0)
+        .pt(6.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], theme.rule.alpha(0.35))
         .child(diff_mode_toggle(
             "agent-diff-mode",
             panel.diff.mode(),
@@ -146,6 +161,7 @@ pub(super) fn render_detail_pane<S: 'static>(
                 .build(kit)
                 .key("agent-diff-wrap"),
         )
+        .child(spacer())
         .child(
             Button::new(tr("workbench.tech"))
                 .variant(if panel.technical_details {
@@ -165,12 +181,13 @@ pub(super) fn render_detail_pane<S: 'static>(
         .key("agent-manifest")
         .w_full()
         .min_w(0.0)
-        .px(16.0)
-        .py(10.0)
-        .gap(6.0)
+        .px(20.0)
+        .py(12.0)
+        .gap(8.0)
         .fill(theme.paper)
-        .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule)
-        .child(header_meta);
+        .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.55))
+        .child(title_row)
+        .child(controls_row);
 
     if let Some((path, alert)) = panel.selected_collision() {
         let on_dismiss = on_command.clone();

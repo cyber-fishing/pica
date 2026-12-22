@@ -2,7 +2,7 @@
 
 use pica_workbench::{NoticeCollection, NoticeDraft, NoticeEntry, NoticeKind, NoticeSeverity};
 use pica_workspace::DocumentId;
-use rune::{Align, Color, El, Icon, ScrollSpec, Side, Tx, col, icon, row, text};
+use rune::{Align, Color, El, Icon, ScrollSpec, Side, Tx, col, row, text};
 use rune_kit::{Kit, glyphs};
 
 use super::status_bar::StatusAction;
@@ -10,6 +10,7 @@ use super::{NOTICE_POPOVER_KEY, popover_transition, small_ghost_button, small_ic
 use crate::i18n::{tr, tr_fmt};
 use crate::text_bounds::BoundedElExt;
 use crate::theme::{WorkbenchTheme, frosted_surface};
+use crate::workbench_editorial::{editorial_popover_header, editorial_status_dot};
 
 /// Per-window persistent Notification Center wrapping [`NoticeCollection<DocumentId>`].
 #[derive(Clone, Debug, Default)]
@@ -189,22 +190,13 @@ pub(crate) fn notification_center_popover_view<S: 'static>(
             .key("notice-center-close"),
     );
 
-    let header = row()
-        .key("notice-center-header")
-        .w_full()
-        .min_w(0.0)
-        .items_center()
-        .justify_between()
-        .gap(8.0)
-        .child(
-            text(title.clone())
-                .font(theme.ui)
-                .color(theme.ink)
-                .truncate()
-                .min_w(0.0)
-                .shrink(),
-        )
-        .child(header_actions.shrink_by(0.0));
+    let header = editorial_popover_header(
+        "notice-center-header",
+        tr("status.notice_eyebrow"),
+        title.clone(),
+        header_actions,
+        theme,
+    );
 
     let mut list = col()
         .key("notice-list")
@@ -212,9 +204,7 @@ pub(crate) fn notification_center_popover_view<S: 'static>(
         .min_w(0.0)
         .shrink()
         .min_h(0.0)
-        .max_h(380.0)
-        .pr(10.0)
-        .gap(8.0)
+        .max_h(400.0)
         .scroll(ScrollSpec {
             stick_bottom: false,
         });
@@ -226,10 +216,8 @@ pub(crate) fn notification_center_popover_view<S: 'static>(
         .key(NOTICE_POPOVER_KEY)
         .role("dialog")
         .label(title)
-        .w(420.0)
+        .w(440.0)
         .min_h(0.0)
-        .padding(12.0)
-        .gap(10.0)
         .focus_return(anchor_key)
         .on_escape(move |s: &mut S, tx| esc_cb(s, StatusAction::CloseNotificationCenter, tx))
         .child(header)
@@ -248,7 +236,7 @@ fn notice_card_view<S: 'static>(
     on_action: impl Fn(&mut S, StatusAction, &mut Tx) + Clone + 'static,
 ) -> El {
     let gen_id = notice.generation();
-    let (sev_icon, tone) = notice_severity_style(notice.severity(), theme);
+    let (_sev_icon, tone) = notice_severity_style(notice.severity(), theme);
     let kind_label = tr(match notice.kind() {
         NoticeKind::General => "status.notice_kind_general",
         NoticeKind::Save => "status.notice_kind_save",
@@ -258,24 +246,35 @@ fn notice_card_view<S: 'static>(
         NoticeKind::Watch => "status.notice_kind_watch",
     });
 
+    let left_rule = matches!(
+        notice.severity(),
+        NoticeSeverity::Error | NoticeSeverity::Warning
+    );
     let mut card = col()
         .key(format!("notice-card-{gen_id}"))
         .w_full()
         .min_w(0.0)
-        .px(4.0)
-        .py(10.0)
+        .px(16.0)
+        .py(12.0)
         .gap(5.0)
-        .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.55))
+        .border_sides(
+            [0.0, 0.0, 1.0, if left_rule { 2.0 } else { 0.0 }],
+            if left_rule {
+                tone.alpha(0.65)
+            } else {
+                theme.rule.alpha(0.42)
+            },
+        )
         .child(
             row()
                 .w_full()
                 .min_w(0.0)
                 .items_center()
-                .gap(6.0)
-                .child(icon(sev_icon, 14.0).color(tone))
+                .gap(7.0)
+                .child(editorial_status_dot(tone))
                 .child(
                     text(kind_label)
-                        .font(theme.detail)
+                        .font(theme.caption_strong)
                         .color(tone)
                         .truncate()
                         .min_w(0.0)
@@ -285,7 +284,7 @@ fn notice_card_view<S: 'static>(
         .child(
             text(notice.summary())
                 .key(format!("notice-summary-{gen_id}"))
-                .font(theme.ui)
+                .font(theme.ui_strong)
                 .color(theme.ink)
                 .wrap_in_box(),
         );

@@ -1300,6 +1300,15 @@ review:
   empty:
     en: "No Agent changes are waiting for review."
     zh-CN: "没有等待审阅的 Agent 更改。"
+  eyebrow:
+    en: "WORKSPACE · REVIEW"
+    zh-CN: "工作区 · 审阅"
+  empty_hint:
+    en: "When an AI agent proposes edits through Pica CLI or MCP, diffs, risk tags, and accept/reject controls appear here."
+    zh-CN: "当 AI Agent 通过 Pica CLI 或 MCP 提交改写提案时，文件差异、风险提示与审阅操作会汇总在这里。"
+  pending_counter:
+    en: "%{count} pending"
+    zh-CN: "%{count} 待审阅"
   page_description:
     en: "Select a proposal, inspect every diff page, then accept or reject it. Stale or incompletely reviewed changes cannot be accepted."
     zh-CN: "选择提案并逐页检查完整差异后再接受或拒绝。已过期或未完整审阅的更改不能被接受。"
@@ -1455,6 +1464,9 @@ status:
   notice_center:
     en: "Notifications (%{count})"
     zh-CN: "通知（%{count}）"
+  notice_eyebrow:
+    en: "WORKSPACE · NOTICES"
+    zh-CN: "工作区 · 通知"
   notice_close:
     en: "Close"
     zh-CN: "关闭"
@@ -4642,6 +4654,21 @@ tasks:
   empty:
     en: "No recent tasks"
     zh-CN: "暂无最近任务"
+  eyebrow:
+    en: "WORKSPACE · TASKS"
+    zh-CN: "工作区 · 任务"
+  subtitle:
+    en: "Background exports, syncs, publishing, and media operations."
+    zh-CN: "导出文档、同步、发布与素材处理等后台任务进度与记录。"
+  empty_hint:
+    en: "Live progress and completed history appear here whenever you export, publish, sync, or import media."
+    zh-CN: "执行导出、发布、同步或批量导入素材时，实时进度与完成记录会展示在这里。"
+  active_counter:
+    en: "%{count} active"
+    zh-CN: "%{count} 进行中"
+  total_counter:
+    en: "%{count} recorded"
+    zh-CN: "%{count} 条记录"
   show_details:
     en: "Show details"
     zh-CN: "查看详情"

@@ -15,8 +15,11 @@ use super::task_center::{
 use super::{TASK_PAGE_KEY, TaskActionPayload, small_icon_button};
 use crate::i18n::{tr, tr_fmt};
 use crate::text_bounds::BoundedElExt;
-use crate::theme::{WorkbenchTheme, frosted_surface};
+use crate::theme::{TNUM, WorkbenchTheme, frosted_surface};
 use crate::ui_kit::{Tone, action_chip_tx, button_base, status_badge};
+use crate::workbench_editorial::{
+    editorial_empty_state, editorial_page_header, editorial_section_rule, editorial_status_dot,
+};
 
 pub(super) fn live_task_progress_card_view<S: 'static>(
     task: &TaskEntry,
@@ -126,8 +129,9 @@ pub(crate) fn task_center_view<S: 'static>(
     let close_cb = on_action.clone();
     let esc_cb = on_action.clone();
     let (active, history) = (tasks.active(), tasks.history());
+    let total_count = active.len() + history.len();
 
-    let mut header_actions = row().items_center().gap(4.0);
+    let mut header_actions = row().items_center().gap(6.0);
     if !history.is_empty() {
         let clear_cb = on_action.clone();
         header_actions = header_actions.child(
@@ -140,8 +144,8 @@ pub(crate) fn task_center_view<S: 'static>(
                 theme,
                 move |s: &mut S, tx| clear_cb(s, StatusAction::ClearCompletedTasks, tx),
             )
-            .h(20.0)
-            .px(6.0),
+            .h(24.0)
+            .px(8.0),
         );
     }
     header_actions = header_actions.child(
@@ -151,62 +155,81 @@ pub(crate) fn task_center_view<S: 'static>(
             .key("task-center-close"),
     );
 
-    let header = row()
-        .key("task-center-header")
-        .w_full()
-        .min_w(0.0)
-        .items_center()
-        .justify_between()
-        .gap(8.0)
-        .child(
-            text(tr("tasks.title"))
-                .font(theme.heading_md)
-                .color(theme.ink)
-                .truncate()
-                .min_w(0.0)
-                .shrink(),
-        )
-        .child(header_actions.shrink_by(0.0));
+    let counter = if !active.is_empty() {
+        Some((
+            tr_fmt!("tasks.active_counter", count => active.len()),
+            None,
+            theme.accent,
+        ))
+    } else if total_count > 0 {
+        Some((
+            tr_fmt!("tasks.total_counter", count => total_count),
+            None,
+            theme.muted,
+        ))
+    } else {
+        None
+    };
+
+    let header = editorial_page_header(
+        "task-center-header",
+        tr("tasks.eyebrow"),
+        tr("tasks.title"),
+        counter,
+        Some(tr("tasks.subtitle")),
+        header_actions,
+        Some(860.0),
+        theme,
+    );
 
     let mut list = col()
         .key("task-center-entries")
         .w_full()
+        .max_w(860.0)
         .min_w(0.0)
         .grow(1.0)
         .min_h(0.0)
-        .pr(10.0)
-        .gap(18.0)
+        .px(24.0)
+        .py(20.0)
+        .gap(24.0)
         .scroll(ScrollSpec {
             stick_bottom: false,
         });
 
     if active.is_empty() && history.is_empty() {
-        list = list.child(
-            col()
-                .key("task-center-empty")
-                .w_full()
-                .py(28.0)
-                .items_start()
-                .child(text(tr("tasks.empty")).font(theme.ui).color(theme.muted)),
-        );
+        list = list.child(editorial_empty_state(
+            "task-center-empty",
+            tr("tasks.empty"),
+            tr("tasks.empty_hint"),
+            theme,
+        ));
     } else {
-        for (key, label, group) in [
-            ("task-center-attention", "tasks.attention", 0),
-            ("task-center-active", "tasks.active", 1),
-            ("task-center-recent", "tasks.recent", 2),
+        for (key, label, group, accent) in [
+            (
+                "task-center-attention",
+                "tasks.attention",
+                0,
+                Some(theme.warning),
+            ),
+            ("task-center-active", "tasks.active", 1, Some(theme.accent)),
+            ("task-center-recent", "tasks.recent", 2, None),
         ] {
-            let entries = history.iter().chain(active).filter(|task| {
-                let section = match task.phase {
-                    Phase::Finished(Completion::Failed) => 0,
-                    Phase::Finished(_) if !task.warnings.is_empty() => 0,
-                    Phase::Finished(_) => 2,
-                    _ => 1,
-                };
-                section == group
-            });
-            let mut rows = entries
-                .enumerate()
-                .map(|(i, t)| {
+            let entries: Vec<&TaskEntry> = history
+                .iter()
+                .chain(active)
+                .filter(|task| {
+                    let section = match task.phase {
+                        Phase::Finished(Completion::Failed) => 0,
+                        Phase::Finished(_) if !task.warnings.is_empty() => 0,
+                        Phase::Finished(_) => 2,
+                        _ => 1,
+                    };
+                    section == group
+                })
+                .collect();
+            if !entries.is_empty() {
+                let count = entries.len();
+                let rows = entries.into_iter().enumerate().map(|(i, t)| {
                     task_row_view(
                         t,
                         tasks,
@@ -215,10 +238,21 @@ pub(crate) fn task_center_view<S: 'static>(
                         theme,
                         on_action.clone(),
                     )
-                })
-                .peekable();
-            if rows.peek().is_some() {
-                list = list.child(task_section(key, label, theme, rows));
+                });
+                list = list.child(
+                    col()
+                        .key(key)
+                        .w_full()
+                        .min_w(0.0)
+                        .gap(4.0)
+                        .child(editorial_section_rule(
+                            tr(label),
+                            Some(count),
+                            accent,
+                            theme,
+                        ))
+                        .child(col().w_full().min_w(0.0).children(rows)),
+                );
             }
         }
     }
@@ -233,39 +267,9 @@ pub(crate) fn task_center_view<S: 'static>(
         .min_h(0.)
         .fill(theme.paper)
         .items_center()
-        .padding(18.)
         .on_escape(move |s: &mut S, tx| esc_cb(s, StatusAction::CloseTaskCenter, tx))
-        .child(
-            col()
-                .w_full()
-                .max_w(880.)
-                .min_w(0.)
-                .h_full()
-                .min_h(0.)
-                .gap(18.)
-                .child(header)
-                .child(list),
-        )
-}
-
-fn task_section(
-    key: &'static str,
-    title_key: &'static str,
-    theme: WorkbenchTheme,
-    rows: impl IntoIterator<Item = El>,
-) -> El {
-    let body = col().w_full().children(rows);
-    col()
-        .key(key)
-        .w_full()
-        .gap(3.0)
-        .child(
-            text(tr(title_key))
-                .font(theme.caption_strong)
-                .color(theme.muted)
-                .px(2.0),
-        )
-        .child(body)
+        .child(header)
+        .child(list)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -316,9 +320,9 @@ fn task_row_view<S: 'static>(
     let can_copy = !task.message.trim().is_empty() || !task.warnings.is_empty();
     let (phase_key, tone) = task_phase_style(task.phase, theme);
 
-    let mut right_meta = row().items_center().gap(4.0).shrink_by(0.0);
+    let mut right_meta = row().items_center().gap(8.0).shrink_by(0.0);
     if is_unread {
-        right_meta = right_meta.child(el().size(5., 5.).radius(2.5).fill(if failed {
+        right_meta = right_meta.child(editorial_status_dot(if failed {
             theme.error
         } else {
             theme.accent
@@ -327,7 +331,7 @@ fn task_row_view<S: 'static>(
     right_meta = right_meta.child(
         text(tr(phase_key))
             .key(format!("task-phase-{}", id.0))
-            .font(theme.caption)
+            .font(theme.caption.features(TNUM))
             .color(if failed { theme.error } else { tone }),
     );
     if task.cancellable {
@@ -381,7 +385,7 @@ fn task_row_view<S: 'static>(
     .expanded(expanded)
     .grow(1.)
     .min_w(0.)
-    .min_h(30.)
+    .min_h(26.)
     .items_center()
     .gap(6.)
     .radius(5.)
@@ -470,18 +474,19 @@ fn task_row_view<S: 'static>(
         .w_full()
         .min_w(0.0)
         .items_start()
-        .gap(7.0)
-        .px(7.0)
-        .py(if expanded { 10. } else { 5. });
+        .gap(10.0)
+        .px(6.0)
+        .py(if expanded { 12.0 } else { 6.0 });
     if divider {
-        item = item.border_sides([1.0, 0.0, 0.0, 0.0], theme.rule.alpha(0.28));
+        item = item.border_sides([1.0, 0.0, 0.0, 0.0], theme.rule.alpha(0.35));
     }
-    item.child(
-        el().size(16.0, 16.0)
-            .center()
-            .shrink_by(0.0)
-            .child(icon(task_kind_icon(task.kind, task.scope), 12.0).color(theme.muted)),
-    )
+    item.child(el().size(18.0, 24.0).center().shrink_by(0.0).child(
+        icon(task_kind_icon(task.kind, task.scope), 13.0).color(if failed {
+            theme.error
+        } else {
+            theme.muted
+        }),
+    ))
     .child(body)
 }
 

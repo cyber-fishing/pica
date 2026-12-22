@@ -13,7 +13,8 @@ use rune::{El, Tx, col, el, icon, row, text};
 use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Kit, glyphs};
 
 use crate::i18n::{SIMPLIFIED_CHINESE, current_locale, tr, tr_fmt};
-use crate::theme::WorkbenchTheme;
+use crate::theme::{TNUM, WorkbenchTheme};
+use crate::workbench_editorial::{editorial_section_rule, editorial_status_dot};
 
 use super::state::ReviewState;
 use super::types::{DocReviewSnapshot, ReviewCommand};
@@ -192,30 +193,29 @@ pub(super) fn wrap_label() -> &'static str {
 pub(super) fn render_decisions(
     decisions: &[ReviewDecision],
     theme: WorkbenchTheme,
-    kit: &Kit,
+    _kit: &Kit,
 ) -> El {
     let mut section = col()
         .key("agent-review-decisions")
         .w_full()
         .pt(8.0)
-        .gap(6.0)
-        .child(
-            text(tr("review.recent_decisions"))
-                .font(theme.detail)
-                .color(theme.muted),
-        );
+        .gap(4.0)
+        .child(editorial_section_rule(
+            tr("review.recent_decisions"),
+            Some(decisions.len()),
+            None,
+            theme,
+        ));
 
     for decision in decisions {
-        let (status_key, status_var) = if decision.save_failed {
-            ("review.decision_save_failed", BadgeVariant::Warning)
+        let (status_key, status_color) = if decision.save_failed {
+            ("review.decision_save_failed", theme.warning)
         } else {
             match decision.state {
-                ProposalState::Accepted => ("review.decision_accepted", BadgeVariant::Success),
-                ProposalState::PartiallyApplied => {
-                    ("review.decision_partial", BadgeVariant::Warning)
-                }
-                ProposalState::Rejected => ("review.decision_rejected", BadgeVariant::Neutral),
-                ProposalState::Pending => ("review.decision_pending", BadgeVariant::Subtle),
+                ProposalState::Accepted => ("review.decision_accepted", theme.saved),
+                ProposalState::PartiallyApplied => ("review.decision_partial", theme.warning),
+                ProposalState::Rejected => ("review.decision_rejected", theme.muted),
+                ProposalState::Pending => ("review.decision_pending", theme.accent),
             }
         };
         let actor = match &decision.actor {
@@ -229,27 +229,38 @@ pub(super) fn render_decisions(
         let mut card = col()
             .key(format!("agent-review-decision-{}", decision.id.get()))
             .w_full()
-            .px(4.0)
-            .py(9.0)
-            .gap(3.0)
-            .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.55))
+            .px(6.0)
+            .py(10.0)
+            .gap(4.0)
+            .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.4))
             .child(
                 row()
                     .w_full()
                     .items_center()
                     .justify_between()
-                    .gap(6.0)
-                    .child(Badge::new(tr(status_key)).variant(status_var).build(kit))
+                    .gap(8.0)
+                    .child(
+                        row()
+                            .items_center()
+                            .gap(6.0)
+                            .child(editorial_status_dot(status_color))
+                            .child(
+                                text(tr(status_key))
+                                    .font(theme.caption_strong)
+                                    .color(status_color)
+                                    .single_line(),
+                            ),
+                    )
                     .child(
                         text(format!("#{}", decision.id.get()))
-                            .font(theme.detail.mono())
+                            .font(theme.mono_xs.features(TNUM))
                             .color(theme.muted),
                     ),
             );
         if let Some(path) = &decision.path {
             card = card.child(
                 text(path.clone())
-                    .font(theme.detail)
+                    .font(theme.ui_strong)
                     .color(theme.ink)
                     .truncate(),
             );
