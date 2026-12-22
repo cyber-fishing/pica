@@ -2754,8 +2754,8 @@ settings:
     en: "Verification failed. No package was saved. Check the release page."
     zh-CN: "更新包未通过校验，未保存文件。请查看发布页。"
   update_install_mac:
-    en: "Open the DMG, save your work and quit Pica. Drag Pica to Applications to replace the previous version (or use the terminal updater to avoid Gatekeeper warnings)."
-    zh-CN: "打开 DMG 后，保存文档并退出 Pica，再将 Pica 拖入“应用程序”并替换旧版（也可用终端一键更新命令免拦截升级）。"
+    en: "Open the DMG, save your work and quit Pica. Drag Pica to Applications to replace the previous version (or upgrade with `brew upgrade --cask pica` / the terminal updater to avoid Gatekeeper warnings)."
+    zh-CN: "打开 DMG 后，保存文档并退出 Pica，再将 Pica 拖入“应用程序”并替换旧版（也可用 `brew upgrade --cask pica` 或终端一键更新命令免拦截升级）。"
   update_install_windows:
     en: "Save your work and quit Pica before continuing in the installer. Keep the current install location."
     zh-CN: "在安装程序中继续之前，请保存文档并退出 Pica。安装时沿用原位置。"
