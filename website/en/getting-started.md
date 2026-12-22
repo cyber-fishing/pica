@@ -40,7 +40,7 @@ The script source is auditable in [scripts/install-macos.sh](https://github.com/
 curl -fsSL https://cyber-fishing.github.io/pica/install-macos.sh | bash -s -- --dry-run
 
 # Pin a specific release tag
-curl -fsSL https://cyber-fishing.github.io/pica/install-macos.sh | bash -s -- --version v1.0.8
+curl -fsSL https://cyber-fishing.github.io/pica/install-macos.sh | bash -s -- --version v1.0.9
 
 # Reinstall even if versions match
 curl -fsSL https://cyber-fishing.github.io/pica/install-macos.sh | bash -s -- --force
@@ -74,7 +74,7 @@ Download from [GitHub Releases](https://github.com/cyber-fishing/pica/releases/l
 Verify checksum (PowerShell):
 
 ```powershell
-Get-FileHash .\Pica-1.0.8-windows-x86_64.msi -Algorithm SHA256
+Get-FileHash .\Pica-1.0.9-windows-x86_64.msi -Algorithm SHA256
 ```
 
 ---
@@ -85,14 +85,14 @@ Download from [GitHub Releases](https://github.com/cyber-fishing/pica/releases/l
 
 - **Debian / Ubuntu (`.deb`)**:
   ```bash
-  sha256sum -c Pica-1.0.8-linux-amd64.deb.sha256
-  sudo apt install ./Pica-1.0.8-linux-amd64.deb
+  sha256sum -c Pica-1.0.9-linux-amd64.deb.sha256
+  sudo apt install ./Pica-1.0.9-linux-amd64.deb
   ```
 - **Portable tarball (`.tar.gz`)**:
   ```bash
-  sha256sum -c Pica-1.0.8-linux-x86_64.tar.gz.sha256
-  tar -xzf Pica-1.0.8-linux-x86_64.tar.gz
-  cd Pica-1.0.8-linux-x86_64
+  sha256sum -c Pica-1.0.9-linux-x86_64.tar.gz.sha256
+  tar -xzf Pica-1.0.9-linux-x86_64.tar.gz
+  cd Pica-1.0.9-linux-x86_64
   ./install.sh          # Installs to ~/.local without root; ./uninstall.sh removes it
   ```
 
