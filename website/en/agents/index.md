@@ -15,7 +15,7 @@ No manual config editing required. `pica --help` directs AI agents straight to `
 pica skill
 
 # Fail fast if the installed CLI version drifts from a cached skill
-pica skill --expect-version 1.0.4 --json
+pica skill --expect-version 1.0.5 --json
 
 # Inspect live semantic commands and JSON schemas
 pica op capabilities --json
