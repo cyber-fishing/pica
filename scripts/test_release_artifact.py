@@ -215,6 +215,11 @@ class DesktopWorkflowTests(unittest.TestCase):
                     section_text = "\n".join(section)
                     self.assertIn("arch: arm64", section_text)
                     self.assertIn("arch: x86_64", section_text)
+                    self.assertIn("target: aarch64-apple-darwin", section_text)
+                    self.assertIn("target: x86_64-apple-darwin", section_text)
+                    self.assertIn("package-macos.sh --arch", section_text)
+                    self.assertIn("lipo -archs", section_text)
+                    self.assertNotIn("runner: macos-15\n", section_text + "\n")
                     self.assertIn("name: pica-macos-${{ matrix.arch }}", uploads[0])
                 else:
                     self.assertIn(f"name: pica-{job}-x86_64", uploads[0])

@@ -23,7 +23,28 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
 fi
 
 version="$(cargo pkgid --package pica-desktop | sed -E 's/.*[#@]//')"
-arch="$(uname -m)"
+host_arch="$(uname -m)"
+arch="${host_arch}"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --arch)
+      if [[ $# -lt 2 ]]; then
+        echo "--arch requires an architecture (arm64 or x86_64)" >&2
+        exit 2
+      fi
+      arch="$2"
+      shift 2
+      ;;
+    --arch=*)
+      arch="${1#*=}"
+      shift
+      ;;
+    *)
+      echo "usage: $0 [--arch arm64|x86_64]" >&2
+      exit 2
+      ;;
+  esac
+done
 case "${arch}" in
   arm64) target="aarch64-apple-darwin" ;;
   x86_64) target="x86_64-apple-darwin" ;;
@@ -39,15 +60,33 @@ if [[ -e "${image}" || -e "${image}.sha256" ]]; then
   exit 1
 fi
 
-cargo build --locked --release --package pica-desktop --package pica-cli
+if [[ "${arch}" == "${host_arch}" ]]; then
+  cargo build --locked --release --package pica-desktop --package pica-cli
+  bin_dir="target/release"
+else
+  if command -v rustup >/dev/null 2>&1 && ! rustup target list --installed | grep -qx "${target}"; then
+    echo "missing Rust target ${target}; run: rustup target add ${target}" >&2
+    exit 2
+  fi
+  cargo build --locked --release --target "${target}" --package pica-desktop --package pica-cli
+  bin_dir="target/${target}/release"
+fi
 
 rm -rf "${app}" "${staging}"
 mkdir -p "${app}/Contents/MacOS" "${app}/Contents/Resources"
-cp target/release/pica-desktop "${app}/Contents/MacOS/pica-desktop"
-cp target/release/pica "${app}/Contents/MacOS/pica"
+cp "${bin_dir}/pica-desktop" "${app}/Contents/MacOS/pica-desktop"
+cp "${bin_dir}/pica" "${app}/Contents/MacOS/pica"
 cp LICENSE "$app/Contents/Resources/LICENSE"
 cp docs/assets/pica.icns "${app}/Contents/Resources/pica.icns"
 python3 -I scripts/fetch-export-runtime.py "${target}" "${runtime}"
+
+for executable in "${runtime}"/bin/* "${app}/Contents/MacOS/pica" "${app}/Contents/MacOS/pica-desktop"; do
+  actual_archs="$(lipo -archs "${executable}")"
+  if [[ " ${actual_archs} " != *" ${arch} "* ]]; then
+    echo "expected ${executable} to contain Mach-O slice '${arch}', got '${actual_archs}'" >&2
+    exit 1
+  fi
+done
 
 cp apps/pica-desktop/macos/Info.plist "${app}/Contents/Info.plist"
 plutil -replace CFBundleShortVersionString -string "${version}" "${app}/Contents/Info.plist"

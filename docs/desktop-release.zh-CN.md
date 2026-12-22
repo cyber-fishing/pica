@@ -8,7 +8,7 @@ Cargo 工作区版本是发布版本的来源。`pica --version`、`pica-desktop
 
 | 系统 | 构建命令 | 产物 |
 | --- | --- | --- |
-| macOS | `bash scripts/package-macos.sh` | Apple 芯片和 Intel 分开构建 DMG |
+| macOS | `bash scripts/package-macos.sh`（可选 `--arch arm64` / `--arch x86_64`） | Apple 芯片和 Intel 分开构建 DMG（支持在 Intel macOS 上交叉构建 arm64） |
 | Windows x64 | `./scripts/package-windows.ps1 -Installer` | MSI 和便携 ZIP，构建 MSI 需要 WiX 3 |
 | Linux x86_64 | `bash scripts/package-linux.sh --deb` | DEB 和便携 tar.gz，构建 DEB 需要 dpkg-dev |
 

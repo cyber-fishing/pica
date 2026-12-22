@@ -75,21 +75,29 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: macOS arm64
-            runner: macos-15
+          - name: macOS (Intel + arm64 cross-check)
+            runner: macos-15-intel
+            cross_target: aarch64-apple-darwin
           - name: Windows x86_64
             runner: windows-latest
+            cross_target: ""
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+          targets: ${{ matrix.cross_target }}
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: "true"
       - name: Clippy workspace
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Cross-check macOS arm64 target
+        if: matrix.cross_target != ''
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "12.0"
+        run: cargo check --locked --workspace --target "${{ matrix.cross_target }}"
       - name: Run platform-sensitive & UI tests
         run: |
           cargo test --locked -p pica-ipc -p pica-settings -p pica-workspace -p pica-sync -p pica-publish -p pica-git -p pica-cli

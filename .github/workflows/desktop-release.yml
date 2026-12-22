@@ -179,51 +179,63 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-15
+          - runner: macos-15-intel
             arch: arm64
+            target: aarch64-apple-darwin
           - runner: macos-15-intel
             arch: x86_64
+            target: x86_64-apple-darwin
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: "true"
+          key: ${{ matrix.arch == 'arm64' && 'cross-arm64' || '' }}
       - name: Test release metadata and archive tools
+        if: matrix.arch == 'x86_64'
         run: |
           cargo test --locked -p pica-github release::
           python3 -I -m unittest discover -s scripts -p 'test_release_artifact.py'
           python3 -I -m unittest discover -s scripts -p 'test_macos_info_plist.py'
       - name: Build the macOS DMG
-        run: bash scripts/package-macos.sh
+        run: bash scripts/package-macos.sh --arch "${{ matrix.arch }}"
       - name: Verify checksum and signed application bundle
         env:
           PICA_CONFIG_DIR: ${{ runner.temp }}/pica-ci-config
           PICA_DATA_DIR: ${{ runner.temp }}/pica-ci-data
         run: |
           version="$(cargo pkgid --locked -p pica-desktop | sed -E 's/.*[#@]//')"
-          [[ "$(uname -m)" == "${{ matrix.arch }}" ]]
           (cd dist && shasum -a 256 -c Pica-*.dmg.sha256)
           mkdir -p "$RUNNER_TEMP/pica-mount" "$PICA_CONFIG_DIR" "$PICA_DATA_DIR"
-          image="dist/Pica-$version-$(uname -m).dmg"
+          image="dist/Pica-$version-${{ matrix.arch }}.dmg"
           python3 -I scripts/macos_image.py attach "$image" "$RUNNER_TEMP/pica-mount"
           trap 'python3 -I scripts/macos_image.py detach "$RUNNER_TEMP/pica-mount"' EXIT
           test -x "$RUNNER_TEMP/pica-mount/Pica.app/Contents/MacOS/pica-desktop"
           test -x "$RUNNER_TEMP/pica-mount/Pica.app/Contents/MacOS/pica"
           test -x "$RUNNER_TEMP/pica-mount/Pica.app/Contents/Resources/export-runtime/bin/pandoc"
+          test -x "$RUNNER_TEMP/pica-mount/Pica.app/Contents/Resources/export-runtime/bin/typst"
           codesign --verify --deep --strict "$RUNNER_TEMP/pica-mount/Pica.app"
           python3 -I scripts/check_macos_info_plist.py "$RUNNER_TEMP/pica-mount/Pica.app/Contents/Info.plist"
           app="$RUNNER_TEMP/pica-mount/Pica.app/Contents"
           [[ "$(plutil -extract CFBundleShortVersionString raw "$app/Info.plist")" == "$version" ]]
-          [[ "$("$app/MacOS/pica" --version)" == "pica $version" ]]
-          [[ "$("$app/MacOS/pica-desktop" --version)" == "pica-desktop $version" ]]
-          "$app/MacOS/pica" --help >/dev/null
-          "$app/MacOS/pica" export export-runtime/acceptance/fixture.md --to pdf --output "$RUNNER_TEMP/pica-mac.pdf"
-          grep -aF '%PDF' "$RUNNER_TEMP/pica-mac.pdf" >/dev/null
-          printf '# Release smoke\n\n你好，Pica。\n' > "$RUNNER_TEMP/pica-smoke.md"
-          "$RUNNER_TEMP/pica-mount/Pica.app/Contents/MacOS/pica" export "$RUNNER_TEMP/pica-smoke.md" --to html --output "$RUNNER_TEMP/pica-smoke.html"
-          grep -F '你好，Pica。' "$RUNNER_TEMP/pica-smoke.html" >/dev/null
+          for exe in "$app/MacOS/pica-desktop" "$app/MacOS/pica" "$app/Resources/export-runtime/bin/pandoc" "$app/Resources/export-runtime/bin/typst"; do
+            archs="$(lipo -archs "$exe")"
+            [[ " $archs " == *" ${{ matrix.arch }} "* ]]
+          done
+          if [[ "$(uname -m)" == "${{ matrix.arch }}" ]]; then
+            [[ "$("$app/MacOS/pica" --version)" == "pica $version" ]]
+            [[ "$("$app/MacOS/pica-desktop" --version)" == "pica-desktop $version" ]]
+            "$app/MacOS/pica" --help >/dev/null
+            "$app/MacOS/pica" export export-runtime/acceptance/fixture.md --to pdf --output "$RUNNER_TEMP/pica-mac.pdf"
+            grep -aF '%PDF' "$RUNNER_TEMP/pica-mac.pdf" >/dev/null
+            printf '# Release smoke\n\n你好，Pica。\n' > "$RUNNER_TEMP/pica-smoke.md"
+            "$RUNNER_TEMP/pica-mount/Pica.app/Contents/MacOS/pica" export "$RUNNER_TEMP/pica-smoke.md" --to html --output "$RUNNER_TEMP/pica-smoke.html"
+            grep -F '你好，Pica。' "$RUNNER_TEMP/pica-smoke.html" >/dev/null
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: pica-macos-${{ matrix.arch }}
