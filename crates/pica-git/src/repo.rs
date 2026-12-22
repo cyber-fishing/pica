@@ -55,7 +55,8 @@ pub struct Repo {
 }
 
 /// The variables that make git use `git_dir` and `work_tree` and nothing
-/// found by walking up from the working directory.
+/// found by walking up from the working directory, and keep published files
+/// byte for byte (Git for Windows converts line endings by default).
 pub(crate) fn pinned_env(
     git_dir: &Path,
     work_tree: &Path,
@@ -65,6 +66,9 @@ pub(crate) fn pinned_env(
         ("GIT_DIR".into(), git_dir.into()),
         ("GIT_WORK_TREE".into(), work_tree.into()),
         ("GIT_CEILING_DIRECTORIES".into(), ceiling.into()),
+        ("GIT_CONFIG_COUNT".into(), "1".into()),
+        ("GIT_CONFIG_KEY_0".into(), "core.autocrlf".into()),
+        ("GIT_CONFIG_VALUE_0".into(), "false".into()),
     ]
 }
 

@@ -64,7 +64,7 @@
 | 免 Pandoc 无损便携 Markdown 导出 | 已实装 | 桌面导出面板与 `pica export --to markdown --portable --assets-dir <DIR> [--split-media-by-kind] [--media-base-url <URL>] [--glossary-mode <MODE>]` 直接通过 CST 降级自定义语法、展开词库、复制引用媒体并改写路径，无需外部工具 |
 | 批量笔记导出引擎与统一 `--dry-run` / `--json` | 已实装 | 零 UI 依赖的 `pica-export::batch` 与 `pica export` 批量模式支持多路径/目录递归/`--workspace --all`、`.gitignore`/`.picaignore`/草稿/标签/Glob 筛选、目录镜像与 `--flat [--collision suffix]`、`--shared-assets-dir` 跨笔记哈希去重媒体、跨笔记链接策略（`rewrite`/`plain`/`strict`）、`--jobs` 并发、`--incremental` 增量跳过、`--continue-on-error`/`--fail-fast`、输出目录安全守卫与 staging 原子发布；单篇与批量统一支持零写盘 `--dry-run` 与机器可读 `--json` |
 | 多格式文档导出（HTML/PDF/DOCX/EPUB/Typst/LaTeX/PPTX 等） | 已实装 | 统一由 `pica-markdown` CST 转 Pandoc JSON AST 交给随包 Pandoc / Typst 运行时执行（不解析 Markdown）；导出完成后在屏幕中上方胶囊提示并附带「在文件管理器中显示」 |
-| 静态站点构建、渲染缓存与发布范围隐藏 | 已实装 | `pica export-site` 与桌面入口生成带目录树/卡片/面包屑/暗浅色支持的静态站，共用 `.pica-cache/site-html/` 缓存，支持 `.pica-site.toml` 与 Frontmatter `draft: true` / `publish: false` 精确隐藏 |
+| 静态站点构建、渲染缓存与发布范围隐藏 | 已实装 | `pica export-site` 与桌面入口生成带目录树/卡片/面包屑/暗浅色支持的静态站，共用 `.pica-cache/site-html/` 缓存，支持 `.pica-site.toml` 与 Frontmatter `draft: true` / `publish: false` 精确隐藏；样式工坊样式与字号、行高随各发布/导出路径写入站点样式表（优先于站点主题，改后需重新发布），自定义语法按规则的导出策略处理 |
 | 内部 Git 站点发布与 GitHub 文档站发布 | 部分实装 | `pica publish-site`、通用发布向导与 GitHub 设备码登录均在本地裸仓库与假服务全链路验证；真机 GitHub Pages 实测持续补充中 |
 | 飞书云空间原生 `.md` 与在线 Docx 双向同步 | 部分实装 | `pica-lark` 核心、Docx 转换、三方合并与桌面面板已落地，依赖真实飞书账号的环境待手工实测 |
 

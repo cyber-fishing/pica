@@ -1,3 +1,5 @@
+use pica_markdown::CustomSyntaxRuleSet;
+use pica_settings::Settings;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -81,6 +83,8 @@ pub(crate) struct DocsPublishContext {
     pub environment: Arc<dyn ExportEnvironment>,
     pub push_command: PushCommand,
     pub cache_dir: PathBuf,
+    pub note_css: String,
+    pub custom_syntax: CustomSyntaxRuleSet,
 }
 
 impl DocsPublishContext {
@@ -98,7 +102,17 @@ impl DocsPublishContext {
             environment,
             push_command,
             cache_dir: pica_settings::user_data_dir().join("github-docs"),
+            note_css: String::new(),
+            custom_syntax: CustomSyntaxRuleSet::default(),
         }
+    }
+
+    /// Publishes with the document styles and syntax rules of `settings`.
+    #[must_use]
+    pub(crate) fn with_styles(mut self, settings: &Settings) -> Self {
+        self.note_css = settings.site_css();
+        self.custom_syntax = settings.custom_syntax.clone();
+        self
     }
 }
 
@@ -158,6 +172,8 @@ pub(super) struct WorkspaceSiteBuilder {
     pub(super) config: WorkspaceConfig,
     pub(super) environment: Arc<dyn ExportEnvironment>,
     pub(super) title: String,
+    pub(super) note_css: String,
+    pub(super) custom_syntax: CustomSyntaxRuleSet,
 }
 
 impl WorkspaceSiteBuilder {
@@ -171,6 +187,8 @@ impl WorkspaceSiteBuilder {
             base_url: base_url.map(str::to_owned),
             theme: ExportTheme::Light,
             strict: false,
+            note_css: self.note_css.clone(),
+            custom_syntax: self.custom_syntax.clone(),
         }
     }
 }

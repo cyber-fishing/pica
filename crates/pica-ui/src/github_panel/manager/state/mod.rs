@@ -3,7 +3,7 @@ mod sites_files;
 mod sync_git;
 mod sync_plan;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -88,6 +88,8 @@ pub(crate) struct GitHubManagerState {
     pub(in crate::github_panel) git_status: Option<WorkspaceGitStatus>,
     pub(in crate::github_panel) git_branches: Vec<BranchInfo>,
     pub(in crate::github_panel) git_log: Vec<CommitSummary>,
+    /// Repository each known folder is backed up to, once read.
+    pub(in crate::github_panel) folder_repos: BTreeMap<PathBuf, Option<String>>,
     pub(super) selected_diff_file: Option<String>,
     pub(super) diff_preview: Option<String>,
     pub(in crate::github_panel) sync_commit_msg: TextEdit,
@@ -158,6 +160,7 @@ impl GitHubManagerState {
             git_status: None,
             git_branches: Vec::new(),
             git_log: Vec::new(),
+            folder_repos: BTreeMap::new(),
             selected_diff_file: None,
             diff_preview: None,
             sync_commit_msg: TextEdit::default(),
@@ -236,6 +239,7 @@ impl GitHubManagerState {
             self.refresh_repos(Arc::clone(&service));
             self.reload_sites_if_shown(service);
         }
+        self.load_folder_repos();
         self.refresh_local_git();
     }
 

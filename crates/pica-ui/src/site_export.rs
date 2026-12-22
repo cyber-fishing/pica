@@ -11,11 +11,12 @@ use std::time::Duration;
 #[cfg(test)]
 use pica_export::SiteIssueKind;
 use pica_export::{
-    BundledEnvironment, CancelToken, ExportEnvironment, ExportError, ExportTheme,
-    SiteBuildProgress, SiteIssue, SiteJob, SitePreview, SiteProgress, SiteReport,
-    collect_listed_files, collect_pages_cancellable, collect_visibility, require_ready,
+    BundledEnvironment, CancelToken, ExportEnvironment, ExportError, SiteBuildProgress, SiteIssue,
+    SitePreview, SiteProgress, SiteReport, require_ready,
 };
-use pica_workspace::{WorkspaceConfig, WorkspaceSession};
+use pica_markdown::CustomSyntaxRuleSet;
+use pica_settings::Settings;
+use pica_workspace::WorkspaceConfig;
 use rune::{El, FileDialogOptions, ScrollSpec, Tx, Waker, col, row, text};
 use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Dialog, Kit, Progress};
 
@@ -25,6 +26,10 @@ use crate::status_chrome::ToastSeverity;
 use crate::theme::WorkbenchTheme;
 pub(crate) use crate::ui_kit::issue_line;
 use crate::ui_kit::{RevealToast, Tone, frosted_dialog_kit, notice_banner, sunken_card};
+
+#[path = "site_export_request.rs"]
+mod request;
+pub(crate) use request::SiteExportRequest;
 
 /// Number of broken links / skipped resources listed in the confirmation before
 /// "…and N more".
@@ -73,71 +78,6 @@ pub(crate) enum SaveAllOutcome {
     Cancelled,
     /// One or more documents could not be saved.
     Failed,
-}
-
-/// Owned inputs for one static site dry run and build.
-#[derive(Clone)]
-pub(crate) struct SiteExportRequest {
-    /// Workspace root folder containing the Markdown files.
-    pub root: PathBuf,
-    /// Workspace configuration used to open the session.
-    pub config: WorkspaceConfig,
-    /// Destination directory where the static site will be placed.
-    pub output: PathBuf,
-    /// Site title shown in navigation and contents pages.
-    pub title: String,
-    /// Export theme (`Light` or `Dark`).
-    pub theme: ExportTheme,
-    /// Optional public base URL (used for sitemaps / 404 routing).
-    pub base_url: Option<String>,
-    /// Refuse to build if broken links or missing resources are found.
-    pub strict: bool,
-}
-
-impl SiteExportRequest {
-    /// Builds a default request for `root` targeting `output`.
-    #[must_use]
-    pub(crate) fn for_workspace(root: PathBuf, config: WorkspaceConfig, output: PathBuf) -> Self {
-        let title = root.file_name().map_or_else(
-            || "Pica".to_owned(),
-            |name| name.to_string_lossy().into_owned(),
-        );
-        Self {
-            root,
-            config,
-            output,
-            title,
-            theme: ExportTheme::Light,
-            base_url: None,
-            strict: false,
-        }
-    }
-
-    fn build_job(&self, cancel: &CancelToken) -> Result<SiteJob, ExportError> {
-        let session =
-            WorkspaceSession::open(&self.root, self.config).map_err(|error| ExportError::Io {
-                context: "opening the workspace".to_owned(),
-                source: std::io::Error::other(error),
-            })?;
-        let r = session.root();
-        Ok(SiteJob {
-            root: r.to_path_buf(),
-            pages: collect_pages_cancellable(&session, cancel)?,
-            visibility: collect_visibility(&session)?,
-            listed_files: collect_listed_files(&session)?,
-            output: self.output.clone(),
-            title: self.title.clone(),
-            theme: self.theme,
-            base_url: self.base_url.clone(),
-            nojekyll: true,
-            strict: self.strict,
-            timeout: SITE_EXPORT_TIMEOUT,
-            custom_syntax: pica_export::load_workspace_custom_syntax(r, &Default::default())
-                .unwrap_or_default(),
-            workspace_glossary: pica_workspace::GlossaryVault::load(r, None).to_entries(),
-            glossary_mode: pica_export::GlossaryExportMode::default(),
-        })
-    }
 }
 
 /// Current phase of [`SiteExportFlow`].
@@ -208,6 +148,7 @@ pub(crate) struct SiteExportFlow {
     environment: Arc<dyn ExportEnvironment>,
     cache_dir: Option<PathBuf>,
     request: Option<Arc<SiteExportRequest>>,
+    styles: (String, CustomSyntaxRuleSet),
     cancel: Option<CancelToken>,
     waker: WakerSlot,
     preview_task: TaskSlot<Result<SitePreview, ExportError>>,
@@ -260,6 +201,7 @@ impl SiteExportFlow {
             environment,
             cache_dir,
             request: None,
+            styles: Default::default(),
             cancel: None,
             preview_task: TaskSlot::with_waker(waker.clone()),
             build_task: ProgressTaskSlot::with_waker(waker.clone()),
@@ -318,6 +260,11 @@ impl SiteExportFlow {
         self.request = None;
         self.pending_events.clear();
         self.phase = SiteExportPhase::Idle;
+    }
+
+    /// Takes the document styles and syntax rules the next export carries.
+    pub(crate) fn set_styles(&mut self, settings: &Settings) {
+        self.styles = (settings.site_css(), settings.custom_syntax.clone());
     }
 
     /// Starts the site export workflow by requesting [`SiteExportCommand::SaveAllFirst`].
@@ -390,9 +337,9 @@ impl SiteExportFlow {
             self.phase = SiteExportPhase::Idle;
             return false;
         };
-        self.launch_preview(Arc::new(SiteExportRequest::for_workspace(
-            root, config, output,
-        )))
+        let mut request = SiteExportRequest::for_workspace(root, config, output);
+        (request.note_css, request.custom_syntax) = self.styles.clone();
+        self.launch_preview(Arc::new(request))
     }
 
     /// Directly starts a dry-run preview for `request` when no export is active.

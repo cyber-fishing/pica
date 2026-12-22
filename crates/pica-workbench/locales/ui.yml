@@ -3967,8 +3967,8 @@ github_manager:
     en: "Repository Files"
     zh-CN: "仓库文件"
   tab_sync:
-    en: "Sync"
-    zh-CN: "同步"
+    en: "Back Up Notes"
+    zh-CN: "备份笔记"
   sync_not_git_repo:
     en: "This folder is not connected to GitHub yet"
     zh-CN: "这个文件夹还没有连接 GitHub"
@@ -3976,20 +3976,20 @@ github_manager:
     en: "Branch"
     zh-CN: "当前分支"
   sync_ahead:
-    en: "%{count} commits to push"
-    zh-CN: "%{count} 个提交待推送"
+    en: "%{count} saved versions not uploaded yet"
+    zh-CN: "有 %{count} 个版本还没上传"
   sync_behind:
-    en: "%{count} updates to pull"
-    zh-CN: "%{count} 个更新待拉取"
+    en: "%{count} new versions on GitHub"
+    zh-CN: "GitHub 上有 %{count} 个新版本"
   sync_clean:
-    en: "No local changes"
-    zh-CN: "没有未提交的改动"
+    en: "No new changes"
+    zh-CN: "没有新的改动"
   sync_commit_push:
-    en: "Commit & Push"
-    zh-CN: "提交并推送"
+    en: "Back Up to GitHub"
+    zh-CN: "备份到 GitHub"
   sync_pull:
-    en: "Pull"
-    zh-CN: "拉取"
+    en: "Get Updates"
+    zh-CN: "获取更新"
   sync_remote_to_local:
     en: "Replace Local with GitHub…"
     zh-CN: "用 GitHub 覆盖本地…"
@@ -4017,45 +4017,60 @@ github_manager:
   sync_type_branch_confirm:
     en: "Type branch name \"%{branch}\" to confirm"
     zh-CN: "请输入分支名「%{branch}」以确认"
+  sync_explain:
+    en: "Backs up the notes in this folder on your computer to GitHub. Your website is under Published Sites and does not change here."
+    zh-CN: "把电脑上这个文件夹里的笔记备份到 GitHub。网站在「已发布站点」里管理，这里的操作不会改动网站。"
+  sync_destination:
+    en: "GitHub: %{repo}"
+    zh-CN: "GitHub：%{repo}"
+  sync_folder_unlinked:
+    en: "Not backed up to GitHub"
+    zh-CN: "未备份到 GitHub"
+  sync_message_hint:
+    en: "Note (optional): %{message}"
+    zh-CN: "备注（可不填）：%{message}"
+  sync_deleted_note:
+    en: "You deleted this file on this computer. Backing up deletes it on GitHub too; uncheck it to keep it there. Its last content:"
+    zh-CN: "你在电脑上删除了这个文件。备份后 GitHub 上也会删除；想保留就取消勾选。原来的内容："
   sync_folder:
     en: "Local folder"
     zh-CN: "本地文件夹"
   sync_choose_folder:
-    en: "Choose a folder to sync"
-    zh-CN: "选择要同步的文件夹"
+    en: "Choose a folder to back up"
+    zh-CN: "选择要备份的文件夹"
   sync_no_branch:
     en: "No branch"
     zh-CN: "无分支"
   sync_no_branch_hint:
-    en: "Switch to a branch to commit or sync."
-    zh-CN: "请先切换到一个分支，再提交或同步。"
+    en: "Switch to a branch to back up."
+    zh-CN: "请先切换到一个分支，再备份。"
   sync_no_remote:
     en: "Not connected to a GitHub repository yet"
     zh-CN: "还没有连接 GitHub 仓库"
   sync_connect_hint:
-    en: "Create a repository to back up and sync these notes."
-    zh-CN: "创建一个仓库，即可备份和同步这里的笔记。"
+    en: "Create a repository to back up these notes."
+    zh-CN: "创建一个仓库，即可备份这里的笔记。"
   sync_connect_open_first:
     en: "Open this folder as a workspace in Pica to create a repository for it."
     zh-CN: "先在 Pica 中将它作为工作区打开，才能为它创建仓库。"
   sync_unreadable:
-    en: "Could not read the sync status. Refresh to try again."
-    zh-CN: "无法读取同步状态，请刷新重试。"
+    en: "Could not read the backup status. Refresh to try again."
+    zh-CN: "无法读取备份状态，请刷新重试。"
   sync_up_to_date:
-    en: "Everything is synced"
-    zh-CN: "已全部同步"
+    en: "Everything is backed up"
+    zh-CN: "已全部备份"
   sync_commit_then_pull:
-    en: "commit first, then pull"
-    zh-CN: "请先提交，再拉取"
+    en: "save a version first, then get updates"
+    zh-CN: "请先保存版本，再获取更新"
   sync_unpublished_branch:
     en: "This branch is not on GitHub yet"
-    zh-CN: "这个分支还没有推送到 GitHub"
+    zh-CN: "这个分支还没有上传到 GitHub"
   sync_selected_files:
     en: "%{chosen} of %{total} changed files selected"
     zh-CN: "已选 %{chosen} / %{total} 个改动文件"
   sync_include_file:
-    en: "Include %{path} in this commit"
-    zh-CN: "将 %{path} 纳入本次提交"
+    en: "Include %{path} in this backup"
+    zh-CN: "备份 %{path}"
   sync_message:
     en: "Describe the changes"
     zh-CN: "改动说明"
@@ -4066,14 +4081,14 @@ github_manager:
     en: "Merge changes"
     zh-CN: "合并改动"
   sync_commit:
-    en: "Commit"
-    zh-CN: "提交"
+    en: "Save Version"
+    zh-CN: "保存版本"
   sync_push:
-    en: "Push"
-    zh-CN: "推送"
+    en: "Upload to GitHub"
+    zh-CN: "上传到 GitHub"
   sync_committed_not_pushed:
-    en: "Committed locally, but not pushed: %{reason}"
-    zh-CN: "已提交到本地，但推送失败：%{reason}"
+    en: "Saved on this computer, but not uploaded: %{reason}"
+    zh-CN: "已保存到电脑，但上传失败：%{reason}"
   sync_diff_empty:
     en: "No text preview for this file."
     zh-CN: "这个文件没有可预览的文本差异。"
@@ -4384,14 +4399,14 @@ github_manager:
     en: "Checked for updates"
     zh-CN: "已检查更新"
   done_pulled:
-    en: "Pulled the latest changes"
-    zh-CN: "已拉取最新改动"
+    en: "Got the latest changes"
+    zh-CN: "已获取最新改动"
   done_committed:
-    en: "Committed locally"
-    zh-CN: "已提交到本地"
+    en: "Version saved on this computer"
+    zh-CN: "版本已保存到电脑"
   done_pushed:
-    en: "Pushed to GitHub"
-    zh-CN: "已推送到 GitHub"
+    en: "Backed up to GitHub"
+    zh-CN: "已备份到 GitHub"
   done_merged:
     en: "Branch merged"
     zh-CN: "分支已合并"

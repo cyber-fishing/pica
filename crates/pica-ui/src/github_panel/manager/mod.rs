@@ -14,6 +14,7 @@ mod look_view;
 mod ops;
 mod state;
 mod sync_panels;
+mod sync_toolbar;
 mod tab_files;
 mod tab_sites;
 mod tab_sync;
@@ -296,6 +297,11 @@ pub(super) enum ManagerEvent {
         generation: u64,
         target: PathBuf,
         result: Result<LocalGitSnapshot, String>,
+    },
+    /// Where each known folder is backed up; `None` when it is not.
+    FolderReposLoaded {
+        generation: u64,
+        repos: Vec<(PathBuf, Option<String>)>,
     },
     DiffLoaded {
         generation: u64,

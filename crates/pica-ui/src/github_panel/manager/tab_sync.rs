@@ -1,27 +1,23 @@
-use std::path::PathBuf;
 use std::sync::Arc;
 
-use pica_git::{FileChange, FileChangeKind, OverwriteDirection, WorkspaceGitStatus};
+use pica_git::{FileChange, FileChangeKind, WorkspaceGitStatus};
 use rune::{El, ScrollSpec, Tx, col, row, spacer, text};
-use rune_kit::{
-    Button, ButtonVariant, Checkbox, ComboboxOption, ControlSize, IconButton, IconButtonVariant,
-    TextInput, glyphs,
-};
+use rune_kit::{Button, ButtonVariant, Checkbox, TextInput};
 
 use crate::i18n;
 use crate::text_bounds::BoundedElExt;
 use crate::theme::WorkbenchTheme;
 
-use super::super::repo_link::folder_name;
 use super::super::state::{GitHubHostAction, GitHubHostState};
 use super::sync_panels::{branches_panel, conflicts_card, history_panel, overwrite_panel};
-use super::widgets::{MenuAction, Picker, beside_button, more_menu, picker_view};
+use super::sync_toolbar::toolbar;
+use super::widgets::beside_button;
 use super::{SyncPanel, SyncPrimary};
 
 /// Diff lines rendered at once.
 const MAX_DIFF_LINES: usize = 400;
 
-/// The Sync tab: folder and branch on top, then changes, message, and one
+/// The Sync tab: folder and its repository on top, then changes, message, and one
 /// primary action.
 pub(super) fn tab_sync_view<S: 'static, F>(
     host: &GitHubHostState,
@@ -37,7 +33,14 @@ where
         .w_full()
         .min_w(0.0)
         .gap(12.0)
-        .child(toolbar(host, theme, popups, access));
+        .child(toolbar(host, theme, popups, access))
+        .child(
+            text(i18n::tr("github_manager.sync_explain"))
+                .font(theme.detail)
+                .color(theme.muted)
+                .wrap_anywhere()
+                .key("gh-mgr-sync-explain"),
+        );
 
     if mgr.local_target.is_none() {
         return root.child(crate::ui_kit::empty_state(
@@ -75,186 +78,6 @@ where
         SyncPanel::History => root.child(history_panel(host, theme, access)),
         SyncPanel::Overwrite => root.child(overwrite_panel(host, theme, access)),
     }
-}
-
-fn toolbar<S: 'static, F>(
-    host: &GitHubHostState,
-    theme: WorkbenchTheme,
-    popups: &mut Vec<El>,
-    access: F,
-) -> El
-where
-    F: Fn(&mut S) -> &mut GitHubHostState + Copy + 'static,
-{
-    let kit = theme.kit();
-    let mgr = &host.manager;
-
-    let mut folders: Vec<PathBuf> = mgr
-        .context
-        .as_ref()
-        .map(|c| c.known_workspaces.clone())
-        .unwrap_or_default();
-    if let Some(target) = &mgr.local_target
-        && !folders.contains(target)
-    {
-        folders.insert(0, target.clone());
-    }
-    let folder_options: Vec<ComboboxOption> = folders
-        .iter()
-        .map(|path| {
-            let parent = path
-                .parent()
-                .map(|p| p.display().to_string())
-                .unwrap_or_default();
-            ComboboxOption::new(path.to_string_lossy(), folder_name(path)).detail(parent)
-        })
-        .collect();
-    let current_folder = mgr
-        .local_target
-        .as_ref()
-        .map(|p| p.to_string_lossy().into_owned());
-    let folder_picker = picker_view(
-        Picker {
-            key: "gh-mgr-folder",
-            label: i18n::tr("github_manager.sync_folder"),
-            placeholder: i18n::tr("github_manager.sync_choose_folder"),
-            width: 240.0,
-            state: &mgr.folder_picker,
-            options: &folder_options,
-            current: current_folder.as_deref(),
-            disabled: mgr.busy,
-        },
-        &kit,
-        popups,
-        access,
-        |m| &mut m.folder_picker,
-        |h, id| h.manager.select_local_target(PathBuf::from(id)),
-    );
-    let browse = IconButton::new(&glyphs::FOLDER_OPEN)
-        .variant(IconButtonVariant::GhostMuted)
-        .control_size(ControlSize::Regular)
-        .label(i18n::tr("menu.open_folder"))
-        .help(i18n::tr("menu.open_folder"))
-        .on_press(move |_: &mut S, tx: &mut Tx| {
-            let options = rune::FileDialogOptions {
-                title: i18n::tr("github_manager.sync_choose_folder"),
-                ..rune::FileDialogOptions::default()
-            };
-            tx.open_folder(options, move |s: &mut S, res, _tx| {
-                if let Ok(Some(folder)) = res {
-                    access(s).manager.select_local_target(folder);
-                }
-            });
-        })
-        .build(&kit)
-        .key("gh-mgr-folder-browse");
-
-    let mut bar = row()
-        .w_full()
-        .min_w(0.0)
-        .center_y()
-        .gap(6.0)
-        .child(folder_picker)
-        .child(browse);
-
-    let Some(status) = mgr.git_status.as_ref() else {
-        return bar;
-    };
-    let branch_options: Vec<ComboboxOption> = mgr
-        .git_branches
-        .iter()
-        .filter(|b| !b.is_remote)
-        .map(|b| ComboboxOption::new(b.name.clone(), b.name.clone()))
-        .collect();
-    bar = bar
-        .child(picker_view(
-            Picker {
-                key: "gh-mgr-branch",
-                label: i18n::tr("github_manager.sync_branch"),
-                placeholder: i18n::tr("github_manager.sync_no_branch"),
-                width: 180.0,
-                state: &mgr.branch_picker,
-                options: &branch_options,
-                current: status.branch.as_deref(),
-                disabled: mgr.busy || status.is_merging,
-            },
-            &kit,
-            popups,
-            access,
-            |m| &mut m.branch_picker,
-            |h, id| {
-                let current = h
-                    .manager
-                    .git_status
-                    .as_ref()
-                    .and_then(|s| s.branch.as_deref());
-                if current != Some(id) {
-                    h.manager.checkout_local_branch(id.to_owned());
-                }
-            },
-        ))
-        .child(spacer());
-
-    if mgr.busy {
-        return bar;
-    }
-    let mut remote_group = Vec::new();
-    let mut overwrite_group = Vec::new();
-    if status.remote_name.is_some() && status.branch.is_some() && !status.is_merging {
-        remote_group.push(MenuAction::new(
-            "gh-mgr-menu-pull",
-            i18n::tr("github_manager.sync_pull"),
-            |h, _| {
-                let svc = Arc::clone(&h.service);
-                h.manager.pull_local(svc);
-            },
-        ));
-        overwrite_group.push(
-            MenuAction::new(
-                "gh-mgr-menu-remote-to-local",
-                i18n::tr("github_manager.sync_remote_to_local"),
-                |h, _| {
-                    let svc = Arc::clone(&h.service);
-                    h.manager
-                        .preview_overwrite(OverwriteDirection::RemoteToLocal, svc);
-                },
-            )
-            .danger(),
-        );
-        overwrite_group.push(
-            MenuAction::new(
-                "gh-mgr-menu-local-to-remote",
-                i18n::tr("github_manager.sync_local_to_remote"),
-                |h, _| {
-                    let svc = Arc::clone(&h.service);
-                    h.manager
-                        .preview_overwrite(OverwriteDirection::LocalToRemote, svc);
-                },
-            )
-            .danger(),
-        );
-    }
-    let mut manage_group = Vec::new();
-    if !status.is_merging {
-        manage_group.push(MenuAction::new(
-            "gh-mgr-menu-branches",
-            i18n::tr("github_manager.git_branches"),
-            |h, _| h.manager.show_sync_panel(SyncPanel::Branches),
-        ));
-    }
-    manage_group.push(MenuAction::new(
-        "gh-mgr-menu-history",
-        i18n::tr("github_manager.git_history"),
-        |h, _| h.manager.show_sync_panel(SyncPanel::History),
-    ));
-    bar.child(more_menu(
-        "gh-mgr-sync-more".to_owned(),
-        mgr,
-        vec![remote_group, manage_group, overwrite_group],
-        &kit,
-        popups,
-        access,
-    ))
 }
 
 /// Shown while the folder has no repository, or its repository no remote.
@@ -377,7 +200,10 @@ where
         action_row = action_row.child(beside_button(
             TextInput::new(&mgr.sync_commit_msg)
                 .label(i18n::tr("github_manager.sync_message"))
-                .placeholder(mgr.default_commit_message())
+                .placeholder(i18n::tr_fmt!(
+                    "github_manager.sync_message_hint",
+                    message => &mgr.default_commit_message()
+                ))
                 .width(None)
                 .on_edit(move |s: &mut S| &mut access(s).manager.sync_commit_msg)
                 .on_submit(move |s: &mut S, _: &mut Tx| {
@@ -590,6 +416,13 @@ fn diff_view(host: &GitHubHostState, theme: WorkbenchTheme) -> El {
     let Some(diff) = mgr.diff_preview.as_deref() else {
         return pane.child(note(i18n::tr("github_manager.loading")));
     };
+    let deleted = mgr.selected_change().is_some_and(|file| {
+        !file.conflicted && file.staged.or(file.unstaged) == Some(FileChangeKind::Deleted)
+    });
+    let pane = pane
+        .children(deleted.then(|| {
+            note(i18n::tr("github_manager.sync_deleted_note")).key("gh-mgr-deleted-note")
+        }));
     // `git diff` headers only repeat the file name shown in the list.
     let body = diff.find("\n@@").map_or(diff, |at| &diff[at + 1..]);
     if body.trim().is_empty() {

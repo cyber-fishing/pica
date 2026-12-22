@@ -18,8 +18,10 @@ mod model;
 pub mod official_plugins;
 /// Layer 0 declarative TOML extension pack schema, actions, and discovery.
 pub mod packs;
+mod palette;
 mod prompts;
 mod session;
+mod site_css;
 mod site_publish;
 mod state;
 mod store;
@@ -80,6 +82,7 @@ pub use packs::{
     WorkspaceMode, discover_pack_manifests, ensure_contained_pack_path, user_packs_dir,
     validate_action_argv, workspace_packs_dir,
 };
+pub use palette::rose_oklch;
 pub use prompts::{
     AiPromptsSettings, PROMPT_TEMPLATE_BODY_MAX_BYTES, PROMPT_TEMPLATE_DESC_MAX_BYTES,
     PROMPT_TEMPLATE_ID_MAX_BYTES, PROMPT_TEMPLATE_NAME_MAX_BYTES, PROMPT_TEMPLATE_PATH_MAX_BYTES,

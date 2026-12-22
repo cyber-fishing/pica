@@ -156,6 +156,8 @@ fn test_service(root: &std::path::Path, extra: Option<Arc<dyn PublishTarget>>) -
             config: WorkspaceConfig::default(),
             environment: Arc::new(BundledEnvironment::installed()) as Arc<dyn ExportEnvironment>,
             git: GitConfig::system(),
+            note_css: String::new(),
+            custom_syntax: Default::default(),
         },
     )
 }

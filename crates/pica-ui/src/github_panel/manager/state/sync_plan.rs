@@ -60,6 +60,13 @@ impl GitHubManagerState {
             .filter(|f| !self.sync_excluded.contains(&f.path))
     }
 
+    /// The changed file whose diff is open.
+    pub(in super::super) fn selected_change(&self) -> Option<&pica_git::FileChange> {
+        let path = self.selected_diff_file.as_deref()?;
+        let status = self.git_status.as_ref()?;
+        status.files.iter().find(|f| f.path == path)
+    }
+
     pub(in crate::github_panel) fn toggle_included(&mut self, path: &str) {
         if !self.sync_excluded.remove(path) {
             self.sync_excluded.insert(path.to_owned());

@@ -3,9 +3,9 @@ use std::path::{Component, Path, PathBuf};
 
 use pica_export::DocsAppearance;
 use pica_git::{
-    CancelToken, ConflictResolution, GitConfig, GitError, MergeOutcome, MergePreview,
-    OverwriteDirection, OverwritePreview, OverwriteResult, Publisher, PushCommand, Repo as GitRepo,
-    Timeouts,
+    CancelToken, ConflictResolution, FileChange, FileChangeKind, GitConfig, GitError, MergeOutcome,
+    MergePreview, OverwriteDirection, OverwritePreview, OverwriteResult, Publisher, PushCommand,
+    Repo as GitRepo, Timeouts,
 };
 use pica_github::{
     BranchSummary, FileCommitResult, FileContent, Pages, PagesSource, Repo, RepoTree,
@@ -16,6 +16,7 @@ use crate::i18n;
 use super::super::PAGES_BRANCH;
 use super::super::repo_link::{describe_git_error, explain_account_error};
 use super::super::service::{AccountError, GitHubService};
+use super::sync_toolbar::repo_label;
 use super::{LocalGitSnapshot, PagesRepoSummary, SiteListing};
 
 const COMMIT_LOG_LIMIT: usize = 25;
@@ -272,7 +273,11 @@ pub(super) fn load_local_git_snapshot(
             log: Vec::new(),
         });
     };
-    let status = repo.status(cancel).map_err(|e| describe_git_error(&e))?;
+    let mut status = repo.status(cancel).map_err(|e| describe_git_error(&e))?;
+    // A merge is committed as a whole, so then everything must stay visible.
+    if !status.is_merging {
+        status.files.retain(|file| !is_clutter(file));
+    }
     let branches = repo
         .list_branches(cancel)
         .map_err(|e| describe_git_error(&e))?;
@@ -285,6 +290,36 @@ pub(super) fn load_local_git_snapshot(
         branches,
         log,
     })
+}
+
+/// New files that are no notes: Finder's folder settings and Pica's own local
+/// records. Once such a file is in the repository its changes do show.
+fn is_clutter(file: &FileChange) -> bool {
+    let new = file.staged.is_none() && file.unstaged == Some(FileChangeKind::Untracked);
+    new && file
+        .path
+        .split('/')
+        .any(|part| matches!(part, ".DS_Store" | ".pica-publish" | ".pica-cache"))
+}
+
+/// Reads where each folder is backed up. A folder that cannot be read is left
+/// out, so it is not shown as "not backed up".
+pub(super) fn load_folder_repos(
+    folders: Vec<PathBuf>,
+    push_command: PushCommand,
+    cancel: &CancelToken,
+) -> Vec<(PathBuf, Option<String>)> {
+    folders
+        .into_iter()
+        .filter(|folder| folder.is_dir())
+        .filter_map(|folder| {
+            let remote = match open_repo(&folder, push_command, cancel).ok()? {
+                Some(repo) => repo.origin_url(cancel).ok()?,
+                None => None,
+            };
+            Some((folder, remote.as_deref().map(repo_label)))
+        })
+        .collect()
 }
 
 pub(super) fn load_file_diff(

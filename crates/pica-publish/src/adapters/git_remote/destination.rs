@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use pica_export::{ExportEnvironment, ExportTheme};
 use pica_git::{GitConfig, GitError, Publisher};
-use pica_settings::SitePublishRecord;
+use pica_settings::{CustomSyntaxSettings, SitePublishRecord};
 use pica_workspace::WorkspaceConfig;
 
 use crate::service::PublishContext;
@@ -34,6 +34,8 @@ pub(super) struct Source {
     config: WorkspaceConfig,
     environment: Arc<dyn ExportEnvironment>,
     pub(super) git: GitConfig,
+    note_css: String,
+    custom_syntax: CustomSyntaxSettings,
 }
 
 fn theme_value(theme: ExportTheme) -> &'static str {
@@ -127,6 +129,8 @@ impl Source {
             config: context.config,
             environment: Arc::clone(&context.environment),
             git: context.git.clone(),
+            note_css: context.note_css.clone(),
+            custom_syntax: context.custom_syntax.clone(),
         }
     }
 
@@ -145,6 +149,8 @@ impl Source {
             theme: destination.theme,
             base_url: destination.url.clone(),
             strict: destination.strict,
+            note_css: self.note_css.clone(),
+            custom_syntax: self.custom_syntax.clone(),
         }
     }
 }
@@ -164,6 +170,28 @@ mod tests {
             strict: true,
             replace_history: true,
         }
+    }
+
+    #[test]
+    fn global_rules_and_note_styles_reach_the_site_job() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("笔记 🌱.md"), "# 标题\r\n\r\n@@重点@@\r\n").unwrap();
+        let mut custom_syntax = CustomSyntaxSettings::default();
+        custom_syntax.inline.push(Default::default());
+        let source = Source::of(&PublishContext {
+            root: root.path().to_owned(),
+            config: WorkspaceConfig::default(),
+            environment: Arc::new(pica_export::BundledEnvironment::installed()),
+            git: GitConfig::system(),
+            note_css: "h1 { color: #c00; }".to_owned(),
+            custom_syntax: custom_syntax.clone(),
+        });
+        let job = source
+            .site(&destination(), root.path().join("unwritten"))
+            .job(&pica_export::CancelToken::new())
+            .unwrap();
+        assert_eq!(job.note_css, "h1 { color: #c00; }");
+        assert_eq!(job.custom_syntax, custom_syntax);
     }
 
     #[test]

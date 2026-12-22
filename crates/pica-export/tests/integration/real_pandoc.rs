@@ -627,6 +627,7 @@ fn a_static_site_through_real_pandoc() {
         nojekyll: true,
         strict: false,
         timeout: Duration::from_secs(120),
+        note_css: String::new(),
         custom_syntax: pica_markdown::CustomSyntaxRuleSet::default(),
         workspace_glossary: Vec::new(),
         glossary_mode: pica_export::GlossaryExportMode::default(),

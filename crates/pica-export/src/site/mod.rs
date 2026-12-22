@@ -113,6 +113,9 @@ pub struct SiteJob {
     /// The deadline of the whole export, counted from the start of
     /// [`SiteJob::run`].
     pub timeout: Duration,
+    /// CSS of the styles the user chose in Pica, appended to the site
+    /// stylesheet so it wins over the theme; empty when nothing was changed.
+    pub note_css: String,
     /// Optional custom syntax rules degraded into standard Markdown before export.
     pub custom_syntax: CustomSyntaxRuleSet,
     /// Optional workspace/global glossary vault entries merged with document terms.

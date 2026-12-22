@@ -30,7 +30,7 @@
 | | `site_publishing` | 静态站点构建、本地预览、发布范围隐藏与内部 Git / GitHub 文档站发布 |
 | **备份与外部连接** | `backup_sync` *(默认开启)* | `pica-sync` 内容寻址本地/S3/WebDAV 备份与定时快照 |
 | | `github` *(默认开启)* | GitHub 设备码登录、仓库创建与发布凭据桥 |
-| | `github_manager` *(默认开启)* | GitHub 管理中心：同步、仓库文件与已发布站点 |
+| | `github_manager` *(默认开启)* | GitHub 管理中心：备份笔记、仓库文件与已发布站点 |
 | | `feishu` | 飞书原生 `.md` 与在线 Docx 双向三方合并同步 |
 | **Agent 协作** | `agent_review` | Agent 审阅中心与提案队列界面 |
 

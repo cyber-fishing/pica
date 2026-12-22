@@ -50,6 +50,7 @@ pub(super) fn site_job(build: &SiteBuildArgs, output: PathBuf) -> Result<SiteJob
         nojekyll: !build.no_nojekyll,
         strict: build.strict,
         timeout: Duration::from_secs(build.timeout),
+        note_css: settings.site_css(),
         custom_syntax,
         workspace_glossary,
         glossary_mode: GlossaryExportMode::default(),

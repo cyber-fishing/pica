@@ -413,6 +413,8 @@ fn docs_site_guided_flow_previews_requires_confirm_pushes_and_recovers_pages() {
         environment: Arc::new(BundledEnvironment::installed()) as Arc<dyn ExportEnvironment>,
         push_command: PushCommand::Push,
         cache_dir: temp.path().join("cache"),
+        note_css: String::new(),
+        custom_syntax: Default::default(),
     };
     host.start_publish_docs_site(ctx);
     wait_until(&mut host, |h| {
@@ -471,6 +473,8 @@ fn docs_site_refuses_push_when_visibility_changes_during_review() {
         environment: Arc::new(BundledEnvironment::installed()) as Arc<dyn ExportEnvironment>,
         push_command: PushCommand::Push,
         cache_dir: temp.path().join("cache"),
+        note_css: String::new(),
+        custom_syntax: Default::default(),
     };
     host.start_publish_docs_site(ctx);
     wait_until(&mut host, |h| {
@@ -917,6 +921,46 @@ fn sync_commits_only_checked_files_with_a_default_message() {
 }
 
 #[test]
+fn sync_names_the_repository_and_hides_files_that_are_no_notes() {
+    let (ws, mut github) = manager_with_repo(&[("甲 😀.md", "a\r\n"), (".DS_Store", "x")]);
+    std::fs::create_dir_all(ws.path().join(".pica-publish")).unwrap();
+    std::fs::write(ws.path().join(".pica-publish/state.json"), "{}").unwrap();
+    let cancel = CancelToken::new();
+    let repo = GitRepo::discover(&pica_git::GitConfig::system(), ws.path(), &cancel)
+        .unwrap()
+        .unwrap();
+    repo.add_origin("https://github.com/octo-cat/notes.git", &cancel)
+        .unwrap();
+    std::fs::remove_file(ws.path().join("起点.md")).unwrap();
+
+    let plain = tempfile::tempdir().unwrap();
+    let mut context =
+        ManagerLaunchContext::for_test(ws.path().to_path_buf(), ws.path().join(".git/cache"));
+    context.known_workspaces.push(plain.path().to_path_buf());
+    github.open_manager(context);
+    wait_until(&mut github, |h| {
+        h.manager.folder_repos.len() == 2
+            && h.manager
+                .git_status
+                .as_ref()
+                .is_some_and(|s| s.remote_name.is_some())
+    });
+    let mgr = &github.manager;
+    let repo_of = |path: &std::path::Path| mgr.folder_repos[path].as_deref();
+    assert_eq!(repo_of(ws.path()), Some("octo-cat/notes"));
+    assert_eq!(repo_of(plain.path()), None);
+    let mut listed: Vec<_> = mgr
+        .git_status
+        .iter()
+        .flat_map(|s| s.files.iter().map(|f| f.path.as_str()))
+        .collect();
+    listed.sort_unstable();
+    let mut expected = ["甲 😀.md", "起点.md"];
+    expected.sort_unstable();
+    assert_eq!(listed, expected);
+}
+
+#[test]
 fn buttons_beside_text_fields_stay_inside_the_dialog() {
     struct Harness {
         github: GitHubHostState,
@@ -973,6 +1017,42 @@ fn buttons_beside_text_fields_stay_inside_the_dialog() {
             "{key} {button:?} must end within the dialog content, like {close:?}"
         );
     }
+
+    // A long repository name gives way; the controls after it stay reachable.
+    let svc = Arc::clone(&runtime.state.github.service);
+    {
+        let mgr = &mut runtime.state.github.manager;
+        mgr.select_tab(ManagerTab::Sync, Arc::clone(&svc));
+        mgr.sync_panel = SyncPanel::Changes;
+        let branch = mgr.git_branches[0].clone();
+        mgr.git_branches.push(pica_git::BranchInfo {
+            name: "草稿".to_owned(),
+            is_current: false,
+            ..branch
+        });
+        mgr.git_status.as_mut().unwrap().remote_url = Some(format!(
+            "https://github.com/octo-cat/{}.git",
+            "long-name-".repeat(9)
+        ));
+    }
+    runtime.invalidate();
+    runtime.frame(1.0 / 60.0);
+    let rect = |key: &str| crate::test_support::live_element(&runtime, key).rect;
+    let (repo, more) = (
+        rect("gh-mgr-sync-destination"),
+        rect("gh-mgr-sync-more-button"),
+    );
+    let close = rect("gh-mgr-close");
+    assert!(
+        repo[2] > 80.0 && repo[0] + repo[2] <= more[0],
+        "{repo:?} {more:?}"
+    );
+    assert!(
+        more[0] + more[2] <= close[0] + close[2] + 1.0,
+        "{more:?} {close:?}"
+    );
+    let mgr = &mut runtime.state.github.manager;
+    mgr.select_tab(ManagerTab::Sites, svc);
 
     // A preview is a file on this computer, which `Tx::open_url` refuses.
     let page = std::path::PathBuf::from("/tmp/预览 😀/index.html");

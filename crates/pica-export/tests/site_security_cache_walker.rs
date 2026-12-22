@@ -129,6 +129,7 @@ fn make_job(
         nojekyll: true,
         strict: false,
         timeout: Duration::from_secs(60),
+        note_css: String::new(),
         custom_syntax: CustomSyntaxRuleSet::default(),
         workspace_glossary: Vec::new(),
         glossary_mode: GlossaryExportMode::default(),

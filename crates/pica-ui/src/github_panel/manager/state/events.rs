@@ -8,6 +8,7 @@ use crate::i18n;
 
 use super::super::super::repo_link::explain_account_error;
 use super::super::super::service::GitHubService;
+use super::super::sync_toolbar::repo_label;
 use super::super::unpublish::Unpublished;
 use super::super::{ConsumedInput, ManagerBanner, ManagerEvent, SiteListing, SyncPanel};
 use super::GitHubManagerState;
@@ -379,6 +380,12 @@ impl GitHubManagerState {
                         self.git_status = snap.status;
                         self.git_branches = snap.branches;
                         self.git_log = snap.log;
+                        let remote = self
+                            .git_status
+                            .as_ref()
+                            .and_then(|s| s.remote_url.as_deref())
+                            .map(repo_label);
+                        self.folder_repos.insert(target, remote);
                         self.settle_after_status();
                     }
                     Err(err) => {
@@ -387,6 +394,11 @@ impl GitHubManagerState {
                         self.git_status = None;
                         self.banner = Some(ManagerBanner::Error(err));
                     }
+                }
+            }
+            ManagerEvent::FolderReposLoaded { generation, repos } => {
+                if generation == self.generation {
+                    self.folder_repos.extend(repos);
                 }
             }
             ManagerEvent::DiffLoaded {

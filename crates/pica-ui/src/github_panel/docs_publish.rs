@@ -302,6 +302,8 @@ pub(super) fn record_github_pages_publish(context: &DocsPublishContext, url: &st
             config: context.config,
             environment: Arc::clone(&context.environment),
             git,
+            note_css: context.note_css.clone(),
+            custom_syntax: context.custom_syntax.clone(),
         },
     );
     let _ = service.record_published(

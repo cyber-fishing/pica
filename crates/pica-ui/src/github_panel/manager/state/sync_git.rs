@@ -39,6 +39,22 @@ impl GitHubManagerState {
         });
     }
 
+    pub(super) fn load_folder_repos(&mut self) {
+        let Some(context) = &self.context else {
+            return;
+        };
+        let folders = context.known_workspaces.clone();
+        let generation = self.generation;
+        let push_command = self.push_command();
+        let cancel = self.cancel.clone();
+        let _ = self.events.spawn_send("gh-mgr-folder-repos", move || {
+            ManagerEvent::FolderReposLoaded {
+                generation,
+                repos: ops::load_folder_repos(folders, push_command, &cancel),
+            }
+        });
+    }
+
     pub(in super::super) fn load_diff_for_file(&mut self, path: String, staged: bool) {
         let Some(target) = self.local_target.clone() else {
             return;

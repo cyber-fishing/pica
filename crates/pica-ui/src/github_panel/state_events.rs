@@ -95,6 +95,8 @@ impl GitHubHostState {
             config: context.config,
             environment: Arc::clone(&context.environment),
             title,
+            note_css: context.note_css.clone(),
+            custom_syntax: context.custom_syntax.clone(),
         });
         let publisher: Arc<dyn DocsSitePublisher> = Arc::new(GitDocsPublisher::new(
             GitConfig::system()
