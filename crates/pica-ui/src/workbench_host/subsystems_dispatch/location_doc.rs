@@ -220,7 +220,12 @@ pub(crate) fn open_location_siblings_popover(
                     .as_ref()
                     .map(|p| p.anchor_key.clone())
             })
-            .unwrap_or_else(|| "location-siblings-trigger".to_owned());
+            .unwrap_or_else(|| {
+                format!(
+                    "{}location-siblings-trigger",
+                    ctx.window.active_pane_key_prefix()
+                )
+            });
         ctx.window.sub.location_siblings = Some(LocationSiblingPopover {
             dir: dir.to_owned(),
             anchor_key: resolved_anchor,

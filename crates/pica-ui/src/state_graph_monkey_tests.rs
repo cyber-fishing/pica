@@ -1658,6 +1658,7 @@ fn run_coverage_guided_seed(
         panic!("SCC monkey final peel failed on seed={seed:#x}: {err}\nminimal={minimal:#?}");
     }
     assert_workbench_invariants(&mut env.rt, InvariantOptions::default(), "monkey-seed-end");
+    crate::layout_audit::audit_runtime(&env.rt).assert_clean("monkey-seed-end-layout-hierarchy");
     env.shadow.geometry_audits_passed += 1;
     (env.shadow, executed)
 }

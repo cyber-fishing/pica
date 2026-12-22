@@ -285,6 +285,9 @@ pub(super) fn try_render_table_leaf(
     } else {
         &inactive_menu
     };
+    let allow_table_popover =
+        crate::ui_layers::resolve_active_popover(ctx.host, ctx.state.window, ctx.wk)
+            == Some(crate::ui_layers::ActivePopoverLayer::TableMenu);
     let table_el = table_island_view_with_edit(
         model,
         [
@@ -297,7 +300,11 @@ pub(super) fn try_render_table_leaf(
         table_menu,
         ctx.theme,
         callbacks,
-        overlays.as_deref_mut(),
+        if allow_table_popover {
+            overlays.as_deref_mut()
+        } else {
+            None
+        },
         allow_operations,
         active_cell_edit.as_ref(),
         table_math,

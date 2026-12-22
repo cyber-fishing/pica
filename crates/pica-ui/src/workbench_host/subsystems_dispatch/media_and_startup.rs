@@ -254,7 +254,11 @@ pub(in crate::workbench_host) fn open_export_for_active(
         open_export_for_document(state, window_key, doc_id);
     } else {
         state.with_window_ctx(window_key, |ctx| {
-            ctx.prepare_overlay_mount(ctx.window.sub.export_panel.is_open(), None);
+            ctx.prepare_modal_mount(
+                crate::ui_layers::ActiveModalLayer::ExportDrawer,
+                ctx.window.sub.export_panel.is_open(),
+                None,
+            );
             ctx.window
                 .sub
                 .export_panel
@@ -316,7 +320,11 @@ pub(in crate::workbench_host) fn open_publish_wizard(
         },
     );
     state.with_window_ctx(window_key, |ctx| {
-        ctx.prepare_overlay_mount(ctx.window.sub.publish_wizard.is_open(), None);
+        ctx.prepare_modal_mount(
+            crate::ui_layers::ActiveModalLayer::PublishWizard,
+            ctx.window.sub.publish_wizard.is_open(),
+            None,
+        );
         ctx.window.sub.publish_wizard.open(
             service,
             launch.unwrap_or(WizardLaunch {
@@ -368,7 +376,7 @@ pub(crate) fn open_disk_comparison_for(
 }
 
 pub(in crate::workbench_host) fn show_disk_comparison(ctx: &mut WindowCtx<'_>, doc_id: DocumentId) {
-    ctx.prepare_overlay_mount(false, None);
+    ctx.prepare_modal_mount(crate::ui_layers::ActiveModalLayer::Comparison, false, None);
     let (Some(rel), Some(doc)) = (
         ctx.workspace.document_path(doc_id).cloned(),
         ctx.workspace.document(doc_id),

@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::rc::Rc;
 
-use rune::{El, GrowthSpec, ScrollSpec, Tx, col, el, row, spacer, text};
+use rune::{El, GrowthSpec, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Kit, Loader, ScrollBar as _,
     SegmentedControl,
@@ -147,21 +147,29 @@ pub(crate) fn view<S: 'static>(
         .child(
             row()
                 .w_full()
+                .min_w(0.0)
+                .flex_wrap()
                 .items_center()
+                .justify_between()
                 .gap(8.0)
                 .child(
-                    text(tr("problems.workspace_title"))
-                        .font(theme.heading_md)
-                        .color(theme.ink),
+                    row()
+                        .min_w(0.0)
+                        .items_center()
+                        .gap(8.0)
+                        .child(
+                            text(tr("problems.workspace_title"))
+                                .font(theme.heading_md)
+                                .color(theme.ink),
+                        )
+                        .child(
+                            Badge::new(visible_count.to_string())
+                                .variant(count_var)
+                                .mono()
+                                .build(&kit)
+                                .key("problems-visible-count"),
+                        ),
                 )
-                .child(
-                    Badge::new(visible_count.to_string())
-                        .variant(count_var)
-                        .mono()
-                        .build(&kit)
-                        .key("problems-visible-count"),
-                )
-                .child(spacer())
                 .child(filter_control),
         )
         .child(

@@ -136,7 +136,11 @@ pub(crate) fn request_dirty_guarded_action(
     } else {
         let first_path = state.workspace.document_path(remaining[0]).cloned();
         state.with_window_ctx(window_key, |ctx| {
-            ctx.prepare_overlay_mount(false, None);
+            ctx.prepare_modal_mount(
+                crate::ui_layers::ActiveModalLayer::UnsavedPrompt,
+                false,
+                None,
+            );
             if let Some(path) = first_path {
                 ctx.window.status = Some(format!("save changes before closing: {}", path.as_str()));
             }

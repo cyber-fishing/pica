@@ -69,8 +69,11 @@ pub(crate) fn dispatch_command_effect(
             state.with_window_ctx(window_key, |ctx| {
                 let already_open =
                     ctx.window.sub.quick_open.is_open() || ctx.window.palette.is_open();
-                ctx.prepare_overlay_mount(already_open, Some(tx));
-                ctx.window.palette.close();
+                ctx.prepare_modal_mount(
+                    crate::ui_layers::ActiveModalLayer::QuickOpen,
+                    already_open,
+                    Some(tx),
+                );
                 let persist = &ctx.window.sub.session_persistence;
                 let recents = persist.app_state.recents().to_vec();
                 let starred = persist.pinned_notes(ctx.workspace.root()).to_vec();
@@ -219,7 +222,11 @@ pub(crate) fn dispatch_command_effect(
         }
         CommandEffect::OpenGlossaryBrowser if state.is_workspace_session(window_key) => {
             state.with_window_ctx(window_key, |ctx| {
-                ctx.prepare_overlay_mount(ctx.window.sub.glossary_browser.open, Some(tx));
+                ctx.prepare_modal_mount(
+                    crate::ui_layers::ActiveModalLayer::GlossaryBrowser,
+                    ctx.window.sub.glossary_browser.open,
+                    Some(tx),
+                );
                 let root = ctx.workspace.root().to_path_buf();
                 let global_dir = ctx.applied_settings().glossary.global_dir_path();
                 ctx.window
@@ -292,7 +299,11 @@ pub(crate) fn dispatch_command_effect(
         }
         CommandEffect::ExportDocument => {
             state.with_window_ctx(window_key, |ctx| {
-                ctx.prepare_overlay_mount(ctx.window.sub.export_panel.is_open(), Some(tx));
+                ctx.prepare_modal_mount(
+                    crate::ui_layers::ActiveModalLayer::ExportDrawer,
+                    ctx.window.sub.export_panel.is_open(),
+                    Some(tx),
+                );
             });
             open_export_for_active(state, window_key);
             tx.focus_when_shown(crate::export_panel::EXPORT_OUTPUT_INPUT_KEY, false);
@@ -302,7 +313,11 @@ pub(crate) fn dispatch_command_effect(
         }
         CommandEffect::ManageSiteVisibility if state.is_workspace_session(window_key) => {
             state.with_window_ctx(window_key, |ctx| {
-                ctx.prepare_overlay_mount(ctx.window.sub.site_visibility.is_open(), None);
+                ctx.prepare_modal_mount(
+                    crate::ui_layers::ActiveModalLayer::SiteVisibility,
+                    ctx.window.sub.site_visibility.is_open(),
+                    None,
+                );
                 let root = ctx.workspace.root().to_path_buf();
                 let config = *ctx.workspace.config();
                 if let Err(err) = ctx.window.sub.site_visibility.open_async(root, config) {

@@ -214,7 +214,7 @@ pub(crate) fn glossary_browser_overlay_view<S: 'static>(
     let filter_row = row()
         .w_full()
         .min_w(0.0)
-        .wrap()
+        .flex_wrap()
         .items_center()
         .gap(6.0)
         .child(make_filter(
@@ -246,8 +246,8 @@ pub(crate) fn glossary_browser_overlay_view<S: 'static>(
         .key("glossary-browser-card")
         .role("dialog")
         .label(tr("glossary_browser.title"))
-        .w(620.0)
-        .max_w(680.0)
+        .w_full()
+        .max_w(620.0)
         .max_h(580.0)
         .min_w(0.0)
         .px(18.0)
@@ -458,7 +458,10 @@ pub(crate) fn glossary_browser_overlay_view<S: 'static>(
     .min_w(0.0)
     .h(if records.is_empty() { 104.0 } else { 340.0 });
 
-    let panel = frosted_surface(card.child(scroll_list), theme, 10.0).on_press(|_: &mut S| {});
+    let panel = frosted_surface(card.child(scroll_list), theme, 10.0)
+        .w_full()
+        .max_w(620.0)
+        .on_press(|_: &mut S| {});
 
     col()
         .key("glossary-browser-overlay")

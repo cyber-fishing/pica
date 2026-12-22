@@ -288,6 +288,7 @@ pub(in crate::view) fn leaf_element(
             .key(format!("{key_prefix}code-header-{bk}"))
             .w_full()
             .min_w(0.0)
+            .flex_wrap()
             .gap(6.0)
             .px(cb.padding_x)
             .py(5.0)
@@ -295,7 +296,7 @@ pub(in crate::view) fn leaf_element(
             .justify_between()
             .fill(card_bg)
             .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.28))
-            .child(lang_widget.min_w(0.0).shrink());
+            .child(lang_widget.min_w(24.0).shrink());
         if content_line_count >= 10 {
             header = header.sticky_top(0.0).stuck_shadow(Shadow {
                 x: 0.0,
@@ -308,7 +309,9 @@ pub(in crate::view) fn leaf_element(
         }
         let mut header_trailing = row()
             .key(format!("{key_prefix}code-header-actions-{bk}"))
-            .shrink_by(0.0)
+            .min_w(0.0)
+            .shrink()
+            .flex_wrap()
             .items_center()
             .gap(4.0);
         if let Some(ov) = &code_overlay

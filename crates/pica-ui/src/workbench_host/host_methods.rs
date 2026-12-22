@@ -119,7 +119,8 @@ impl WorkbenchState {
                 modal.pending_command = Some(command_id.to_owned());
                 modal.settle = SettleGuard::new(Some(tx.clock()));
                 self.with_window_ctx(window_key, |ctx| {
-                    ctx.prepare_overlay_mount(
+                    ctx.prepare_modal_mount(
+                        crate::ui_layers::ActiveModalLayer::PluginApproval,
                         ctx.window.sub.plugin_approval_modal.is_some(),
                         Some(tx),
                     );

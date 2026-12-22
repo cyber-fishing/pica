@@ -83,7 +83,7 @@ pub(super) fn resolve_preview_dock(
         let fit_w = (diag_w + 80.0).clamp(min_side_w, auto_cap).floor();
         (is_wide_landscape, fit_w)
     } else {
-        (false, (main_w * 0.36).clamp(280.0, auto_cap).floor())
+        (false, (main_w * 0.36).clamp(min_side_w, auto_cap).floor())
     };
 
     let default_w = desired_side_w.clamp(min_side_w, max_w);

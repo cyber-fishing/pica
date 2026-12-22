@@ -8,6 +8,7 @@
 
 mod checks;
 mod ergonomics;
+pub(crate) mod hierarchy;
 mod scenarios_document;
 mod scenarios_workbench;
 
@@ -217,6 +218,7 @@ pub(crate) fn audit_elements(elements: &[ElementInfo], viewport: (f32, f32)) -> 
     checks::audit_card_and_text_containment(&live, &by_path, &mut report);
     checks::audit_universal_text_box_containment(&live, &by_path, vp_rect, &mut report);
     ergonomics::audit_ui_ergonomics(&live, &by_path, vp_rect, &mut report);
+    hierarchy::audit_hierarchy(&live, &by_path, vp_rect, &mut report);
 
     report
 }

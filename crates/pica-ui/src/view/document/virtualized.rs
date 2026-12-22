@@ -76,9 +76,13 @@ pub(in crate::view) fn virtualized_document(
 
     // Mount open TableMenu popup in top-level overlays for virtualized documents.
     let can_display_table_menu = host.is_workspace_session(window_key);
+    let allow_table_popover =
+        crate::ui_layers::resolve_active_popover(host, state.window, window_key)
+            == Some(crate::ui_layers::ActivePopoverLayer::TableMenu);
     if is_live
         && is_focused_pane
         && shared_meta.table_ops_enabled
+        && allow_table_popover
         && state.window.sub.table_menu.open
         && let Some(range) = &state.window.sub.table_menu.table_range
         && let Some(table_view) = TableView::at(document.syntax(), range.start)

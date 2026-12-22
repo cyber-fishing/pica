@@ -379,7 +379,11 @@ fn open_unsaved_modal_for_dirty(
     };
     if !dirty_docs.is_empty() {
         state.with_window_ctx(window_key, |ctx| {
-            ctx.prepare_overlay_mount(ctx.window.sub.unsaved_prompt.is_some(), None);
+            ctx.prepare_modal_mount(
+                crate::ui_layers::ActiveModalLayer::UnsavedPrompt,
+                ctx.window.sub.unsaved_prompt.is_some(),
+                None,
+            );
             ctx.window.sub.unsaved_prompt = Some(crate::workbench_host::UnsavedPrompt {
                 documents: dirty_docs,
                 action,

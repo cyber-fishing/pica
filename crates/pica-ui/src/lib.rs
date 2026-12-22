@@ -107,7 +107,10 @@ mod test_support;
 mod text_bounds;
 mod theme;
 mod tray_host;
+#[cfg(test)]
+mod ui_full_audit_tests;
 mod ui_kit;
+mod ui_layers;
 mod usage_stats;
 mod view;
 mod window;

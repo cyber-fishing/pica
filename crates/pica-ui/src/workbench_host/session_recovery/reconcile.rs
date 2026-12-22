@@ -286,7 +286,7 @@ pub(crate) fn compare_recovery_draft(state: &mut WorkbenchState, window_key: &st
         .filter(|doc| doc.is_dirty())
         .map(|doc| doc.text().clone());
     state.with_window_ctx(window_key, |ctx| {
-        ctx.prepare_overlay_mount(false, None);
+        ctx.prepare_modal_mount(crate::ui_layers::ActiveModalLayer::Comparison, false, None);
         ctx.window.sub.comparison.open(
             ComparisonKind::CrashRecovery {
                 path: rel_path.to_owned(),

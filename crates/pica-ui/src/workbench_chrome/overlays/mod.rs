@@ -67,6 +67,7 @@ pub(super) fn anchored_menu_overlay(
     overlays.push(
         col()
             .key(cfg.backdrop_key)
+            .label(tr("components.close"))
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
             .on_press(on_dismiss),
     );
@@ -84,14 +85,12 @@ pub(crate) fn mount_overlays(
     overlays: &mut Vec<El>,
 ) {
     let window = window_view.window;
-    let applied = window.settings_panel.applied_settings();
-    let plugins: &PluginSettings = &applied.plugins;
     let wk = WinKey::new(window_key);
+    let active_modal = crate::ui_layers::resolve_active_modal(state, window, window_key);
+    let active_popover = crate::ui_layers::resolve_active_popover(state, window, window_key);
+    use crate::ui_layers::{ActiveModalLayer, ActivePopoverLayer};
 
-    if window.file_menu_open
-        && window.sub.session_mode.is_single_file()
-        && effective_surface(window) == ActiveSurface::Document
-    {
+    if active_popover == Some(ActivePopoverLayer::FileMenu) {
         use crate::document_location::LocationAction;
         let mut list = col()
             .w_full()
@@ -150,7 +149,7 @@ pub(crate) fn mount_overlays(
         );
     }
     // 1. Quick Open (`Mod+P`)
-    if window.sub.quick_open.is_open()
+    if active_modal == Some(ActiveModalLayer::QuickOpen)
         && let Some(el) = crate::quick_open::view_with_width::<WorkbenchState>(
             &window.sub.quick_open,
             theme,
@@ -168,12 +167,12 @@ pub(crate) fn mount_overlays(
     }
 
     // 2. Command Palette (`Mod+Shift+P` / `Mod+K`)
-    if window.palette.is_open() {
+    if active_modal == Some(ActiveModalLayer::CommandPalette) {
         overlays.push(crate::view::palette_view(window_view, cx));
     }
 
     // 3. Single-Document Export Drawer (`document_export` plugin)
-    if window.sub.export_panel.is_open() {
+    if active_modal == Some(ActiveModalLayer::ExportDrawer) {
         let actions = ExportPanelActions::<WorkbenchState> {
             start: wk.rc_on_tx(|s, k, _| {
                 s.with_window_ctx(k, |ctx| {
@@ -216,7 +215,7 @@ pub(crate) fn mount_overlays(
     }
 
     // 4. Site Visibility Dialog (`site_publishing` plugin)
-    if window.sub.site_visibility.is_open() {
+    if active_modal == Some(ActiveModalLayer::SiteVisibility) {
         crate::site_visibility::view::<WorkbenchState>(
             &window.sub.site_visibility,
             theme,
@@ -243,34 +242,36 @@ pub(crate) fn mount_overlays(
     }
 
     // 5. Static Site Export Confirmation & Progress Dialog
-    crate::site_export::view::<WorkbenchState>(
-        &window.sub.site_export,
-        theme,
-        wk.lens(|w| &mut w.sub.site_export),
-        SiteExportActions {
-            on_manage: {
-                let k = wk.clone();
-                Rc::new(move |s, root, config, tx| {
-                    s.with_window_mut(&k, |w| {
-                        if let Err(err) = w.sub.site_visibility.open_async(root, config) {
-                            w.sub.toasts.push_error(err, tx.clock(), Some(tx));
-                        }
-                    });
-                })
+    if active_modal == Some(ActiveModalLayer::SiteExport) {
+        crate::site_export::view::<WorkbenchState>(
+            &window.sub.site_export,
+            theme,
+            wk.lens(|w| &mut w.sub.site_export),
+            SiteExportActions {
+                on_manage: {
+                    let k = wk.clone();
+                    Rc::new(move |s, root, config, tx| {
+                        s.with_window_mut(&k, |w| {
+                            if let Err(err) = w.sub.site_visibility.open_async(root, config) {
+                                w.sub.toasts.push_error(err, tx.clock(), Some(tx));
+                            }
+                        });
+                    })
+                },
+                on_terminal: {
+                    let k = wk.clone();
+                    Rc::new(move |s, ev, tx| {
+                        let toast = crate::site_export::terminal_toast(&ev);
+                        s.toast_info(&k, toast.message, tx);
+                    })
+                },
             },
-            on_terminal: {
-                let k = wk.clone();
-                Rc::new(move |s, ev, tx| {
-                    let toast = crate::site_export::terminal_toast(&ev);
-                    s.toast_info(&k, toast.message, tx);
-                })
-            },
-        },
-        overlays,
-    );
+            overlays,
+        );
+    }
 
     // 6. Disk Conflict / Crash Recovery Comparison Dialog
-    if window.sub.comparison.is_open() {
+    if active_modal == Some(ActiveModalLayer::Comparison) {
         crate::comparison::view::<WorkbenchState>(
             state,
             &window.sub.comparison,
@@ -283,7 +284,7 @@ pub(crate) fn mount_overlays(
     }
 
     // 7. Feishu Sync Modals (`feishu` plugin)
-    if plugins.enabled(plugin_ids::FEISHU) {
+    if active_modal == Some(ActiveModalLayer::FeishuModal) {
         crate::feishu_panel::modal_view::<WorkbenchState>(
             state,
             theme,
@@ -305,12 +306,7 @@ pub(crate) fn mount_overlays(
     }
 
     // 8. GitHub Sign-In / Create Repo / Publish Docs Site Dialogs (owner window only, #556)
-    if plugins.enabled(plugin_ids::GITHUB)
-        && state
-            .app
-            .github
-            .owns_window(window_key, |k| state.windows.contains_key(k))
-    {
+    if active_modal == Some(ActiveModalLayer::GitHubDialog) {
         state
             .app
             .github
@@ -318,7 +314,7 @@ pub(crate) fn mount_overlays(
     }
 
     // 9. 5-Step Schema-Driven Publish Wizard (`site_publishing` plugin)
-    if plugins.enabled(plugin_ids::SITE_PUBLISHING) {
+    if active_modal == Some(ActiveModalLayer::PublishWizard) {
         window.sub.publish_wizard.overlay_view::<WorkbenchState, _>(
             theme,
             overlays,
@@ -326,14 +322,10 @@ pub(crate) fn mount_overlays(
         );
     }
 
-    let doc_surface_active = effective_surface(window) == ActiveSurface::Document;
-    let active_doc = window.active_document_id();
+    let plugins = &window.settings_panel.applied_settings().plugins;
     // 10. Diagnostic QuickFix Popover (`markdown_checks` plugin)
-    if doc_surface_active
-        && plugins.enabled(plugin_ids::MARKDOWN_CHECKS)
+    if active_popover == Some(ActivePopoverLayer::QuickFix)
         && let Some(popover) = &window.sub.quickfix_popover
-        && active_doc == Some(popover.doc_id)
-        && window.sub.problems.active_doc_id() == Some(popover.doc_id)
         && let Some(row) = window
             .sub
             .problems
@@ -381,9 +373,8 @@ pub(crate) fn mount_overlays(
     }
 
     // 10b. Spell & Grammar QuickFix Popover (`El::anchored_fit` frosted card)
-    if doc_surface_active
+    if active_popover == Some(ActivePopoverLayer::Spell)
         && let Some(popover) = window.sub.spell.popover().cloned()
-        && active_doc == Some(popover.doc_id)
     {
         let target_doc_id = popover.doc_id;
         let target_pane_id = popover.pane_id;
@@ -453,9 +444,8 @@ pub(crate) fn mount_overlays(
     }
 
     // 10a. Footnote & Glossary Term Popover (`El::anchored_fit` frosted card)
-    if doc_surface_active
+    if active_popover == Some(ActivePopoverLayer::Definition)
         && let Some(popover) = &window.sub.definition_popover
-        && popover.doc_id.is_none_or(|d| active_doc == Some(d))
     {
         let expected_doc = popover.doc_id;
         let math_opt = plugins
@@ -516,7 +506,7 @@ pub(crate) fn mount_overlays(
     }
 
     // 10a1. Standalone Glossary Vault Browser & Search Modal
-    if window.sub.glossary_browser.open {
+    if active_modal == Some(ActiveModalLayer::GlossaryBrowser) {
         let k_mut = wk.clone();
         let k_master = wk.clone();
         overlays.push(crate::glossary_panel::glossary_browser_overlay_view::<
@@ -546,7 +536,7 @@ pub(crate) fn mount_overlays(
     }
 
     // 10a2. Local History Timeline & Three-View Editorial Diff
-    if window.sub.history_ui.open
+    if active_modal == Some(ActiveModalLayer::LocalHistory)
         && let Some(doc_id) = window.active_document_id()
         && let Some(rel_path) = state.workspace.document_path(doc_id)
         && let Some(doc) = state.workspace.document(doc_id)
@@ -575,40 +565,56 @@ pub(crate) fn mount_overlays(
     }
 
     // 10b. Move Quick Note / Single File to Workspace Modal
-    if let Some(modal) = window.sub.move_to_workspace_modal.as_ref() {
+    if active_modal == Some(ActiveModalLayer::MoveToWorkspace)
+        && let Some(modal) = window.sub.move_to_workspace_modal.as_ref()
+    {
         overlays.push(move_to_workspace_modal_view(
             state, window, modal, window_key, theme,
         ));
     }
 
     // 10b2. Document Location Breadcrumb Sibling Switcher Popover
-    if let Some(popover) = window.sub.location_siblings.as_ref() {
+    if active_popover == Some(ActivePopoverLayer::LocationSiblings)
+        && let Some(popover) = window.sub.location_siblings.as_ref()
+    {
         mount_location_siblings_popover(popover, &wk, theme, overlays);
     }
 
     // 10b3. Code Block Language Picker Popover
-    if let Some(popover) = window.sub.code_lang_popover.as_ref() {
+    if active_popover == Some(ActivePopoverLayer::CodeLang)
+        && let Some(popover) = window.sub.code_lang_popover.as_ref()
+    {
         mount_code_lang_popover(popover, &wk, theme, overlays);
     }
 
     // 10c. Discard Recovery Draft, Unsaved Changes & Plugin Permission Approval (`DecisionCard`)
-    if let Some(draft) = window.sub.discard_recovery_confirm.as_ref() {
+    if active_modal == Some(ActiveModalLayer::DiscardRecovery)
+        && let Some(draft) = window.sub.discard_recovery_confirm.as_ref()
+    {
         mount_discard_recovery_dialog(&draft.path, &wk, theme, overlays);
     }
-    if let Some(prompt) = window.sub.unsaved_prompt.clone() {
+    if active_modal == Some(ActiveModalLayer::UnsavedPrompt)
+        && let Some(prompt) = window.sub.unsaved_prompt.clone()
+    {
         mount_unsaved_prompt_dialog(state, &prompt, &wk, theme, overlays);
     }
-    if let Some(modal) = window.sub.plugin_approval_modal.as_ref() {
+    if active_modal == Some(ActiveModalLayer::PluginApproval)
+        && let Some(modal) = window.sub.plugin_approval_modal.as_ref()
+    {
         mount_plugin_approval_modal(modal, &wk, theme, overlays);
     }
 
     // 10d. Tab Right-Click Context Menu (`tabs.*`)
-    if let Some(ctx_menu) = window.sub.tab_context_menu.clone() {
+    if active_popover == Some(ActivePopoverLayer::TabContextMenu)
+        && let Some(ctx_menu) = window.sub.tab_context_menu.clone()
+    {
         mount_tab_context_menu_overlay(state, window_view, &wk, &ctx_menu, theme, overlays);
     }
 
     // 10e. Open Tabs Overflow Dropdown (`shell.tab_overflow`)
-    if let Some(ov_slot) = window.sub.tab_overflow_open {
+    if active_popover == Some(ActivePopoverLayer::TabOverflow)
+        && let Some(ov_slot) = window.sub.tab_overflow_open
+    {
         mount_tab_overflow_overlay(window_view, &wk, ov_slot, theme, overlays);
     }
 
@@ -616,11 +622,13 @@ pub(crate) fn mount_overlays(
     mount_status_notice_pill(window_view, &wk, theme, overlays);
 
     // 11. Unified Top-Center Micro-Toast (instant confirmations: Save, Format, Export done, Copy...)
-    // Leave the top row clickable while conflict or review actions are present.
+    // Leave the top row clickable while conflict or unified review actions are present.
     let has_banner = window
         .active_document_id()
         .is_some_and(|id| window.sub.autosave.is_conflicted(id))
-        || state.app.inline_review.has_any_pending();
+        || state.app.inline_review.has_any_pending()
+        || state.workspace.mcp().cow_branch_count() > 0
+        || state.workspace.mcp().proposals().next().is_some();
     let toast_top_offset = crate::window::titlebar_band_height(cx.chrome_insets()) + 10.0;
     let top_pill = window
         .sub

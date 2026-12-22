@@ -68,6 +68,9 @@ impl WindowSubsystems {
         self.definition_popover = None;
         self.notifications.set_open(false);
         self.table_menu.close();
+        self.projection_menu = None;
+        self.open_menu = None;
+        self.open_submenu = None;
     }
 
     /// Supersede only the interactive load. Queued session tabs may still

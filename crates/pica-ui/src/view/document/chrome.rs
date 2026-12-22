@@ -130,6 +130,9 @@ pub(in crate::view) fn build_inline_review_bar(
         .key("agent-inline-mode-group")
         .role("radiogroup")
         .label("Diff view mode")
+        .min_w(0.0)
+        .shrink()
+        .flex_wrap()
         .items_center()
         .padding(2.0)
         .gap(2.0)
@@ -199,6 +202,8 @@ pub(in crate::view) fn build_inline_review_bar(
         .inline_review
         .nav_position(&host.workspace, Some(active_doc));
     let mut actions = row()
+        .min_w(0.0)
+        .shrink()
         .items_center()
         .flex_wrap()
         .gap(6.0)
@@ -351,7 +356,9 @@ pub(crate) fn projection_control(
 ) -> (ProjectionPolicy, El) {
     use rune_kit::{Menu, MenuItem, Placement, glyphs};
     let (doc_id, pane_slot) = target;
-    let open = view.window.sub.projection_menu == Some(target);
+    let open = view.window.sub.projection_menu == Some(target)
+        && crate::ui_layers::resolve_window_popover_unblocked(view.window)
+            == Some(crate::ui_layers::ActivePopoverLayer::ProjectionMenu);
     let key_prefix = view.window.pane_key_prefix(pane_slot);
     let projection = view
         .document_and_pane_in_slot(pane_slot, doc_id)
@@ -433,7 +440,9 @@ pub(crate) fn projection_control(
     )
     .on_press(wk.on_tx(move |state, key, _| {
         state.with_window_mut(key, |w| {
-            w.sub.projection_menu = (w.sub.projection_menu != Some(target)).then_some(target);
+            let next = (w.sub.projection_menu != Some(target)).then_some(target);
+            w.dismiss_all_popovers();
+            w.sub.projection_menu = next;
         });
     }));
     let mut menu = Menu::new(format!("{key_prefix}projection-menu"))

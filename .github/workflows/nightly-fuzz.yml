@@ -72,6 +72,12 @@ jobs:
             PICA_MONKEY_SEED=$seed PICA_MONKEY_STEPS=600 \
               cargo test --locked -p pica-ui --lib state_graph_monkey_tests::scc_monkey_stress_from_env -- --ignored --nocapture
           done
+      - name: Run extended model-based full UI hierarchy & layout audit campaign
+        env:
+          PICA_UI_AUDIT_SEEDS: '16'
+          PICA_UI_AUDIT_STEPS: '100'
+        run: |
+          cargo test --locked -p pica-ui --lib ui_full_audit_tests::model_based_stateful_ui_explorer_nightly -- --ignored --nocapture
 
   core-coverage-and-mutation:
     name: Tier-3 core coverage ratchet & mutation spot-check (Linux)

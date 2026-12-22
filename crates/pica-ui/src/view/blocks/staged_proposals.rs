@@ -47,19 +47,25 @@ pub(in crate::view) fn wrap_block_with_staged_proposals(
             }
         }
 
-        let mut meta = row().items_center().gap(8.0).child(
-            text(format!(
-                "{} · {}",
-                prop.client,
-                crate::i18n::tr("status.review_short")
-            ))
-            .font(if is_active {
-                theme.caption_strong
-            } else {
-                theme.caption
-            })
-            .color(if is_active { theme.ink } else { theme.muted }),
-        );
+        let mut meta = row()
+            .min_w(0.0)
+            .shrink()
+            .flex_wrap()
+            .items_center()
+            .gap(8.0)
+            .child(
+                text(format!(
+                    "{} · {}",
+                    prop.client,
+                    crate::i18n::tr("status.review_short")
+                ))
+                .font(if is_active {
+                    theme.caption_strong
+                } else {
+                    theme.caption
+                })
+                .color(if is_active { theme.ink } else { theme.muted }),
+            );
         for stat in crate::diff_ui::diff_stat_badges(adds, dels, theme) {
             meta = meta.child(stat);
         }
@@ -68,12 +74,17 @@ pub(in crate::view) fn wrap_block_with_staged_proposals(
         let wk_acc = wk.clone();
         let header = row()
             .w_full()
+            .min_w(0.0)
+            .flex_wrap()
             .items_center()
             .justify_between()
             .gap(8.0)
             .child(meta)
             .child(
                 row()
+                    .min_w(0.0)
+                    .shrink()
+                    .flex_wrap()
                     .items_center()
                     .gap(6.0)
                     .child(
@@ -169,6 +180,7 @@ pub(in crate::view) fn build_staged_file_proposals_strip(
             .key(format!("agent-staged-file-proposal-{pid}"))
             .w_full()
             .min_w(0.0)
+            .flex_wrap()
             .items_center()
             .justify_between()
             .gap(8.0)
@@ -193,7 +205,12 @@ pub(in crate::view) fn build_staged_file_proposals_strip(
                             .shrink(),
                     ),
             );
-        let mut btns = row().items_center().gap(6.0).shrink_by(0.0);
+        let mut btns = row()
+            .min_w(0.0)
+            .shrink()
+            .flex_wrap()
+            .items_center()
+            .gap(6.0);
         if let Some(jump_path) = item.jump_path {
             let wk_open = wk.clone();
             btns = btns.child(

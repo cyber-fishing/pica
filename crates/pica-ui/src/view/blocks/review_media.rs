@@ -337,23 +337,34 @@ pub(in crate::view) fn wrap_block_with_inline_review(
     };
     let (adds, dels) = diff_char_counts(&ops);
 
-    let mut meta = row().items_center().gap(8.0).child(
-        text(badge_text)
-            .font(theme.caption)
-            .color(if is_active { theme.ink } else { theme.muted }),
-    );
+    let mut meta = row()
+        .min_w(0.0)
+        .shrink()
+        .flex_wrap()
+        .items_center()
+        .gap(8.0)
+        .child(text(badge_text).font(theme.caption).color(if is_active {
+            theme.ink
+        } else {
+            theme.muted
+        }));
     for stat in crate::diff_ui::diff_stat_badges(adds, dels, theme) {
         meta = meta.child(stat);
     }
 
     let header = row()
         .w_full()
+        .min_w(0.0)
+        .flex_wrap()
         .items_center()
         .justify_between()
         .gap(8.0)
         .child(meta)
         .child(
             row()
+                .min_w(0.0)
+                .shrink()
+                .flex_wrap()
                 .items_center()
                 .gap(6.0)
                 .child(

@@ -6,7 +6,6 @@
 use std::rc::Rc;
 
 use pica_buffer::TextSource as _;
-use pica_settings::PluginSettings;
 use pica_workbench::actions::ActionTarget;
 use pica_workbench::plugins::ids as plugin_ids;
 use pica_workspace::DocumentId;
@@ -20,8 +19,6 @@ use crate::document_location::{DocumentSaveState, LocationBarMode, LocationBarPr
 use crate::export_panel::ExportPanelActions;
 use crate::files_panel::FilesViewConfig;
 use crate::i18n::tr;
-#[cfg(not(target_os = "macos"))]
-use crate::menus::{MenuSnapshot, menubar_view};
 use crate::site_export::SiteExportActions;
 use crate::site_visibility::SiteVisibilityActions;
 use crate::state::{WinKey, WindowHost as _, WindowView, WorkbenchRead, WorkbenchState};
@@ -30,8 +27,6 @@ use crate::status_chrome::{
 };
 use crate::theme::WorkbenchTheme;
 use crate::ui_kit::{button_base, icon_button, icon_button_tx, labeled_input};
-#[cfg(not(target_os = "macos"))]
-use crate::workbench_host::dispatch_menu_command;
 use crate::workbench_host::{
     ActiveSurface, DocFlashKind, SidebarTab, dismiss_doc_flash, dispatch_artifact_command,
     dispatch_comparison_resolution, dispatch_feishu_action, dispatch_files_action,
@@ -45,10 +40,11 @@ pub(crate) mod actions;
 pub(crate) mod agent;
 mod dock_view;
 mod knowledge;
+mod menubar;
 mod modals;
 mod overlays;
 
-pub(crate) use self::{dock_view::*, modals::*, overlays::*};
+pub(crate) use self::{dock_view::*, menubar::menubar_section, modals::*, overlays::*};
 
 pub(crate) const ACTIVITY_FILES_KEY: &str = "activity-files";
 pub(crate) const ACTIVITY_SEARCH_KEY: &str = "activity-search";
@@ -88,90 +84,6 @@ pub(crate) static ICON_SETTINGS: Icon = Icon {
     view: 16.0,
     body: r#"<circle cx="8" cy="8" r="2.1" stroke="currentColor"/><path d="M6.8 2.2H9.2L9.6 3.7C10.1 3.9 10.6 4.2 11.0 4.5L12.5 4.0L13.7 6.1L12.5 7.1C12.6 7.4 12.6 7.7 12.6 8.0C12.6 8.3 12.6 8.6 12.5 8.9L13.7 9.9L12.5 12.0L11.0 11.5C10.6 11.8 10.1 12.1 9.6 12.3L9.2 13.8H6.8L6.4 12.3C5.9 12.1 5.4 11.8 5.0 11.5L3.5 12.0L2.3 9.9L3.5 8.9C3.4 8.6 3.4 8.3 3.4 8.0C3.4 7.7 3.4 7.4 3.5 7.1L2.3 6.1L3.5 4.0L5.0 4.5C5.4 4.2 5.9 3.9 6.4 3.7L6.8 2.2Z" stroke="currentColor" stroke-linejoin="round"/>"#,
 };
-
-/// Builds the cross-platform in-window [`rune_kit::Menubar`] (mounted on non-macOS
-/// platforms; macOS uses native `App::menu_item` via `window::app`).
-pub(crate) fn menubar_section(
-    state: &WorkbenchState,
-    window_key: &str,
-    theme: WorkbenchTheme,
-    overlays: &mut Vec<El>,
-) -> El {
-    #[cfg(target_os = "macos")]
-    {
-        let _ = (state, window_key, theme, overlays);
-        el()
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let Some(window) = state.windows.get(window_key) else {
-            return el();
-        };
-        let applied = window.settings_panel.applied_settings();
-        let active_doc = window.pane.tabs().active();
-        let (can_undo, can_redo) = active_doc
-            .and_then(|id| state.workspace.document(id))
-            .map_or((false, false), |doc| (doc.can_undo(), doc.can_redo()));
-        let is_read_only = active_doc
-            .and_then(|id| {
-                let pid = window.active_pane_id(id)?;
-                state.workspace.document(id)?.pane(pid)
-            })
-            .is_some_and(|p| p.projection().is_read_only());
-        let target = active_action_target(state, window_key);
-        let snapshot = MenuSnapshot {
-            open_menu: window.sub.open_menu.clone(),
-            open_submenu: window.sub.open_submenu.clone(),
-            plugins: applied.plugins.clone(),
-            target,
-            is_read_only,
-            is_workspace: window.sub.session_mode.is_workspace(),
-            recents: window.sub.session_persistence.app_state.recents().to_vec(),
-            can_undo,
-            can_redo,
-            can_go_back: window.sub.dock.history.has_previous(),
-            can_go_forward: window.sub.dock.history.has_next(),
-            has_active_tab: window.sub.dock.active_tab().is_some(),
-            has_closed_tab: !window.sub.dock.closed.is_empty(),
-            can_split: window.sub.dock.can_split_active(),
-            can_close_pane: window.sub.dock.pane_count() > 1,
-            sidebar_visible: if window.sub.session_mode.is_quick_note() {
-                !window.sub.inbox_sidebar_collapsed
-            } else if window.sub.session_mode.is_workspace() {
-                !window.sub.sidebar_collapsed
-            } else {
-                false
-            },
-            comments_visible: window.outline_inspector_open
-                && window.right_inspector_tab == crate::state::RightInspectorTab::Comments,
-            agent_read_only: applied.mcp.write_mode == pica_settings::McpWriteMode::ReadOnly,
-        };
-        let keybindings = window.settings_panel.keybindings();
-        let kit = theme.kit();
-        let wk = WinKey::new(window_key);
-        let k_open = wk.clone();
-        let k_sub = wk.clone();
-        row()
-            .key("workbench-menubar-bar")
-            .w_full()
-            .px(8.0)
-            .fill(theme.canvas)
-            .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule)
-            .child(menubar_view::<WorkbenchState>(
-                &snapshot,
-                &keybindings,
-                &kit,
-                overlays,
-                move |s, open| {
-                    s.with_window_mut(&k_open, |w| w.sub.open_menu = open);
-                },
-                move |s, sub| {
-                    s.with_window_mut(&k_sub, |w| w.sub.open_submenu = sub);
-                },
-                wk.on_action_tx(dispatch_menu_command),
-            ))
-    }
-}
 
 /// Computes the current [`ActionTarget`] for menu & command palette gating.
 pub(crate) fn active_action_target(state: &WorkbenchState, window_key: &str) -> ActionTarget {
@@ -294,10 +206,17 @@ pub(crate) fn activity_bar_view(
             .app
             .github
             .owns_window(window_key, |k| state.windows.contains_key(k));
+        let mut suppressed_ov = Vec::new();
+        let gh_overlays =
+            if crate::ui_layers::resolve_active_modal(state, window, window_key).is_some() {
+                &mut suppressed_ov
+            } else {
+                overlays
+            };
         bottom = bottom.child(state.app.github.activity_button_view_for_window(
             Some(owns_gh),
             theme,
-            overlays,
+            gh_overlays,
             |s: &mut WorkbenchState| &mut s.app.github,
         ));
     }
@@ -847,7 +766,9 @@ pub(crate) fn status_bar_section(
 
     let wk = WinKey::new(window_key);
     let perf_pill = crate::perf_monitor::perf_hud_pill(&state.app.perf_monitor, theme);
-    let popovers_open = window.sub.notifications.is_open() || !window.sub.tasks.active().is_empty();
+    let allow_notice_popover = crate::ui_layers::resolve_active_popover(state, window, window_key)
+        == Some(crate::ui_layers::ActivePopoverLayer::NotificationCenter);
+    let popovers_open = allow_notice_popover || !window.sub.tasks.active().is_empty();
     let rich_bar = if !popovers_open && perf_pill.is_none() {
         let status_sig = {
             use std::hash::{Hash as _, Hasher as _};
@@ -939,12 +860,18 @@ pub(crate) fn status_bar_section(
             },
         )
     } else {
+        let mut suppressed_ov = Vec::new();
+        let notice_ov = if allow_notice_popover {
+            overlays
+        } else {
+            &mut suppressed_ov
+        };
         let base_bar = status_bar_view::<WorkbenchState>(
             &props,
             &window.sub.tasks,
             &window.sub.notifications,
             theme,
-            overlays,
+            notice_ov,
             wk.on_action_tx(dispatch_status_action),
         );
         if let Some(pill) = perf_pill {

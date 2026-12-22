@@ -29,13 +29,27 @@ impl WindowCtx<'_> {
         self.window.sub.toasts.push_error(msg, now, tx);
     }
 
-    /// Aborts active editor gestures (`G3` `OnExit`: IME composition + pointer drag/autoscroll)
-    /// and optionally records the current focus origin before mounting a blocking `G2` overlay.
+    /// Aborts active editor gestures (`G3` `OnExit`: IME composition + pointer drag/autoscroll),
+    /// clears stale floating popovers, and optionally records the current focus origin before
+    /// mounting a `G2` overlay.
     pub(crate) fn prepare_overlay_mount(&mut self, already_open: bool, tx: Option<&Tx>) {
         self.window.abort_editor_gestures(self.workspace);
+        self.window.dismiss_all_popovers();
         if !already_open && let Some(tx) = tx {
             crate::window::shortcuts::capture_overlay_origin(self.window, tx);
         }
+    }
+
+    /// Prepares to mount a blocking modal layer: runs [`Self::prepare_overlay_mount`]
+    /// and dismisses any competing transient modals so at most one modal is active.
+    pub(crate) fn prepare_modal_mount(
+        &mut self,
+        target: crate::ui_layers::ActiveModalLayer,
+        already_open: bool,
+        tx: Option<&Tx>,
+    ) {
+        self.prepare_overlay_mount(already_open, tx);
+        self.window.dismiss_competing_transient_modals(Some(target));
     }
 
     /// Switches the active `G1` main surface, automatically enforcing `G3` `OnExit` cleanup
@@ -48,13 +62,15 @@ impl WindowCtx<'_> {
     }
 
     /// Transitions to a singleton tool surface (Settings, Tasks, Problems, FolderBrowser, etc.),
-    /// synchronizing `settings_panel`, `syntax_studio`, dock tool tab, and panel visibility.
+    /// dismissing stale overlays/popovers and synchronizing `settings_panel`, `syntax_studio`,
+    /// dock tool tab, and panel visibility.
     pub(crate) fn enter_singleton_surface(
         &mut self,
         surface: ActiveSurface,
         tab: PaneTab,
         settings_open: bool,
     ) {
+        self.window.dismiss_competing_transient_modals(None);
         self.window.settings_panel.set_open(settings_open);
         self.window.syntax_studio.open = matches!(surface, ActiveSurface::SyntaxStudio);
         self.transition_surface(surface);

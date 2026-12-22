@@ -162,8 +162,11 @@ pub(crate) fn open_command_palette(state: &mut WorkbenchState, key: &str, tx: &m
     let palette = crate::workbench_chrome::actions::available_commands(state, key);
     state.with_window_ctx(key, |ctx| {
         let already_open = ctx.window.palette.is_open() || ctx.window.sub.quick_open.is_open();
-        ctx.prepare_overlay_mount(already_open, Some(tx));
-        ctx.window.sub.quick_open.close();
+        ctx.prepare_modal_mount(
+            crate::ui_layers::ActiveModalLayer::CommandPalette,
+            already_open,
+            Some(tx),
+        );
         ctx.window.palette = palette;
         tx.focus_when_shown(crate::commands::QUERY_KEY, false);
     });
