@@ -46,6 +46,7 @@ const MODAL_ROOT_KEYS: &[&str] = &[
     "github-sign-in-dialog",
     "github-create-repo-dialog",
     "github-docs-site-dialog",
+    "github-manager-dialog",
     "feishu-modal",
     "comparison-dialog",
     "site-export-dialog",
@@ -243,24 +244,41 @@ fn audit_h1_primary_stage(live: &[&ElementInfo], report: &mut LayoutAuditReport)
 
 fn is_popover_root(el: &ElementInfo) -> bool {
     let k = key_of(el);
-    if POPOVER_ROOT_KEYS.contains(&k) {
+    let base = k.strip_suffix("-content").unwrap_or(k);
+    if POPOVER_ROOT_KEYS.contains(&base) {
         return true;
     }
-    if el.role == "menu" && (k == "projection-menu" || k.ends_with("-projection-menu")) {
+    if el.role == "menu" && (base == "projection-menu" || base.ends_with("-projection-menu")) {
         return true;
     }
-    if el.role == "menu" && k.ends_with("-actions") && k.contains("rich-table-") {
+    if el.role == "menu" && base.ends_with("-actions") && base.contains("rich-table-") {
         return true;
     }
     false
+}
+
+fn modal_root_base(k: &str) -> Option<&str> {
+    if MODAL_ROOT_KEYS.contains(&k) {
+        return Some(k);
+    }
+    if let Some(base) = k.strip_suffix("-dialog")
+        && MODAL_ROOT_KEYS.contains(&base)
+    {
+        return Some(base);
+    }
+    if let Some(base) = k.strip_suffix("-content")
+        && MODAL_ROOT_KEYS.contains(&base)
+    {
+        return Some(base);
+    }
+    None
 }
 
 fn collect_modal_roots<'a>(live: &[&'a ElementInfo]) -> Vec<(&'a str, &'a ElementInfo)> {
     let mut found: Vec<(&'a str, &'a ElementInfo)> = live
         .iter()
         .copied()
-        .filter(|e| MODAL_ROOT_KEYS.contains(&key_of(e)))
-        .map(|e| (key_of(e), e))
+        .filter_map(|e| modal_root_base(key_of(e)).map(|base| (base, e)))
         .collect();
     // Keep outermost roots when a dialog wraps an inner keyed element.
     let paths: Vec<&str> = found.iter().map(|(_, e)| e.path.as_str()).collect();
@@ -277,7 +295,10 @@ fn collect_popover_roots<'a>(live: &[&'a ElementInfo]) -> Vec<(&'a str, &'a Elem
         .iter()
         .copied()
         .filter(|e| is_popover_root(e))
-        .map(|e| (key_of(e), e))
+        .map(|e| {
+            let k = key_of(e);
+            (k.strip_suffix("-content").unwrap_or(k), e)
+        })
         .collect();
     let paths: Vec<&str> = found.iter().map(|(_, e)| e.path.as_str()).collect();
     found.retain(|(_, e)| {

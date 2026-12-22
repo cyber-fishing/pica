@@ -349,6 +349,13 @@ pub(in crate::workbench_host) fn start_github_docs_publish(
         Arc::new(pica_export::BundledEnvironment::installed()),
         map_push_command(applied.git.push_command),
     );
+    state.with_window_ctx(window_key, |ctx| {
+        ctx.prepare_modal_mount(
+            crate::ui_layers::ActiveModalLayer::GitHubDialog,
+            false,
+            None,
+        );
+    });
     state.app.github.set_owner_window(window_key);
     state.app.github.start_publish_docs_site(ctx);
 }
@@ -381,6 +388,13 @@ pub(in crate::workbench_host) fn open_github_manager(state: &mut WorkbenchState,
         site_publishing_enabled: applied.plugins.enabled(plugin_ids::SITE_PUBLISHING),
         cache_dir: pica_settings::user_data_dir().join("github-docs"),
     };
+    state.with_window_ctx(window_key, |ctx| {
+        ctx.prepare_modal_mount(
+            crate::ui_layers::ActiveModalLayer::GitHubDialog,
+            false,
+            None,
+        );
+    });
     state.app.github.set_owner_window(window_key);
     state.app.github.open_manager(context);
 }

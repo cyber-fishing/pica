@@ -181,7 +181,15 @@ pub(crate) fn new_window_button(theme: WorkbenchTheme) -> El {
 
 /// Opens the closed command registry in the originating native window, displaying
 /// its live bound shortcut from `KeybindingStore` rather than a hardcoded chord (#542).
-pub(crate) fn command_palette_button(state: &WorkbenchState, theme: WorkbenchTheme) -> El {
+///
+/// When `compact` is `true` (narrow viewports such as `NOTEBOOK_MIN_SIZE` with
+/// Windows caption insets), collapses to a crisp search icon button while
+/// preserving `COMMANDS_KEY`, accessible `label`, and shortcut tooltip.
+pub(crate) fn command_palette_button(
+    state: &WorkbenchState,
+    compact: bool,
+    theme: WorkbenchTheme,
+) -> El {
     let shortcut = state
         .app
         .keybindings
@@ -192,11 +200,11 @@ pub(crate) fn command_palette_button(state: &WorkbenchState, theme: WorkbenchThe
         Some(sc) => format!("{}  {sc}", crate::i18n::tr("menu.command_palette")),
         None => crate::i18n::tr("menu.command_palette"),
     };
-    button_base(COMMANDS_KEY, label, theme)
+    let btn = button_base(COMMANDS_KEY, label, theme)
         .help(help)
         .h(26.0)
-        .px(8.0)
-        .gap(5.0)
+        .px(if compact { 7.0 } else { 8.0 })
+        .gap(if compact { 0.0 } else { 5.0 })
         .items_center()
         .radius(6.0)
         .fill(theme.hover)
@@ -206,11 +214,15 @@ pub(crate) fn command_palette_button(state: &WorkbenchState, theme: WorkbenchThe
             let key = WorkbenchState::event_key(tx).to_owned();
             open_command_palette(state, &key, tx);
         })
-        .child(icon(&glyphs::SEARCH, 12.0).color(theme.muted).a11y_hidden())
-        .children(shortcut.map(|sc| {
+        .child(icon(&glyphs::SEARCH, 12.0).color(theme.muted).a11y_hidden());
+    if compact {
+        btn
+    } else {
+        btn.children(shortcut.map(|sc| {
             text(sc)
                 .font(theme.mono_xs)
                 .color(theme.muted)
                 .a11y_hidden()
         }))
+    }
 }

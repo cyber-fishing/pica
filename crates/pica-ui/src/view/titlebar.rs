@@ -29,6 +29,9 @@ pub(super) fn titlebar(
     let kit = theme.kit();
     let mut chrome_insets = cx.chrome_insets();
     chrome_insets.leading = chrome_insets.leading.max(cx.titlebar_inset());
+    let usable_titlebar_w =
+        window.sub.viewport_width - chrome_insets.leading - chrome_insets.trailing;
+    let compact_titlebar = usable_titlebar_w < 580.0;
     rune_kit::WindowTitlebar::from_insets(chrome_insets)
         .key("workspace-titlebar")
         .height(crate::window::titlebar_band_height(chrome_insets))
@@ -59,25 +62,31 @@ pub(super) fn titlebar(
                         lead =
                             lead.child(crate::window::sidebar_toggle_button(sidebar_open, theme));
                     }
-                    lead.child(
-                        button_base(
-                            crate::window::TITLEBAR_OPEN_LAUNCHER_KEY,
-                            launcher_label.clone(),
-                            theme,
-                        )
-                        .help(launcher_help)
-                        .px(8.0)
-                        .py(4.0)
-                        .radius(5.0)
-                        .on_press(window_key.on_tx(crate::workbench_host::show_workspace_launcher))
-                        .child(
-                            text(format!("← {launcher_label}"))
-                                .font(theme.detail)
-                                .color(theme.muted)
-                                .a11y_hidden(),
-                        ),
-                    )
-                    .child(el().w(1.0).h(15.0).fill(theme.rule.alpha(0.75)))
+                    if compact_titlebar {
+                        lead = lead.child(crate::window::open_launcher_button(window_key, theme));
+                    } else {
+                        lead = lead.child(
+                            button_base(
+                                crate::window::TITLEBAR_OPEN_LAUNCHER_KEY,
+                                launcher_label.clone(),
+                                theme,
+                            )
+                            .help(launcher_help)
+                            .px(8.0)
+                            .py(4.0)
+                            .radius(5.0)
+                            .on_press(
+                                window_key.on_tx(crate::workbench_host::show_workspace_launcher),
+                            )
+                            .child(
+                                text(format!("← {launcher_label}"))
+                                    .font(theme.detail)
+                                    .color(theme.muted)
+                                    .a11y_hidden(),
+                            ),
+                        );
+                    }
+                    lead.child(el().w(1.0).h(15.0).fill(theme.rule.alpha(0.75)))
                 } else {
                     row()
                         .shrink_by(0.0)
@@ -132,7 +141,7 @@ pub(super) fn titlebar(
         .trailing(if studio {
             row().key("titlebar-studio-spacer")
         } else if prefs || tool || window.search_open {
-            crate::window::command_palette_button(state, theme)
+            crate::window::command_palette_button(state, compact_titlebar, theme)
         } else if writing {
             crate::workbench_chrome::actions::toggle(state, window, window_key, theme)
         } else {
@@ -150,7 +159,11 @@ pub(super) fn titlebar(
                 .shrink_by(0.0)
                 .gap(4.0)
                 .items_center()
-                .child(crate::window::command_palette_button(state, theme));
+                .child(crate::window::command_palette_button(
+                    state,
+                    compact_titlebar,
+                    theme,
+                ));
             if window_view.window.sub.session_mode.is_workspace() {
                 tr_row = tr_row.child(crate::window::new_window_button(theme));
             }

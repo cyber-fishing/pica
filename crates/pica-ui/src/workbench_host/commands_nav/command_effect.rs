@@ -332,12 +332,26 @@ pub(crate) fn dispatch_command_effect(
             start_github_docs_publish(state, window_key);
         }
         CommandEffect::GitHubSignIn => {
+            state.with_window_ctx(window_key, |ctx| {
+                ctx.prepare_modal_mount(
+                    crate::ui_layers::ActiveModalLayer::GitHubDialog,
+                    false,
+                    Some(tx),
+                );
+            });
             state.app.github.set_owner_window(window_key);
             state.app.github.start_sign_in(None);
         }
         CommandEffect::GitHubCreateRepo if state.is_workspace_session(window_key) => {
             let root = state.workspace.root().to_path_buf();
             let folder = crate::github_panel::folder_name(&root);
+            state.with_window_ctx(window_key, |ctx| {
+                ctx.prepare_modal_mount(
+                    crate::ui_layers::ActiveModalLayer::GitHubDialog,
+                    false,
+                    Some(tx),
+                );
+            });
             state.app.github.set_owner_window(window_key);
             state.app.github.open_create_repo(root, folder);
         }

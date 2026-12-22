@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use rune::{El, Tx, col, row, spacer, text};
+use rune::{El, Tx, col, row, text};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, Callout, ControlSize, Dialog, SegmentedControl,
     Spinner,
@@ -43,27 +43,34 @@ impl GitHubHostState {
             );
         } else {
             // Unified account-wide summary bar + quick actions.
-            let mut header_bar = row().w_full().center_y().gap(8.0).flex_wrap().child(
-                text(i18n::tr("github_manager.subtitle"))
-                    .font(theme.detail)
-                    .color(theme.muted)
-                    .wrap_in_row(),
-            );
-            header_bar = header_bar.child(spacer());
+            let mut header_bar = row()
+                .w_full()
+                .min_w(0.0)
+                .center_y()
+                .justify_between()
+                .gap(8.0)
+                .flex_wrap()
+                .child(
+                    text(i18n::tr("github_manager.subtitle"))
+                        .font(theme.detail)
+                        .color(theme.muted)
+                        .wrap_in_row(),
+                );
+            let mut header_actions = row().min_w(0.0).shrink().center_y().gap(8.0).flex_wrap();
             if let Some(user) = self.account.user() {
-                header_bar = header_bar.child(
+                header_actions = header_actions.child(
                     Badge::new(format!("@{}", user.login))
                         .variant(BadgeVariant::Accent)
                         .build(&kit),
                 );
                 if mgr.repos_loaded {
-                    header_bar = header_bar.child(
+                    header_actions = header_actions.child(
                         Badge::new(format!("{} repos", mgr.repos.len()))
                             .variant(BadgeVariant::Subtle)
                             .build(&kit),
                     );
                 }
-                header_bar = header_bar.child(
+                header_actions = header_actions.child(
                     Button::new(i18n::tr("github.create_repository"))
                         .variant(ButtonVariant::Outline)
                         .control_size(ControlSize::Small)
@@ -82,7 +89,7 @@ impl GitHubHostState {
                 || mgr.files_loading
                 || mgr.git_loading;
             if loading_any {
-                header_bar = header_bar
+                header_actions = header_actions
                     .child(Spinner::new().size(13.0).build(&kit))
                     .child(
                         text(i18n::tr("github_manager.loading"))
@@ -90,7 +97,7 @@ impl GitHubHostState {
                             .color(theme.muted),
                     );
             }
-            header_bar = header_bar.child(
+            header_actions = header_actions.child(
                 Button::new(i18n::tr("github_manager.refresh"))
                     .variant(ButtonVariant::Ghost)
                     .control_size(ControlSize::Small)
@@ -103,6 +110,7 @@ impl GitHubHostState {
                     .build(&kit)
                     .key("gh-mgr-refresh"),
             );
+            header_bar = header_bar.child(header_actions);
             body = body.child(header_bar);
 
             // 4-tab SegmentedControl switcher.

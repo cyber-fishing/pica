@@ -1157,3 +1157,73 @@ fn planted_bug_dual_primary_stages_detected() {
         report.violations
     );
 }
+
+#[test]
+fn narrow_quick_note_titlebar_never_overlaps_even_at_windows_caption_budget() {
+    let inbox = tempfile::tempdir().unwrap();
+    std::fs::write(inbox.path().join("note-1.md"), "# First quick note\n").unwrap();
+    std::fs::write(inbox.path().join("note-2.md"), "# Second quick note\n").unwrap();
+
+    for (locale, size, tag) in [
+        (
+            crate::i18n::ENGLISH,
+            crate::window::NOTEBOOK_MIN_SIZE,
+            "qn-en-560",
+        ),
+        (
+            crate::i18n::SIMPLIFIED_CHINESE,
+            crate::window::NOTEBOOK_MIN_SIZE,
+            "qn-zh-560",
+        ),
+        // Simulates Windows NOTEBOOK_MIN_SIZE (560pt) minus ~140pt native caption inset.
+        (crate::i18n::ENGLISH, (420.0, 400.0), "qn-en-win-budget-420"),
+        (
+            crate::i18n::SIMPLIFIED_CHINESE,
+            (420.0, 400.0),
+            "qn-zh-win-budget-420",
+        ),
+    ] {
+        let _guard = crate::i18n::with_test_locale(locale);
+        let mut rt = TestRuntime::from_state_strict(
+            crate::state::WorkbenchState::open_quick_note_for_tests(inbox.path()).unwrap(),
+            size,
+            false,
+        );
+        rt.settle();
+        audit_runtime(&rt).assert_clean(tag);
+    }
+}
+
+#[test]
+fn github_manager_with_child_dialog_enforces_single_modal_and_passes_audit() {
+    let mut rt = TestWorkbench::new()
+        .with_file("README.md", "# Project\n")
+        .enable_all_plugins()
+        .open_markdown("README.md")
+        .live()
+        .boot_strict((960.0, 740.0), true);
+
+    rt.update(|s, tx| {
+        let w = s.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
+        w.settings_panel
+            .set_plugin_enabled(pica_workbench::plugins::ids::GITHUB_MANAGER, true);
+        let _ = w.settings_panel.save();
+        s.app.github.set_github_manager_enabled(true);
+        dispatch_command_effect(s, MAIN_WINDOW_KEY, CommandEffect::GitHubOpenManager, tx);
+    });
+    rt.settle();
+    audit_runtime(&rt).assert_clean("github-manager-open-960");
+    let (modals, popovers) = active_overlay_roots(&rt.elements());
+    assert_eq!(modals, vec![crate::github_panel::GITHUB_MANAGER_DIALOG_KEY]);
+    assert!(popovers.is_empty());
+
+    // Opening Sign-In while GitHub Manager is open must visually yield to Sign-In (never dual modals).
+    rt.update(|s, _| {
+        s.app.github.start_sign_in(None);
+    });
+    rt.settle();
+    audit_runtime(&rt).assert_clean("github-manager-child-sign-in");
+    let (modals, popovers) = active_overlay_roots(&rt.elements());
+    assert_eq!(modals, vec![crate::github_panel::SIGN_IN_DIALOG_KEY]);
+    assert!(popovers.is_empty());
+}

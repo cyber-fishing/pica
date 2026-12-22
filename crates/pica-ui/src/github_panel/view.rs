@@ -205,7 +205,7 @@ impl GitHubHostState {
         }
     }
 
-    /// Pushes any open GitHub modal dialogs (Sign-In, Create Repo, Publish Docs Site) into `overlays`.
+    /// Pushes the single highest-priority open GitHub modal dialog into `overlays`.
     pub(crate) fn overlays_view<S: 'static, F>(
         &self,
         theme: WorkbenchTheme,
@@ -214,10 +214,15 @@ impl GitHubHostState {
     ) where
         F: Fn(&mut S) -> &mut Self + Copy + 'static,
     {
-        self.sign_in_dialog_view(theme, overlays, access);
-        self.create_repo_dialog_view(theme, overlays, access);
-        self.docs_site_dialog_view(theme, overlays, access);
-        self.manager_dialog_view(theme, overlays, access);
+        if self.sign_in_dialog.is_some() {
+            self.sign_in_dialog_view(theme, overlays, access);
+        } else if self.create_repo_dialog.is_some() {
+            self.create_repo_dialog_view(theme, overlays, access);
+        } else if self.docs_dialog.is_some() {
+            self.docs_site_dialog_view(theme, overlays, access);
+        } else if self.manager.is_open() {
+            self.manager_dialog_view(theme, overlays, access);
+        }
     }
 
     fn sign_in_dialog_view<S: 'static, F>(
