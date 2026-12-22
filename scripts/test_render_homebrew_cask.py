@@ -33,8 +33,10 @@ class RenderHomebrewCaskTests(unittest.TestCase):
             self.assertIn('version "1.0.4"', rb)
             self.assertIn(sha_arm, rb)
             self.assertIn(sha_x64, rb)
-            self.assertIn('--no-quarantine', rb)
-            self.assertIn('Pica.app/Contents/MacOS/pica', rb)
+            self.assertIn("strategy :github_latest", rb)
+            self.assertIn('system_command "/usr/bin/xattr"', rb)
+            self.assertIn("must_succeed: false", rb)
+            self.assertIn("Pica.app/Contents/MacOS/pica", rb)
 
 
 if __name__ == "__main__":

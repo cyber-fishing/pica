@@ -8,7 +8,17 @@ Pica ships native packages for **macOS (Apple Silicon / Intel)**, **Windows x64*
 
 Pica's macOS builds currently use ad-hoc signing (not Apple notarized). Downloading a `.dmg` through a web browser causes macOS to attach a `com.apple.quarantine` attribute, making Gatekeeper warn that the app is "damaged" or cannot be verified.
 
-**Recommended: one-line terminal installer & updater (same command for fresh installs and upgrades)**
+**Option 1 — Homebrew Cask (recommended; installs both `Pica.app` and the `pica` CLI)**
+
+```bash
+# Install (verifies dual-arch SHA-256 and clears quarantine in postflight)
+brew install --cask cyber-fishing/tap/pica
+
+# Upgrade in place later
+brew upgrade --cask pica
+```
+
+**Option 2 — Dependency-free one-line terminal installer & updater (same command for fresh installs and upgrades)**
 
 ```bash
 curl -fsSL https://cyber-fishing.github.io/pica/install-macos.sh | bash

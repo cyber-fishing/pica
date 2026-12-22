@@ -103,7 +103,14 @@ fn report(
                 write_line(
                     out,
                     &format!(
-                        "Or upgrade in place on macOS: {}",
+                        "Or upgrade on macOS via Homebrew: {}",
+                        release::MACOS_BREW_UPGRADE_COMMAND
+                    ),
+                )?;
+                write_line(
+                    out,
+                    &format!(
+                        "Or via the one-line installer:    {}",
                         release::MACOS_INSTALL_COMMAND
                     ),
                 )?;

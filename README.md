@@ -50,7 +50,7 @@ Pica 直接打开本地文件夹，不要求把笔记导入私有数据库。文
 
 ## 为 AI Agent 而生，也由你最终确认
 
-Pica 不要求 Agent 模拟键盘操作。`pica` CLI 通过本地 IPC 连接正在运行的桌面端；桌面未运行时，文档读写、搜索和导出可回退到同一 CST 引擎的无头模式。任何终端 Agent 都可以接入，仓库直接提供 [Agent Skill](skills/pica/SKILL.md)。
+Pica 不要求 Agent 模拟键盘操作。`pica` CLI 通过本地 IPC 连接正在运行的桌面端；桌面未运行时，文档读写、搜索和导出可回退到同一 CST 引擎的无头模式。任何终端 Agent 运行 `pica skill` 即可读取绑定当前版本的完整 `SKILL.md`（`pica --help` 内置引导，`pica skill --expect-version <版本>` 可做版本一致性校验）。
 
 - **先读后写**：大纲、章节、多模态内容、结构化搜索和反向链接都有机器可读的 JSON 输出。
 - **拒绝盲写**：写入携带文档 revision，配合路径沙箱；支持 `--dry-run` 预演与过期修改冲突检测。
@@ -93,9 +93,14 @@ pica ui changes --live --workspace "$WS" --json
 
 Pica 的打包流程支持 macOS（Apple 芯片 / Intel）、Windows x64（MSI / ZIP）和 Linux x86_64（DEB / tar.gz）。安装包包含桌面应用、`pica` CLI 与离线导出运行时。
 
-**macOS 零成本一键安装 / 原地更新**（自动校验 SHA-256、自动识别 Apple Silicon / Intel、链接 `pica` CLI，避免浏览器下载触发 Gatekeeper 报错）：
+**macOS 零成本安装 / 原地更新**（自动校验 SHA-256、识别 Apple Silicon / Intel、安装桌面应用与 `pica` CLI，免 Gatekeeper 弹窗）：
 
 ```bash
+# 方式一：Homebrew Cask（推荐，安装与升级一步到位）
+brew install --cask cyber-fishing/tap/pica
+# 后续升级：brew upgrade --cask pica
+
+# 方式二：零依赖终端一键脚本
 curl -fsSL https://cyber-fishing.github.io/pica/install-macos.sh | bash
 ```
 

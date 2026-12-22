@@ -4,9 +4,11 @@
 
 Pica 是个人开源项目，当前 macOS 构建使用本地 ad-hoc 签名，尚未购买 Apple Developer 年费公证。浏览器下载的 `.dmg` 会被 macOS 打上 `com.apple.quarantine` 标记，从而触发 Gatekeeper 拦截。
 
-**零成本彻底解决**：改用终端一键安装脚本（`curl` 下载不带浏览器 quarantine 标记，且强制执行 HTTPS 来源校验 + SHA-256 哈希核验）：
+**零成本彻底解决**：改用 Homebrew Cask 或终端一键安装脚本（均强制校验 SHA-256 并免浏览器 quarantine 拦截）：
 
 ```bash
+brew install --cask cyber-fishing/tap/pica
+# 或使用无依赖一键脚本：
 curl -fsSL https://cyber-fishing.github.io/pica/install-macos.sh | bash
 ```
 

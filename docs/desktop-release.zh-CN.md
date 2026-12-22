@@ -74,7 +74,17 @@ cd Pica-<version>-linux-<arch>
 
 ### macOS
 
-**推荐（免 Gatekeeper 弹窗，安装与更新共用同一条命令）**：
+**方式一：Homebrew Cask（推荐，免 Gatekeeper 弹窗，同步安装 `pica` CLI）**：
+
+```bash
+brew install --cask cyber-fishing/tap/pica
+# 后续升级
+brew upgrade --cask pica
+```
+
+Cask 定义托管在 `cyber-fishing/homebrew-tap`（`Casks/pica.rb`），发版流水线支持在配置 `HOMEBREW_TAP_TOKEN` 后通过 `scripts/render_homebrew_cask.py` 自动同步双架构 SHA-256。
+
+**方式二：零依赖终端一键安装与原地更新（安装与升级共用同一条命令）**：
 
 ```bash
 curl -fsSL https://cyber-fishing.github.io/pica/install-macos.sh | bash

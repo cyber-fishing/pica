@@ -8,7 +8,17 @@ Pica 为 **macOS（Apple Silicon / Intel）**、**Windows x64** 与 **Linux x86_
 
 Pica 的 macOS 发布包当前使用本地 ad-hoc 签名（未购买 Apple Developer 年费公证）。如果你直接用浏览器下载 `.dmg`，macOS 会给文件打上 `com.apple.quarantine` 标记并弹出「已损坏 / 无法验证开发者」提示。
 
-**推荐方式：用终端一键安装脚本（安装与后续升级共用同一条命令）**
+**方式一：Homebrew Cask（推荐，自动同步安装桌面应用与 `pica` CLI）**
+
+```bash
+# 安装（首次自动添加 cyber-fishing/homebrew-tap，校验双架构 SHA-256 并自动清理 quarantine）
+brew install --cask cyber-fishing/tap/pica
+
+# 后续原地升级
+brew upgrade --cask pica
+```
+
+**方式二：零依赖终端一键安装脚本（安装与后续升级共用同一条命令）**
 
 ```bash
 curl -fsSL https://cyber-fishing.github.io/pica/install-macos.sh | bash

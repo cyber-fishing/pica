@@ -27,6 +27,10 @@ pub const DOCS_URL: &str = "https://cyber-fishing.github.io/pica/";
 /// Zero-cost macOS install and update command (HTTPS + SHA-256 verified, no browser quarantine).
 pub const MACOS_INSTALL_COMMAND: &str =
     "curl -fsSL https://cyber-fishing.github.io/pica/install-macos.sh | bash";
+/// Homebrew Cask install command for macOS (`cyber-fishing/homebrew-tap`).
+pub const MACOS_BREW_INSTALL_COMMAND: &str = "brew install --cask cyber-fishing/tap/pica";
+/// Homebrew Cask upgrade command for macOS.
+pub const MACOS_BREW_UPGRADE_COMMAND: &str = "brew upgrade --cask pica";
 
 const MAX_RESPONSE_BYTES: u64 = 256 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);

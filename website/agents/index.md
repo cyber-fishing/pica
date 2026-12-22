@@ -6,13 +6,16 @@ Pica 不是让 AI 去「模拟鼠标点击」，而是把整套无损 CST 引擎
 
 ---
 
-## 一、零配置接入：Skill 注入与能力自检
+## 一、零配置接入：原生版本绑定 `pica skill` 与自检
 
-不需要手工改配置文件。只要安装了 `pica` CLI，Agent 运行以下命令即可直接获取与当前版本严格对齐的操作手册和 JSON Schema：
+不需要手工改配置文件。`pica --help` 直接向 AI Agent 指引入口，运行 `pica skill` 即可输出**严格绑定当前二进制版本号与命令指纹**的 `SKILL.md`：
 
 ```bash
-# 输出版本绑定的 Agent Skill 文档（等价于 pica op skill）
-pica --skill
+# 输出绑定当前版本的 Agent Skill 文档（等价别名：pica --skill / pica op skill）
+pica skill
+
+# 强校验已安装 CLI 版本与缓存 Skill 是否一致（不一致立即非零退出）
+pica skill --expect-version 1.0.4 --json
 
 # 查询实时支持的语义命令与 Schema
 pica op capabilities --json

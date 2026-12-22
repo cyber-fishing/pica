@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Render a Homebrew Cask definition (`Casks/pica.rb`) from release SHA-256 sidecars.
 
-Stdlib-only helper so maintainers can keep an optional personal tap
-(`cyber-fishing/homebrew-tap`) in sync with GitHub Releases at zero cost.
+Stdlib-only helper used both locally and by `.github/workflows/desktop-release.yml`
+to keep `cyber-fishing/homebrew-tap` in sync with GitHub Releases at zero cost.
 
 Usage:
     python3 -I scripts/render_homebrew_cask.py v1.0.4 release-assets/
@@ -40,22 +40,30 @@ def render_cask(version: str, sha_arm64: str, sha_x86_64: str) -> str:
   desc "Local-first native GPU Markdown knowledge workbench & AI Agent CLI control plane"
   homepage "https://cyber-fishing.github.io/pica/"
 
+  livecheck do
+    url :url
+    strategy :github_latest
+  end
+
   depends_on macos: ">= :monterey"
 
   app "Pica.app"
   binary "#{{appdir}}/Pica.app/Contents/MacOS/pica"
+
+  postflight do
+    # Pica macOS builds currently use local ad-hoc signing (not Apple notarized).
+    # Clear quarantine only after Homebrew verifies the pinned SHA-256 above.
+    system_command "/usr/bin/xattr",
+                   args: ["-dr", "com.apple.quarantine", "#{{appdir}}/Pica.app"],
+                   sudo: false,
+                   must_succeed: false
+  end
 
   zap trash: [
     "~/Library/Application Support/Pica",
     "~/Library/Caches/Pica",
     "~/Library/Preferences/dev.pica.desktop.plist",
   ]
-
-  caveats <<~EOS
-    Pica macOS builds currently use ad-hoc signing (not Apple notarized).
-    Install with `--no-quarantine` to avoid macOS Gatekeeper warnings:
-      brew install --cask --no-quarantine cyber-fishing/tap/pica
-  EOS
 end
 '''
 

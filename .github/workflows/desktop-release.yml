@@ -272,3 +272,38 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash scripts/publish-desktop-release.sh "$GITHUB_REF_NAME" release-assets
+
+  update-homebrew-tap:
+    name: Update Homebrew Tap Cask
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.repository == 'cyber-fishing/pica'
+    needs: publish-release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Render and push Casks/pica.rb to cyber-fishing/homebrew-tap
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          if [[ -z "${HOMEBREW_TAP_TOKEN:-}" ]]; then
+            echo "HOMEBREW_TAP_TOKEN not configured; skipping automated Homebrew tap sync."
+            exit 0
+          fi
+          git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/cyber-fishing/homebrew-tap.git" tap
+          mkdir -p tap/Casks
+          python3 -I scripts/render_homebrew_cask.py "$GITHUB_REF_NAME" release-assets > tap/Casks/pica.rb
+          cd tap
+          if git diff --quiet Casks/pica.rb; then
+            echo "Casks/pica.rb already up to date."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Casks/pica.rb
+          git commit -m "chore(pica): update cask to ${GITHUB_REF_NAME}"
+          git push origin HEAD:main

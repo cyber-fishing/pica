@@ -4,9 +4,11 @@
 
 Pica is an independent open-source project. macOS release builds currently use local ad-hoc signing rather than a paid Apple Developer ID notarization certificate. When a `.dmg` is downloaded through a browser, macOS attaches a `com.apple.quarantine` attribute that triggers Gatekeeper.
 
-**Zero-cost fix**: Install with the one-line terminal installer (`curl` downloads without browser quarantine while enforcing strict HTTPS origin checks and SHA-256 verification):
+**Zero-cost fix**: Install via Homebrew Cask or the one-line terminal installer (both verify SHA-256 and avoid browser quarantine):
 
 ```bash
+brew install --cask cyber-fishing/tap/pica
+# Or via the dependency-free script:
 curl -fsSL https://cyber-fishing.github.io/pica/install-macos.sh | bash
 ```
 

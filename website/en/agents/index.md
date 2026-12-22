@@ -6,13 +6,16 @@ Instead of forcing AI tools to click around a UI or blindly overwrite files on d
 
 ---
 
-## 1. Zero-Config Onboarding: Skill Injection & Self-Test
+## 1. Zero-Config Onboarding: Native Version-Pinned `pica skill`
 
-No manual config editing required. Once the `pica` CLI is installed, any agent can query version-pinned instructions and JSON schemas directly:
+No manual config editing required. `pica --help` directs AI agents straight to `pica skill`, which emits a `SKILL.md` **strictly bound to the installed Pica version and live command fingerprint**:
 
 ```bash
-# Print the version-pinned Agent Skill guide (equivalent to pica op skill)
-pica --skill
+# Print the version-pinned Agent Skill guide (aliases: pica --skill / pica op skill)
+pica skill
+
+# Fail fast if the installed CLI version drifts from a cached skill
+pica skill --expect-version 1.0.4 --json
 
 # Inspect live semantic commands and JSON schemas
 pica op capabilities --json
