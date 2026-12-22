@@ -23,6 +23,7 @@
 //! ([`GitError::PushTransportUnsupported`]), or earlier by
 //! [`Publisher::check_target`].
 
+mod manage;
 mod pages;
 mod root;
 mod tree;
@@ -33,14 +34,15 @@ use std::path::{Path, PathBuf};
 use crate::auth::{Direction, HttpsAuth};
 use crate::cancel::CancelToken;
 use crate::error::GitError;
-use crate::push::{Lease, PushCommand, Target, push_failure};
+use crate::push::{Lease, PushCommand, Target};
 use crate::redact::redact_credentials;
 use crate::repo::{Repo, pinned_env};
 use crate::run::{Call, GitConfig, Kind, Output};
 
+pub use manage::RemotePublishedSite;
 pub use pages::github_pages_url;
 pub use root::PlannedSite;
-pub(crate) use validate::remote_url;
+pub(crate) use validate::{branch as validate_branch, remote_url};
 
 /// The ref the target branch is fetched into inside the private clone.
 const FETCHED: &str = "refs/pica/remote";
@@ -342,42 +344,21 @@ impl Publisher {
             .trim()
             .to_owned();
         let refspec = format!("{id}:refs/heads/{}", plan.branch);
-        match self.config.push() {
-            PushCommand::Push => {
-                let mut push = repo.call(Kind::Network, ["push", "--quiet", "--no-verify"]);
-                if let (Some(base), true) = (&plan.base, plan.replaces_history) {
-                    push.args.push(
-                        format!("--force-with-lease=refs/heads/{}:{base}", plan.branch).into(),
-                    );
-                }
-                push.args.push("--".into());
-                push.args.push(plan.url.as_str().into());
-                push.args.push(refspec.into());
-                let push =
-                    repo.apply_direct_auth(push, &plan.url, Direction::Push, auth, cancel)?;
-                let output = self.config.run(&push, cancel)?;
-                if !output.success() {
-                    return Err(push_failure("push", &output));
-                }
-            }
-            PushCommand::SendPack => {
-                // A plan made for `git push` names no address: it is
-                // resolved here, as that push would resolve it.
-                let address = match &plan.address {
-                    Some(address) => address.clone(),
-                    None => repo.push_address(Target::Url(&plan.url), cancel)?,
-                };
-                PushCommand::SendPack.check(&address)?;
-                let lease = match (&plan.base, plan.replaces_history) {
-                    (Some(base), true) => Some(Lease {
-                        branch: &plan.branch,
-                        base,
-                    }),
-                    _ => None,
-                };
-                repo.send_pack(&address, &refspec, lease, auth, cancel)?;
-            }
-        }
+        let lease = match (&plan.base, plan.replaces_history) {
+            (Some(base), true) => Some(Lease {
+                branch: &plan.branch,
+                base,
+            }),
+            _ => None,
+        };
+        repo.push_ref(
+            &plan.url,
+            plan.address.as_deref(),
+            &refspec,
+            lease,
+            auth,
+            cancel,
+        )?;
         Ok(PublishOutcome::Published(Published {
             commit: id,
             branch: plan.branch.clone(),
@@ -407,13 +388,24 @@ impl Publisher {
         request: &PublishRequest<'_>,
         cancel: &CancelToken,
     ) -> Result<Repo, GitError> {
-        let path = request.cache.join(clone_name(request.url, request.branch));
+        self.clone_repo_for(request.cache, request.url, request.branch, cancel)
+    }
+
+    /// The private clone for `(cache, url, branch)`, created on first use.
+    pub(super) fn clone_repo_for(
+        &self,
+        cache: &Path,
+        url: &str,
+        branch: &str,
+        cancel: &CancelToken,
+    ) -> Result<Repo, GitError> {
+        let path = cache.join(clone_name(url, branch));
         tree::ensure_real_cache_dir(&path)?;
         create_private_dir(&path)?;
         let git_dir = path.join(".git");
         match std::fs::symlink_metadata(&git_dir) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                let ceiling = ceiling_of(request.cache);
+                let ceiling = ceiling_of(cache);
                 let init = Call::new(&path, Kind::Write, ["init", "--quiet"])
                     .with_env(pinned_env(&git_dir, &path, &ceiling));
                 self.config.run_ok("init", &init, cancel)?;
@@ -421,7 +413,7 @@ impl Publisher {
             Err(error) => return Err(error.into()),
             Ok(_) => {}
         }
-        self.open_clone(&path, &ceiling_of(request.cache), cancel)
+        self.open_clone(&path, &ceiling_of(cache), cancel)
     }
 
     /// Opens the clone at `path` pinned to its own `.git`: git is told the
@@ -474,14 +466,27 @@ impl Publisher {
         cancel: &CancelToken,
         auth: Option<&HttpsAuth>,
     ) -> Result<Option<String>, GitError> {
+        self.fetch_branch(repo, request.url, request.branch, cancel, auth)
+    }
+
+    /// Fetches `branch` from `url` into the private clone; `None` when the
+    /// remote has no such branch.
+    pub(super) fn fetch_branch(
+        &self,
+        repo: &Repo,
+        url: &str,
+        branch: &str,
+        cancel: &CancelToken,
+        auth: Option<&HttpsAuth>,
+    ) -> Result<Option<String>, GitError> {
         let mut call = repo.call(
             Kind::Network,
             ["fetch", "--quiet", "--no-tags", "--force", "--"],
         );
-        call.args.push(request.url.into());
+        call.args.push(url.into());
         call.args
-            .push(format!("+refs/heads/{0}:{FETCHED}", request.branch).into());
-        let call = repo.apply_direct_auth(call, request.url, Direction::Fetch, auth, cancel)?;
+            .push(format!("+refs/heads/{branch}:{FETCHED}").into());
+        let call = repo.apply_direct_auth(call, url, Direction::Fetch, auth, cancel)?;
         let output = self.config.run(&call, cancel)?;
         if !output.success() {
             if output.stderr.contains("couldn't find remote ref") {

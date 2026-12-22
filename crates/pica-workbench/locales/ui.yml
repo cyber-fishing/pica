@@ -2273,6 +2273,9 @@ settings:
   plugin_github:
     en: "GitHub"
     zh-CN: "GitHub"
+  plugin_github_manager:
+    en: "GitHub Manager"
+    zh-CN: "GitHub 管理中心"
   plugin_backup_sync:
     en: "Backup & Sync"
     zh-CN: "备份与同步"
@@ -2291,6 +2294,9 @@ settings:
   plugin_github_description:
     en: "Connect an account and create repositories on GitHub."
     zh-CN: "连接账号并在 GitHub 上创建仓库。"
+  plugin_github_manager_description:
+    en: "Manage published GitHub docs sites, public and private repository files, protected local/remote sync overwrites, and Git branches"
+    zh-CN: "管理已发布的 GitHub 文档站、公开与私有仓库文件、受保护的本地/远程覆盖同步以及 Git 分支合并"
   plugin_agent_review:
     en: "Agent Review"
     zh-CN: "Agent 审阅"
@@ -2363,6 +2369,9 @@ settings:
   plugin_github_use:
     en: "Account button at the bottom of the sidebar"
     zh-CN: "左侧底部的账号按钮"
+  plugin_github_manager_use:
+    en: "Click the GitHub avatar in the Activity Bar and choose \"GitHub Manager…\" (requires the GitHub Account plugin)"
+    zh-CN: "点击活动栏中的 GitHub 头像并选择「GitHub 管理中心…」（需同时开启 GitHub 账号插件）"
   plugin_agent_review_use:
     en: "Agent Review in the status bar"
     zh-CN: "状态栏中的「Agent 审阅」"
@@ -3802,9 +3811,6 @@ github:
   description_placeholder:
     en: "Optional"
     zh-CN: "可选"
-  public_only:
-    en: "Repositories are created public. Private repositories need extra permission and are not supported yet."
-    zh-CN: "仓库将以公开方式创建。私有仓库需要额外权限，目前暂不支持。"
   inside_repository:
     en: "This folder is inside another Git repository. Pica will not change that repository. Open this folder on its own to create a repository for it."
     zh-CN: "此文件夹位于另一个 Git 仓库之中。Pica 不会修改该仓库。请单独打开此文件夹，再为它创建仓库。"
@@ -3886,6 +3892,308 @@ github:
   docs_failed:
     en: "The docs site could not be published: %{message}"
     zh-CN: "无法发布文档站：%{message}"
+  open_manager:
+    en: "GitHub Manager…"
+    zh-CN: "GitHub 管理中心…"
+  visibility:
+    en: "Visibility"
+    zh-CN: "可见性"
+  visibility_public:
+    en: "Public"
+    zh-CN: "公开"
+  visibility_private:
+    en: "Private"
+    zh-CN: "私有"
+  private_repo_hint:
+    en: "Private repositories are visible only to you and collaborators you invite."
+    zh-CN: "私有仓库仅对你及受邀协作者可见。"
+
+github_manager:
+  title:
+    en: "GitHub Manager"
+    zh-CN: "GitHub 管理中心"
+  subtitle:
+    en: "Manage published sites, repository files, sync overwrites, and Git branches"
+    zh-CN: "管理已发布站点、仓库文件、覆盖同步与 Git 分支"
+  close:
+    en: "Close"
+    zh-CN: "关闭"
+  refresh:
+    en: "Refresh"
+    zh-CN: "刷新"
+  loading:
+    en: "Loading…"
+    zh-CN: "正在加载…"
+  not_signed_in:
+    en: "Not signed in to GitHub"
+    zh-CN: "尚未登录 GitHub"
+  sign_in_prompt:
+    en: "Sign in with your GitHub account to manage published sites and repositories."
+    zh-CN: "请先登录 GitHub 账号以管理已发布站点与仓库。"
+  plugin_disabled:
+    en: "Enable the GitHub Manager plugin in Settings → Plugins to use this workspace."
+    zh-CN: "请在「设置 → 插件」中启用 GitHub 管理中心插件后再使用。"
+  tab_sites:
+    en: "Published Sites"
+    zh-CN: "已发布站点"
+  tab_files:
+    en: "Repository Files"
+    zh-CN: "仓库文件"
+  tab_sync:
+    en: "Sync & Overwrite"
+    zh-CN: "同步与覆盖"
+  tab_git:
+    en: "Branches & Git"
+    zh-CN: "分支与 Git"
+  sites_header:
+    en: "Published GitHub Docs Sites"
+    zh-CN: "已发布的 GitHub 文档站"
+  sites_empty:
+    en: "No published GitHub docs sites found for this account."
+    zh-CN: "当前账号下未找到已发布的 GitHub 文档站。"
+  sites_open_url:
+    en: "Open Site"
+    zh-CN: "打开网站"
+  sites_open_source:
+    en: "Open on GitHub"
+    zh-CN: "在 GitHub 查看"
+  sites_visibility:
+    en: "Visibility"
+    zh-CN: "可见性"
+  sites_delete_site:
+    en: "Delete Site"
+    zh-CN: "删除站点"
+  sites_delete_file:
+    en: "Delete File"
+    zh-CN: "删除文件"
+  sites_disable_pages:
+    en: "Disable GitHub Pages"
+    zh-CN: "关闭 GitHub Pages"
+  sites_pages_on:
+    en: "Pages On"
+    zh-CN: "Pages 已开启"
+  sites_pages_off:
+    en: "Pages Off"
+    zh-CN: "Pages 已关闭"
+  sites_confirm_delete_site:
+    en: "Delete this published site and its files from the docs repository?"
+    zh-CN: "确定从文档仓库中删除此已发布站点及其文件吗？"
+  sites_confirm_delete_file:
+    en: "Delete this file from the published site?"
+    zh-CN: "确定从已发布站点中删除此文件吗？"
+  sites_confirm_disable_pages:
+    en: "Disable GitHub Pages for this repository? The site URL will stop serving."
+    zh-CN: "确定为此仓库关闭 GitHub Pages 吗？关闭后站点链接将无法访问。"
+  sites_files_count:
+    en: "%{count} files"
+    zh-CN: "%{count} 个文件"
+  sites_pages_count:
+    en: "%{count} pages"
+    zh-CN: "%{count} 个页面"
+  sites_root_site:
+    en: "Root site"
+    zh-CN: "根站点"
+  sites_republish:
+    en: "Republish"
+    zh-CN: "重新发布"
+  files_select_repo:
+    en: "Select repository"
+    zh-CN: "选择仓库"
+  files_select_branch:
+    en: "Select branch"
+    zh-CN: "选择分支"
+  files_search_placeholder:
+    en: "Filter files…"
+    zh-CN: "筛选文件…"
+  files_empty:
+    en: "No files in this repository or matching the filter."
+    zh-CN: "该仓库为空或没有匹配筛选条件的文件。"
+  files_new_file:
+    en: "New File"
+    zh-CN: "新建文件"
+  files_path_placeholder:
+    en: "path/to/note.md"
+    zh-CN: "path/to/note.md"
+  files_commit_message:
+    en: "Commit message"
+    zh-CN: "提交说明"
+  files_commit_placeholder:
+    en: "Update file from Pica"
+    zh-CN: "通过 Pica 更新文件"
+  files_save:
+    en: "Save & Commit"
+    zh-CN: "保存并提交"
+  files_delete:
+    en: "Delete"
+    zh-CN: "删除"
+  files_download:
+    en: "Download"
+    zh-CN: "下载"
+  files_confirm_delete:
+    en: "Delete this file from the remote repository?"
+    zh-CN: "确定从远程仓库中删除此文件吗？"
+  files_binary_notice:
+    en: "Binary file preview is not supported. Download the file to inspect it locally."
+    zh-CN: "暂不支持预览二进制文件，请下载到本地查看。"
+  files_private_badge:
+    en: "Private"
+    zh-CN: "私有"
+  files_public_badge:
+    en: "Public"
+    zh-CN: "公开"
+  files_saved:
+    en: "File committed to GitHub"
+    zh-CN: "文件已提交到 GitHub"
+  files_deleted:
+    en: "File deleted from GitHub"
+    zh-CN: "文件已从 GitHub 删除"
+  files_downloaded:
+    en: "File downloaded"
+    zh-CN: "文件已下载"
+  sync_not_git_repo:
+    en: "The active workspace is not a Git repository."
+    zh-CN: "当前工作区不是 Git 仓库。"
+  sync_branch:
+    en: "Branch"
+    zh-CN: "当前分支"
+  sync_remote:
+    en: "Remote"
+    zh-CN: "远程仓库"
+  sync_ahead:
+    en: "%{count} ahead"
+    zh-CN: "领先 %{count} 个提交"
+  sync_behind:
+    en: "%{count} behind"
+    zh-CN: "落后 %{count} 个提交"
+  sync_clean:
+    en: "Working tree clean"
+    zh-CN: "工作区干净"
+  sync_changed_files:
+    en: "Changed files"
+    zh-CN: "变更文件"
+  sync_diff_title:
+    en: "Diff preview"
+    zh-CN: "差异预览"
+  sync_commit_placeholder:
+    en: "Commit message…"
+    zh-CN: "输入提交说明…"
+  sync_commit_push:
+    en: "Commit & Push"
+    zh-CN: "提交并推送"
+  sync_pull:
+    en: "Pull"
+    zh-CN: "拉取"
+  sync_fetch:
+    en: "Fetch"
+    zh-CN: "获取远端"
+  sync_danger_zone:
+    en: "Protected Overwrite Zone"
+    zh-CN: "受保护的覆盖同步区"
+  sync_danger_hint:
+    en: "Overwriting creates an automatic safety backup first and requires explicit confirmation."
+    zh-CN: "覆盖操作会先自动创建安全备份，并需要二次确认后才会执行。"
+  sync_remote_to_local:
+    en: "Overwrite Local with Remote"
+    zh-CN: "用远端覆盖本地"
+  sync_local_to_remote:
+    en: "Overwrite Remote with Local"
+    zh-CN: "用本地覆盖远端"
+  sync_preview_overwrite:
+    en: "Preview Overwrite Impact"
+    zh-CN: "预览覆盖影响"
+  sync_confirm_remote_to_local:
+    en: "Replace local files with the remote branch? A safety backup will be created first."
+    zh-CN: "确定用远端分支覆盖本地文件吗？系统会先自动创建安全备份。"
+  sync_confirm_local_to_remote:
+    en: "Force-update the remote branch with your local state? Remote commits not in local will be overwritten."
+    zh-CN: "确定用本地状态强制覆盖远端分支吗？远端独有的提交将被覆盖。"
+  sync_backup_created:
+    en: "Safety backup created: %{backup}"
+    zh-CN: "已创建安全备份：%{backup}"
+  sync_artifact_refused:
+    en: "Overwrite refused: build artifacts or protected files detected."
+    zh-CN: "已拒绝覆盖：检测到构建产物或受保护文件。"
+  sync_affected_files:
+    en: "%{count} affected files"
+    zh-CN: "影响 %{count} 个文件"
+  sync_discarded_commits:
+    en: "%{count} commits will be discarded"
+    zh-CN: "将丢弃 %{count} 个提交"
+  sync_type_branch_confirm:
+    en: "Type branch name \"%{branch}\" to confirm"
+    zh-CN: "请输入分支名「%{branch}」以确认"
+  git_branches:
+    en: "Branches"
+    zh-CN: "分支列表"
+  git_new_branch:
+    en: "New Branch"
+    zh-CN: "新建分支"
+  git_branch_name_placeholder:
+    en: "feature/my-branch"
+    zh-CN: "feature/my-branch"
+  git_create_branch:
+    en: "Create Branch"
+    zh-CN: "创建分支"
+  git_checkout:
+    en: "Switch"
+    zh-CN: "切换"
+  git_delete_branch:
+    en: "Delete Branch"
+    zh-CN: "删除分支"
+  git_merge_into_current:
+    en: "Merge into Current"
+    zh-CN: "合并到当前分支"
+  git_preview_merge:
+    en: "Preview Merge"
+    zh-CN: "预览合并"
+  git_merge_clean:
+    en: "Ready to merge cleanly with no conflicts."
+    zh-CN: "可安全合并，无冲突。"
+  git_merge_up_to_date:
+    en: "Already up to date."
+    zh-CN: "当前分支已是最新，无需合并。"
+  git_merge_conflicts:
+    en: "Merge conflicts detected in %{count} files."
+    zh-CN: "检测到 %{count} 个文件存在合并冲突。"
+  git_resolve_ours:
+    en: "Keep Ours"
+    zh-CN: "保留本地版本"
+  git_resolve_theirs:
+    en: "Accept Theirs"
+    zh-CN: "采用传入版本"
+  git_mark_resolved:
+    en: "Mark Resolved"
+    zh-CN: "标记为已解决"
+  git_abort_merge:
+    en: "Abort Merge"
+    zh-CN: "中止合并"
+  git_history:
+    en: "Commit History"
+    zh-CN: "提交历史"
+  git_revert:
+    en: "Revert"
+    zh-CN: "回滚提交"
+  git_confirm_revert:
+    en: "Create a revert commit for this change?"
+    zh-CN: "确定创建一条回滚提交以撤销此更改吗？"
+  git_confirm_delete_branch:
+    en: "Delete branch \"%{branch}\"?"
+    zh-CN: "确定删除分支「%{branch}」吗？"
+  git_current_badge:
+    en: "Current"
+    zh-CN: "当前"
+  git_remote_badge:
+    en: "Remote"
+    zh-CN: "远端"
+  confirm:
+    en: "Confirm"
+    zh-CN: "确认"
+  cancel:
+    en: "Cancel"
+    zh-CN: "取消"
+  execute:
+    en: "Execute"
+    zh-CN: "执行"
 
 publish_progress:
   check_target:

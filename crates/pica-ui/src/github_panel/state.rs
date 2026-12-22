@@ -15,6 +15,7 @@ use super::docs_publish::{DocsPushFailure, DocsRunError};
 use super::docs_site::{
     DocsCancel, DocsPublishContext, DocsSitePreview, PagesCheckpoint, StagedDocsSession,
 };
+use super::manager::{GitHubManagerState, ManagerLaunchContext};
 use super::repo_link::{CreateRepoError, create_and_link, link_folder};
 use super::service::{AccountError, GitHubService, LiveGitHubService, SavedSignIn, SignInCode};
 
@@ -74,6 +75,8 @@ pub(crate) type GitHubNotice = crate::ui_kit::PanelNotice<GitHubNoticeAction>;
 pub(crate) enum GitHubHostAction {
     OpenCreateRepoRequested,
     OpenPublishDocsRequested,
+    OpenManagerRequested,
+    OpenWorkspaceFile(PathBuf),
     RepositoryCreated(Repo),
     DocsSitePublished { url: String, repository: String },
     ManageSiteVisibility,
@@ -102,6 +105,7 @@ pub(super) enum CreateRepoPending {
 
 pub(super) struct CreateRepoDialogState {
     pub(super) root: PathBuf,
+    pub(super) private: bool,
     pub(super) busy: bool,
     pub(super) cancel: Option<CancelToken>,
     pub(super) error: Option<String>,
@@ -193,6 +197,8 @@ pub(crate) struct GitHubHostState {
     pub(super) menu_open: bool,
     pub(super) owner_window: Option<String>,
     pub(super) site_publishing_enabled: bool,
+    pub(super) github_manager_enabled: bool,
+    pub(super) manager: GitHubManagerState,
     pub(super) sign_in_attempt: u64,
     pub(super) sign_in_dialog: Option<SignInDialogState>,
     pub(super) create_repo_dialog: Option<CreateRepoDialogState>,
@@ -232,6 +238,8 @@ impl GitHubHostState {
             menu_open: false,
             owner_window: None,
             site_publishing_enabled: true,
+            github_manager_enabled: false,
+            manager: GitHubManagerState::new(),
             sign_in_attempt: 0,
             sign_in_dialog: None,
             create_repo_dialog: None,
@@ -259,7 +267,8 @@ impl GitHubHostState {
 
     /// Registers a Rune window waker so background completions repaint promptly.
     pub(crate) fn set_waker(&mut self, waker: Waker) {
-        self.events.install_waker(waker);
+        self.events.install_waker(waker.clone());
+        self.manager.set_waker(waker);
     }
 
     /// Records the window key that initiated the active GitHub menu or modal dialog (#556).
@@ -280,11 +289,41 @@ impl GitHubHostState {
         self.sign_in_dialog.is_some()
             || self.create_repo_dialog.is_some()
             || self.docs_dialog.is_some()
+            || self.manager.is_open()
     }
 
     /// Controls whether "Publish GitHub docs site…" appears in the account menu.
     pub(crate) fn set_site_publishing_enabled(&mut self, enabled: bool) {
         self.site_publishing_enabled = enabled;
+    }
+
+    /// Controls whether the `github_manager` plugin is enabled; auto-closes the manager when disabled.
+    pub(crate) fn set_github_manager_enabled(&mut self, enabled: bool) {
+        self.github_manager_enabled = enabled;
+        if !enabled {
+            self.manager.close();
+        }
+    }
+
+    /// Opens the unified 4-tab GitHub Manager dialog when the plugin is enabled.
+    pub(crate) fn open_manager(&mut self, context: ManagerLaunchContext) {
+        self.menu_open = false;
+        if !self.github_manager_enabled {
+            self.notices.push(GitHubNotice {
+                kind: GitHubNoticeKind::Warning,
+                message: i18n::tr("github_manager.plugin_disabled"),
+                action: None,
+            });
+            return;
+        }
+        let login = self.account.user().map(|u| u.login.clone());
+        self.manager
+            .open(context, Arc::clone(&self.service), login.as_deref());
+    }
+
+    /// Closes the GitHub Manager dialog and cancels any in-flight manager tasks.
+    pub(crate) fn close_manager(&mut self) {
+        self.manager.close();
     }
 
     #[cfg(test)]
@@ -427,6 +466,7 @@ impl GitHubHostState {
         self.create_repo_desc = TextEdit::default();
         self.create_repo_dialog = Some(CreateRepoDialogState {
             root,
+            private: false,
             busy: false,
             cancel: None,
             error: None,
@@ -444,6 +484,7 @@ impl GitHubHostState {
         }
         let name = self.create_repo_name.text.trim().to_owned();
         let desc = self.create_repo_desc.text.trim().to_owned();
+        let private = dialog.private;
         let pending = dialog.pending.clone();
         let root = dialog.root.clone();
 
@@ -477,7 +518,7 @@ impl GitHubHostState {
         let request = NewRepo {
             name,
             description: (!desc.is_empty()).then_some(desc),
-            private: false,
+            private,
         };
         let _ = self.events.spawn_send("github-create-repo", move || {
             let result = match link_only {

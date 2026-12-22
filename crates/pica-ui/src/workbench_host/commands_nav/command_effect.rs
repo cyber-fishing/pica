@@ -19,7 +19,7 @@ use crate::status_chrome::StatusAction;
 use crate::workbench_host::{
     ActiveSurface, PendingDirtyAction, SidebarTab, create_quick_blank_note_in_workspace,
     dispatch_feishu_command, dispatch_status_action, open_backup_section, open_export_for_active,
-    open_insert_media_dialog, open_local_history_dialog, open_publish_wizard,
+    open_github_manager, open_insert_media_dialog, open_local_history_dialog, open_publish_wizard,
     open_statistics_section, open_syntax_studio, pane_tabs, reopen_closed_tab,
     request_dirty_guarded_action, split_tab_right, start_github_docs_publish,
     start_new_comment_from_selection, start_site_export, toggle_comments_inspector,
@@ -325,6 +325,7 @@ pub(crate) fn dispatch_command_effect(
             state.app.github.set_owner_window(window_key);
             state.app.github.open_create_repo(root, folder);
         }
+        CommandEffect::GitHubOpenManager => open_github_manager(state, window_key),
         CommandEffect::Feishu(cmd) => dispatch_feishu_command(state, window_key, cmd, None, tx),
         // Workspace-only commands invoked outside Workspace mode are deliberate no-ops.
         CommandEffect::OpenFolders

@@ -4,7 +4,7 @@
 //! crate never falls back from one to the other. See
 //! `docs/architecture.zh-CN.md` §6.
 
-use crate::auth::{self, HttpsAuth};
+use crate::auth::{self, Direction, HttpsAuth};
 use crate::cancel::CancelToken;
 use crate::error::GitError;
 use crate::redact::redact_credentials;
@@ -184,6 +184,51 @@ impl Repo {
             ));
         }
         Ok(rewrite_rules(&output.stdout, suffix))
+    }
+
+    /// Pushes `refspec` (`<commit>:refs/heads/<branch>`) to `url`, running the
+    /// configured [`PushCommand`] (`git push` or `git send-pack`) and never
+    /// falling back from one to the other.
+    pub(crate) fn push_ref(
+        &self,
+        url: &str,
+        resolved_address: Option<&str>,
+        refspec: &str,
+        lease: Option<Lease<'_>>,
+        auth: Option<&HttpsAuth>,
+        cancel: &CancelToken,
+    ) -> Result<(), GitError> {
+        match self.config.push() {
+            PushCommand::Push => {
+                let mut push = self.call(Kind::Network, ["push", "--quiet", "--no-verify"]);
+                if let Some(lease) = lease {
+                    push.args.push(
+                        format!(
+                            "--force-with-lease=refs/heads/{}:{}",
+                            lease.branch, lease.base
+                        )
+                        .into(),
+                    );
+                }
+                push.args.push("--".into());
+                push.args.push(url.into());
+                push.args.push(refspec.into());
+                let push = self.apply_direct_auth(push, url, Direction::Push, auth, cancel)?;
+                let output = self.config.run(&push, cancel)?;
+                if !output.success() {
+                    return Err(push_failure("push", &output));
+                }
+                Ok(())
+            }
+            PushCommand::SendPack => {
+                let address = match resolved_address {
+                    Some(address) => address.to_owned(),
+                    None => self.push_address(Target::Url(url), cancel)?,
+                };
+                PushCommand::SendPack.check(&address)?;
+                self.send_pack(&address, refspec, lease, auth, cancel)
+            }
+        }
     }
 
     /// Pushes `refspec` (`<commit>:refs/heads/<branch>`) to `address` without

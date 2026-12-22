@@ -200,6 +200,7 @@ impl GitHubHostState {
         self.cancel_sign_in();
         self.close_create_repo();
         self.close_docs_dialog();
+        self.manager.close();
     }
 
     pub(super) fn run_continuation(&mut self, continuation: SignInContinuation) {
@@ -220,6 +221,17 @@ impl GitHubHostState {
         }
         while let Some(event) = self.events.try_recv() {
             self.apply_event(event);
+            changed = true;
+        }
+        if self.manager.poll(&self.service) {
+            changed = true;
+        }
+        for err in self.manager.drain_auth_errors() {
+            self.handle_auth_error(&err);
+            changed = true;
+        }
+        for action in self.manager.drain_actions() {
+            self.actions.push(action);
             changed = true;
         }
         if let Some(dialog) = &self.sign_in_dialog

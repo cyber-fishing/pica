@@ -217,3 +217,49 @@ fn enabling_when_pages_is_on_but_unreadable_uses_the_computed_address() {
     assert_eq!(pages.html_url, "https://octo-cat.github.io/docs/");
     assert_eq!(pages.source, source("gh-pages", "/"));
 }
+
+#[test]
+fn disabling_pages_sends_delete_and_treats_404_as_already_off() {
+    let server = Server::start(vec![
+        Canned::bytes(204, Vec::new()),
+        Canned::json(404, r#"{"message":"Not Found"}"#),
+    ])
+    .expect("a loopback server");
+    let client = Client::new(server.endpoints());
+    client
+        .disable_pages(&mut session(), "octo-cat", "docs")
+        .unwrap();
+    client
+        .disable_pages(&mut session(), "octo-cat", "docs")
+        .unwrap();
+    let seen = server.seen();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[0].method, "DELETE");
+    assert_eq!(seen[0].path, "/repos/octo-cat/docs/pages");
+    assert_eq!(seen[1].method, "DELETE");
+    assert_eq!(seen[1].path, "/repos/octo-cat/docs/pages");
+}
+
+#[test]
+fn disabling_pages_rejects_invalid_repo_before_request_and_propagates_forbidden() {
+    let server = Server::start(vec![Canned::json(
+        403,
+        r#"{"message":"Must have admin rights"}"#,
+    )])
+    .expect("a loopback server");
+    let client = Client::new(server.endpoints());
+
+    let bad = client
+        .disable_pages(&mut session(), "../bad", "docs")
+        .unwrap_err();
+    assert!(matches!(bad, GitHubError::NotFound), "{bad:?}");
+    assert!(server.seen().is_empty());
+
+    let forbidden = client
+        .disable_pages(&mut session(), "octo-cat", "docs")
+        .unwrap_err();
+    assert!(
+        matches!(&forbidden, GitHubError::Forbidden { message } if message.contains("admin")),
+        "{forbidden:?}"
+    );
+}

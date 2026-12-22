@@ -1,7 +1,7 @@
 use rune::{El, Tx, col, row, spacer, text};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, Callout, ControlSize, CopyButton, Dialog, Progress,
-    TextInput,
+    SegmentedControl, TextInput,
 };
 
 use crate::i18n;
@@ -70,11 +70,41 @@ impl GitHubHostState {
                             .build(&kit),
                     ),
             )
-            .child(
-                Callout::warning()
-                    .description(i18n::tr("github.public_only"))
+            .child({
+                let visibility_labels = [
+                    i18n::tr("github.visibility_public"),
+                    i18n::tr("github.visibility_private"),
+                ];
+                let selected = usize::from(dialog.private);
+                col()
+                    .gap(4.0)
+                    .child(
+                        text(i18n::tr("github.visibility"))
+                            .font(theme.ui)
+                            .color(theme.ink),
+                    )
+                    .child(
+                        SegmentedControl::new(&visibility_labels, Some(selected))
+                            .label(i18n::tr("github.visibility"))
+                            .width(None)
+                            .aria_disabled(locked)
+                            .on_pick(move |s: &mut S, index: usize, _: &mut Tx| {
+                                if !locked && let Some(d) = access(s).create_repo_dialog.as_mut() {
+                                    d.private = index == 1;
+                                }
+                            })
+                            .build(&kit)
+                            .key("github-create-repo-visibility"),
+                    )
+            });
+
+        if dialog.private {
+            body = body.child(
+                Callout::info()
+                    .description(i18n::tr("github.private_repo_hint"))
                     .build(&kit),
             );
+        }
 
         if let Some(error) = &dialog.error {
             body = body.child(

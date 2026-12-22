@@ -11,7 +11,7 @@ use pica_workspace::{DocumentId, OpenStart, WorkspacePath};
 use rune::Tx;
 
 use crate::comparison::ComparisonKind;
-use crate::github_panel::DocsPublishContext;
+use crate::github_panel::{DocsPublishContext, ManagerLaunchContext};
 use crate::media_import::partition_dropped_files;
 use crate::persistence::{SaveFlow, capped_session_tabs};
 use crate::publish_panel::WizardLaunch;
@@ -343,6 +343,38 @@ pub(in crate::workbench_host) fn start_github_docs_publish(
     );
     state.app.github.set_owner_window(window_key);
     state.app.github.start_publish_docs_site(ctx);
+}
+
+pub(in crate::workbench_host) fn open_github_manager(state: &mut WorkbenchState, window_key: &str) {
+    let active_workspace = state
+        .is_workspace_session(window_key)
+        .then(|| state.workspace.root().to_path_buf());
+    let mut known_workspaces: Vec<PathBuf> = Vec::new();
+    if let Some(ref active) = active_workspace {
+        known_workspaces.push(active.clone());
+    }
+    if let Some(window) = state.windows.get(window_key) {
+        for pinned in window.sub.session_persistence.pinned_workspaces() {
+            if !known_workspaces.contains(pinned) {
+                known_workspaces.push(pinned.clone());
+            }
+        }
+        for recent in window.sub.session_persistence.app_state.recent_workspaces() {
+            if !known_workspaces.contains(&recent.path) {
+                known_workspaces.push(recent.path.clone());
+            }
+        }
+    }
+    let applied = state.applied_settings(window_key);
+    let context = ManagerLaunchContext {
+        active_workspace,
+        known_workspaces,
+        push_command: map_push_command(applied.git.push_command),
+        site_publishing_enabled: applied.plugins.enabled(plugin_ids::SITE_PUBLISHING),
+        cache_dir: pica_settings::user_data_dir().join("github-docs"),
+    };
+    state.app.github.set_owner_window(window_key);
+    state.app.github.open_manager(context);
 }
 
 fn map_push_command(cmd: pica_settings::PushCommand) -> pica_git::PushCommand {

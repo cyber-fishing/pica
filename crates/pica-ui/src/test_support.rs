@@ -190,6 +190,16 @@ pub(crate) fn enable_all_plugins(state: &mut WorkbenchState) {
     };
     if let Some(transition) = transition {
         state.app.islands.apply_plugin_transition(&transition);
+        state.app.github.set_site_publishing_enabled(
+            applied
+                .plugins
+                .enabled(pica_workbench::plugins::ids::SITE_PUBLISHING),
+        );
+        state.app.github.set_github_manager_enabled(
+            applied
+                .plugins
+                .enabled(pica_workbench::plugins::ids::GITHUB_MANAGER),
+        );
         for w in state.windows.values_mut() {
             w.sub
                 .apply_plugin_transition(&transition, &applied, &mut state.workspace);
@@ -461,6 +471,16 @@ fn apply_workbench_settings(
     };
     if let Some(transition) = transition {
         state.app.islands.apply_plugin_transition(&transition);
+        state.app.github.set_site_publishing_enabled(
+            applied
+                .plugins
+                .enabled(pica_workbench::plugins::ids::SITE_PUBLISHING),
+        );
+        state.app.github.set_github_manager_enabled(
+            applied
+                .plugins
+                .enabled(pica_workbench::plugins::ids::GITHUB_MANAGER),
+        );
         for w in state.windows.values_mut() {
             w.sub
                 .apply_plugin_transition(&transition, &applied, &mut state.workspace);

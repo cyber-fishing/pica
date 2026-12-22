@@ -5,8 +5,9 @@ use std::time::Duration;
 
 use pica_git::HttpsAuth;
 use pica_github::{
-    Client, DeviceCode, Endpoints, GitHubError, MemoryStore, NewRepo, PagesSource, Repo, Session,
-    TokenStore, User, default_store,
+    BranchSummary, Client, DeviceCode, Endpoints, FileCommitResult, FileContent, GitHubError,
+    MemoryStore, NewRepo, Pages, PagesSource, Repo, RepoTree, Session, TokenStore, User,
+    default_store,
 };
 use pica_workspace::ScanCancel;
 
@@ -95,6 +96,81 @@ pub(crate) trait GitHubService: Send + Sync + 'static {
     fn pages_address(&self, repo: &Repo) -> Result<Option<String>, AccountError>;
     fn ensure_pages(&self, repo: &Repo, cancel: &ScanCancel) -> Result<String, AccountError>;
     fn git_auth(&self) -> Result<Option<HttpsAuth>, AccountError>;
+
+    fn list_repos(&self) -> Result<Vec<Repo>, AccountError> {
+        Ok(Vec::new())
+    }
+
+    fn repo_pages(&self, _owner: &str, _name: &str) -> Result<Option<Pages>, AccountError> {
+        Ok(None)
+    }
+
+    fn enable_repo_pages(
+        &self,
+        _owner: &str,
+        _name: &str,
+        _source: &PagesSource,
+    ) -> Result<Pages, AccountError> {
+        Err(AccountError::Other("not supported".to_owned()))
+    }
+
+    fn disable_pages(&self, _owner: &str, _name: &str) -> Result<(), AccountError> {
+        Ok(())
+    }
+
+    fn list_branches(&self, _owner: &str, _name: &str) -> Result<Vec<BranchSummary>, AccountError> {
+        Ok(Vec::new())
+    }
+
+    fn list_tree(
+        &self,
+        _owner: &str,
+        _name: &str,
+        _git_ref: &str,
+    ) -> Result<RepoTree, AccountError> {
+        Ok(RepoTree {
+            sha: String::new(),
+            truncated: false,
+            entries: Vec::new(),
+        })
+    }
+
+    fn get_file_content(
+        &self,
+        _owner: &str,
+        _name: &str,
+        _path: &str,
+        _git_ref: Option<&str>,
+    ) -> Result<FileContent, AccountError> {
+        Err(AccountError::Other("not supported".to_owned()))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn upsert_file(
+        &self,
+        _owner: &str,
+        _name: &str,
+        _path: &str,
+        _branch: &str,
+        _content: &[u8],
+        _message: &str,
+        _expected_sha: Option<&str>,
+    ) -> Result<FileCommitResult, AccountError> {
+        Err(AccountError::Other("not supported".to_owned()))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn delete_file(
+        &self,
+        _owner: &str,
+        _name: &str,
+        _path: &str,
+        _branch: &str,
+        _message: &str,
+        _expected_sha: &str,
+    ) -> Result<FileCommitResult, AccountError> {
+        Err(AccountError::Other("not supported".to_owned()))
+    }
 }
 
 /// Finds the sibling `pica` CLI helper used by Git as `GIT_ASKPASS`.
@@ -521,5 +597,84 @@ impl GitHubService for LiveGitHubService {
             Err(SessionError::SignedOut) => Ok(None),
             Err(failure) => Err(map_session_error(failure)),
         }
+    }
+
+    fn list_repos(&self) -> Result<Vec<Repo>, AccountError> {
+        self.with_session(|client, session| client.list_repos(session))
+    }
+
+    fn repo_pages(&self, owner: &str, name: &str) -> Result<Option<Pages>, AccountError> {
+        self.with_session(|client, session| client.pages(session, owner, name))
+    }
+
+    fn enable_repo_pages(
+        &self,
+        owner: &str,
+        name: &str,
+        source: &PagesSource,
+    ) -> Result<Pages, AccountError> {
+        self.with_session(|client, session| client.enable_pages(session, owner, name, source))
+    }
+
+    fn disable_pages(&self, owner: &str, name: &str) -> Result<(), AccountError> {
+        self.with_session(|client, session| client.disable_pages(session, owner, name))
+    }
+
+    fn list_branches(&self, owner: &str, name: &str) -> Result<Vec<BranchSummary>, AccountError> {
+        self.with_session(|client, session| client.list_branches(session, owner, name))
+    }
+
+    fn list_tree(&self, owner: &str, name: &str, git_ref: &str) -> Result<RepoTree, AccountError> {
+        self.with_session(|client, session| client.list_tree(session, owner, name, git_ref))
+    }
+
+    fn get_file_content(
+        &self,
+        owner: &str,
+        name: &str,
+        path: &str,
+        git_ref: Option<&str>,
+    ) -> Result<FileContent, AccountError> {
+        self.with_session(|client, session| {
+            client.get_file_content(session, owner, name, path, git_ref)
+        })
+    }
+
+    fn upsert_file(
+        &self,
+        owner: &str,
+        name: &str,
+        path: &str,
+        branch: &str,
+        content: &[u8],
+        message: &str,
+        expected_sha: Option<&str>,
+    ) -> Result<FileCommitResult, AccountError> {
+        self.with_session(|client, session| {
+            client.upsert_file(
+                session,
+                owner,
+                name,
+                path,
+                branch,
+                content,
+                message,
+                expected_sha,
+            )
+        })
+    }
+
+    fn delete_file(
+        &self,
+        owner: &str,
+        name: &str,
+        path: &str,
+        branch: &str,
+        message: &str,
+        expected_sha: &str,
+    ) -> Result<FileCommitResult, AccountError> {
+        self.with_session(|client, session| {
+            client.delete_file(session, owner, name, path, branch, message, expected_sha)
+        })
     }
 }

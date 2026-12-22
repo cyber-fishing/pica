@@ -5,7 +5,9 @@ use std::collections::BTreeSet;
 use pica_workspace::{DocumentId, WorkspacePath, WorkspaceSession};
 use rune::Tx;
 
-use super::media_and_startup::{open_publish_wizard, start_github_docs_publish};
+use super::media_and_startup::{
+    open_github_manager, open_publish_wizard, start_github_docs_publish,
+};
 use crate::commands::CommandEffect;
 use crate::dock::PaneTab;
 use crate::feishu_panel::{FeishuCommand, FeishuHostAction};
@@ -358,6 +360,26 @@ pub(crate) fn dispatch_github_action(
             state.app.github.open_create_repo(root, folder);
         }
         GitHubHostAction::OpenPublishDocsRequested => start_github_docs_publish(state, window_key),
+        GitHubHostAction::OpenManagerRequested => open_github_manager(state, window_key),
+        GitHubHostAction::OpenWorkspaceFile(path) => {
+            let root = state.workspace.root();
+            let resolved = if let Ok(stripped) = path.strip_prefix(root) {
+                let rel_str = stripped.to_string_lossy().replace('\\', "/");
+                state.workspace.resolve(&rel_str).ok()
+            } else if let (Ok(canon_root), Ok(canon_path)) =
+                (root.canonicalize(), path.canonicalize())
+                && let Ok(stripped) = canon_path.strip_prefix(&canon_root)
+            {
+                let rel_str = stripped.to_string_lossy().replace('\\', "/");
+                state.workspace.resolve(&rel_str).ok()
+            } else {
+                None
+            };
+            if let Some(ws_path) = resolved {
+                state.app.github.close_manager();
+                let _ = open_workspace_path(state, window_key, ws_path.as_str(), false, tx);
+            }
+        }
         GitHubHostAction::RepositoryCreated(_) => {}
         GitHubHostAction::DocsSitePublished { url, .. } => {
             record_site_publish_success(
