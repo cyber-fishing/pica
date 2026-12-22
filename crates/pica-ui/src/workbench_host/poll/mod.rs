@@ -119,6 +119,7 @@ pub(crate) fn poll_all(
     // 2. Poll window-scoped hosts via a single split-borrowed WindowCtx.
     if let Some(mut ctx) = state.window_ctx(window_key) {
         ctx.app.usage_tracker.tick_activity(now_inst, false);
+        changed |= ctx.window.sub.rich_editor.poll_debounce(now, tx);
         changed |= ctx.window.search_host.drain(ctx.workspace);
         changed |= ctx.window.settings_panel.poll();
         if let Some(notice) = ctx.window.settings_panel.take_update_notice() {

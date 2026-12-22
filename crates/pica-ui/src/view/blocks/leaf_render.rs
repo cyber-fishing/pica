@@ -13,6 +13,7 @@ pub(super) fn render_default_leaf(
     ctx: &BlockRenderCtx<'_>,
     block: &BlockSnapshot,
     leaf: &LeafSnapshot,
+    caret_here: bool,
     leaf_revealed: bool,
     block_is_quote: bool,
     display: LeafDisplay,
@@ -26,16 +27,87 @@ pub(super) fn render_default_leaf(
         (Vec::new(), false)
     };
 
-    if is_standalone_media
-        && let Some(embed) = leaf_embeds.first()
-        && (!leaf_revealed || ctx.selection_buffer == embed.node_range)
-    {
+    if is_standalone_media && let Some(embed) = leaf_embeds.first() {
         let media_cbs = make_media_callbacks(ctx);
         let (card, is_player) = render_media_embed_card(ctx, embed, &media_cbs);
         return if is_player {
             card
         } else {
-            col()
+            let selected = ctx.selection_buffer == embed.node_range || caret_here;
+            let edit_active = ctx
+                .state
+                .window
+                .sub
+                .rich_editor
+                .active_range_for(ctx.id)
+                .is_some_and(|r| r.start < embed.node_range.end && r.end > embed.node_range.start);
+            let blk_idx = block.index;
+            let node_start = embed.node_range.start;
+            let can_edit = !ctx.policy.is_read_only();
+            let raw_md = ctx
+                .document
+                .text()
+                .slice(embed.node_range.clone())
+                .into_owned();
+            let dest_export = embed.destination.clone();
+            let doc_path_export = ctx.doc_path.cloned();
+            let wk_edit = ctx.wk.clone();
+            let wk_copy = ctx.wk.clone();
+            let wk_export = ctx.wk.clone();
+            let action_bar = super::object_toolbar::rich_object_icon_bar(
+                super::object_toolbar::RichObjectBarSpec {
+                    key_stem: format!("{}image-b{}-{}", ctx.key_prefix, block.index, leaf.index),
+                    edit_active,
+                    copied: false,
+                    edit_tip: crate::i18n::tr("editor.edit_object"),
+                    copy_tip: crate::i18n::tr("editor.copy_image_link"),
+                    export_tip: crate::i18n::tr("editor.export_image"),
+                    on_edit: can_edit.then(|| {
+                        wk_edit.on_tx(move |s, k, tx| {
+                            let _ = crate::rich_editor::open_rich_editor_at(
+                                s, k, blk_idx, node_start, tx,
+                            );
+                        })
+                    }),
+                    on_copy: Some(wk_copy.on_tx(move |s, k, tx| {
+                        tx.copy(raw_md.clone());
+                        if let Some(w) = s.windows.get_mut(k) {
+                            w.sub.toasts.push_success(
+                                crate::i18n::tr("editor.copied_code"),
+                                tx.clock(),
+                                Some(tx),
+                            );
+                        }
+                    })),
+                    on_export: doc_path_export.map(|open_doc_path| {
+                        wk_export.on_tx(move |s, k, tx| {
+                            if let Some(rel) = crate::rich_islands::local_destination(&dest_export)
+                                && let Some(abs) = s
+                                    .workspace
+                                    .media_files(&open_doc_path)
+                                    .resolve_local_preview(rel)
+                            {
+                                let name = abs
+                                    .file_name()
+                                    .and_then(|n| n.to_str())
+                                    .unwrap_or("image.png")
+                                    .to_owned();
+                                crate::native_export::export_local_file_copy(
+                                    s,
+                                    abs,
+                                    name,
+                                    k.to_owned(),
+                                    tx,
+                                );
+                            } else {
+                                s.toast_warning(k, crate::i18n::tr("editor.export_image"), tx);
+                            }
+                        })
+                    }),
+                },
+                ctx.theme,
+            );
+            let mut box_el = col()
                 .key(format!(
                     "{}{}",
                     ctx.key_prefix,
@@ -43,15 +115,40 @@ pub(super) fn render_default_leaf(
                 ))
                 .w_full()
                 .radius(8.0)
-                .fill(if ctx.selection_buffer == embed.node_range {
-                    ctx.theme.accent.alpha(0.10)
+                .gap(2.0)
+                .fill(if selected {
+                    ctx.theme.accent.alpha(0.08)
                 } else {
                     Color::TRANSPARENT
-                })
+                });
+            if selected || edit_active {
+                box_el = box_el.border(1.0, ctx.theme.accent.alpha(0.55));
+            }
+            box_el
+                .child(
+                    row()
+                        .w_full()
+                        .px(4.0)
+                        .pt(2.0)
+                        .items_center()
+                        .child(rune::spacer())
+                        .child(action_bar),
+                )
                 .child(card)
         };
     }
 
+    let is_locked_live_code = is_live
+        && matches!(leaf.kind, LeafKind::CodeBlock { .. })
+        && (!leaf_revealed
+            || crate::rich_editor::has_closing_code_fence(
+                ctx.document.text().slice(leaf.range.clone()).as_ref(),
+            ));
+    let effective_leaf_revealed = if is_locked_live_code {
+        false
+    } else {
+        leaf_revealed
+    };
     let inline_tools = is_live
         && !ctx.state.window.syntax_studio.is_open()
         && !crate::workbench_chrome::actions::focused(ctx.state.window)
@@ -87,6 +184,66 @@ pub(super) fn render_default_leaf(
     } else {
         None
     };
+    let code_rich_actions = if is_live && let LeafKind::CodeBlock { language } = &leaf.kind {
+        let blk_idx = block.index;
+        let target_off = leaf.content_range.start;
+        let edit_active = ctx
+            .state
+            .window
+            .sub
+            .rich_editor
+            .active_range_for(ctx.id)
+            .is_some_and(|r| r.start < leaf.range.end && r.end > leaf.range.start);
+        let can_edit = !ctx.policy.is_read_only();
+        let body_export = extract_code_body_text(ctx.document, block.index, leaf);
+        let body_copy = body_export.clone();
+        let ext = super::object_toolbar::code_language_extension(language.as_deref().unwrap_or(""));
+        let export_name = format!("snippet-{}.{ext}", block.index + 1);
+        let wk_edit = ctx.wk.clone();
+        let wk_copy = ctx.wk.clone();
+        let wk_export = ctx.wk.clone();
+        let bar = super::object_toolbar::rich_object_icon_bar(
+            super::object_toolbar::RichObjectBarSpec {
+                key_stem: format!("{}code-b{}-{}", ctx.key_prefix, block.index, leaf.index),
+                edit_active,
+                copied: false,
+                edit_tip: crate::i18n::tr("editor.edit_object"),
+                copy_tip: crate::i18n::tr("editor.copy_source"),
+                export_tip: crate::i18n::tr("editor.export_file"),
+                on_edit: can_edit.then(|| {
+                    wk_edit.on_tx(move |s, k, tx| {
+                        let _ =
+                            crate::rich_editor::open_rich_editor_at(s, k, blk_idx, target_off, tx);
+                    })
+                }),
+                on_copy: (!inline_tools).then(|| {
+                    wk_copy.on_tx(move |s, k, tx| {
+                        tx.copy(body_copy.clone());
+                        if let Some(w) = s.windows.get_mut(k) {
+                            w.sub.toasts.push_success(
+                                crate::i18n::tr("editor.copied_code"),
+                                tx.clock(),
+                                Some(tx),
+                            );
+                        }
+                    })
+                }),
+                on_export: Some(wk_export.on_tx(move |_s, k, tx| {
+                    crate::native_export::export_text_file(
+                        body_export.clone(),
+                        export_name.clone(),
+                        ext.to_owned(),
+                        k.to_owned(),
+                        tx,
+                    );
+                })),
+            },
+            ctx.theme,
+        );
+        Some((caret_here || edit_active, bar))
+    } else {
+        None
+    };
     let source_start_line =
         (!is_live).then(|| ctx.document.text().offset_to_point(leaf.range.start).row as usize + 1);
     let mut base = leaf_element(
@@ -98,7 +255,7 @@ pub(super) fn render_default_leaf(
         ctx.theme,
         &ctx.sheet,
         is_live,
-        leaf_revealed,
+        effective_leaf_revealed,
         block_is_quote,
         ctx.caret.clone(),
         leaf_diags,
@@ -107,6 +264,7 @@ pub(super) fn render_default_leaf(
         inline_tools,
         code_lang_picker,
         code_overlay,
+        code_rich_actions,
         source_start_line,
         ctx.typography.font_family.as_deref(),
     );

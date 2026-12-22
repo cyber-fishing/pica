@@ -78,11 +78,13 @@ pub enum OverlayKind {
     SettingsOverlay = 28,
     /// Full-window surface overlay: Syntax Studio (blocks document writes, passes keys to surface).
     SyntaxStudioOverlay = 29,
+    /// Rank 7j: Z-axis floating draft editor for atomic rich blocks (Math, Mermaid, Code, Image).
+    RichBlockEditor = 30,
 }
 
 impl OverlayKind {
     /// All overlay variants in strict highest-to-lowest z-order.
-    pub const ALL_BY_Z_DESC: [Self; 30] = [
+    pub const ALL_BY_Z_DESC: [Self; 31] = [
         Self::TabOverflow,
         Self::TabContextMenu,
         Self::PluginApprovalModal,
@@ -106,6 +108,7 @@ impl OverlayKind {
         Self::SiteVisibility,
         Self::FilesDialog,
         Self::SyntaxStudioGuard,
+        Self::RichBlockEditor,
         Self::ExportDrawer,
         Self::QuickOpen,
         Self::CommandPalette,
@@ -137,7 +140,8 @@ impl OverlayKind {
             | Self::SiteExport
             | Self::SiteVisibility
             | Self::FilesDialog
-            | Self::SyntaxStudioGuard => "WorkspaceModal",
+            | Self::SyntaxStudioGuard
+            | Self::RichBlockEditor => "WorkspaceModal",
             Self::ExportDrawer => "ExportDrawer",
             Self::QuickOpen => "QuickOpen",
             Self::CommandPalette => "CommandPalette",
@@ -174,6 +178,7 @@ impl OverlayKind {
             Self::SiteVisibility => "site_visibility",
             Self::FilesDialog => "files_dialog",
             Self::SyntaxStudioGuard => "syntax_studio_guard",
+            Self::RichBlockEditor => "rich_block_editor",
             Self::ExportDrawer => "export_drawer",
             Self::QuickOpen => "quick_open",
             Self::CommandPalette => "command_palette",
@@ -207,6 +212,7 @@ impl OverlayKind {
                 | Self::SiteExport
                 | Self::SiteVisibility
                 | Self::FilesDialog
+                | Self::RichBlockEditor
                 | Self::ExportDrawer
                 | Self::QuickOpen
                 | Self::CommandPalette
@@ -453,6 +459,18 @@ pub fn resolve_overlay_key(
         }
         return OverlayKeyResolution::DelegateToMountedOverlay {
             owner: OverlayKind::SyntaxStudioGuard,
+        };
+    }
+
+    if overlays.is_active(OverlayKind::RichBlockEditor) {
+        if input.is_escape {
+            return OverlayKeyResolution::CloseOverlay {
+                kind: OverlayKind::RichBlockEditor,
+                restore_focus: true,
+            };
+        }
+        return OverlayKeyResolution::DelegateToMountedOverlay {
+            owner: OverlayKind::RichBlockEditor,
         };
     }
 

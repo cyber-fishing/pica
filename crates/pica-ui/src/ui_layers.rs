@@ -35,6 +35,7 @@ pub(crate) enum ActiveModalLayer {
     SiteExport,
     FilesDialog,
     SyntaxStudioGuard,
+    RichBlockEditor,
     ExportDrawer,
     QuickOpen,
     CommandPalette,
@@ -132,6 +133,9 @@ pub(crate) fn resolve_window_modal(
     }
     if window.syntax_studio.pending_guard.is_some() {
         return Some(ActiveModalLayer::SyntaxStudioGuard);
+    }
+    if sub.rich_editor.is_open() {
+        return Some(ActiveModalLayer::RichBlockEditor);
     }
     if sub.export_panel.is_open() {
         return Some(ActiveModalLayer::ExportDrawer);
@@ -271,6 +275,9 @@ impl WindowState {
         }
         if keep != Some(ActiveModalLayer::SiteVisibility) {
             self.sub.site_visibility.close();
+        }
+        if keep != Some(ActiveModalLayer::RichBlockEditor) {
+            self.sub.rich_editor.cancel();
         }
     }
 }

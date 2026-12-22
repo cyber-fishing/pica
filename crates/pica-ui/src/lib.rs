@@ -77,6 +77,9 @@ mod resource_viewer;
 mod review;
 #[cfg(test)]
 mod review_artifact_tests;
+mod rich_editor;
+#[cfg(test)]
+mod rich_editor_tests;
 mod rich_islands;
 mod search_host;
 mod serve_host;

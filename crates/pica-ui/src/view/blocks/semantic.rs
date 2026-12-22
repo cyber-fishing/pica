@@ -100,18 +100,33 @@ pub(super) fn render_semantic_leaf(
         return LeafRenderOutcome::Rendered(wrap_leaf(hr_el));
     }
 
-    if ctx.math_enabled && matches!(leaf.kind, LeafKind::MathBlock) && !leaf_revealed {
-        return LeafRenderOutcome::Rendered(wrap_leaf(render_math_block_leaf(ctx, block, leaf)));
+    if ctx.math_enabled
+        && is_live
+        && matches!(leaf.kind, LeafKind::MathBlock)
+        && (!leaf_revealed
+            || crate::rich_editor::has_closing_math_fence(
+                ctx.document.text().slice(leaf.range.clone()).as_ref(),
+            ))
+    {
+        return LeafRenderOutcome::Rendered(wrap_leaf(render_math_block_leaf(
+            ctx, block, leaf, caret_here,
+        )));
     }
 
     if ctx.mermaid_enabled
-        && !leaf_revealed
+        && is_live
         && let LeafKind::CodeBlock {
             language: Some(lang),
         } = &leaf.kind
         && is_mermaid_language(lang)
+        && (!leaf_revealed
+            || crate::rich_editor::has_closing_code_fence(
+                ctx.document.text().slice(leaf.range.clone()).as_ref(),
+            ))
     {
-        return LeafRenderOutcome::Rendered(wrap_leaf(render_mermaid_leaf(ctx, block, leaf)));
+        return LeafRenderOutcome::Rendered(wrap_leaf(render_mermaid_leaf(
+            ctx, block, leaf, caret_here,
+        )));
     }
 
     if let Some(table_el) =
@@ -203,6 +218,7 @@ pub(super) fn render_semantic_leaf(
         ctx,
         block,
         leaf,
+        caret_here,
         leaf_revealed,
         outer.is_quote,
         display,

@@ -9,7 +9,11 @@
 
 mod native;
 mod zoom;
-use zoom::{measured_lens, zoom_toolbar};
+pub(crate) use native::render_mermaid_svg;
+use zoom::{
+    append_card_actions, attach_edit_press, diagram_a11y_label, error_fallback_card,
+    loading_placeholder_card, measured_lens, zoom_toolbar,
+};
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -717,27 +721,6 @@ impl MermaidStore {
         }
     }
 
-    /// Intrinsic `[width, height]` of a cached Mermaid diagram, falling back to
-    /// the last ready render for `diagram_key` while re-rendering mid-keystroke.
-    #[must_use]
-    pub(crate) fn cached_intrinsic_size_for_key(
-        &self,
-        diagram_key: &str,
-        source: &str,
-        theme: WorkbenchTheme,
-    ) -> Option<[f32; 2]> {
-        let mut inner = lock(&self.shared.inner);
-        let key = MermaidKey::new(source.trim(), theme, inner.epoch);
-        if let Some(Slot::Ready(diagram)) = inner.cache.get(&key) {
-            return Some(diagram.size);
-        }
-        inner
-            .last_ready
-            .get(diagram_key)
-            .filter(|(dark, _)| *dark == theme.dark)
-            .map(|(_, d)| d.size)
-    }
-
     /// Renders a Mermaid diagram (interactive `ZoomPan` when wider than `max_width`),
     /// framelessly when both `on_edit` and `on_export_png` are `None`.
     #[must_use]
@@ -753,7 +736,59 @@ impl MermaidStore {
         on_edit: Option<impl Fn(&mut S, &mut Tx) + Clone + 'static>,
         on_export_png: Option<impl Fn(&mut S, &mut Tx) + Clone + 'static>,
     ) -> El {
-        let frameless = on_edit.is_none() && on_export_png.is_none();
+        self.render_zoomable_card_inner(
+            diagram_key,
+            source,
+            theme,
+            max_width,
+            zoom,
+            zoom_lens,
+            on_edit,
+            on_export_png,
+            None,
+        )
+    }
+
+    #[must_use]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn render_zoomable_card_with_actions<S: 'static>(
+        &self,
+        diagram_key: &str,
+        source: &str,
+        theme: WorkbenchTheme,
+        max_width: f32,
+        zoom: Option<&ZoomPan>,
+        zoom_lens: impl for<'a> Fn(&'a mut S) -> &'a mut ZoomPan + Clone + 'static,
+        on_select: Option<impl Fn(&mut S, &mut Tx) + Clone + 'static>,
+        actions: El,
+    ) -> El {
+        self.render_zoomable_card_inner(
+            diagram_key,
+            source,
+            theme,
+            max_width,
+            zoom,
+            zoom_lens,
+            on_select,
+            None::<fn(&mut S, &mut Tx)>,
+            Some(actions),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_zoomable_card_inner<S: 'static>(
+        &self,
+        diagram_key: &str,
+        source: &str,
+        theme: WorkbenchTheme,
+        max_width: f32,
+        zoom: Option<&ZoomPan>,
+        zoom_lens: impl for<'a> Fn(&'a mut S) -> &'a mut ZoomPan + Clone + 'static,
+        on_edit: Option<impl Fn(&mut S, &mut Tx) + Clone + 'static>,
+        on_export_png: Option<impl Fn(&mut S, &mut Tx) + Clone + 'static>,
+        extra_actions: Option<El>,
+    ) -> El {
+        let frameless = on_edit.is_none() && on_export_png.is_none() && extra_actions.is_none();
         let viewport_w = sanitize_viewport_width(max_width);
         let trimmed = source.trim();
         let outcome = match self.lookup_or_schedule(source, trimmed, theme) {
@@ -790,23 +825,28 @@ impl MermaidStore {
                         .padding(if frameless { 4.0 } else { 12.0 })
                         .items_center()
                         .child(diagram.drawing(w, h));
-                    if on_export_png.is_some() {
+                    if on_export_png.is_some() || extra_actions.is_some() {
                         let kit = theme.kit();
-                        let header = append_card_actions(
-                            row()
-                                .key(format!("{diagram_key}-header"))
-                                .w_full()
-                                .px(4.0)
-                                .py(4.0)
-                                .gap(6.0)
-                                .items_center()
-                                .child(text("Mermaid").font(theme.mono_xs).color(theme.muted))
-                                .child(spacer()),
-                            diagram_key,
-                            &kit,
-                            on_export_png,
-                            on_edit.clone(),
-                        );
+                        let mut header = row()
+                            .key(format!("{diagram_key}-header"))
+                            .w_full()
+                            .px(4.0)
+                            .py(4.0)
+                            .gap(6.0)
+                            .items_center()
+                            .child(text("Mermaid").font(theme.mono_xs).color(theme.muted))
+                            .child(spacer());
+                        if let Some(actions) = extra_actions {
+                            header = header.child(actions);
+                        } else {
+                            header = append_card_actions(
+                                header,
+                                diagram_key,
+                                &kit,
+                                on_export_png,
+                                on_edit.clone(),
+                            );
+                        }
                         let body = attach_edit_press(capture_body, on_edit);
                         return col()
                             .key(diagram_key.to_owned())
@@ -864,6 +904,7 @@ impl MermaidStore {
                     zoom_lens,
                     on_edit,
                     on_export_png,
+                    extra_actions,
                 );
                 let mut container = col()
                     .key(diagram_key.to_owned())
@@ -880,14 +921,44 @@ impl MermaidStore {
                 }
                 container
             }
-            LookupResult::Failed(message) => attach_edit_press(
-                error_fallback_card(diagram_key, trimmed, &message, theme),
-                on_edit,
-            ),
-            LookupResult::Pending => attach_edit_press(
-                loading_placeholder_card(diagram_key, trimmed, theme),
-                on_edit,
-            ),
+            LookupResult::Failed(message) => {
+                let mut card = error_fallback_card(diagram_key, trimmed, &message, theme);
+                if let Some(actions) = extra_actions {
+                    card = col()
+                        .w_full()
+                        .child(
+                            row()
+                                .w_full()
+                                .px(4.0)
+                                .py(4.0)
+                                .items_center()
+                                .child(text("Mermaid").font(theme.mono_xs).color(theme.muted))
+                                .child(spacer())
+                                .child(actions),
+                        )
+                        .child(card);
+                }
+                attach_edit_press(card, on_edit)
+            }
+            LookupResult::Pending => {
+                let mut card = loading_placeholder_card(diagram_key, trimmed, theme);
+                if let Some(actions) = extra_actions {
+                    card = col()
+                        .w_full()
+                        .child(
+                            row()
+                                .w_full()
+                                .px(4.0)
+                                .py(4.0)
+                                .items_center()
+                                .child(text("Mermaid").font(theme.mono_xs).color(theme.muted))
+                                .child(spacer())
+                                .child(actions),
+                        )
+                        .child(card);
+                }
+                attach_edit_press(card, on_edit)
+            }
         }
     }
 
@@ -1065,120 +1136,6 @@ fn validate_source_bounds(raw: &str, trimmed: &str) -> Option<String> {
         return Some(MermaidError::Empty.to_string());
     }
     None
-}
-
-fn diagram_a11y_label(trimmed: &str) -> String {
-    let header = trimmed
-        .lines()
-        .find(|line| !line.trim().is_empty() && !line.trim().starts_with("%%"))
-        .and_then(|line| line.split_whitespace().next())
-        .unwrap_or("diagram");
-    format!("Mermaid {header} diagram")
-}
-
-fn attach_edit_press<S: 'static>(
-    card: El,
-    on_edit: Option<impl Fn(&mut S, &mut Tx) + 'static>,
-) -> El {
-    if let Some(cb) = on_edit {
-        card.cursor(Cursor::Pointer)
-            .on_press(move |s: &mut S, tx: &mut Tx| cb(s, tx))
-    } else {
-        card
-    }
-}
-
-fn loading_placeholder_card(diagram_key: &str, trimmed: &str, theme: WorkbenchTheme) -> El {
-    let label = diagram_a11y_label(trimmed);
-    let status = tr("mermaid.rendering");
-    island_placeholder_shell(
-        Some(diagram_key.to_owned()),
-        "status",
-        format!("{label}: {status}"),
-        4.0,
-        theme,
-    )
-    .h(LOADING_PLACEHOLDER_HEIGHT)
-    .px(12.0)
-    .py(10.0)
-    .gap(6.0)
-    .items_center()
-    .justify_center()
-    .child(text("Mermaid").font(theme.mono_xs).color(theme.muted))
-    .child(text(status).font(theme.detail).color(theme.muted))
-}
-
-fn append_card_actions<S: 'static>(
-    mut bar: El,
-    diagram_key: &str,
-    kit: &rune_kit::Kit,
-    on_export_png: Option<impl Fn(&mut S, &mut Tx) + 'static>,
-    on_edit: Option<impl Fn(&mut S, &mut Tx) + 'static>,
-) -> El {
-    if let Some(export_cb) = on_export_png {
-        bar = bar.child(
-            Button::new(tr("editor.export_png"))
-                .variant(ButtonVariant::GhostMuted)
-                .control_size(ControlSize::Small)
-                .on_press(move |s: &mut S, tx: &mut Tx| export_cb(s, tx))
-                .build(kit)
-                .key(format!("{diagram_key}-export-png")),
-        );
-    }
-    if let Some(cb) = on_edit {
-        bar = bar.child(
-            Button::new(tr("status.source"))
-                .variant(ButtonVariant::GhostMuted)
-                .control_size(ControlSize::Small)
-                .on_press(move |s: &mut S, tx: &mut Tx| cb(s, tx))
-                .build(kit),
-        );
-    }
-    bar
-}
-
-fn error_fallback_card(
-    diagram_key: &str,
-    source: &str,
-    error_message: &str,
-    theme: WorkbenchTheme,
-) -> El {
-    let heading = tr("mermaid.render_failed");
-    let badge = island_warning_badge("Mermaid", theme);
-    island_error_shell(
-        Some(format!("{diagram_key}-error")),
-        format!("{heading}: {error_message}"),
-        theme.warning.alpha(0.45),
-        6.0,
-        12.0,
-        10.0,
-        theme,
-    )
-    .child(
-        row()
-            .w_full()
-            .gap(8.0)
-            .items_center()
-            .child(badge)
-            .child(text(heading).font(theme.ui).color(theme.ink).a11y_hidden()),
-    )
-    .child(
-        text(error_message)
-            .font(theme.detail)
-            .color(theme.error)
-            .wrap_anywhere(),
-    )
-    .child(
-        text(if source.is_empty() {
-            "(empty mermaid block)"
-        } else {
-            source
-        })
-        .w_full()
-        .font(theme.source)
-        .color(theme.muted)
-        .wrap_anywhere(),
-    )
 }
 
 #[cfg(test)]

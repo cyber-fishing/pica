@@ -428,12 +428,75 @@ editor:
   export_png_title:
     en: "Save PNG Image"
     zh-CN: "保存 PNG 图片"
+  export_svg:
+    en: "Export SVG"
+    zh-CN: "导出 SVG"
+  export_svg_title:
+    en: "Save SVG Image"
+    zh-CN: "保存 SVG 矢量图"
+  export_file:
+    en: "Export file"
+    zh-CN: "导出文件"
+  export_file_title:
+    en: "Save File"
+    zh-CN: "导出文件"
+  edit_object:
+    en: "Edit"
+    zh-CN: "编辑"
+  copy_source:
+    en: "Copy source"
+    zh-CN: "复制源码"
+  copy_image_link:
+    en: "Copy image Markdown"
+    zh-CN: "复制图片链接"
+  export_image:
+    en: "Export image"
+    zh-CN: "导出图片"
+  rich_editor_math:
+    en: "Edit Math Block"
+    zh-CN: "编辑公式块"
+  rich_editor_mermaid:
+    en: "Edit Mermaid Diagram"
+    zh-CN: "编辑 Mermaid 图"
+  rich_editor_code:
+    en: "Edit Code Block"
+    zh-CN: "编辑代码块"
+  rich_editor_image:
+    en: "Edit Image"
+    zh-CN: "编辑图片"
+  rich_editor_apply:
+    en: "Apply"
+    zh-CN: "应用"
+  rich_editor_cancel:
+    en: "Cancel"
+    zh-CN: "取消"
+  rich_editor_modified:
+    en: "Modified"
+    zh-CN: "已修改"
+  rich_editor_updating:
+    en: "Updating preview…"
+    zh-CN: "预览更新中…"
+  rich_editor_alt:
+    en: "Alt text"
+    zh-CN: "替代文本 (Alt)"
+  rich_editor_dest:
+    en: "Path or URL"
+    zh-CN: "路径或链接"
+  rich_editor_width:
+    en: "Width"
+    zh-CN: "显示宽度"
+  rich_editor_lang:
+    en: "Language"
+    zh-CN: "语言"
+  rich_editor_conflict:
+    en: "Document changed while editing; please reopen the block."
+    zh-CN: "编辑期间文档已变化，请重新打开该块。"
   export_png_saved:
-    en: "Exported PNG: %{path}"
-    zh-CN: "已导出 PNG：%{path}"
+    en: "Exported: %{path}"
+    zh-CN: "已导出：%{path}"
   export_png_failed:
-    en: "PNG export failed: %{reason}"
-    zh-CN: "导出 PNG 失败：%{reason}"
+    en: "Export failed: %{reason}"
+    zh-CN: "导出失败：%{reason}"
   print_unsupported:
     en: "Printing is not supported in this environment."
     zh-CN: "当前环境不支持系统打印。"

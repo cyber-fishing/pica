@@ -1061,9 +1061,12 @@ $$
     assert!(rt.active_text().contains("![架构示意图|50%](diagram.svg)"));
     rt.click_frame("inspector-image-source");
     assert!(
-        rt.has_text("![架构示意图|50%](diagram.svg)"),
-        "source action should reveal Markdown"
+        rt.has_key("rich-editor-dialog"),
+        "source action on standalone image should open Z-axis floating draft editor"
     );
+    audit_runtime(&rt).assert_clean("rl-image-floating-editor");
+    rt.click_frame("rich-editor-cancel");
+    assert!(!rt.has_key("rich-editor-dialog"));
     assert!(rt.state.undo());
     rt.step();
     assert!(rt.active_text().contains("![架构示意图](diagram.svg)"));

@@ -480,11 +480,19 @@ $$
     );
     audit_runtime(&rt).assert_clean("after-code-copy-click");
 
-    // 2. Live math editing preview appears beneath revealed $$ ... $$ block with zero overlap.
+    // 2. Display math stays rendered atomically when caret touches it; explicit Enter opens
+    //    the Z-axis floating draft editor with rendered preview and zero layout violations.
     rt.place_caret_at("\\int_0^1");
     settle_math_and_layout(&mut rt);
-    assert!(rt.has_key_prefix("math-live-preview-"));
-    audit_runtime(&rt).assert_clean("live-math-block-edit-preview");
+    assert!(!rt.has_key_prefix("math-live-preview-"));
+    rt.focus_editor();
+    rt.press_key(rune::Key::Enter);
+    settle_math_and_layout(&mut rt);
+    assert!(rt.has_key("rich-editor-dialog"));
+    audit_runtime(&rt).assert_clean("live-math-block-floating-editor");
+    rt.click_frame("rich-editor-cancel");
+    settle_math_and_layout(&mut rt);
+    assert!(!rt.has_key("rich-editor-dialog"));
 
     // 3. IME Preedit in normal prose does not trigger math preview; inside `$math$` mounts immediately.
     rt.place_caret_at("粗体中文");
@@ -1038,59 +1046,51 @@ fn issue_522_block_math_live_preview_overlay_no_width_collapse_and_single_border
         let mut rt = boot_audit(&[("ucb.md", md)], "ucb.md", (1240.0, 900.0), dark);
         settle_math_and_layout(&mut rt);
 
-        // 1. Auto-numbered UCB formula `$$ ... $$` -> `(1)`.
+        // 1. Auto-numbered UCB formula `$$ ... $$` -> `(1)` inside Z-axis floating editor.
+        let scroll_before = rt.element_rect("document-scroll");
         rt.place_caret_at(r"\sqrt{\frac{\ln t}{N_t(a)}}");
+        rt.focus_editor();
+        rt.press_key(rune::Key::Enter);
+        settle_math_and_layout(&mut rt);
         audit_runtime(&rt).assert_clean(&format!("issue-522-ucb-preview-{mode_name}"));
+        assert_eq!(
+            rt.element_rect("document-scroll"),
+            scroll_before,
+            "Z-axis floating math editor must not shrink or shift document-scroll"
+        );
         let els = rt.elements();
-        let card = els
+        let dialog = els
             .iter()
-            .find(|e| !e.exiting && key_of(e).starts_with("math-live-preview-b"))
-            .expect("math-live-preview-b* overlay must mount when caret enters $$ block");
-        let card_rect = AuditRect::from_raw(card.rect);
+            .find(|e| !e.exiting && key_of(e) == "rich-editor-dialog")
+            .expect("rich-editor-dialog must mount on Enter over $$ block");
+        let dialog_rect = AuditRect::from_raw(dialog.rect);
         assert!(
-            card.fill.a >= 0.99 && card.border_color.is_some() && card.backdrop_blur == 0.0,
-            "preview card must be a single opaque solid surface without backdrop blur: fill={:?}, border={:?}, blur={}",
-            card.fill,
-            card.border_color,
-            card.backdrop_blur
+            dialog.fill.a >= 0.99 && dialog.border_color.is_some() && dialog.backdrop_blur == 0.0,
+            "floating editor dialog must be a single opaque solid surface without backdrop blur: fill={:?}, border={:?}, blur={}",
+            dialog.fill,
+            dialog.border_color,
+            dialog.backdrop_blur
         );
-
-        let inner_img = els
-            .iter()
-            .find(|e| !e.exiting && e.role == "img" && e.path.starts_with(&card.path))
-            .expect("inner role=img container must mount inside math-live-preview-b*");
-        assert!(
-            inner_img.border_color.is_none() && inner_img.fill.a <= 0.01,
-            "floating preview inner container must not paint a duplicate nested border or fill: fill={:?}, border={:?}",
-            inner_img.fill,
-            inner_img.border_color
-        );
-
         let raster = els
             .iter()
-            .find(|e| !e.exiting && key_of(e) == "math-raster-px" && e.path.starts_with(&card.path))
-            .expect("math-raster-px must mount inside math-live-preview-b*");
+            .find(|e| {
+                !e.exiting && key_of(e) == "math-raster-px" && e.path.starts_with(&dialog.path)
+            })
+            .expect("math-raster-px must mount inside rich-editor-dialog");
         let raster_rect = AuditRect::from_raw(raster.rect);
         let raster_vis = AuditRect::from_raw(raster.visible);
         assert!(
-            raster_rect.w >= 40.0 && raster_rect.h >= 12.0,
-            "math-raster-px must have non-collapsed layout size, got {:?}",
-            raster.rect
-        );
-        assert!(
-            raster_vis.w >= 40.0 && raster_vis.h >= 12.0 && raster_vis.w >= raster_rect.w - 1.5,
-            "math-raster-px must be fully visible (not clipped to 0px by scroll_x), rect={:?}, visible={:?}, card={:?}",
+            raster_rect.w >= 40.0 && raster_rect.h >= 12.0 && raster_vis.w >= 40.0,
+            "math-raster-px must have visible non-collapsed size, rect={:?}, visible={:?}",
             raster.rect,
-            raster.visible,
-            card.rect
+            raster.visible
         );
-
         let tag = els
             .iter()
             .find(|e| {
-                !e.exiting && e.path.starts_with(&card.path) && key_of(e) == "math-preview-eq-num"
+                !e.exiting && e.path.starts_with(&dialog.path) && key_of(e) == "math-preview-eq-num"
             })
-            .expect("auto-numbered equation tag (1) must mount inside math-live-preview-b*");
+            .expect("auto-numbered equation tag (1) must mount inside rich-editor-dialog");
         let tag_text = els
             .iter()
             .find(|e| {
@@ -1102,42 +1102,39 @@ fn issue_522_block_math_live_preview_overlay_no_width_collapse_and_single_border
         assert!(
             !raster_rect.overlaps(tag_rect, 0.5)
                 && !raster_rect.overlaps(tag_text_rect, 0.5)
-                && raster_rect.right() <= tag_rect.x + 0.5,
-            "equation number {:?} must sit cleanly to the right of math-raster-px {:?} without overlap",
+                && raster_rect.right() <= tag_rect.x + 0.5
+                && dialog_rect.contains(raster_rect, 1.0)
+                && dialog_rect.contains(tag_rect, 1.0),
+            "equation number {:?} and math-raster-px {:?} must fit cleanly inside dialog {:?}",
             tag.rect,
-            raster.rect
-        );
-        assert!(
-            !els.iter().any(|e| !e.exiting
-                && e.path.starts_with(&card.path)
-                && key_of(e) == "math-preview-scroll-x"),
-            "non-overflowing UCB preview must not wrap formula in unnecessary scroll_x lane"
-        );
-        assert!(
-            card_rect.contains(raster_rect, 1.0) && card_rect.contains(tag_rect, 1.0),
-            "both math-raster-px {:?} and equation number {:?} must stay contained inside preview card {:?}",
             raster.rect,
-            tag.rect,
-            card.rect
+            dialog.rect
         );
+        rt.click_frame("rich-editor-cancel");
+        settle_math_and_layout(&mut rt);
 
-        // 2. Explicit `\tag{2.7}` formula.
+        // 2. Explicit `\tag{2.7}` formula inside Z-axis floating editor.
         rt.place_caret_at(r"\gamma v_*(s')");
+        rt.focus_editor();
+        rt.press_key(rune::Key::Enter);
+        settle_math_and_layout(&mut rt);
         audit_runtime(&rt).assert_clean(&format!("issue-522-explicit-tag-preview-{mode_name}"));
         let els = rt.elements();
-        let card = els
+        let dialog = els
             .iter()
-            .find(|e| !e.exiting && key_of(e).starts_with("math-live-preview-b"))
-            .expect("explicit-tag math-live-preview-b* must mount");
-        let card_rect = AuditRect::from_raw(card.rect);
+            .find(|e| !e.exiting && key_of(e) == "rich-editor-dialog")
+            .expect("explicit-tag rich-editor-dialog must mount");
+        let dialog_rect = AuditRect::from_raw(dialog.rect);
         let raster = els
             .iter()
-            .find(|e| !e.exiting && key_of(e) == "math-raster-px" && e.path.starts_with(&card.path))
+            .find(|e| {
+                !e.exiting && key_of(e) == "math-raster-px" && e.path.starts_with(&dialog.path)
+            })
             .expect("explicit-tag math-raster-px must mount");
         let tag_text = els
             .iter()
             .find(|e| {
-                !e.exiting && e.path.starts_with(&card.path) && e.text.as_deref() == Some("(2.7)")
+                !e.exiting && e.path.starts_with(&dialog.path) && e.text.as_deref() == Some("(2.7)")
             })
             .expect("explicit tag '(2.7)' must mount inside preview");
         let raster_rect = AuditRect::from_raw(raster.rect);
@@ -1146,38 +1143,50 @@ fn issue_522_block_math_live_preview_overlay_no_width_collapse_and_single_border
             raster_rect.w >= 40.0
                 && raster.visible[2] >= 40.0
                 && !raster_rect.overlaps(tag_text_rect, 0.5)
-                && card_rect.contains(raster_rect, 1.0)
-                && card_rect.contains(tag_text_rect, 1.0),
-            "explicit-tag preview geometry invalid: card={:?}, raster={:?}, vis={:?}, tag={:?}",
-            card.rect,
+                && dialog_rect.contains(raster_rect, 1.0)
+                && dialog_rect.contains(tag_text_rect, 1.0),
+            "explicit-tag preview geometry invalid: dialog={:?}, raster={:?}, vis={:?}, tag={:?}",
+            dialog.rect,
             raster.rect,
             raster.visible,
             tag_text.rect
         );
+        rt.click_frame("rich-editor-cancel");
+        settle_math_and_layout(&mut rt);
 
-        // 3. Ultra-wide formula overflowing `max_card_w` uses fixed-width `scroll_x` lane (never 0px).
-        rt.place_caret_at(r"\mathcal{L}(\theta)");
-        audit_runtime(&rt).assert_clean(&format!("issue-522-wide-scroll-preview-{mode_name}"));
-        let els = rt.elements();
-        let card = els
+        // 3. Ultra-wide formula overflowing preview width uses scroll_x lane inside dialog
+        //    (verified at a 660pt viewport where the floating dialog is narrower than the formula).
+        let mut wide_rt = boot_audit(&[("ucb.md", md)], "ucb.md", (660.0, 720.0), dark);
+        settle_math_and_layout(&mut wide_rt);
+        wide_rt.place_caret_at(r"\mathcal{L}(\theta)");
+        wide_rt.focus_editor();
+        wide_rt.press_key(rune::Key::Enter);
+        settle_math_and_layout(&mut wide_rt);
+        audit_runtime(&wide_rt).assert_clean(&format!("issue-522-wide-scroll-preview-{mode_name}"));
+        let els = wide_rt.elements();
+        let dialog = els
             .iter()
-            .find(|e| !e.exiting && key_of(e).starts_with("math-live-preview-b"))
-            .expect("wide math-live-preview-b* must mount");
-        let card_rect = AuditRect::from_raw(card.rect);
+            .find(|e| !e.exiting && key_of(e) == "rich-editor-dialog")
+            .expect("wide rich-editor-dialog must mount");
+        let dialog_rect = AuditRect::from_raw(dialog.rect);
         let raster = els
             .iter()
-            .find(|e| !e.exiting && key_of(e) == "math-raster-px" && e.path.starts_with(&card.path))
+            .find(|e| {
+                !e.exiting && key_of(e) == "math-raster-px" && e.path.starts_with(&dialog.path)
+            })
             .expect("wide math-raster-px must mount");
         let tag = els
             .iter()
             .find(|e| {
-                !e.exiting && e.path.starts_with(&card.path) && key_of(e) == "math-preview-eq-num"
+                !e.exiting && e.path.starts_with(&dialog.path) && key_of(e) == "math-preview-eq-num"
             })
             .expect("wide formula tag (2) must mount");
         let scroll_lane = els
             .iter()
             .find(|e| {
-                !e.exiting && e.path.starts_with(&card.path) && key_of(e) == "math-preview-scroll-x"
+                !e.exiting
+                    && e.path.starts_with(&dialog.path)
+                    && key_of(e) == "math-preview-scroll-x"
             })
             .expect("overflowing wide formula must mount fixed-width math-preview-scroll-x lane");
         assert!(
@@ -1187,35 +1196,42 @@ fn issue_522_block_math_live_preview_overlay_no_width_collapse_and_single_border
             scroll_lane.scroll_axes
         );
         let tag_rect = AuditRect::from_raw(tag.rect);
-        assert!(card_rect.w <= 641.0);
         assert!(raster.rect[2] >= 200.0 && raster.visible[2] >= 200.0 && raster.visible[3] >= 12.0);
         assert!(
             AuditRect::from_raw(raster.visible).right() <= tag_rect.x + 1.0
-                && card_rect.contains(tag_rect, 1.0),
-            "clipped wide formula {:?} must not overlap equation tag {:?} inside card {:?}",
+                && dialog_rect.contains(tag_rect, 1.0),
+            "clipped wide formula {:?} must not overlap equation tag {:?} inside dialog {:?}",
             raster.visible,
             tag.rect,
-            card.rect
+            dialog.rect
         );
 
-        // 4. Syntax error formula (`Slot::Failed`) keeps readable non-zero width and single border.
+        // 4. Syntax error formula (`Slot::Failed`) keeps readable non-zero width inside dialog.
         rt.place_caret_at(r"\broken_unclosed{");
+        rt.focus_editor();
+        rt.press_key(rune::Key::Enter);
+        settle_math_and_layout(&mut rt);
         audit_runtime(&rt).assert_clean(&format!("issue-522-failed-preview-{mode_name}"));
         let els = rt.elements();
-        let card = els
+        let dialog = els
             .iter()
-            .find(|e| !e.exiting && key_of(e).starts_with("math-live-preview-b"))
-            .expect("failed math-live-preview-b* must mount");
+            .find(|e| !e.exiting && key_of(e) == "rich-editor-dialog")
+            .expect("failed rich-editor-dialog must mount");
         let err_region = els
             .iter()
-            .find(|e| !e.exiting && e.role == "region" && e.path.starts_with(&card.path))
+            .find(|e| !e.exiting && e.role == "region" && e.path.starts_with(&dialog.path))
             .expect("error region must mount inside failed preview");
-        assert!(card.rect[2] >= 180.0 && card.rect[3] >= 36.0);
-        assert!(err_region.border_color.is_none() && err_region.fill.a <= 0.01);
-        // 5. Tall multi-line `\begin{array}` block math (Policy Iteration algorithm) + Mermaid:
-        //    live edit preview docks side-by-side on wide windows (and at the bottom on narrow
-        //    windows) strictly outside `document-scroll`, never occluding raw source, never
-        //    climbing onto the titlebar, and never bleeding outside its clipped scroll pane.
+        assert!(
+            dialog.rect[2] >= 420.0
+                && err_region.border_color.is_none()
+                && err_region.fill.a <= 0.01
+        );
+        rt.click_frame("rich-editor-cancel");
+        settle_math_and_layout(&mut rt);
+
+        // 5. Tall multi-line `\begin{array}` block math + Mermaid open centered Z-axis
+        //    floating editor on BOTH wide (1200x680) and narrow (700x680) viewports without
+        //    shrinking `document-scroll` or overflowing the dialog.
         let tall_md = concat!(
             "Intro paragraph referencing $v_*$.\n\n",
             "$$\n",
@@ -1242,105 +1258,53 @@ fn issue_522_block_math_live_preview_overlay_no_width_collapse_and_single_border
             "```\n\n",
             "Trailing paragraph.\n",
         );
-        // 5a. Wide viewport -> docked RIGHT side-by-side split.
-        let mut tall_rt = boot_audit(&[("algo.md", tall_md)], "algo.md", (1200.0, 680.0), dark);
-        settle_math_and_layout(&mut tall_rt);
-        tall_rt.place_caret_at(r"\begin{array}");
-        settle_math_and_layout(&mut tall_rt);
-        audit_runtime(&tall_rt).assert_clean(&format!("tall-block-math-docked-right-{mode_name}"));
-        let tels = tall_rt.elements();
-        let scroll_vp = AuditRect::from_raw(
-            tels.iter()
-                .find(|e| !e.exiting && key_of(e) == "document-scroll")
-                .expect("document-scroll")
-                .rect,
-        );
-        let preview = tels
-            .iter()
-            .find(|e| !e.exiting && key_of(e).starts_with("math-live-preview-b"))
-            .expect("docked right math preview must mount");
-        let preview_rect = AuditRect::from_raw(preview.rect);
-        let raster = tels
-            .iter()
-            .find(|e| {
-                !e.exiting && key_of(e) == "math-raster-px" && e.path.starts_with(&preview.path)
-            })
-            .expect("tall math-raster-px must mount inside docked preview");
-        let raster_vis = AuditRect::from_raw(raster.visible);
-        let raw_leaf = tels
-            .iter()
-            .find(|e| {
-                !e.exiting
-                    && key_of(e).starts_with("leaf-")
-                    && e.text
-                        .as_deref()
-                        .is_some_and(|t| t.contains("\\begin{array}"))
-            })
-            .expect("revealed raw LaTeX leaf must mount");
-        let raw_rect = AuditRect::from_raw(raw_leaf.rect);
-        assert!(
-            preview_rect.x >= scroll_vp.right() - 1.0 && preview_rect.x >= raw_rect.right() - 1.0,
-            "docked right preview {:?} must sit strictly right of document-scroll {:?} and raw LaTeX {:?}",
-            preview.rect,
-            scroll_vp,
-            raw_leaf.rect
-        );
-        assert!(
-            preview_rect.y >= scroll_vp.y - 0.5,
-            "docked preview {:?} must never climb above document-scroll {:?}",
-            preview.rect,
-            scroll_vp
-        );
-        assert!(
-            preview_rect.contains(raster_vis, 1.5),
-            "visible math raster {:?} must stay strictly clipped inside docked preview {:?}",
-            raster.visible,
-            preview.rect
-        );
+        for (tag_name, size) in [("wide", (1200.0, 680.0)), ("narrow", (700.0, 680.0))] {
+            let mut tall_rt = boot_audit(&[("algo.md", tall_md)], "algo.md", size, dark);
+            settle_math_and_layout(&mut tall_rt);
+            let scroll_before = tall_rt.element_rect("document-scroll");
+            tall_rt.place_caret_at(r"\begin{array}");
+            tall_rt.focus_editor();
+            tall_rt.press_key(rune::Key::Enter);
+            settle_math_and_layout(&mut tall_rt);
+            audit_runtime(&tall_rt)
+                .assert_clean(&format!("tall-block-math-floating-{tag_name}-{mode_name}"));
+            assert_eq!(
+                tall_rt.element_rect("document-scroll"),
+                scroll_before,
+                "{tag_name}: floating math editor must preserve document-scroll rect"
+            );
+            let tels = tall_rt.elements();
+            let dlg = tels
+                .iter()
+                .find(|e| !e.exiting && key_of(e) == "rich-editor-dialog")
+                .expect("tall math dialog must mount");
+            let dlg_rect = AuditRect::from_raw(dlg.rect);
+            let raster = tels
+                .iter()
+                .find(|e| {
+                    !e.exiting && key_of(e) == "math-raster-px" && e.path.starts_with(&dlg.path)
+                })
+                .expect("tall math-raster-px must mount inside floating editor");
+            assert!(
+                dlg_rect.contains(AuditRect::from_raw(raster.visible), 1.5),
+                "visible math raster {:?} must stay clipped inside floating editor {:?}",
+                raster.visible,
+                dlg.rect
+            );
+            tall_rt.click_frame("rich-editor-cancel");
+            settle_math_and_layout(&mut tall_rt);
+            assert!(!tall_rt.has_key("rich-editor-dialog"));
 
-        // Clicking Done exits the $$ block and closes the docked preview pane.
-        tall_rt.click_frame("rich-preview-done");
-        settle_math_and_layout(&mut tall_rt);
-        assert!(
-            !tall_rt.has_key_prefix("math-live-preview-"),
-            "Done button must exit $$ edit mode and close docked preview"
-        );
-
-        // 5b. Editing a Mermaid fenced block mounts the live Mermaid preview docked on the right.
-        tall_rt.place_caret_at("A[high]");
-        settle_math_and_layout(&mut tall_rt);
-        assert!(
-            tall_rt.has_key_prefix("mermaid-live-preview-b"),
-            "editing Mermaid source must mount docked live Mermaid preview"
-        );
-        audit_runtime(&tall_rt).assert_clean(&format!("mermaid-docked-right-{mode_name}"));
-
-        // 5c. Narrow viewport -> docked BOTTOM split (strictly below document-scroll).
-        let mut narrow_rt = boot_audit(&[("algo.md", tall_md)], "algo.md", (700.0, 680.0), dark);
-        settle_math_and_layout(&mut narrow_rt);
-        narrow_rt.place_caret_at(r"\begin{array}");
-        settle_math_and_layout(&mut narrow_rt);
-        audit_runtime(&narrow_rt)
-            .assert_clean(&format!("tall-block-math-docked-bottom-{mode_name}"));
-        let nels = narrow_rt.elements();
-        let n_scroll = AuditRect::from_raw(
-            nels.iter()
-                .find(|e| !e.exiting && key_of(e) == "document-scroll")
-                .expect("narrow document-scroll")
-                .rect,
-        );
-        let n_preview = AuditRect::from_raw(
-            nels.iter()
-                .find(|e| !e.exiting && key_of(e).starts_with("math-live-preview-b"))
-                .expect("docked bottom math preview must mount")
-                .rect,
-        );
-        assert!(
-            n_preview.y >= n_scroll.bottom() - 1.0,
-            "narrow docked preview {:?} must sit strictly below document-scroll {:?}",
-            n_preview,
-            n_scroll
-        );
+            // Mermaid floating editor on same viewport.
+            tall_rt.place_caret_at("A[high]");
+            tall_rt.focus_editor();
+            tall_rt.press_key(rune::Key::Enter);
+            settle_math_and_layout(&mut tall_rt);
+            assert!(tall_rt.has_key("rich-editor-dialog"));
+            assert_eq!(tall_rt.element_rect("document-scroll"), scroll_before);
+            audit_runtime(&tall_rt)
+                .assert_clean(&format!("mermaid-floating-{tag_name}-{mode_name}"));
+        }
         let _ = FRAME_DT;
     }
 }

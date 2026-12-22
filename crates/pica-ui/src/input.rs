@@ -50,24 +50,28 @@ pub fn key<S: WindowHost>(state: &mut S, event: &KeyEvent, tx: &mut Tx) -> bool 
         }
         let up = matches!(event.key, Key::Up);
         if !event.mods.shift {
-            if !up && !tx.key_repeat() {
-                let clock = tx.clock();
-                let escaped = state
-                    .route(&key, |window| {
-                        if window.leave_trailing_block(pica_editor::commands::TrailingEscape::Down)
-                        {
-                            window.window.cancel_pending_pointer_hits();
-                            window.touch_caret(clock);
-                            true
-                        } else {
-                            false
-                        }
-                    })
-                    .unwrap_or(false);
-                if escaped {
-                    state.route(&key, |window| reveal_after_edit(window, tx));
-                    return true;
-                }
+            let clock = tx.clock();
+            let vertical_handled = state
+                .route(&key, |window| {
+                    if crate::rich_editor::guard::intercept_atomic_vertical_nav(
+                        window, up, false, tx,
+                    ) {
+                        return true;
+                    }
+                    if !up
+                        && !tx.key_repeat()
+                        && window.leave_trailing_block(pica_editor::commands::TrailingEscape::Down)
+                    {
+                        window.window.cancel_pending_pointer_hits();
+                        window.touch_caret(clock);
+                        return true;
+                    }
+                    false
+                })
+                .unwrap_or(false);
+            if vertical_handled {
+                state.route(&key, |window| reveal_after_edit(window, tx));
+                return true;
             }
             let table_handled = state
                 .route(&key, |window| {
@@ -226,6 +230,9 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
         .on_key_event(tx.key_modifier_state(), &event.key, tx.clock());
     if !state.editor_accepts_input(tx) {
         return false;
+    }
+    if let Some(handled) = crate::rich_editor::guard::intercept_atomic_rich_key(state, event, tx) {
+        return handled;
     }
     if state.is_composing() {
         let has_mod = event.mods.cmd || event.mods.alt || event.mods.ctrl || event.mods.logo;
@@ -422,14 +429,12 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
                 state.smart_insert_text(text)
             }
             Key::Enter | Key::Backspace | Key::Delete if has_shortcut_modifier => false,
-            Key::Enter => state.enter_interactive(event.mods.shift),
+            Key::Enter => {
+                crate::rich_editor::guard::enter_or_open_fence(state, event.mods.shift, tx)
+            }
             Key::Backspace => state.smart_backspace(),
             Key::Delete => state.delete_forward(),
-            Key::Left | Key::Right
-                if event.mods.cmd || event.mods.alt || event.mods.ctrl || event.mods.logo =>
-            {
-                false
-            }
+            Key::Left | Key::Right if has_shortcut_modifier => false,
             Key::Left => state.move_caret(Direction::Left, event.mods.shift),
             Key::Right => state.move_caret(Direction::Right, event.mods.shift),
             Key::Tab if !has_shortcut_modifier => state.structural_tab(event.mods.shift),
@@ -437,36 +442,7 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
             // Left/Right/PageUp/PageDown are claimed by the arms above; unmapped chords
             // still claim navigation keys so Rune's focus ring never reacts unexpectedly.
             Key::Up | Key::Down | Key::Home | Key::End | Key::PageUp | Key::PageDown => true,
-            Key::Escape if state.composition_text().is_some() => {
-                state.ime_cancel();
-                true
-            }
-            Key::Escape if state.window.sub.history_ui.open => {
-                state.window.sub.history_ui.open = false;
-                true
-            }
-            Key::Escape if state.window.sub.glossary_browser.open => {
-                state.window.sub.glossary_browser.close();
-                true
-            }
-            Key::Escape if state.window.sub.definition_popover.is_some() => {
-                state.window.sub.definition_popover = None;
-                true
-            }
-            Key::Escape if state.window.sub.spell.close_popover() => true,
-            Key::Escape if state.window.find.is_open() => {
-                state.close_find();
-                crate::window::shortcuts::restore_surface_focus(state.window, tx);
-                true
-            }
-            Key::Escape if state.window.sub.table_menu.active_cell.is_some() => {
-                let _ = state.window.step_and_apply_g3(
-                    pica_workbench::state_graph::g3_runtime::G3Event::ExitTableOrToRaw,
-                    false,
-                    None,
-                );
-                true
-            }
+            Key::Escape => handle_editor_escape(state, tx),
             _ => false,
         }
     };
@@ -481,6 +457,31 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
         reveal_after_edit(state, tx);
     }
     handled
+}
+
+fn handle_editor_escape(state: &mut WindowViewMut<'_>, tx: &mut Tx) -> bool {
+    if state.composition_text().is_some() {
+        state.ime_cancel();
+    } else if state.window.sub.history_ui.open {
+        state.window.sub.history_ui.open = false;
+    } else if state.window.sub.glossary_browser.open {
+        state.window.sub.glossary_browser.close();
+    } else if state.window.sub.definition_popover.is_some() {
+        state.window.sub.definition_popover = None;
+    } else if state.window.sub.spell.close_popover() {
+    } else if state.window.find.is_open() {
+        state.close_find();
+        crate::window::shortcuts::restore_surface_focus(state.window, tx);
+    } else if state.window.sub.table_menu.active_cell.is_some() {
+        let _ = state.window.step_and_apply_g3(
+            pica_workbench::state_graph::g3_runtime::G3Event::ExitTableOrToRaw,
+            false,
+            None,
+        );
+    } else {
+        return false;
+    }
+    true
 }
 
 /// Handles Rune's app-owned IME stream for the focused Pica editor (`App::on_ime`).
@@ -498,6 +499,11 @@ fn ime_window(state: &mut WindowViewMut<'_>, event: &Ime, tx: &mut Tx) -> bool {
     }
     if !state.editor_accepts_input(tx) || state.is_read_only() {
         return false;
+    }
+    if crate::rich_editor::guard::is_caret_in_atomic_rich_block(state)
+        && matches!(event, Ime::Preedit(..) | Ime::Commit(_))
+    {
+        return true;
     }
     let handled = match event {
         Ime::Preedit(text, cursor, clauses) => {
@@ -612,18 +618,17 @@ pub(crate) fn resolve_heading_shortcut(
     if !is_primary_shortcut(event, is_mac) || !event.mods.alt || event.mods.shift {
         return None;
     }
-    if let Some(code) = physical
-        && let Some(level) = match code {
-            PhysicalKeyCode::Digit0 | PhysicalKeyCode::Numpad0 => Some(0),
-            PhysicalKeyCode::Digit1 | PhysicalKeyCode::Numpad1 => Some(1),
-            PhysicalKeyCode::Digit2 | PhysicalKeyCode::Numpad2 => Some(2),
-            PhysicalKeyCode::Digit3 | PhysicalKeyCode::Numpad3 => Some(3),
-            PhysicalKeyCode::Digit4 | PhysicalKeyCode::Numpad4 => Some(4),
-            PhysicalKeyCode::Digit5 | PhysicalKeyCode::Numpad5 => Some(5),
-            PhysicalKeyCode::Digit6 | PhysicalKeyCode::Numpad6 => Some(6),
-            _ => None,
-        }
-    {
+    use PhysicalKeyCode as P;
+    if let Some(level) = physical.and_then(|c| match c {
+        P::Digit0 | P::Numpad0 => Some(0),
+        P::Digit1 | P::Numpad1 => Some(1),
+        P::Digit2 | P::Numpad2 => Some(2),
+        P::Digit3 | P::Numpad3 => Some(3),
+        P::Digit4 | P::Numpad4 => Some(4),
+        P::Digit5 | P::Numpad5 => Some(5),
+        P::Digit6 | P::Numpad6 => Some(6),
+        _ => None,
+    }) {
         return Some(level);
     }
     if let Some(ch @ '0'..='6') = key_base {
@@ -648,14 +653,15 @@ pub(crate) fn resolve_heading_shortcut(
 }
 
 fn match_shift_char(ch: char) -> Option<PrimaryShiftAction> {
+    use PrimaryShiftAction as A;
     match ch.to_ascii_lowercase() {
-        'x' => Some(PrimaryShiftAction::Strikethrough),
-        'h' => Some(PrimaryShiftAction::Highlight),
-        'k' => Some(PrimaryShiftAction::InsertLink),
-        '7' | '&' => Some(PrimaryShiftAction::OrderedList),
-        '8' | '*' => Some(PrimaryShiftAction::UnorderedList),
-        '9' | '(' => Some(PrimaryShiftAction::TaskList),
-        '.' | '>' => Some(PrimaryShiftAction::Blockquote),
+        'x' => Some(A::Strikethrough),
+        'h' => Some(A::Highlight),
+        'k' => Some(A::InsertLink),
+        '7' | '&' => Some(A::OrderedList),
+        '8' | '*' => Some(A::UnorderedList),
+        '9' | '(' => Some(A::TaskList),
+        '.' | '>' => Some(A::Blockquote),
         _ => None,
     }
 }
@@ -665,34 +671,27 @@ fn resolve_primary_shift_action(
     physical: Option<PhysicalKeyCode>,
     key_base: Option<char>,
 ) -> Option<PrimaryShiftAction> {
-    if let Some(code) = physical
-        && let Some(action) = match code {
-            PhysicalKeyCode::KeyX => Some(PrimaryShiftAction::Strikethrough),
-            PhysicalKeyCode::KeyH => Some(PrimaryShiftAction::Highlight),
-            PhysicalKeyCode::KeyK => Some(PrimaryShiftAction::InsertLink),
-            PhysicalKeyCode::Digit7 | PhysicalKeyCode::Numpad7 => {
-                Some(PrimaryShiftAction::OrderedList)
-            }
-            PhysicalKeyCode::Digit8 | PhysicalKeyCode::Numpad8 => {
-                Some(PrimaryShiftAction::UnorderedList)
-            }
-            PhysicalKeyCode::Digit9 | PhysicalKeyCode::Numpad9 => {
-                Some(PrimaryShiftAction::TaskList)
-            }
-            PhysicalKeyCode::Period => Some(PrimaryShiftAction::Blockquote),
-            _ => None,
-        }
-    {
-        return Some(action);
+    use PhysicalKeyCode as P;
+    use PrimaryShiftAction as A;
+    if let Some(a) = physical.and_then(|c| match c {
+        P::KeyX => Some(A::Strikethrough),
+        P::KeyH => Some(A::Highlight),
+        P::KeyK => Some(A::InsertLink),
+        P::Digit7 | P::Numpad7 => Some(A::OrderedList),
+        P::Digit8 | P::Numpad8 => Some(A::UnorderedList),
+        P::Digit9 | P::Numpad9 => Some(A::TaskList),
+        P::Period => Some(A::Blockquote),
+        _ => None,
+    }) {
+        return Some(a);
     }
-    key_base.and_then(match_shift_char).or_else(|| {
-        let ch = match &event.key {
-            Key::Command(c) => *c,
-            Key::Text(s) if s.chars().count() == 1 => s.chars().next()?,
-            _ => return None,
-        };
-        match_shift_char(ch)
-    })
+    key_base
+        .and_then(match_shift_char)
+        .or_else(|| match &event.key {
+            Key::Command(c) => match_shift_char(*c),
+            Key::Text(s) if s.chars().count() == 1 => s.chars().next().and_then(match_shift_char),
+            _ => None,
+        })
 }
 
 #[cfg(test)]

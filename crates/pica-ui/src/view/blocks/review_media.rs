@@ -561,12 +561,7 @@ pub(in crate::view) fn make_media_callbacks(
                                     .document(doc_id)
                                     .is_some_and(|doc| doc.revision() == doc_rev)
                             {
-                                if object_inspector_visible(w.window) {
-                                    w.select_buffer_range(range, false);
-                                } else {
-                                    let inside = BufferOffset::new(range.start.get() + 1);
-                                    w.select_buffer_range(inside..inside, false);
-                                }
+                                w.select_buffer_range(range, false);
                             }
                         });
                         tx.focus(s.active_editor_key(k), false);

@@ -541,8 +541,13 @@ fn mermaid_editing_with_large_font_large_margin_and_outline_never_squeezes_code(
             });
             settle_math_and_layout(&mut rt);
 
-            // Enter the Mermaid block right on `flowchart TD` (exact user caret position).
+            // Enter the Mermaid block via explicit Enter -> Z-axis floating editor opens
+            // without squeezing `document-reading-column` width at all.
+            let rc_before = rt.element("document-reading-column");
+            let content_w_before = rc_before.rect[2] - rc_before.inset[0] - rc_before.inset[2];
             rt.place_caret_at("flowchart TD");
+            rt.focus_editor();
+            rt.press_key(rune::Key::Enter);
             settle_math_and_layout(&mut rt);
 
             let tag = format!(
@@ -552,18 +557,14 @@ fn mermaid_editing_with_large_font_large_margin_and_outline_never_squeezes_code(
             super::audit_runtime(&rt).assert_clean(&tag);
 
             assert!(
-                rt.has_key_prefix("mermaid-live-preview-b"),
-                "{tag}: Mermaid live preview must mount"
+                rt.has_key("rich-editor-dialog"),
+                "{tag}: Z-axis floating Mermaid editor must mount"
             );
-            let scroll = rt.element_rect("document-scroll");
             let rc = rt.element("document-reading-column");
             let content_w = rc.rect[2] - rc.inset[0] - rc.inset[2];
             assert!(
-                content_w >= 540.0,
-                "{tag}: active editor content width {content_w:.1}pt must stay comfortable \
-                 (scroll_w={:.1}pt, pad_x={:.1}pt)",
-                scroll[2],
-                rc.inset[0] + rc.inset[2],
+                (content_w - content_w_before).abs() <= 0.5 && content_w >= 540.0,
+                "{tag}: Z-axis floating editor must preserve reading column width (before={content_w_before:.1}pt after={content_w:.1}pt)",
             );
         }
     }
@@ -585,34 +586,23 @@ fn wide_landscape_mermaid_auto_docks_bottom_to_preserve_full_width() {
         w.sub.sidebar_collapsed = true;
     });
     settle_math_and_layout(&mut rt);
+    let scroll_before = rt.element_rect("document-scroll");
     rt.place_caret_at("flowchart LR");
+    rt.focus_editor();
+    rt.press_key(rune::Key::Enter);
     settle_math_and_layout(&mut rt);
 
-    super::audit_runtime(&rt).assert_clean("wide-landscape-mermaid-auto-bottom");
-    let els = rt.elements();
-    let scroll = AuditRect::from_raw(
-        els.iter()
-            .find(|e| !e.exiting && key_of(e) == "document-scroll")
-            .expect("document-scroll")
-            .rect,
+    super::audit_runtime(&rt).assert_clean("wide-landscape-mermaid-floating-editor");
+    assert_eq!(
+        rt.element_rect("document-scroll"),
+        scroll_before,
+        "floating Mermaid editor must not shrink document-scroll"
     );
-    let preview = AuditRect::from_raw(
-        els.iter()
-            .find(|e| !e.exiting && key_of(e).starts_with("mermaid-live-preview-b"))
-            .expect("mermaid-live-preview-b")
-            .rect,
-    );
+    let dialog = AuditRect::from_raw(rt.element_rect("rich-editor-dialog"));
     assert!(
-        preview.y >= scroll.bottom() - 2.0,
-        "wide flowchart LR preview {} should auto-dock below document-scroll {} for full width",
-        rect_fmt(preview),
-        rect_fmt(scroll),
-    );
-    assert!(
-        preview.w >= scroll.w - 4.0,
-        "bottom-docked wide Mermaid preview {} should span full editor width {}",
-        rect_fmt(preview),
-        rect_fmt(scroll),
+        dialog.w >= 700.0,
+        "wide landscape Mermaid floating editor {} should have generous editing/preview width",
+        rect_fmt(dialog),
     );
 }
 
@@ -712,24 +702,34 @@ fn typing_above_and_inside_rich_islands_never_causes_key_churn_or_skeleton_flash
     rt.frame(crate::test_support::FRAME_DT);
     assert_frame_calm("ime-commit-above-islands", &before_type, &rt);
 
-    // 2. Typing inside Mermaid must NEVER flash a loading skeleton or bounce preview width.
+    // 2. Opening Mermaid in the Z-axis floating draft editor & typing draft edits must NEVER
+    //    flash a loading skeleton, churn underlying island keys, or mutate the document early.
     settle_math_and_layout(&mut rt);
+    let doc_id = rt.active_doc();
+    let doc_before_draft = rt.doc_text(doc_id);
     rt.place_caret_at("状态 S_t");
+    rt.focus_editor();
+    rt.press_key(rune::Key::Enter);
     settle_math_and_layout(&mut rt);
-    let preview_key = rt
-        .keys_with_prefix("mermaid-live-preview-b")
-        .into_iter()
-        .next()
-        .expect("mermaid live preview mounted");
-    let preview_w_before = rt.element_rect(&preview_key)[2];
-    let before_mermaid_islands = snapshot_island_keys(&rt);
-    rt.ime_frame(rune::Ime::Commit("2".into()));
-    rt.frame(crate::test_support::FRAME_DT);
-    assert_frame_calm("type-inside-mermaid", &before_mermaid_islands, &rt);
-    let preview_w_after = rt.element_rect(&preview_key)[2];
     assert!(
-        (preview_w_after - preview_w_before).abs() <= 1.0,
-        "Mermaid live preview width bounced from {preview_w_before:.1}pt to {preview_w_after:.1}pt while typing"
+        rt.has_key("rich-editor-dialog"),
+        "floating Mermaid draft editor mounted"
+    );
+    let dialog_w_before = rt.element_rect("rich-editor-dialog")[2];
+    let before_mermaid_islands = snapshot_island_keys(&rt);
+    rt.click_frame("rich-editor-source");
+    rt.press_key(rune::Key::Text("2".into()));
+    rt.frame(crate::test_support::FRAME_DT);
+    assert_eq!(
+        rt.doc_text(doc_id),
+        doc_before_draft,
+        "typing in floating Mermaid draft must not mutate the underlying document before Apply"
+    );
+    assert_frame_calm("type-inside-mermaid-draft", &before_mermaid_islands, &rt);
+    let dialog_w_after = rt.element_rect("rich-editor-dialog")[2];
+    assert!(
+        (dialog_w_after - dialog_w_before).abs() <= 1.0,
+        "floating Mermaid dialog width bounced from {dialog_w_before:.1}pt to {dialog_w_after:.1}pt while typing"
     );
     let has_mermaid_loading_flash = rt.elements().iter().any(|e| {
         !e.exiting
@@ -740,8 +740,10 @@ fn typing_above_and_inside_rich_islands_never_causes_key_churn_or_skeleton_flash
     });
     assert!(
         !has_mermaid_loading_flash,
-        "Mermaid live preview flashed back to a loading skeleton on keystroke"
+        "Mermaid floating preview flashed back to a loading skeleton on keystroke"
     );
+    rt.click_frame("rich-editor-cancel");
+    settle_math_and_layout(&mut rt);
     // 3. Structural double-Enter in the MIDDLE of a paragraph above Table & Mermaid in a
     //    >64-block virtualized document must preserve surviving island keys (`stable_id`)!
     rt.place_caret_at("，后面跟着");
@@ -752,15 +754,13 @@ fn typing_above_and_inside_rich_islands_never_causes_key_churn_or_skeleton_flash
     rt.frame(crate::test_support::FRAME_DT);
     assert_frame_calm("structural-double-enter-above-islands", &before_split, &rt);
 
-    // 4. Typing inside a Rust code block must keep syntax highlight spans populated on the
-    //    keystroke frame (stale-while-revalidate, zero flash-to-white).
+    // 4. Opening a Rust code block in RawSource keeps syntax highlight spans populated on
+    //    keystroke (stale-while-revalidate, zero flash-to-white); in LiveWysiwyg it stays
+    //    locked until edited via the floating draft editor.
     #[cfg(feature = "syntax-highlighting")]
     {
         use pica_buffer::TextSource as _;
         settle_math_and_layout(&mut rt);
-        rt.place_caret_at("v + 0.1");
-        settle_math_and_layout(&mut rt);
-        rt.ime_frame(rune::Ime::Commit(" ".into()));
         let doc_id = rt.active_doc();
         let doc = rt.state.workspace.document(doc_id).unwrap();
         let rust_blk = (0..doc.syntax().top_level_count())
@@ -790,7 +790,7 @@ fn typing_above_and_inside_rich_islands_never_causes_key_churn_or_skeleton_flash
             .map(|(_, s)| s);
         assert!(
             matches!(slot, Some(crate::rich_islands::highlight::HighlightSlot::Ready(ref spans)) if !spans.is_empty()),
-            "code highlight must preserve stale-while-revalidate spans on active keystroke, got {slot:?}"
+            "code highlight must preserve ready spans on locked code block, got {slot:?}"
         );
     }
 }
@@ -859,7 +859,7 @@ fn clicking_deep_math_or_mermaid_preserves_scroll_position_in_standard_and_virtu
                 let els = rt.elements();
                 if let Some(el) = els.iter().find(|e| matches(e)) {
                     let cy = el.rect[1] + el.rect[3] * 0.5;
-                    if cy >= top && cy <= bottom && el.visible[3] > 24.0 {
+                    if cy >= top && cy <= bottom && el.visible[3] >= 16.0 {
                         return el.key.clone();
                     }
                     let step = if cy < top { 110.0 } else { -110.0 };
@@ -884,103 +884,72 @@ fn clicking_deep_math_or_mermaid_preserves_scroll_position_in_standard_and_virtu
             None
         };
 
-        let is_math_capture =
-            |e: &rune::ElementInfo| !e.exiting && key_of(e).starts_with("math-capture-b");
-        let math_key = scroll_center_into_view(&mut rt, &is_math_capture)
-            .expect("deep math block must scroll into view");
+        let is_math_edit =
+            |e: &rune::ElementInfo| !e.exiting && key_of(e).starts_with("rich-obj-edit-math-");
+        let math_edit_key = scroll_center_into_view(&mut rt, &is_math_edit)
+            .expect("deep math edit icon must scroll into view");
         let scroll_before_math = rt.main_win().editor_scroll_y.get();
         assert!(
             scroll_before_math > 400.0,
             "virtualized={virtualized}: expected deep scroll position (>400pt), got {scroll_before_math:.1}pt"
         );
 
-        // Click the math block -> right preview mounts, left editor MUST NOT jump back to top!
-        rt.click_frame(&math_key);
+        // Click the math Edit icon -> Z-axis floating editor opens with ZERO scroll jump!
+        rt.click_frame(&math_edit_key);
         settle_math_and_layout(&mut rt);
         super::audit_runtime(&rt).assert_clean(&format!("deep-math-click-virtual={virtualized}"));
         assert!(
-            rt.has_key_prefix("math-live-preview-b"),
-            "virtualized={virtualized}: clicking deep math block must mount docked live preview"
+            rt.has_key("rich-editor-dialog"),
+            "virtualized={virtualized}: clicking deep math edit icon must open floating editor"
         );
         let scroll_after_math = rt.main_win().editor_scroll_y.get();
         assert!(
-            scroll_after_math > 300.0,
-            "virtualized={virtualized}: clicking deep math block reset scroll_y from \
-             {scroll_before_math:.1}pt back to {scroll_after_math:.1}pt (jumped to top of page!)"
-        );
-        let raw_math_visible = rt.elements().iter().any(|e| {
-            !e.exiting
-                && key_of(e).starts_with("leaf-")
-                && e.text.as_deref().is_some_and(|t| t.contains("MC ES"))
-                && e.visible[3] > 10.0
-        });
-        assert!(
-            raw_math_visible,
-            "virtualized={virtualized}: revealed raw LaTeX source must remain visible in left pane \
-             (scroll_y={scroll_after_math:.1}pt)"
+            (scroll_after_math - scroll_before_math).abs() < 2.0,
+            "virtualized={virtualized}: opening floating math editor shifted scroll_y from \
+             {scroll_before_math:.1}pt to {scroll_after_math:.1}pt"
         );
 
-        // Clicking Done closes preview and MUST ALSO preserve deep scroll position!
-        rt.click_frame("rich-preview-done");
+        // Clicking Cancel closes floating editor and preserves deep scroll identically!
+        rt.click_frame("rich-editor-cancel");
         settle_math_and_layout(&mut rt);
-        assert!(!rt.has_key_prefix("math-live-preview-b"));
+        assert!(!rt.has_key("rich-editor-dialog"));
         let scroll_after_done = rt.main_win().editor_scroll_y.get();
         assert!(
-            scroll_after_done > 300.0,
-            "virtualized={virtualized}: closing math preview reset scroll_y from \
-             {scroll_after_math:.1}pt back to {scroll_after_done:.1}pt"
+            (scroll_after_done - scroll_before_math).abs() < 2.0,
+            "virtualized={virtualized}: closing floating math editor shifted scroll_y from \
+             {scroll_before_math:.1}pt to {scroll_after_done:.1}pt"
         );
 
-        // Steer the Mermaid block cleanly into the visible viewport regardless of OS font metrics.
-        let is_mermaid_root = |e: &rune::ElementInfo| {
-            let k = key_of(e);
-            !e.exiting
-                && k.starts_with("mermaid-s")
-                && !k.ends_with("-capture")
-                && !k.ends_with("-header")
-                && !k.ends_with("-export-png")
-                && !k.ends_with("-canvas")
-        };
-        let mermaid_key = scroll_center_into_view(&mut rt, &is_mermaid_root)
-            .expect("deep Mermaid block must be visible");
+        // Steer the Mermaid Edit icon cleanly into the visible viewport regardless of OS font metrics.
+        let is_mermaid_edit =
+            |e: &rune::ElementInfo| !e.exiting && key_of(e).starts_with("rich-obj-edit-mermaid-");
+        let mermaid_edit_key = scroll_center_into_view(&mut rt, &is_mermaid_edit)
+            .expect("deep Mermaid edit icon must be visible");
         let scroll_before_mermaid = rt.main_win().editor_scroll_y.get();
-        rt.click_frame(&mermaid_key);
+        rt.click_frame(&mermaid_edit_key);
         settle_math_and_layout(&mut rt);
         super::audit_runtime(&rt)
             .assert_clean(&format!("deep-mermaid-click-virtual={virtualized}"));
         assert!(
-            rt.has_key_prefix("mermaid-live-preview-b"),
-            "virtualized={virtualized}: clicking deep Mermaid block must mount docked live preview"
+            rt.has_key("rich-editor-dialog"),
+            "virtualized={virtualized}: clicking deep Mermaid edit icon must open floating editor"
         );
         let scroll_after_mermaid = rt.main_win().editor_scroll_y.get();
         assert!(
-            scroll_after_mermaid > 300.0,
-            "virtualized={virtualized}: clicking deep Mermaid block reset scroll_y from \
-             {scroll_before_mermaid:.1}pt back to {scroll_after_mermaid:.1}pt"
-        );
-        let raw_mermaid_visible = rt.elements().iter().any(|e| {
-            !e.exiting
-                && key_of(e).starts_with("leaf-")
-                && e.text
-                    .as_deref()
-                    .is_some_and(|t| t.contains("flowchart TD"))
-                && e.visible[3] > 10.0
-        });
-        assert!(
-            raw_mermaid_visible,
-            "virtualized={virtualized}: revealed raw Mermaid source must remain visible in left pane \
-             (scroll_y={scroll_after_mermaid:.1}pt)"
+            (scroll_after_mermaid - scroll_before_mermaid).abs() < 2.0,
+            "virtualized={virtualized}: opening floating Mermaid editor shifted scroll_y from \
+             {scroll_before_mermaid:.1}pt to {scroll_after_mermaid:.1}pt"
         );
 
-        // Closing Mermaid preview must also keep deep scroll position intact.
-        rt.click_frame("rich-preview-done");
+        // Closing Mermaid floating editor must also keep deep scroll position intact.
+        rt.click_frame("rich-editor-cancel");
         settle_math_and_layout(&mut rt);
-        assert!(!rt.has_key_prefix("mermaid-live-preview-b"));
+        assert!(!rt.has_key("rich-editor-dialog"));
         let scroll_after_mermaid_done = rt.main_win().editor_scroll_y.get();
         assert!(
-            scroll_after_mermaid_done > 300.0,
-            "virtualized={virtualized}: closing Mermaid preview reset scroll_y from \
-             {scroll_after_mermaid:.1}pt back to {scroll_after_mermaid_done:.1}pt"
+            (scroll_after_mermaid_done - scroll_before_mermaid).abs() < 2.0,
+            "virtualized={virtualized}: closing floating Mermaid editor shifted scroll_y from \
+             {scroll_before_mermaid:.1}pt to {scroll_after_mermaid_done:.1}pt"
         );
     }
 }
@@ -1003,97 +972,45 @@ fn rich_preview_dock_toggle_and_resize_preserve_scroll_and_editor_floor() {
     });
     settle_math_and_layout(&mut rt);
 
-    // Scroll deep to the math block and click it.
+    // Scroll deep to the math block and click its Edit icon.
     for _ in 0..24 {
-        if rt
-            .elements()
-            .iter()
-            .any(|e| !e.exiting && key_of(e).starts_with("math-capture-b") && e.visible[3] > 20.0)
-        {
+        if rt.elements().iter().any(|e| {
+            !e.exiting && key_of(e).starts_with("rich-obj-edit-math-") && e.visible[3] > 10.0
+        }) {
             break;
         }
         rt.scroll_wheel("document-scroll", 2, -160.0);
         settle_math_and_layout(&mut rt);
     }
-    let math_key = rt
+    let math_edit_key = rt
         .elements()
         .into_iter()
-        .find(|e| !e.exiting && key_of(e).starts_with("math-capture-b") && e.visible[3] > 20.0)
+        .find(|e| !e.exiting && key_of(e).starts_with("rich-obj-edit-math-") && e.visible[3] > 10.0)
         .and_then(|e| e.key)
-        .expect("deep math block visible");
-    rt.click_frame(&math_key);
-    settle_math_and_layout(&mut rt);
+        .expect("deep math edit icon visible");
+    let scroll_before = rt.main_win().editor_scroll_y.get();
+    let scroll_rect_before = rt.element_rect("document-scroll");
 
-    let preview_key = rt
-        .keys_with_prefix("math-live-preview-b")
-        .into_iter()
-        .next()
-        .expect("math live preview mounted");
-    let scroll_right = rt.main_win().editor_scroll_y.get();
-    let pr_right = rt.element_rect(&preview_key);
-    let sr_right = rt.element_rect("document-scroll");
-    assert!(
-        pr_right[0] >= sr_right[0] + sr_right[2] - 2.0,
-        "1280pt math preview should default to right dock: preview={pr_right:?} scroll={sr_right:?}"
+    rt.click_frame(&math_edit_key);
+    settle_math_and_layout(&mut rt);
+    super::audit_runtime(&rt).assert_clean("rich-floating-editor-deep-open");
+    assert!(rt.has_key("rich-editor-dialog"));
+    assert_eq!(
+        rt.element_rect("document-scroll"),
+        scroll_rect_before,
+        "floating editor must never resize underlying document-scroll"
     );
     assert!(
-        rt.has_key("rich-preview-resize-handle"),
-        "right-docked preview must mount draggable resize handle"
+        (rt.main_win().editor_scroll_y.get() - scroll_before).abs() < 1.0,
+        "floating editor must preserve exact deep scroll offset"
     );
 
-    // Drag the resize handle right by 80pt to narrow the preview, staying within ergonomic bounds.
-    let hr = rt.element_rect("rich-preview-resize-handle");
-    let hx = hr[0] + hr[2] * 0.5;
-    let hy = hr[1] + hr[3] * 0.5;
-    rt.pointer_move(hx, hy);
-    rt.pointer_down(hx, hy);
-    rt.frame(crate::test_support::FRAME_DT);
-    for step in 1..=10 {
-        rt.pointer_move(hx + (step as f32) * 8.0, hy);
-        rt.frame(crate::test_support::FRAME_DT);
-    }
-    rt.pointer_up(hx + 80.0, hy);
+    // Clicking Cancel closes cleanly and keeps exact scroll offset.
+    rt.click_frame("rich-editor-cancel");
     settle_math_and_layout(&mut rt);
-    let pr_resized = rt.element_rect(&preview_key);
-    assert!(
-        pr_resized[2] < pr_right[2] - 40.0,
-        "dragging resize handle right must narrow right preview: before={:.1}pt after={:.1}pt",
-        pr_right[2],
-        pr_resized[2]
-    );
-    super::audit_runtime(&rt).assert_clean("rich-preview-resized");
-
-    // 1-click toggle from Right -> Bottom must keep deep scroll intact and unmount resize handle.
-    rt.click_frame("rich-preview-toggle-dock");
-    settle_math_and_layout(&mut rt);
-    super::audit_runtime(&rt).assert_clean("rich-preview-toggled-bottom");
-    let pr_bottom = rt.element_rect(&preview_key);
-    let sr_bottom = rt.element_rect("document-scroll");
-    assert!(
-        pr_bottom[1] >= sr_bottom[1] + sr_bottom[3] - 2.0,
-        "toggling dock must move preview to bottom: preview={pr_bottom:?} scroll={sr_bottom:?}"
-    );
-    assert!(
-        !rt.has_key("rich-preview-resize-handle"),
-        "bottom-docked preview should not mount side resize handle"
-    );
-    let scroll_bottom = rt.main_win().editor_scroll_y.get();
-    assert!(
-        (scroll_bottom - scroll_right).abs() < 80.0 && scroll_bottom > 300.0,
-        "toggling Right->Bottom must preserve deep scroll: before={scroll_right:.1}pt after={scroll_bottom:.1}pt"
-    );
-
-    // 1-click toggle back Bottom -> Right must restore user-resized width and preserve scroll.
-    rt.click_frame("rich-preview-toggle-dock");
-    settle_math_and_layout(&mut rt);
-    super::audit_runtime(&rt).assert_clean("rich-preview-toggled-right");
-    let pr_restored = rt.element_rect(&preview_key);
-    assert!(
-        (pr_restored[2] - pr_resized[2]).abs() <= 2.0,
-        "toggling back to Right must preserve user-resized width: expected {:.1}pt got {:.1}pt",
-        pr_resized[2],
-        pr_restored[2]
-    );
+    super::audit_runtime(&rt).assert_clean("rich-floating-editor-deep-closed");
+    assert!(!rt.has_key("rich-editor-dialog"));
+    assert!((rt.main_win().editor_scroll_y.get() - scroll_before).abs() < 1.0);
 }
 
 #[test]
@@ -1295,31 +1212,43 @@ fn ergonomics_matrix_across_viewports_fonts_and_margins() {
         settle_math_and_layout(&mut rt);
         super::audit_runtime(&rt).assert_clean(&format!("matrix-resting-{label}"));
 
-        // Active display math preview.
+        // Active display math floating editor.
         rt.place_caret_at("\\pi^*(s)");
+        rt.focus_editor();
+        rt.press_key(rune::Key::Enter);
         settle_math_and_layout(&mut rt);
         assert!(
-            rt.has_key_prefix("math-live-preview-b"),
-            "{label}: expected math live preview"
+            rt.has_key("rich-editor-dialog"),
+            "{label}: expected floating math editor"
         );
         super::audit_runtime(&rt).assert_clean(&format!("matrix-math-{label}"));
+        rt.click_frame("rich-editor-cancel");
+        settle_math_and_layout(&mut rt);
 
-        // Active portrait Mermaid preview.
+        // Active portrait Mermaid floating editor.
         rt.place_caret_at("状态 S_t");
+        rt.focus_editor();
+        rt.press_key(rune::Key::Enter);
         settle_math_and_layout(&mut rt);
         assert!(
-            rt.has_key_prefix("mermaid-live-preview-b"),
-            "{label}: expected portrait Mermaid live preview"
+            rt.has_key("rich-editor-dialog"),
+            "{label}: expected floating portrait Mermaid editor"
         );
         super::audit_runtime(&rt).assert_clean(&format!("matrix-mermaid-td-{label}"));
+        rt.click_frame("rich-editor-cancel");
+        settle_math_and_layout(&mut rt);
 
-        // Active wide landscape Mermaid preview.
+        // Active wide landscape Mermaid floating editor.
         rt.place_caret_at("Parse");
+        rt.focus_editor();
+        rt.press_key(rune::Key::Enter);
         settle_math_and_layout(&mut rt);
         assert!(
-            rt.has_key_prefix("mermaid-live-preview-b"),
-            "{label}: expected landscape Mermaid live preview"
+            rt.has_key("rich-editor-dialog"),
+            "{label}: expected floating landscape Mermaid editor"
         );
         super::audit_runtime(&rt).assert_clean(&format!("matrix-mermaid-lr-{label}"));
+        rt.click_frame("rich-editor-cancel");
+        settle_math_and_layout(&mut rt);
     }
 }

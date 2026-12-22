@@ -49,6 +49,7 @@ pub(super) fn render_math_block_leaf(
     ctx: &BlockRenderCtx<'_>,
     block: &BlockSnapshot,
     leaf: &LeafSnapshot,
+    caret_here: bool,
 ) -> El {
     let theme = ctx.theme;
     let body_owned = extract_block_math_body(ctx, leaf);
@@ -58,6 +59,7 @@ pub(super) fn render_math_block_leaf(
         .start
         .get()
         .saturating_sub(block.range.start.get());
+    let target_off = leaf.content_range.start;
     let eq_label = ctx
         .math_block_numbers
         .get(&leaf.content_range.start.get())
@@ -81,8 +83,6 @@ pub(super) fn render_math_block_leaf(
         ctx.key_prefix, block.index, leaf.index
     );
     let slot_key = format!("{}math-s{stable_id}-l{}", ctx.key_prefix, leaf.index);
-    let export_cap_key = capture_key.clone();
-    let export_name = format!("formula-{}.png", block.index + 1);
     let math_inner = crate::rich_islands::math::block_math_element_styled_slot(
         &ctx.host.app.islands.math,
         Some(&slot_key),
@@ -95,35 +95,64 @@ pub(super) fn render_math_block_leaf(
         Some(ctx.avail_width),
     )
     .key(capture_key);
-    let export_btn = crate::ui_kit::button_base(
-        format!(
-            "{}math-export-png-b{}-{}",
-            ctx.key_prefix, block.index, leaf.index
-        ),
-        crate::i18n::tr("editor.export_png"),
+
+    let edit_active = ctx
+        .state
+        .window
+        .sub
+        .rich_editor
+        .active_range_for(ctx.id)
+        .is_some_and(|r| r.start < leaf.range.end && r.end > leaf.range.start);
+    let can_edit = !ctx.policy.is_read_only();
+    let wk_edit = ctx.wk.clone();
+    let wk_copy = ctx.wk.clone();
+    let wk_export = ctx.wk.clone();
+    let copy_src = body_owned.clone();
+    let export_src = body_owned;
+    let export_name = format!("formula-{}.svg", block.index + 1);
+    let action_bar = super::object_toolbar::rich_object_icon_bar(
+        super::object_toolbar::RichObjectBarSpec {
+            key_stem: format!("{}math-b{}-{}", ctx.key_prefix, block.index, leaf.index),
+            edit_active,
+            copied: false,
+            edit_tip: crate::i18n::tr("editor.edit_object"),
+            copy_tip: crate::i18n::tr("editor.copy_source"),
+            export_tip: crate::i18n::tr("editor.export_svg"),
+            on_edit: can_edit.then(|| {
+                wk_edit.on_tx(move |s, k, tx| {
+                    let _ = crate::rich_editor::open_rich_editor_at(s, k, blk_idx, target_off, tx);
+                })
+            }),
+            on_copy: Some(wk_copy.on_tx(move |s, k, tx| {
+                tx.copy(copy_src.clone());
+                if let Some(w) = s.windows.get_mut(k) {
+                    w.sub.toasts.push_success(
+                        crate::i18n::tr("editor.copied_code"),
+                        tx.clock(),
+                        Some(tx),
+                    );
+                }
+            })),
+            on_export: Some(wk_export.on_tx(move |s, k, tx| {
+                match crate::rich_islands::render_math_svg(
+                    export_src.as_str(),
+                    true,
+                    18.0,
+                    theme.ink,
+                ) {
+                    Ok(svg) => crate::native_export::export_svg_file(
+                        svg,
+                        export_name.clone(),
+                        k.to_owned(),
+                        tx,
+                    ),
+                    Err(err) => s.toast_warning(k, err.to_string(), tx),
+                }
+            })),
+        },
         theme,
-    )
-    .help(crate::i18n::tr("editor.export_png"))
-    .h(20.0)
-    .px(6.0)
-    .shrink_by(0.0)
-    .items_center()
-    .radius(4.0)
-    .on_press(ctx.wk.on_tx(move |_s, k, tx| {
-        crate::native_export::export_subtree_as_png(
-            export_cap_key.clone(),
-            export_name.clone(),
-            k.to_owned(),
-            tx,
-        );
-    }))
-    .child(
-        text("PNG")
-            .font(theme.mono_xs)
-            .color(theme.muted)
-            .a11y_hidden(),
     );
-    row()
+    let mut wrap = col()
         .key(format!(
             "{}{}",
             ctx.key_prefix,
@@ -131,29 +160,42 @@ pub(super) fn render_math_block_leaf(
         ))
         .w_full()
         .min_w(0.0)
-        .gap(4.0)
-        .items_center()
-        .child(
-            el().grow(1.0)
-                .min_w(0.0)
-                .cursor(Cursor::Pointer)
-                .on_press(move |s: &mut WorkbenchState, tx: &mut rune::Tx| {
-                    focus_block_offset(s, tx, blk_idx, rel_off);
-                })
-                .child(math_inner),
-        )
-        .child(export_btn)
+        .radius(6.0)
+        .gap(2.0);
+    if caret_here || edit_active {
+        wrap = wrap.border(1.0, theme.accent.alpha(0.55));
+    }
+    wrap.child(
+        row()
+            .w_full()
+            .px(4.0)
+            .pt(2.0)
+            .items_center()
+            .child(rune::spacer())
+            .child(action_bar),
+    )
+    .child(
+        el().w_full()
+            .min_w(0.0)
+            .cursor(Cursor::Pointer)
+            .on_press(move |s: &mut WorkbenchState, tx: &mut rune::Tx| {
+                focus_block_offset(s, tx, blk_idx, rel_off);
+            })
+            .child(math_inner),
+    )
 }
 
 pub(super) fn render_mermaid_leaf(
     ctx: &BlockRenderCtx<'_>,
     block: &BlockSnapshot,
     leaf: &LeafSnapshot,
+    caret_here: bool,
 ) -> El {
     let code = extract_code_body_text(ctx.document, block.index, leaf);
     let doc_id = ctx.id;
     let pane_id = ctx.pane_id;
     let diagram_offset = leaf.content_range.start.get();
+    let target_off = leaf.content_range.start;
     let stable_id = ctx
         .state
         .window
@@ -171,31 +213,85 @@ pub(super) fn render_mermaid_leaf(
         .start
         .get()
         .saturating_sub(block.range.start.get());
-    let export_cap_key = format!("{elem_key}-capture");
-    let export_name = format!("diagram-{}.png", block.index + 1);
-    ctx.host
+    let edit_active = ctx
+        .state
+        .window
+        .sub
+        .rich_editor
+        .active_range_for(ctx.id)
+        .is_some_and(|r| r.start < leaf.range.end && r.end > leaf.range.start);
+    let can_edit = !ctx.policy.is_read_only();
+    let wk_edit = ctx.wk.clone();
+    let wk_copy = ctx.wk.clone();
+    let wk_export = ctx.wk.clone();
+    let copy_src = code.clone();
+    let export_src = code.clone();
+    let export_name = format!("diagram-{}.svg", block.index + 1);
+    let theme = ctx.theme;
+    let actions = super::object_toolbar::rich_object_icon_bar(
+        super::object_toolbar::RichObjectBarSpec {
+            key_stem: format!("{}mermaid-b{}-{}", ctx.key_prefix, block.index, leaf.index),
+            edit_active,
+            copied: false,
+            edit_tip: crate::i18n::tr("editor.edit_object"),
+            copy_tip: crate::i18n::tr("editor.copy_source"),
+            export_tip: crate::i18n::tr("editor.export_svg"),
+            on_edit: can_edit.then(|| {
+                wk_edit.on_tx(move |s, k, tx| {
+                    let _ = crate::rich_editor::open_rich_editor_at(s, k, blk_idx, target_off, tx);
+                })
+            }),
+            on_copy: Some(wk_copy.on_tx(move |s, k, tx| {
+                tx.copy(copy_src.clone());
+                if let Some(w) = s.windows.get_mut(k) {
+                    w.sub.toasts.push_success(
+                        crate::i18n::tr("editor.copied_code"),
+                        tx.clock(),
+                        Some(tx),
+                    );
+                }
+            })),
+            on_export: Some(wk_export.on_tx(move |s, k, tx| {
+                match crate::rich_islands::render_mermaid_svg(export_src.as_str(), theme) {
+                    Ok(svg) => crate::native_export::export_svg_file(
+                        svg,
+                        export_name.clone(),
+                        k.to_owned(),
+                        tx,
+                    ),
+                    Err(err) => s.toast_warning(k, err, tx),
+                }
+            })),
+        },
+        theme,
+    );
+    let card = ctx
+        .host
         .app
         .islands
         .mermaid
-        .render_zoomable_card::<WorkbenchState>(
+        .render_zoomable_card_with_actions::<WorkbenchState>(
             &elem_key,
             &code,
-            ctx.theme,
+            theme,
             ctx.avail_width,
             current_zoom,
             move |s| zoom_lens(s).get_mut_for(doc_id, pane_id, diagram_offset),
             Some(move |s: &mut WorkbenchState, tx: &mut rune::Tx| {
                 focus_block_offset(s, tx, blk_idx, rel_off);
             }),
-            Some(ctx.wk.on_tx(move |_s, k, tx| {
-                crate::native_export::export_subtree_as_png(
-                    export_cap_key.clone(),
-                    export_name.clone(),
-                    k.to_owned(),
-                    tx,
-                );
-            })),
-        )
+            actions,
+        );
+    if caret_here || edit_active {
+        col()
+            .w_full()
+            .min_w(0.0)
+            .radius(6.0)
+            .border(1.0, theme.accent.alpha(0.55))
+            .child(card)
+    } else {
+        card
+    }
 }
 
 pub(super) fn try_render_table_leaf(

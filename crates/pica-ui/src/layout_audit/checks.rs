@@ -1224,6 +1224,8 @@ pub(super) fn audit_universal_text_box_containment(
             || k.starts_with("math-live-preview-")
             || k.starts_with("tab-strip")
             || k.contains("scroll-x")
+            || ((k.starts_with("mermaid-") || k.starts_with("rich-editor-mermaid"))
+                && k.ends_with("-canvas"))
     };
 
     let is_overlay_root = |el: &ElementInfo| -> bool {
@@ -1257,6 +1259,7 @@ pub(super) fn audit_universal_text_box_containment(
             || k == crate::view::EDITOR_CARET_MODALITY
             || k == "editor-caret-slot"
             || el.path.contains("/editor-caret-slot/")
+            || el.path.contains("/diagram/fit/")
         {
             continue;
         }

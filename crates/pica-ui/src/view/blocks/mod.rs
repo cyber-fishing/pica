@@ -6,6 +6,7 @@ mod editorial_diff;
 mod leaf_islands;
 mod leaf_render;
 mod math_wrappers;
+pub(crate) mod object_toolbar;
 mod presentation;
 mod review_media;
 mod semantic;

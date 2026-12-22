@@ -65,6 +65,7 @@ impl WindowState {
             OverlayKind::SyntaxStudioGuard,
             self.syntax_studio.pending_guard.is_some(),
         );
+        set.set(OverlayKind::RichBlockEditor, sub.rich_editor.is_open());
         set.set(OverlayKind::ExportDrawer, sub.export_panel.is_open());
         set.set(OverlayKind::QuickOpen, sub.quick_open.is_open());
         set.set(OverlayKind::CommandPalette, self.palette.is_open());

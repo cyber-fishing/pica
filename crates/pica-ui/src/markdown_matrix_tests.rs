@@ -181,18 +181,20 @@ fn tab_and_shift_tab_never_steal_editor_focus_across_all_blocks_and_ime() {
                 Some((0, "中文拼音".len())),
                 Vec::new(),
             ));
+            let locked_code = policy == ProjectionPolicy::LiveWysiwyg && site == "code";
+            let expected_preedit = (!locked_code).then_some("中文拼音");
             rt.press_key(Key::Tab);
             assert_eq!(
                 rt.state.composition_text(),
-                Some("中文拼音"),
-                "{policy:?} IME Tab in {site} must not cancel preedit"
+                expected_preedit,
+                "{policy:?} IME Tab in {site} preedit state"
             );
             assert_editor_still_focused(&rt, &format!("{policy:?} IME Tab in {site}"));
             rt.press(shift_key(Key::Tab));
             assert_eq!(
                 rt.state.composition_text(),
-                Some("中文拼音"),
-                "{policy:?} IME Shift+Tab in {site} must not cancel preedit"
+                expected_preedit,
+                "{policy:?} IME Shift+Tab in {site} preedit state"
             );
             assert_editor_still_focused(&rt, &format!("{policy:?} IME Shift+Tab in {site}"));
             rt.ime_frame(Ime::Disabled);
@@ -470,20 +472,44 @@ fn runtime_keyboard_flows_lists_left_arrow_tables_shortcuts_and_cjk_smart_pairs(
         assert_eq!(prt.doc_text(pid), "");
     }
 
+    // In LiveWysiwyg, typing ``` + Enter creates the paired fence and opens the Z-axis
+    // floating draft editor so the user is never stuck inside a locked empty code card.
     prt.press_key(Key::Text("`".to_owned()));
     prt.press_key(Key::Text("`".to_owned()));
     prt.press_key(Key::Text("`".to_owned()));
     assert_eq!(prt.doc_text(pid), "```");
     prt.press_key(Key::Enter);
     assert_eq!(prt.doc_text(pid), "```\n\n```");
+    assert!(
+        prt.has_key("rich-editor-dialog"),
+        "creating a fenced code block in LiveWysiwyg should open the floating draft editor"
+    );
+    prt.press_key(Key::Escape);
+    assert!(!prt.has_key("rich-editor-dialog"));
+
+    // In RawSource, fenced-code auto-pairing + backtick non-pairing + atomic backspace run directly.
+    let mut rrt = TestWorkbench::new()
+        .with_file("raw_pair.md", "")
+        .open_markdown("raw_pair.md")
+        .live()
+        .boot((960.0, 680.0), true);
+    rrt.set_projection(ProjectionPolicy::RawSource);
+    let rpid = rrt.active_doc();
+    rrt.focus_editor();
+    rrt.press_key(Key::Text("`".to_owned()));
+    rrt.press_key(Key::Text("`".to_owned()));
+    rrt.press_key(Key::Text("`".to_owned()));
+    assert_eq!(rrt.doc_text(rpid), "```");
+    rrt.press_key(Key::Enter);
+    assert_eq!(rrt.doc_text(rpid), "```\n\n```");
     // Backtick inside fenced code block is NOT auto-paired.
-    prt.press_key(Key::Text("`".to_owned()));
-    assert_eq!(prt.doc_text(pid), "```\n`\n```");
-    prt.press_key(Key::Backspace);
-    assert_eq!(prt.doc_text(pid), "```\n\n```");
+    rrt.press_key(Key::Text("`".to_owned()));
+    assert_eq!(rrt.doc_text(rpid), "```\n`\n```");
+    rrt.press_key(Key::Backspace);
+    assert_eq!(rrt.doc_text(rpid), "```\n\n```");
     // Atomic backspace on empty paired fence removes closer cleanly.
-    prt.press_key(Key::Backspace);
-    assert_eq!(prt.doc_text(pid), "```");
+    rrt.press_key(Key::Backspace);
+    assert_eq!(rrt.doc_text(rpid), "```");
 }
 
 #[test]

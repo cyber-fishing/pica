@@ -449,12 +449,11 @@ function check(m: Metrics): boolean {
     let mut rt = open_live_runtime(md, (1440.0, 900.0));
     settle_math_and_layout(&mut rt);
 
-    assert!(rt.has_key_prefix("math-export-png-"));
-    assert!(
-        rt.keys_with_prefix("mermaid-")
-            .iter()
-            .any(|k| k.ends_with("-export-png"))
-    );
+    assert!(rt.has_key_prefix("rich-obj-edit-math-"));
+    assert!(rt.has_key_prefix("rich-obj-copy-math-"));
+    assert!(rt.has_key_prefix("rich-obj-export-math-"));
+    assert!(rt.has_key_prefix("rich-obj-export-mermaid-"));
+    assert!(rt.has_key_prefix("rich-obj-export-code-"));
     audit_runtime(&rt).assert_clean("rune-native-features-default");
 
     assert!(rt.find(crate::perf_monitor::PERF_HUD_KEY).is_none());

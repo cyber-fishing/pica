@@ -43,7 +43,7 @@ pub(crate) use math::{
     MAX_VIEWPORT_PREFETCH_KEYS, MAX_WARMUP_SCAN_KEYS, MathError, MathKey, MathPriority, MathRaster,
     MathStore, block_math_body_text, extract_math_keys_with_sheet, heading_inline_pieces,
     inline_math_box_sized, inline_math_image_sized_mode, inline_math_spans, outline_heading_style,
-    rasterize_math_direct, strip_latex_tag,
+    rasterize_math_direct, render_math_svg, strip_latex_tag,
 };
 #[cfg(test)]
 #[allow(unused_imports)]
@@ -71,7 +71,7 @@ pub(crate) use mermaid::MermaidStatus;
 #[allow(unused_imports)]
 pub(crate) use mermaid::{
     MAX_MERMAID_CACHE_BYTES, MAX_SOURCE_BYTES as MAX_MERMAID_SOURCE_BYTES, MermaidStore,
-    MermaidZoomMap, is_mermaid_language,
+    MermaidZoomMap, is_mermaid_language, render_mermaid_svg,
 };
 #[allow(unused_imports)]
 pub(crate) use table::{

@@ -2300,11 +2300,30 @@ fn issue_487_nested_list_keyboard_flow_tab_focus_retention_and_left_right_motion
 
 #[test]
 fn issue_487_code_block_tab_and_ime_tab_preserve_editor_focus() {
+    // 1. LiveWysiwyg: closed code blocks are locked atomic objects — Tab / Shift+Tab
+    //    keep editor focus without mutating code, while Enter enters the floating editor.
+    let mut live_rt = TestWorkbench::new()
+        .with_file("code.md", "```rust\nlet x = 1;\n```\n")
+        .open_markdown("code.md")
+        .live()
+        .boot_ime_app((900.0, 650.0), true);
+    let live_doc = live_rt.active_doc();
+    live_rt.place_caret(8);
+    live_rt.focus_editor();
+    live_rt.press_key(Key::Tab);
+    assert_eq!(live_rt.doc_text(live_doc), "```rust\nlet x = 1;\n```\n");
+    assert!(live_rt.main_win().editor_focused);
+    live_rt.press(shift_key(Key::Tab));
+    assert_eq!(live_rt.doc_text(live_doc), "```rust\nlet x = 1;\n```\n");
+    assert!(live_rt.main_win().editor_focused);
+
+    // 2. RawSource: direct Tab / Shift+Tab indentation and IME Tab preserve editor focus.
     let mut rt = TestWorkbench::new()
         .with_file("code.md", "```rust\nlet x = 1;\n```\n")
         .open_markdown("code.md")
         .live()
         .boot_ime_app((900.0, 650.0), true);
+    rt.set_projection(pica_editor::ProjectionPolicy::RawSource);
     let doc_id = rt.active_doc();
     rt.place_caret(8);
     rt.focus_editor();

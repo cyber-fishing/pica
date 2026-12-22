@@ -21,6 +21,7 @@ mod extract;
 mod raster;
 mod store;
 mod store_queue;
+mod svg_export;
 mod view_block;
 mod view_inline;
 
@@ -83,6 +84,8 @@ pub(crate) use self::extract::{block_math_body, extract_math_keys_in_range};
 pub(crate) use self::raster::{MathRaster, rasterize_math_direct};
 #[allow(unused_imports)]
 pub(crate) use self::store::MathStore;
+#[allow(unused_imports)]
+pub(crate) use self::svg_export::render_math_svg;
 #[cfg(test)]
 #[allow(unused_imports)]
 pub(crate) use self::view_block::{block_math_element, block_math_element_styled};

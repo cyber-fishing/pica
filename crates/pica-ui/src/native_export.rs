@@ -122,6 +122,128 @@ fn report_png_error(host: &mut WorkbenchState, window_key: &str, reason: &str, t
     }
 }
 
+/// Prompts the OS Save dialog and writes `bytes` to the chosen destination path,
+/// reporting status and toast feedback in `window_key`.
+pub(crate) fn export_bytes_with_dialog(
+    bytes: Vec<u8>,
+    suggested_name: String,
+    dialog_title: String,
+    filter_name: String,
+    extension: String,
+    window_key: String,
+    tx: &mut Tx,
+) {
+    let options = FileDialogOptions {
+        title: dialog_title,
+        file_name: Some(suggested_name),
+        filters: if extension.is_empty() {
+            Vec::new()
+        } else {
+            vec![(filter_name, vec![extension])]
+        },
+        ..FileDialogOptions::default()
+    };
+    tx.save_file(options, move |host: &mut WorkbenchState, save_res, tx| {
+        let path = match save_res {
+            Ok(Some(p)) => p,
+            Ok(None) => return,
+            Err(err) => {
+                report_png_error(host, &window_key, &err.to_string(), tx);
+                return;
+            }
+        };
+        if let Err(err) = std::fs::write(&path, &bytes) {
+            report_png_error(host, &window_key, &err.to_string(), tx);
+            return;
+        }
+        let display = path.display().to_string();
+        let msg = tr_fmt!("editor.export_png_saved", path => display);
+        if let Some(w) = host.windows.get_mut(&window_key) {
+            w.status = Some(msg.clone());
+            w.status_is_error = false;
+            w.sub.toasts.push_success(msg, tx.clock(), Some(tx));
+        }
+    });
+}
+
+/// Saves a standalone vector SVG string via the native OS Save dialog.
+pub(crate) fn export_svg_file(
+    svg: String,
+    suggested_name: String,
+    window_key: String,
+    tx: &mut Tx,
+) {
+    export_bytes_with_dialog(
+        svg.into_bytes(),
+        suggested_name,
+        tr("editor.export_svg_title"),
+        "SVG Image".to_owned(),
+        "svg".to_owned(),
+        window_key,
+        tx,
+    );
+}
+
+/// Saves a text/code snippet via the native OS Save dialog.
+pub(crate) fn export_text_file(
+    content: String,
+    suggested_name: String,
+    extension: String,
+    window_key: String,
+    tx: &mut Tx,
+) {
+    let filter_name = if extension.is_empty() {
+        "Text File".to_owned()
+    } else {
+        format!("{} File", extension.to_ascii_uppercase())
+    };
+    export_bytes_with_dialog(
+        content.into_bytes(),
+        suggested_name,
+        tr("editor.export_file_title"),
+        filter_name,
+        extension,
+        window_key,
+        tx,
+    );
+}
+
+/// Copies a local workspace image/media file to a user-selected path via OS Save dialog.
+pub(crate) fn export_local_file_copy(
+    host: &mut WorkbenchState,
+    source_path: std::path::PathBuf,
+    suggested_name: String,
+    window_key: String,
+    tx: &mut Tx,
+) {
+    match std::fs::read(&source_path) {
+        Ok(bytes) => {
+            let ext = source_path
+                .extension()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_owned();
+            let filter_name = if ext.is_empty() {
+                "Image File".to_owned()
+            } else {
+                format!("{} Image", ext.to_ascii_uppercase())
+            };
+            export_bytes_with_dialog(
+                bytes,
+                suggested_name,
+                tr("editor.export_file_title"),
+                filter_name,
+                ext,
+                window_key,
+                tx,
+            );
+        }
+        Err(err) => {
+            report_png_error(host, &window_key, &err.to_string(), tx);
+        }
+    }
+}
+
 /// Escapes plain text for safe inclusion in HTML elements/attributes.
 fn escape_html(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());

@@ -92,6 +92,7 @@ pub(in crate::view) fn leaf_element(
     inline_tools: bool,
     code_lang_picker: Option<(DocumentId, usize, String)>,
     code_overlay: Option<CodeBlockOverlayCtx>,
+    code_rich_actions: Option<(bool, El)>,
     source_start_line: Option<usize>,
     user_sans_family: Option<&str>,
 ) -> El {
@@ -249,6 +250,10 @@ pub(in crate::view) fn leaf_element(
     let bk = format!("b{block_index}-{}", leaf.index);
     let mut out = if is_live && let LeafKind::CodeBlock { language } = &leaf.kind {
         let cb = sheet.code_block;
+        let (code_focused, code_action_bar) = match code_rich_actions {
+            Some((focused, bar)) => (focused, Some(bar)),
+            None => (false, None),
+        };
         let mut card = col()
             .key(format!("{key_prefix}code-card-{bk}"))
             .motion(rune::Spring::NONE)
@@ -256,7 +261,9 @@ pub(in crate::view) fn leaf_element(
             .radius(cb.radius)
             .clip_rounded(cb.radius)
             .fill(cb.background.unwrap_or(theme.sunken));
-        if cb.accent_color.a > 0.0 {
+        if code_focused {
+            card = card.border(1.0, theme.accent.alpha(0.55));
+        } else if cb.accent_color.a > 0.0 {
             card = card.border(1.0, cb.accent_color);
         }
         let lang_label = language
@@ -341,6 +348,9 @@ pub(in crate::view) fn leaf_element(
                 ov,
                 theme,
             ));
+        }
+        if let Some(bar) = code_action_bar {
+            header_trailing = header_trailing.child(bar);
         }
         header = header.child(header_trailing);
         card = card.child(header);
@@ -432,7 +442,12 @@ pub(in crate::view) fn leaf_element(
                 .py(cb.padding_y)
                 .scroll_x()
                 .child(element);
-            let body = row().w_full().min_w(0.0).child(gutter).child(code_body);
+            let body = row()
+                .key(format!("{key_prefix}code-body-row-{bk}"))
+                .w_full()
+                .min_w(0.0)
+                .child(gutter)
+                .child(code_body);
             card.child(body)
         }
     } else if is_live && let LeafKind::Heading { level } = leaf.kind {

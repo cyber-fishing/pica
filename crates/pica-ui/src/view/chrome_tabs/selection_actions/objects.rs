@@ -132,10 +132,19 @@ pub(super) fn image(
             )
             .on_press(wk.on_tx(move |s, k, tx| {
                 if target.current(s, k) {
-                    s.route(k, |w| {
-                        w.select_buffer_range(start..start, false);
+                    let block_idx = s
+                        .workspace
+                        .document(target.id)
+                        .and_then(|doc| doc.syntax().top_level_index_at(start));
+                    let opened = block_idx.is_some_and(|bi| {
+                        crate::rich_editor::open_rich_editor_at(s, k, bi, start, tx)
                     });
-                    tx.focus(s.active_editor_key(k), false);
+                    if !opened {
+                        s.route(k, |w| {
+                            w.select_buffer_range(start..start, false);
+                        });
+                        tx.focus(s.active_editor_key(k), false);
+                    }
                 }
             })),
         )

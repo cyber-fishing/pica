@@ -57,7 +57,7 @@ use crate::workbench_chrome::{
 use crate::workbench_host::{ActiveSurface, SidebarTab, handle_editor_file_drop};
 use crate::workspace_search::{self, OpenRequest};
 
-mod blocks;
+pub(crate) mod blocks;
 mod chrome_tabs;
 mod document;
 mod inline_html;

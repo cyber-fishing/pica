@@ -400,7 +400,7 @@ pub(crate) fn is_opaque_above_leaf(key: &str) -> bool {
         math-eq-num- math-export-png- footnote-ref- glossary-term- glossary-card- glossary-toggle- \
         glossary-edit- definition-popover code-copy-btn- code-lang-btn- code-lang-popover \
         html-details- math-live-preview- agent-hunk- agent-inline- agent-proposal- \
-        agent-conflict- agent-cow- agent-staged- task-checkbox- rich-table- \
+        agent-conflict- agent-cow- agent-staged- rich-obj- task-checkbox- rich-table- \
         table- diag-squiggle- spell-quickfix- media- rich-media- frontmatter- find- toast- \
         image-resize- callout- style-studio- mermaid- custom-syntax- oversized-notice- \
         command-palette quick-open";

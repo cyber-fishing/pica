@@ -5,12 +5,8 @@ mod chrome;
 mod heights;
 mod popovers;
 mod rich_preview;
-mod rich_preview_dock;
 mod semantic;
 mod virtualized;
-
-#[allow(unused_imports)]
-pub(crate) use self::rich_preview_dock::RichPreviewDockOverride;
 
 #[allow(unused_imports)]
 pub(super) use self::canvas::can_reuse_doc_meta;

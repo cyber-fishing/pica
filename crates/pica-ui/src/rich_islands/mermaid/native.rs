@@ -317,6 +317,32 @@ pub(super) fn flowchart_breaks(source: &str) -> std::borrow::Cow<'_, str> {
     out.into()
 }
 
+/// Renders a Mermaid diagram directly into a standalone vector SVG string
+/// matching Pica's active theme palette.
+pub(crate) fn render_mermaid_svg(
+    raw: &str,
+    theme: crate::theme::WorkbenchTheme,
+) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("empty Mermaid diagram".to_owned());
+    }
+    if raw.len() > super::MAX_SOURCE_BYTES {
+        return Err(format!(
+            "Mermaid source exceeds {} bytes",
+            super::MAX_SOURCE_BYTES
+        ));
+    }
+    let style = theme.mermaid_style(super::LAYOUT_WIDTH).min_scale(1.0);
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let source = flowchart_breaks(trimmed);
+        let model = try_prepare_drawing(&source, &style, Hover::Off, theme.accent)
+            .map_err(|err| err.to_string())?;
+        Ok(model.to_svg())
+    }))
+    .map_err(|_| "Mermaid SVG export panicked".to_owned())?
+}
+
 pub(super) fn rasterize_mermaid_svg(
     source: Arc<str>,
     svg: &str,

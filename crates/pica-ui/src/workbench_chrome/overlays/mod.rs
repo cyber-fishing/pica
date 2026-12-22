@@ -573,6 +573,17 @@ pub(crate) fn mount_overlays(
         ));
     }
 
+    // 10b1. Z-axis In-App Floating Rich Block Draft Editor (Math, Mermaid, Code, Image)
+    if active_modal == Some(ActiveModalLayer::RichBlockEditor) {
+        crate::rich_editor::view::mount_rich_block_editor_overlay(
+            state,
+            window_view,
+            &wk,
+            theme,
+            overlays,
+        );
+    }
+
     // 10b2. Document Location Breadcrumb Sibling Switcher Popover
     if active_popover == Some(ActivePopoverLayer::LocationSiblings)
         && let Some(popover) = window.sub.location_siblings.as_ref()

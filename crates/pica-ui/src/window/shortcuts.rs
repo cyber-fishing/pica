@@ -359,6 +359,9 @@ fn dismiss_overlay_kind(
         OverlayKind::SyntaxStudioGuard => {
             w.syntax_studio.pending_guard = None;
         }
+        OverlayKind::RichBlockEditor => {
+            w.sub.rich_editor.cancel();
+        }
         OverlayKind::ExportDrawer => {
             w.sub.export_panel.close();
         }
