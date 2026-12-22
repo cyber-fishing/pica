@@ -765,6 +765,7 @@ fn github_manager_renders_every_tab_and_sync_panel_across_workspaces() {
         push_command: PushCommand::Push,
         site_publishing_enabled: true,
         cache_dir: cache.path().to_path_buf(),
+        overview: OverviewBuilder::new(|_, _, _| Ok(Vec::new())),
     });
 
     wait_until(&mut github, |h| {

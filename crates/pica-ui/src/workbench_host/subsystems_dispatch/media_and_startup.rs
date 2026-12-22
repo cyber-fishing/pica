@@ -11,7 +11,7 @@ use pica_workspace::{DocumentId, OpenStart, WorkspacePath};
 use rune::Tx;
 
 use crate::comparison::ComparisonKind;
-use crate::github_panel::{DocsPublishContext, ManagerLaunchContext};
+use crate::github_panel::{DocsPublishContext, ManagerLaunchContext, OverviewBuilder};
 use crate::media_import::partition_dropped_files;
 use crate::persistence::{SaveFlow, capped_session_tabs};
 use crate::publish_panel::WizardLaunch;
@@ -387,6 +387,7 @@ pub(in crate::workbench_host) fn open_github_manager(state: &mut WorkbenchState,
         push_command: map_push_command(applied.git.push_command),
         site_publishing_enabled: applied.plugins.enabled(plugin_ids::SITE_PUBLISHING),
         cache_dir: pica_settings::user_data_dir().join("github-docs"),
+        overview: OverviewBuilder::bundled(),
     };
     state.with_window_ctx(window_key, |ctx| {
         ctx.prepare_modal_mount(

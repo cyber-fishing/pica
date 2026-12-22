@@ -4260,6 +4260,12 @@ github_manager:
   sites_visibility:
     en: "Choose What to Publish…"
     zh-CN: "设置发布范围…"
+  sites_deleted:
+    en: "Taken offline. GitHub may take a few minutes to update the website."
+    zh-CN: "已下线。网站更新可能需要几分钟。"
+  sites_overview_stale:
+    en: "Taken offline, but the docs home page could not be updated and still lists it (%{reason}). Republish any site to update it."
+    zh-CN: "已下线，但文档首页未能更新，仍会列出该站点。重新发布任一站点即可更新首页。原因：%{reason}"
   sites_delete_site:
     en: "Delete Site"
     zh-CN: "删除站点"

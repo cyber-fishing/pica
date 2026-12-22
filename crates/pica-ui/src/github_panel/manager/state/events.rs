@@ -8,6 +8,7 @@ use crate::i18n;
 
 use super::super::super::repo_link::explain_account_error;
 use super::super::super::service::GitHubService;
+use super::super::unpublish::Unpublished;
 use super::super::{ConsumedInput, ManagerBanner, ManagerEvent, SyncPanel};
 use super::GitHubManagerState;
 
@@ -138,10 +139,18 @@ impl GitHubManagerState {
                     self.auth_errors.push(err);
                 }
                 match result {
-                    Ok(()) => {
-                        self.banner = Some(ManagerBanner::Success(i18n::tr(
-                            "github_manager.files_deleted",
-                        )));
+                    Ok(outcome) => {
+                        self.banner = Some(match outcome {
+                            Unpublished::Done => {
+                                ManagerBanner::Success(i18n::tr("github_manager.sites_deleted"))
+                            }
+                            Unpublished::OverviewStale { reason } => {
+                                ManagerBanner::Warning(i18n::tr_fmt!(
+                                    "github_manager.sites_overview_stale",
+                                    reason => reason
+                                ))
+                            }
+                        });
                         self.refresh_sites(Arc::clone(service));
                     }
                     Err(err) => {

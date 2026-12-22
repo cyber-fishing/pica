@@ -14,6 +14,7 @@ mod sync_panels;
 mod tab_files;
 mod tab_sites;
 mod tab_sync;
+mod unpublish;
 mod view;
 mod widgets;
 
@@ -28,6 +29,8 @@ use pica_github::{BranchSummary, FileCommitResult, FileContent, Pages, Repo, Rep
 use crate::i18n;
 
 use super::service::AccountError;
+pub(crate) use unpublish::OverviewBuilder;
+use unpublish::Unpublished;
 
 /// Overlay dialog key exposed for focus, accessibility, and headless tests.
 pub(crate) const GITHUB_MANAGER_DIALOG_KEY: &str = "github-manager-dialog";
@@ -116,6 +119,8 @@ pub(crate) struct ManagerLaunchContext {
     pub site_publishing_enabled: bool,
     /// Private Git cache directory used by `pica_git::Publisher`.
     pub cache_dir: PathBuf,
+    /// Renders the docs overview page again after a site is removed.
+    pub overview: OverviewBuilder,
 }
 
 impl ManagerLaunchContext {
@@ -129,6 +134,7 @@ impl ManagerLaunchContext {
             push_command: PushCommand::Push,
             site_publishing_enabled: true,
             cache_dir,
+            overview: OverviewBuilder::new(|_, _, _| Ok(Vec::new())),
         }
     }
 }
@@ -231,7 +237,7 @@ pub(super) enum ManagerEvent {
     },
     SiteDeleted {
         generation: u64,
-        result: Result<(), String>,
+        result: Result<Unpublished, String>,
         auth_error: Option<AccountError>,
     },
     BranchesLoaded {

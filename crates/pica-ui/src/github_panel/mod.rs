@@ -53,6 +53,7 @@ pub(crate) use self::docs_site::{
 #[allow(unused_imports)]
 pub(crate) use self::manager::{
     GITHUB_MANAGER_DIALOG_KEY, GitHubManagerState, ManagerLaunchContext, ManagerTab,
+    OverviewBuilder,
 };
 #[cfg(test)]
 use self::manager::{SyncPanel, SyncPrimary};

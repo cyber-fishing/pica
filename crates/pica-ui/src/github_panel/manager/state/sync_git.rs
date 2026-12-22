@@ -6,6 +6,7 @@ use crate::i18n;
 
 use super::super::super::service::GitHubService;
 use super::super::ops;
+use super::super::unpublish::{Unpublish, unpublish};
 use super::super::{
     ConsumedInput, ManagerBanner, ManagerEvent, PendingConfirm, SyncPanel, SyncPrimary,
 };
@@ -513,15 +514,21 @@ impl GitHubManagerState {
                 ..
             } => {
                 self.busy = true;
+                let owner = self.sites_repo_owner.clone();
+                let overview = self.overview_builder();
                 let _ = self.events.spawn_send("gh-mgr-delete-site", move || {
-                    let (result, auth_error) = ops::delete_published_site_or_files(
+                    let (result, auth_error) = unpublish(
                         service.as_ref(),
-                        &cache_dir,
-                        &repo_url,
-                        &branch,
-                        subdir.as_deref(),
-                        None,
-                        push_command,
+                        &Unpublish {
+                            cache_dir: &cache_dir,
+                            repo_url: &repo_url,
+                            owner: &owner,
+                            branch: &branch,
+                            subdir: subdir.as_deref(),
+                            paths: None,
+                            push_command,
+                            overview: &overview,
+                        },
                         &cancel,
                     );
                     ManagerEvent::SiteDeleted {
@@ -538,16 +545,22 @@ impl GitHubManagerState {
                 path,
             } => {
                 self.busy = true;
+                let owner = self.sites_repo_owner.clone();
+                let overview = self.overview_builder();
                 let _ = self.events.spawn_send("gh-mgr-delete-site-file", move || {
                     let list = [path];
-                    let (result, auth_error) = ops::delete_published_site_or_files(
+                    let (result, auth_error) = unpublish(
                         service.as_ref(),
-                        &cache_dir,
-                        &repo_url,
-                        &branch,
-                        subdir.as_deref(),
-                        Some(&list),
-                        push_command,
+                        &Unpublish {
+                            cache_dir: &cache_dir,
+                            repo_url: &repo_url,
+                            owner: &owner,
+                            branch: &branch,
+                            subdir: subdir.as_deref(),
+                            paths: Some(&list),
+                            push_command,
+                            overview: &overview,
+                        },
                         &cancel,
                     );
                     ManagerEvent::SiteDeleted {

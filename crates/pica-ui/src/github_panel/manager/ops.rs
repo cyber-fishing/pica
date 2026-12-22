@@ -79,40 +79,6 @@ pub(super) fn load_sites_for_repo(
     (Some(summary), sites, None)
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn delete_published_site_or_files(
-    service: &dyn GitHubService,
-    cache_dir: &Path,
-    repo_url: &str,
-    branch: &str,
-    subdir: Option<&str>,
-    paths: Option<&[String]>,
-    push_command: PushCommand,
-    cancel: &CancelToken,
-) -> (Result<(), String>, Option<AccountError>) {
-    let auth = match service.git_auth() {
-        Ok(auth) => auth,
-        Err(err) => return (Err(explain_account_error(&err)), Some(err)),
-    };
-    let publisher = Publisher::new(git_config(push_command));
-    let plan = match publisher.plan_delete_published(
-        cache_dir,
-        repo_url,
-        branch,
-        subdir,
-        paths,
-        auth.as_ref(),
-        cancel,
-    ) {
-        Ok(plan) => plan,
-        Err(err) => return (Err(describe_git_error(&err)), None),
-    };
-    match publisher.push(&plan, cancel, auth.as_ref()) {
-        Ok(_) => (Ok(()), None),
-        Err(err) => (Err(describe_git_error(&err)), None),
-    }
-}
-
 pub(super) fn enable_repo_pages(
     service: &dyn GitHubService,
     owner: &str,

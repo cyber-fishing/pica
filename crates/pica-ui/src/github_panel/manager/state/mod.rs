@@ -20,6 +20,7 @@ use crate::async_slot::EventChannel;
 use super::super::DOCS_REPO_NAME;
 use super::super::service::{AccountError, GitHubService};
 use super::super::state::GitHubHostAction;
+use super::unpublish::OverviewBuilder;
 use super::{
     ManagerBanner, ManagerEvent, ManagerLaunchContext, ManagerTab, PagesRepoSummary,
     PendingConfirm, SyncPanel,
@@ -380,6 +381,12 @@ impl GitHubManagerState {
         self.context
             .as_ref()
             .map_or(PushCommand::Push, |c| c.push_command)
+    }
+
+    fn overview_builder(&self) -> OverviewBuilder {
+        self.context
+            .as_ref()
+            .map_or_else(OverviewBuilder::bundled, |c| c.overview.clone())
     }
 
     fn cache_dir(&self) -> PathBuf {

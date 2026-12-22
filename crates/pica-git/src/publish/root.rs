@@ -113,6 +113,16 @@ impl Publisher {
         Ok(sites)
     }
 
+    /// Whether the planned branch has an overview page written by Pica, which
+    /// must be refreshed whenever a site is added or removed.
+    ///
+    /// # Errors
+    ///
+    /// [`GitError::UnsafePublishPath`] for a manifest behind a symbolic link.
+    pub fn has_overview(&self, plan: &PublishPlan) -> Result<bool, GitError> {
+        Ok(read_manifest(&plan.clone)?.contains("index.html"))
+    }
+
     /// Writes the files of `dir` (relative paths, regular files only, no
     /// links) at the branch root of the plan's clone, then refreshes the
     /// plan's change lists, tree and message. Pica owns a root file only if it

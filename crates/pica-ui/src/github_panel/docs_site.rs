@@ -214,22 +214,33 @@ impl DocsSiteBuilder for WorkspaceSiteBuilder {
         sites: Vec<DocsSite>,
         cancel: &ExportCancel,
     ) -> Result<Vec<String>, ExportError> {
-        let status = self.environment.status();
-        let runtime = require_ready(&status)?;
-        DocsIndexJob {
-            output: output.to_path_buf(),
-            title: title.to_owned(),
-            sites,
-            theme: ExportTheme::Light,
-            timeout: INDEX_DEADLINE,
-        }
-        .run_cached(
-            self.environment.as_ref(),
-            runtime,
-            cancel,
-            &pica_settings::site_render_cache_dir(),
-        )
+        build_docs_index(self.environment.as_ref(), output, title, sites, cancel)
     }
+}
+
+/// Renders the overview page listing every site of a docs branch.
+pub(super) fn build_docs_index(
+    environment: &dyn ExportEnvironment,
+    output: &Path,
+    title: &str,
+    sites: Vec<DocsSite>,
+    cancel: &ExportCancel,
+) -> Result<Vec<String>, ExportError> {
+    let status = environment.status();
+    let runtime = require_ready(&status)?;
+    DocsIndexJob {
+        output: output.to_path_buf(),
+        title: title.to_owned(),
+        sites,
+        theme: ExportTheme::Light,
+        timeout: INDEX_DEADLINE,
+    }
+    .run_cached(
+        environment,
+        runtime,
+        cancel,
+        &pica_settings::site_render_cache_dir(),
+    )
 }
 
 /// Target parameters for staging a docs site onto `gh-pages`.
