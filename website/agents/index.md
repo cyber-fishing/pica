@@ -15,7 +15,7 @@ Pica 不是让 AI 去「模拟鼠标点击」，而是把整套无损 CST 引擎
 pica skill
 
 # 强校验已安装 CLI 版本与缓存 Skill 是否一致（不一致立即非零退出）
-pica skill --expect-version 1.0.6 --json
+pica skill --expect-version 1.0.7 --json
 
 # 查询实时支持的语义命令与 Schema
 pica op capabilities --json
