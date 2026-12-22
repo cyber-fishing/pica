@@ -54,6 +54,8 @@ pub(crate) use self::docs_site::{
 pub(crate) use self::manager::{
     GITHUB_MANAGER_DIALOG_KEY, GitHubManagerState, ManagerLaunchContext, ManagerTab,
 };
+#[cfg(test)]
+use self::manager::{SyncPanel, SyncPrimary};
 #[allow(unused_imports)]
 pub(crate) use self::repo_link::{
     CreateRepoError, LinkFailure, create_and_link, docs_site_address, explain_account_error,

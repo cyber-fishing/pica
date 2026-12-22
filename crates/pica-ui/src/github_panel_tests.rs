@@ -685,7 +685,7 @@ fn github_manager_plugin_toggle_gates_menu_and_auto_closes_dialog() {
 }
 
 #[test]
-fn github_manager_renders_all_four_tabs_and_multi_workspace_transitions() {
+fn github_manager_renders_every_tab_and_sync_panel_across_workspaces() {
     use pica_github::{
         BranchSummary, FileContent, Pages, PagesSource, RepoTree, TreeEntry, TreeEntryKind,
     };
@@ -798,7 +798,7 @@ fn github_manager_renders_all_four_tabs_and_multi_workspace_transitions() {
         .select_local_target(ws_b.path().to_path_buf());
     wait_until(&mut github, |h| h.manager.is_git_repo == Some(false));
 
-    // Switch back to ws_a and render all 4 tabs headlessly without panicking.
+    // Switch back to ws_a and render every tab headlessly without panicking.
     github
         .manager
         .select_local_target(ws_a.path().to_path_buf());
@@ -830,9 +830,8 @@ fn github_manager_renders_all_four_tabs_and_multi_workspace_transitions() {
 
     for (tab, expected_key) in [
         (ManagerTab::Sites, "gh-mgr-sites-republish"),
-        (ManagerTab::Files, "gh-mgr-repo-filter"),
-        (ManagerTab::Sync, "gh-mgr-danger-zone"),
-        (ManagerTab::Git, "gh-mgr-new-branch-input"),
+        (ManagerTab::Files, "gh-mgr-file-search"),
+        (ManagerTab::Sync, "gh-mgr-sync-more-button"),
     ] {
         let svc = Arc::clone(&runtime.state.github.service);
         runtime.state.github.manager.select_tab(tab, svc);
@@ -848,6 +847,262 @@ fn github_manager_renders_all_four_tabs_and_multi_workspace_transitions() {
             "expected key {expected_key} on tab {tab:?}"
         );
     }
+
+    // Rare actions stay out of the way until their panel is opened.
+    for (panel, expected_key) in [
+        (SyncPanel::Branches, "gh-mgr-new-branch-input"),
+        (SyncPanel::History, "gh-mgr-history"),
+        (SyncPanel::Overwrite, "gh-mgr-overwrite-pending"),
+    ] {
+        assert!(!crate::test_support::has_live_key(&runtime, expected_key));
+        runtime.state.github.manager.sync_panel = panel;
+        runtime.invalidate();
+        runtime.frame(1.0 / 60.0);
+        assert!(
+            crate::test_support::has_live_key(&runtime, expected_key),
+            "expected key {expected_key} on panel {panel:?}"
+        );
+    }
+}
+
+fn manager_with_repo(files: &[(&str, &str)]) -> (tempfile::TempDir, GitHubHostState) {
+    let ws = tempfile::tempdir().unwrap();
+    let cancel = CancelToken::new();
+    let repo = GitRepo::init(ws.path(), &cancel).unwrap();
+    std::fs::write(ws.path().join("起点.md"), "# 起点\n").unwrap();
+    repo.stage_and_commit(None, "Initial commit", &cancel)
+        .unwrap();
+    for (path, body) in files {
+        std::fs::write(ws.path().join(path), body).unwrap();
+    }
+    let mut github = GitHubHostState::new(Arc::new(FakeGitHubService::new()));
+    github.set_github_manager_enabled(true);
+    github.open_manager(ManagerLaunchContext::for_test(
+        ws.path().to_path_buf(),
+        ws.path().join(".git/cache"),
+    ));
+    wait_until(&mut github, |h| h.manager.git_status.is_some());
+    (ws, github)
+}
+
+#[test]
+fn sync_commits_only_checked_files_with_a_default_message() {
+    let (_ws, mut github) = manager_with_repo(&[("甲.md", "a\r\n"), ("乙😀.md", "b\n")]);
+    assert_eq!(github.manager.tab(), ManagerTab::Sync);
+    assert_eq!(
+        github.manager.sync_primary(),
+        SyncPrimary::Commit { push: false },
+        "without a remote there is nothing to push to"
+    );
+    github.manager.toggle_included("乙😀.md");
+    let svc = Arc::clone(&github.service);
+    github.manager.run_sync_primary(svc);
+    wait_until(&mut github, |h| {
+        !h.manager.busy && h.manager.git_log.len() == 2
+    });
+    let left: Vec<_> = github
+        .manager
+        .git_status
+        .iter()
+        .flat_map(|s| s.files.iter().map(|f| f.path.clone()))
+        .collect();
+    assert_eq!(left, ["乙😀.md"]);
+    assert!(github.manager.git_log[0].summary.contains('1'));
+    assert_eq!(
+        github.manager.sync_primary(),
+        SyncPrimary::NoRemote,
+        "an unchecked file is not offered for commit"
+    );
+}
+
+#[test]
+fn buttons_beside_text_fields_stay_inside_the_dialog() {
+    struct Harness {
+        github: GitHubHostState,
+    }
+    let (_ws, github) = manager_with_repo(&[(
+        "很长的名字很长的名字很长的名字很长的名字很长的名字.md",
+        "a\n",
+    )]);
+    let mut runtime = App::new(AppSpec::new(
+        "gh-mgr-bounds",
+        (1080.0, 760.0),
+        || unreachable!(),
+        |state: &Harness, _cx| {
+            let mut overlays = Vec::new();
+            state.github.overlays_view(
+                WorkbenchTheme::new(false),
+                &mut overlays,
+                |s: &mut Harness| &mut s.github,
+            );
+            overlays
+                .into_iter()
+                .fold(col().w_full().h_full(), |root, overlay| root.child(overlay))
+        },
+    ))
+    .init(move || Harness { github })
+    .args(Vec::<String>::new())
+    .headless_runtime((1080.0, 760.0), Env::new(false, 1.0));
+    for (panel, key) in [
+        (SyncPanel::Changes, "gh-mgr-sync-primary"),
+        (SyncPanel::Branches, "gh-mgr-create-branch-btn"),
+    ] {
+        runtime.state.github.manager.sync_panel = panel;
+        runtime.invalidate();
+        for _ in 0..60 {
+            runtime.frame(1.0 / 60.0);
+        }
+        let button = crate::test_support::live_element(&runtime, key).rect;
+        let close = crate::test_support::live_element(&runtime, "gh-mgr-close").rect;
+        assert!(
+            button[2] > 20.0 && button[0] + button[2] <= close[0] + close[2] + 1.0,
+            "{key} {button:?} must end within the dialog content, like {close:?}"
+        );
+    }
+}
+
+#[test]
+fn sync_offers_one_next_step_for_each_status() {
+    use pica_git::{BranchInfo, FileChange, FileChangeKind};
+
+    let (_ws, mut github) = manager_with_repo(&[]);
+    let mgr = &mut github.manager;
+    assert_eq!(mgr.sync_primary(), SyncPrimary::NoRemote);
+
+    let branch = |name: &str, is_remote: bool, commit: &str| BranchInfo {
+        name: name.to_owned(),
+        is_current: !is_remote,
+        is_remote,
+        upstream: None,
+        commit_short: commit.to_owned(),
+    };
+    fn status(mgr: &mut GitHubManagerState) -> &mut pica_git::WorkspaceGitStatus {
+        mgr.git_status.as_mut().unwrap()
+    }
+    status(mgr).branch = Some("main".to_owned());
+    status(mgr).remote_name = Some("origin".to_owned());
+    // No upstream: compare with the remote-tracking branch instead.
+    mgr.git_branches = vec![branch("main", false, "aaa")];
+    assert_eq!(mgr.sync_primary(), SyncPrimary::Push);
+    mgr.git_branches.push(branch("origin/main", true, "aaa"));
+    assert_eq!(mgr.sync_primary(), SyncPrimary::UpToDate);
+
+    status(mgr).upstream = Some("origin/main".to_owned());
+    status(mgr).ahead = 1;
+    assert_eq!(mgr.sync_primary(), SyncPrimary::Push);
+    status(mgr).behind = 2;
+    assert_eq!(mgr.sync_primary(), SyncPrimary::Pull);
+    status(mgr).files = vec![FileChange {
+        path: "a.md".to_owned(),
+        orig_path: None,
+        staged: None,
+        unstaged: Some(FileChangeKind::Modified),
+        conflicted: false,
+    }];
+    assert_eq!(mgr.sync_primary(), SyncPrimary::Commit { push: false });
+    status(mgr).behind = 0;
+    assert_eq!(mgr.sync_primary(), SyncPrimary::Commit { push: true });
+    // Committing now would save conflict markers into the notes.
+    status(mgr).has_conflicts = true;
+    assert_eq!(mgr.sync_primary(), SyncPrimary::ResolveConflicts);
+    status(mgr).has_conflicts = false;
+    status(mgr).branch = None;
+    assert_eq!(mgr.sync_primary(), SyncPrimary::NoBranch);
+}
+
+#[test]
+fn unsaved_remote_draft_survives_navigation_until_discarded() {
+    use pica_github::{BranchSummary, FileContent};
+
+    let repo = |name: &str| Repo {
+        owner: "octo-cat".to_owned(),
+        name: name.to_owned(),
+        clone_url: format!("https://github.com/octo-cat/{name}.git"),
+        html_url: format!("https://github.com/octo-cat/{name}"),
+        default_branch: Some("main".to_owned()),
+        private: false,
+    };
+    let fake: Arc<dyn GitHubService> = Arc::new(
+        FakeGitHubService::new()
+            .signed_in_as(User {
+                id: 1,
+                login: "octo-cat".to_owned(),
+                name: None,
+            })
+            .with_repos(vec![repo("one"), repo("two")])
+            .with_branches(vec![BranchSummary {
+                name: "main".to_owned(),
+                commit_sha: "abc1234".to_owned(),
+                protected: false,
+            }])
+            .with_file_content(FileContent {
+                path: "a.md".to_owned(),
+                sha: "blob".to_owned(),
+                size: 4,
+                bytes: b"a\r\n".to_vec(),
+            }),
+    );
+    let ws = tempfile::tempdir().unwrap();
+    let mut github = GitHubHostState::new(Arc::clone(&fake));
+    github.set_github_manager_enabled(true);
+    github.open_manager(ManagerLaunchContext::for_test(
+        ws.path().to_path_buf(),
+        ws.path().join("cache"),
+    ));
+    wait_until(&mut github, |h| h.manager.repos_loaded);
+    github
+        .manager
+        .open_remote_file("a.md".to_owned(), Arc::clone(&fake));
+    wait_until(&mut github, |h| h.manager.loaded_file.is_some());
+    assert!(!github.manager.draft_dirty(), "loading is not an edit");
+
+    github.manager.file_editor = rune::TextEdit::new("草稿 😀");
+    assert!(github.manager.draft_dirty());
+    github.manager.select_repo(1, Arc::clone(&fake));
+    assert_eq!(github.manager.selected_repo, Some(0));
+    assert_eq!(github.manager.file_editor.text.to_string(), "草稿 😀");
+    assert!(matches!(
+        github.manager.confirm,
+        Some(manager::PendingConfirm::DiscardDraft(_))
+    ));
+
+    // Escape answers "no": the draft and the manager both stay.
+    github.manager.dismiss();
+    assert!(github.manager.confirm.is_none() && github.manager.is_open());
+    assert!(github.manager.draft_dirty());
+
+    // A re-ordered repository list must not redirect the draft to another one.
+    github.manager.repos.swap(0, 1);
+    github.manager.selected_repo = Some(1);
+    github.manager.on_repository_created(Arc::clone(&fake));
+    wait_until(&mut github, |h| {
+        h.manager.repos.first().is_some_and(|r| r.name == "one")
+    });
+    assert_eq!(github.manager.selected_repo, Some(0));
+
+    github.manager.select_repo(1, Arc::clone(&fake));
+    github.manager.confirm_pending(Arc::clone(&fake));
+    assert_eq!(github.manager.selected_repo, Some(1));
+    assert!(!github.manager.draft_dirty());
+}
+
+#[test]
+fn download_asks_before_replacing_a_local_file() {
+    let (ws, mut github) = manager_with_repo(&[]);
+    github.manager.loaded_file = Some(pica_github::FileContent {
+        path: "起点.md".to_owned(),
+        sha: "blob".to_owned(),
+        size: 6,
+        bytes: "远端".into(),
+    });
+    let local = ws.path().join("起点.md");
+    github.manager.request_download();
+    assert!(!github.manager.busy);
+    assert_eq!(std::fs::read_to_string(&local).unwrap(), "# 起点\n");
+    let svc = Arc::clone(&github.service);
+    github.manager.confirm_pending(svc);
+    wait_until(&mut github, |h| !h.manager.busy);
+    assert_eq!(std::fs::read_to_string(&local).unwrap(), "远端");
 }
 
 #[test]

@@ -273,7 +273,7 @@ pub(super) fn resolve_local_source_for_published_file(
 }
 
 // ---------------------------------------------------------------------------
-// Local Workspace Git Operations (Tab 3 & Tab 4)
+// Local Workspace Git Operations
 // ---------------------------------------------------------------------------
 
 fn open_repo(
@@ -378,15 +378,20 @@ pub(super) fn git_pull(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// A commit to create before pushing. `paths: None` takes every change.
+pub(super) struct CommitRequest {
+    pub message: String,
+    pub paths: Option<Vec<String>>,
+}
+
+/// Commits (when asked) and pushes to `remote` (when given).
 pub(super) fn git_commit_and_push(
     service: &dyn GitHubService,
     root: &Path,
     push_command: PushCommand,
     remote: Option<&str>,
     branch: &str,
-    message: &str,
-    has_changes: bool,
+    commit: Option<&CommitRequest>,
     cancel: &CancelToken,
 ) -> (Result<String, String>, Option<AccountError>) {
     let repo = match open_repo(root, push_command, cancel) {
@@ -394,33 +399,29 @@ pub(super) fn git_commit_and_push(
         Ok(None) => return (Err(i18n::tr("github_manager.sync_not_git_repo")), None),
         Err(err) => return (Err(err), None),
     };
-    let mut summary = String::new();
-    if has_changes {
-        match repo.stage_and_commit(None, message, cancel) {
-            Ok(sha) => {
-                let short: String = sha.chars().take(7).collect();
-                summary = format!("Committed {short}");
-            }
-            Err(err) => return (Err(describe_git_error(&err)), None),
-        }
+    if let Some(request) = commit
+        && let Err(err) = repo.stage_and_commit(request.paths.as_deref(), &request.message, cancel)
+    {
+        return (Err(describe_git_error(&err)), None);
     }
     let Some(remote_name) = remote else {
-        return (Ok(summary), None);
+        return (Ok(i18n::tr("github_manager.done_committed")), None);
+    };
+    // The commit is already safe locally, so a failed push must say so.
+    let push_failed = |reason: String| {
+        if commit.is_some() {
+            i18n::tr_fmt!("github_manager.sync_committed_not_pushed", reason => &reason)
+        } else {
+            reason
+        }
     };
     let auth = match service.git_auth() {
         Ok(auth) => auth,
-        Err(err) => return (Err(explain_account_error(&err)), Some(err)),
+        Err(err) => return (Err(push_failed(explain_account_error(&err))), Some(err)),
     };
     match repo.push_branch(remote_name, branch, None, auth.as_ref(), cancel) {
-        Ok(()) => {
-            let msg = if summary.is_empty() {
-                format!("Pushed {branch} → {remote_name}")
-            } else {
-                format!("{summary} · pushed {branch} → {remote_name}")
-            };
-            (Ok(msg), None)
-        }
-        Err(err) => (Err(describe_git_error(&err)), None),
+        Ok(()) => (Ok(i18n::tr("github_manager.done_pushed")), None),
+        Err(err) => (Err(push_failed(describe_git_error(&err))), None),
     }
 }
 

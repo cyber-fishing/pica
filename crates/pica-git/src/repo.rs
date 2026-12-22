@@ -131,6 +131,20 @@ impl Repo {
         }
     }
 
+    /// Like [`Self::call`], but runs from the repository root, for arguments that
+    /// are repository-relative paths (as reported by `status`). The workspace may
+    /// be a subfolder, where git would resolve them against the wrong directory.
+    pub(crate) fn call_at_root<I, S>(&self, kind: Kind, args: I) -> Call<'_>
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<std::ffi::OsString>,
+    {
+        if self.ceiling.is_some() {
+            return self.call(kind, args);
+        }
+        Call::new(&self.root, kind, args)
+    }
+
     /// Takes the single write slot of this repository.
     pub(crate) fn begin_write(&self) -> Result<WriteGuard, GitError> {
         let mut writers = lock_or_recover(&WRITERS);

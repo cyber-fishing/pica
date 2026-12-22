@@ -207,35 +207,37 @@ impl Repo {
         let _writer = self.begin_write()?;
         match resolution {
             ConflictResolution::Ours => {
-                let checkout = self.call(Kind::Write, ["checkout", "--ours", "--", path]);
+                let checkout = self.call_at_root(Kind::Write, ["checkout", "--ours", "--", path]);
                 let out = self.config.run(&checkout, cancel)?;
                 if !out.success() {
                     if out.stderr.contains("does not have our version") {
-                        let rm = self.call(Kind::Write, ["rm", "--force", "--quiet", "--", path]);
+                        let rm = self
+                            .call_at_root(Kind::Write, ["rm", "--force", "--quiet", "--", path]);
                         self.config.run_ok("rm", &rm, cancel)?;
                         return Ok(());
                     }
                     return Err(GitError::from_failure("checkout", out.code, &out.stderr));
                 }
-                let add = self.call(Kind::Write, ["add", "-A", "--", path]);
+                let add = self.call_at_root(Kind::Write, ["add", "-A", "--", path]);
                 self.config.run_ok("add", &add, cancel)?;
             }
             ConflictResolution::Theirs => {
-                let checkout = self.call(Kind::Write, ["checkout", "--theirs", "--", path]);
+                let checkout = self.call_at_root(Kind::Write, ["checkout", "--theirs", "--", path]);
                 let out = self.config.run(&checkout, cancel)?;
                 if !out.success() {
                     if out.stderr.contains("does not have their version") {
-                        let rm = self.call(Kind::Write, ["rm", "--force", "--quiet", "--", path]);
+                        let rm = self
+                            .call_at_root(Kind::Write, ["rm", "--force", "--quiet", "--", path]);
                         self.config.run_ok("rm", &rm, cancel)?;
                         return Ok(());
                     }
                     return Err(GitError::from_failure("checkout", out.code, &out.stderr));
                 }
-                let add = self.call(Kind::Write, ["add", "-A", "--", path]);
+                let add = self.call_at_root(Kind::Write, ["add", "-A", "--", path]);
                 self.config.run_ok("add", &add, cancel)?;
             }
             ConflictResolution::MarkResolved => {
-                let add = self.call(Kind::Write, ["add", "-A", "--", path]);
+                let add = self.call_at_root(Kind::Write, ["add", "-A", "--", path]);
                 self.config.run_ok("add", &add, cancel)?;
             }
         }

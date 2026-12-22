@@ -71,6 +71,7 @@ pub(super) fn parse_porcelain_v2(raw: &[u8]) -> Result<WorkspaceGitStatus, GitEr
             let unstaged = bytes.get(1).copied().and_then(parse_status_code);
             files.push(FileChange {
                 path: path.to_owned(),
+                orig_path: None,
                 staged,
                 unstaged,
                 conflicted: false,
@@ -83,12 +84,16 @@ pub(super) fn parse_porcelain_v2(raw: &[u8]) -> Result<WorkspaceGitStatus, GitEr
                 GitError::UnexpectedOutput(format!("malformed porcelain v2 rename line: {record}"))
             })?;
             // Consume the NUL-terminated origPath that follows a type-2 entry in -z mode.
-            let _orig_path = records.next();
+            let orig_path = records
+                .next()
+                .filter(|orig| !orig.is_empty())
+                .map(|orig| String::from_utf8_lossy(orig).into_owned());
             let bytes = xy.as_bytes();
             let staged = bytes.first().copied().and_then(parse_status_code);
             let unstaged = bytes.get(1).copied().and_then(parse_status_code);
             files.push(FileChange {
                 path: path.to_owned(),
+                orig_path,
                 staged,
                 unstaged,
                 conflicted: false,
@@ -103,6 +108,7 @@ pub(super) fn parse_porcelain_v2(raw: &[u8]) -> Result<WorkspaceGitStatus, GitEr
             has_conflicts = true;
             files.push(FileChange {
                 path: path.to_owned(),
+                orig_path: None,
                 staged: Some(FileChangeKind::Conflicted),
                 unstaged: Some(FileChangeKind::Conflicted),
                 conflicted: true,
@@ -110,6 +116,7 @@ pub(super) fn parse_porcelain_v2(raw: &[u8]) -> Result<WorkspaceGitStatus, GitEr
         } else if let Some(path) = record.strip_prefix("? ") {
             files.push(FileChange {
                 path: path.to_owned(),
+                orig_path: None,
                 staged: None,
                 unstaged: Some(FileChangeKind::Untracked),
                 conflicted: false,
