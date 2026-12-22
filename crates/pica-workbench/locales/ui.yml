@@ -4363,8 +4363,8 @@ github_manager:
     en: "Apply to website"
     zh-CN: "应用到网站"
   look_applied:
-    en: "Applied. The website updates in a minute or two."
-    zh-CN: "已应用，网站一两分钟后更新。"
+    en: "Applied. Refresh the website in a minute or two to see it."
+    zh-CN: "已应用。等一两分钟再刷新网页就能看到。"
   look_unsaved:
     en: "Apply or undo your appearance changes first."
     zh-CN: "外观有未应用的修改，请先应用或撤销。"

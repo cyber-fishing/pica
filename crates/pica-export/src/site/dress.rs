@@ -4,7 +4,9 @@
 //! Only the frame Pica wrote is touched: the brand link, the first breadcrumb,
 //! and the heading and title of pages Pica generated. The article is not.
 
-use super::appearance::SITE_STYLE_PATH;
+use sha2::{Digest as _, Sha256};
+
+use super::appearance::{DEFAULT_STYLE, SITE_STYLE_PATH};
 use super::paths::HOME_OUTPUT;
 use super::summary::SITE_SUMMARY;
 
@@ -15,14 +17,32 @@ pub fn dress_file(path: &str, text: &str, title: Option<&str>, css: &str) -> Opt
     if path == SITE_STYLE_PATH {
         return (text != css).then(|| css.to_owned());
     }
-    let title = title?;
     if path == SITE_SUMMARY {
-        retitle_summary(text, title)
-    } else if path.ends_with(".html") {
-        retitle_page(path, text, title)
-    } else {
-        None
+        return retitle_summary(text, title?);
     }
+    if !path.ends_with(".html") {
+        return None;
+    }
+    let renamed = title.and_then(|title| retitle_page(path, text, title));
+    let page = renamed.as_deref().unwrap_or(text);
+    link_style(page, css).or(renamed)
+}
+
+/// Marks the page's link to its theme with the theme's fingerprint. Browsers
+/// keep a stylesheet for minutes; a new address makes them load the new theme
+/// with the page. `None` when the link is missing or already right.
+#[must_use]
+pub fn link_style(page: &str, css: &str) -> Option<String> {
+    let start = page.find(SITE_STYLE_PATH)? + SITE_STYLE_PATH.len();
+    let end = start + page[start..].find('"')?;
+    let version = if css == DEFAULT_STYLE {
+        String::new()
+    } else {
+        let hash = Sha256::digest(css.as_bytes());
+        let hex: String = hash[..6].iter().map(|byte| format!("{byte:02x}")).collect();
+        format!("?v={hex}")
+    };
+    (page[start..end] != version).then(|| format!("{}{version}{}", &page[..start], &page[end..]))
 }
 
 const TITLE_MAX: usize = 200;
@@ -122,6 +142,23 @@ mod tests {
         assert_eq!(page.matches('新').count(), 2);
         assert!(page.contains("Page not found"));
         assert_eq!(retitle_page("index.html", "<h1>nav</h1>", "新"), None);
+    }
+
+    #[test]
+    fn a_new_theme_gets_a_new_address_so_browsers_load_it() {
+        let link =
+            |v: &str| format!("<link href=\"../assets/pica-style.css{v}\" />\r\n<p>文 😀</p>");
+        let plain = link("");
+        let ink = dress_file("a/b.html", &plain, None, "ink").expect("linked");
+        assert!(ink.contains("pica-style.css?v=") && ink.ends_with("\" />\r\n<p>文 😀</p>"));
+        assert_eq!(dress_file("a/b.html", &ink, None, "ink"), None);
+        let neon = dress_file("a/b.html", &ink, None, "neon").expect("changed");
+        assert_ne!(neon, ink);
+        assert_eq!(
+            dress_file("a/b.html", &neon, None, DEFAULT_STYLE),
+            Some(plain)
+        );
+        assert_eq!(dress_file("a/b.html", "<p>x</p>", None, "ink"), None);
     }
 
     #[test]

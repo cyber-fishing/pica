@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use pica_export::{AppearanceError, DocsAppearance, SITE_STYLE_PATH, dress_file};
+use pica_export::{AppearanceError, DocsAppearance, SITE_STYLE_PATH, dress_file, link_style};
 use pica_git::{CancelToken, GitError, PublishPlan, Publisher};
 
 /// The looks stored on the planned branch; the default ones when none are.
@@ -103,6 +103,10 @@ pub fn dress_page(dir: &Path, css: &str) -> std::io::Result<()> {
     let style = dir.join(SITE_STYLE_PATH);
     if style.is_file() {
         std::fs::write(style, css)?;
+        let home = dir.join("index.html");
+        if let Some(page) = link_style(&std::fs::read_to_string(&home)?, css) {
+            std::fs::write(home, page)?;
+        }
     }
     Ok(())
 }

@@ -63,7 +63,7 @@ pub use self::appearance::{
     SITE_STYLE_PATH, SITE_THEMES, SiteLook, SiteTheme, is_hex_color,
 };
 pub use self::docs_index::{DocsIndexJob, DocsSite};
-pub use self::dress::dress_file;
+pub use self::dress::{dress_file, link_style};
 pub use self::summary::SITE_SUMMARY;
 pub use self::workspace::{
     collect_listed_files, collect_pages, collect_pages_cancellable, collect_visibility,
