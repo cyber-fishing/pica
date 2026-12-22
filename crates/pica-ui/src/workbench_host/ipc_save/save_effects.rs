@@ -76,6 +76,18 @@ pub(crate) fn drain_live_workspace_effects(
     window_key: &str,
     tx: &mut Tx,
 ) -> bool {
+    drain_live_workspace_effects_with_review(state, window_key, tx, true)
+}
+
+/// Like [`drain_live_workspace_effects`], but lets human-approved staged
+/// proposals opt out of spawning a second inline review hunk for an edit
+/// the user just accepted.
+pub(in crate::workbench_host::ipc_save) fn drain_live_workspace_effects_with_review(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    tx: &mut Tx,
+    record_inline_review: bool,
+) -> bool {
     let changes = state.workspace.mcp_mut().take_agent_changes();
     let merge_conflicts = state.workspace.mcp_mut().take_merge_conflicts();
     let reveal = state.workspace.mcp_mut().take_reveal();
@@ -112,10 +124,12 @@ pub(crate) fn drain_live_workspace_effects(
         changed = true;
         let now_clock = tx.clock();
         for change in &changes {
-            state
-                .app
-                .inline_review
-                .record_change(&mut state.workspace, change);
+            if record_inline_review {
+                state
+                    .app
+                    .inline_review
+                    .record_change(&mut state.workspace, change);
+            }
             for window in state.windows.values_mut() {
                 window.snapshot_cache.borrow_mut().clear();
                 if let Some(doc) = state.workspace.document_mut(change.document) {

@@ -2,6 +2,7 @@
 
 mod containers;
 mod cow_conflicts;
+mod editorial_diff;
 mod leaf_islands;
 mod leaf_render;
 mod math_wrappers;

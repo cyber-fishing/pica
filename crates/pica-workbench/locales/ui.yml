@@ -1190,8 +1190,8 @@ review:
     en: "%{client} · %{count} edits"
     zh-CN: "%{client} · %{count} 处编辑"
   inline_mode_inline:
-    en: "Inline diff"
-    zh-CN: "行内对比"
+    en: "Stacked"
+    zh-CN: "上下对照"
   inline_mode_split:
     en: "Side by side"
     zh-CN: "左右对照"

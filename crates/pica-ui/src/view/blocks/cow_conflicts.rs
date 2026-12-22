@@ -44,7 +44,8 @@ pub(in crate::view) fn wrap_block_with_merge_conflicts(
                     );
                 },
             )
-            .h(20.0),
+            .h(20.0)
+            .preserve_focus_on_press(true),
         );
         for variant in &conflict.variants {
             let bid = variant.branch_id;
@@ -68,7 +69,8 @@ pub(in crate::view) fn wrap_block_with_merge_conflicts(
                         );
                     },
                 )
-                .h(20.0),
+                .h(20.0)
+                .preserve_focus_on_press(true),
             );
         }
         actions = actions.child(
@@ -87,7 +89,8 @@ pub(in crate::view) fn wrap_block_with_merge_conflicts(
                     );
                 },
             )
-            .h(20.0),
+            .h(20.0)
+            .preserve_focus_on_press(true),
         );
 
         let style = crate::diff_ui::EditorialDiffStyle::inline_review(theme);
@@ -149,7 +152,9 @@ pub(in crate::view) fn wrap_block_with_merge_conflicts(
                             .font(theme.caption_strong)
                             .color(theme.accent),
                     )
-                    .child(crate::diff_ui::editorial_inline_diff_el(&ops, style)),
+                    .child(super::editorial_diff::editorial_after_only_diff_el(
+                        &ops, style,
+                    )),
             );
         }
         wrap = wrap.child(panel);

@@ -278,6 +278,7 @@ pub(super) fn finalize_block_wrapper(
             is_active,
             ctx.policy.is_read_only(),
             inline_diff_mode,
+            ctx.avail_width,
             theme,
         );
     }
@@ -308,6 +309,8 @@ pub(super) fn finalize_block_wrapper(
             &block_proposals,
             ctx.host.app.inline_review.active_proposal_target(),
             ctx.policy.is_read_only(),
+            inline_diff_mode,
+            ctx.avail_width,
             theme,
         );
     }

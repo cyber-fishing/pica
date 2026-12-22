@@ -40,7 +40,7 @@ pub(in crate::view) fn hunk_anchor_block(
 }
 
 pub(in crate::view) fn clamp_diff_preview(raw: &str, max_chars: usize) -> String {
-    clamp_diff_lines(raw, 10, max_chars)
+    clamp_diff_lines(raw, 16, max_chars)
 }
 
 fn clamp_diff_lines(raw: &str, max_lines: usize, max_chars: usize) -> String {
@@ -206,8 +206,9 @@ fn render_before_prose_el(
     Some(t)
 }
 
-/// Builds a quiet open-editorial deleted-text strip directly above the live
-/// block (zero nested card, zero background fill, zero duplicate new text).
+/// Builds a clean top/bottom (`上下对照`) pre-edit section directly above the
+/// live `block_el` (showing the full un-interleaved original text with deleted
+/// spans gently highlighted, separated from the live `After` block by a hairline).
 /// Returns `None` for pure insertions so nothing extra clutters the document.
 fn build_open_deleted_strip(
     key_prefix: &str,
@@ -215,40 +216,44 @@ fn build_open_deleted_strip(
     ops: &[crate::agent_inline_review::DiffOp],
     theme: WorkbenchTheme,
 ) -> Option<El> {
-    let mut total_before = 0usize;
-    let mut del_chars = 0usize;
-    for op in ops {
-        match op {
-            crate::agent_inline_review::DiffOp::Equal(s) => total_before += s.chars().count(),
-            crate::agent_inline_review::DiffOp::Delete(s) => {
-                let n = s.chars().count();
-                total_before += n;
-                del_chars += n;
-            }
-            crate::agent_inline_review::DiffOp::Insert(_) => {}
-        }
-    }
-    if del_chars == 0 {
+    let has_deletions = ops.iter().any(|op| {
+        matches!(
+            op,
+            crate::agent_inline_review::DiffOp::Delete(s) if !s.trim().is_empty()
+        )
+    });
+    if !has_deletions {
         return None;
     }
-    let sparse_only = total_before > 36 && del_chars.saturating_mul(2) < total_before;
     let style = crate::diff_ui::EditorialDiffStyle::inline_review(theme);
-    let body = render_before_prose_el(ops, style, sparse_only)?;
+    let body = render_before_prose_el(ops, style, false)?;
     Some(
-        row()
+        col()
             .key(format!("{key_prefix}agent-hunk-diff-{first_id}"))
             .w_full()
             .min_w(0.0)
-            .items_start()
-            .gap(6.0)
-            .pb(2.0)
+            .pb(6.0)
+            .gap(4.0)
+            .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.32))
             .child(
-                text("−")
-                    .font(theme.detail.mono())
-                    .color(theme.error.alpha(0.75))
-                    .shrink_by(0.0),
+                row()
+                    .items_center()
+                    .gap(5.0)
+                    .child(
+                        text("−")
+                            .font(theme.detail.mono())
+                            .color(theme.error.alpha(0.75))
+                            .shrink_by(0.0),
+                    )
+                    .child(
+                        text(crate::i18n::tr("review.inline_before_label"))
+                            .font(theme.micro)
+                            .color(theme.muted)
+                            .truncate()
+                            .min_w(0.0),
+                    ),
             )
-            .child(el().grow(1.0).shrink().min_w(0.0).child(body)),
+            .child(body),
     )
 }
 
@@ -305,6 +310,7 @@ fn build_open_split_comparison(
         .child(right_col)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(in crate::view) fn wrap_block_with_inline_review(
     key_prefix: &str,
     block_el: El,
@@ -312,6 +318,7 @@ pub(in crate::view) fn wrap_block_with_inline_review(
     is_active: bool,
     is_read_only: bool,
     mode: crate::agent_inline_review::InlineDiffViewMode,
+    avail_width: f32,
     theme: WorkbenchTheme,
 ) -> El {
     let first_id = hunks[0].id;
@@ -380,7 +387,8 @@ pub(in crate::view) fn wrap_block_with_inline_review(
                                 crate::workbench_host::inline_review_revert_hunks(s, &ids_revert);
                         },
                     )
-                    .h(20.0),
+                    .h(20.0)
+                    .preserve_focus_on_press(true),
                 )
                 .child(
                     crate::ui_kit::action_chip_tx(
@@ -394,7 +402,8 @@ pub(in crate::view) fn wrap_block_with_inline_review(
                             crate::workbench_host::inline_review_keep_hunks(s, &ids_keep);
                         },
                     )
-                    .h(20.0),
+                    .h(20.0)
+                    .preserve_focus_on_press(true),
                 ),
         );
 
@@ -429,9 +438,20 @@ pub(in crate::view) fn wrap_block_with_inline_review(
             }
             wrap.child(block_el)
         }
-        crate::agent_inline_review::InlineDiffViewMode::Split => wrap.child(
-            build_open_split_comparison(key_prefix, first_id, &ops, block_el, theme),
-        ),
+        crate::agent_inline_review::InlineDiffViewMode::Split => {
+            if avail_width >= 520.0 {
+                wrap.child(build_open_split_comparison(
+                    key_prefix, first_id, &ops, block_el, theme,
+                ))
+            } else {
+                if let Some(deleted_strip) =
+                    build_open_deleted_strip(key_prefix, first_id, &ops, theme)
+                {
+                    wrap = wrap.child(deleted_strip);
+                }
+                wrap.child(block_el)
+            }
+        }
         crate::agent_inline_review::InlineDiffViewMode::Clean => wrap.child(block_el),
     }
 }

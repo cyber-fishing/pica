@@ -9,8 +9,13 @@ use super::super::{chrome_tabs::*, document::*, launcher::*, leaves::*, *};
 #[allow(unused_imports)]
 use super::review_media::clamp_diff_preview;
 
-/// Wraps an editor block with open-editorial inline diff previews for any
-/// pending `review-required` text-edit proposals anchored onto that block.
+/// Minimum content width (pt) before `Split` side-by-side falls back to clean stacked `上下对照`.
+const SPLIT_MIN_WIDTH: f32 = 520.0;
+
+/// Wraps an editor block with open-editorial two-section (`上下对照` / `左右对照`)
+/// diff previews for any pending `review-required` text-edit proposals anchored
+/// onto that block.
+#[allow(clippy::too_many_arguments)]
 pub(in crate::view) fn wrap_block_with_staged_proposals(
     key_prefix: &str,
     wk: &WinKey,
@@ -18,6 +23,8 @@ pub(in crate::view) fn wrap_block_with_staged_proposals(
     proposals: &[&crate::agent_inline_review::InlineProposalHunkSnapshot],
     active_target: Option<crate::agent_inline_review::ReviewNavTarget>,
     is_read_only: bool,
+    mode: crate::agent_inline_review::InlineDiffViewMode,
+    avail_width: f32,
     theme: WorkbenchTheme,
 ) -> El {
     let style = crate::diff_ui::EditorialDiffStyle::inline_review(theme);
@@ -30,8 +37,8 @@ pub(in crate::view) fn wrap_block_with_staged_proposals(
                 proposal_id: pid,
                 edit_index: edit_idx,
             });
-        let before_clamped = clamp_diff_preview(&prop.before_text, 640);
-        let after_clamped = clamp_diff_preview(&prop.after_text, 640);
+        let before_clamped = clamp_diff_preview(&prop.before_text, 1_200);
+        let after_clamped = clamp_diff_preview(&prop.after_text, 1_200);
         let ops =
             crate::agent_inline_review::diff_editorial_tokens(&before_clamped, &after_clamped);
         let (mut adds, mut dels) = (0usize, 0usize);
@@ -101,7 +108,8 @@ pub(in crate::view) fn wrap_block_with_staged_proposals(
                                 );
                             }),
                         )
-                        .h(22.0),
+                        .h(22.0)
+                        .preserve_focus_on_press(true),
                     )
                     .child(
                         crate::ui_kit::action_chip_tx(
@@ -117,7 +125,8 @@ pub(in crate::view) fn wrap_block_with_staged_proposals(
                                 );
                             }),
                         )
-                        .h(22.0),
+                        .h(22.0)
+                        .preserve_focus_on_press(true),
                     ),
             );
 
@@ -126,7 +135,7 @@ pub(in crate::view) fn wrap_block_with_staged_proposals(
         } else {
             theme.accent.alpha(if theme.dark { 0.48 } else { 0.42 })
         };
-        let card = col()
+        let mut card = col()
             .key(format!("{key_prefix}agent-proposal-card-{pid}-{edit_idx}"))
             .motion(rune::Spring::NONE)
             .w_full()
@@ -142,8 +151,41 @@ pub(in crate::view) fn wrap_block_with_staged_proposals(
                     .pb(4.0)
                     .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.32))
                     .child(header),
-            )
-            .child(crate::diff_ui::editorial_inline_diff_el(&ops, style));
+            );
+        let before_label = crate::i18n::tr("review.inline_before_label");
+        let after_label = crate::i18n::tr("review.inline_after_label");
+        match mode {
+            crate::agent_inline_review::InlineDiffViewMode::Inline => {
+                card = card.child(super::editorial_diff::editorial_stacked_diff_el(
+                    &ops,
+                    before_label,
+                    after_label,
+                    style,
+                    theme,
+                ));
+            }
+            crate::agent_inline_review::InlineDiffViewMode::Split => {
+                let diff_body = if avail_width >= SPLIT_MIN_WIDTH {
+                    crate::diff_ui::editorial_split_diff_el(
+                        &ops,
+                        before_label,
+                        after_label,
+                        style,
+                        theme,
+                    )
+                } else {
+                    super::editorial_diff::editorial_stacked_diff_el(
+                        &ops,
+                        before_label,
+                        after_label,
+                        style,
+                        theme,
+                    )
+                };
+                card = card.child(diff_body);
+            }
+            crate::agent_inline_review::InlineDiffViewMode::Clean => {}
+        }
         wrap = wrap.child(card);
     }
     wrap.child(block_el)
@@ -231,7 +273,8 @@ pub(in crate::view) fn build_staged_file_proposals_strip(
                         );
                     }),
                 )
-                .h(24.0),
+                .h(24.0)
+                .preserve_focus_on_press(true),
             );
         }
         btns = btns
@@ -249,7 +292,8 @@ pub(in crate::view) fn build_staged_file_proposals_strip(
                         );
                     }),
                 )
-                .h(24.0),
+                .h(24.0)
+                .preserve_focus_on_press(true),
             )
             .child(
                 crate::ui_kit::action_chip_tx(
@@ -265,7 +309,8 @@ pub(in crate::view) fn build_staged_file_proposals_strip(
                         );
                     }),
                 )
-                .h(24.0),
+                .h(24.0)
+                .preserve_focus_on_press(true),
             );
         row_el = row_el.child(btns);
         list = list.child(row_el);

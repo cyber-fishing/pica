@@ -236,6 +236,7 @@ pub(super) fn render_semantic_leaf(
             is_active,
             ctx.policy.is_read_only(),
             inline_diff_mode,
+            ctx.avail_width,
             theme,
         );
     }

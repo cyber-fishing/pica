@@ -234,7 +234,7 @@ pub(crate) fn inline_review_decide_proposal(
     tx: &mut Tx,
 ) -> bool {
     let target_id = pica_mcp::ProposalId::new(proposal_id);
-    let ok = if accept {
+    let outcome: Result<(), String> = if accept {
         let plan_hash = state
             .workspace
             .mcp_mut()
@@ -247,28 +247,46 @@ pub(crate) fn inline_review_decide_proposal(
                 .workspace
                 .mcp_mut()
                 .accept_proposal(target_id, &hash)
-                .is_ok(),
-            None => false,
+                .map(|_| ())
+                .map_err(|err| err.to_string()),
+            None => Err(format!("Proposal #{proposal_id} is no longer pending")),
         }
     } else {
-        state.workspace.mcp_mut().reject_proposal(target_id).is_ok()
-    };
-    if ok {
         state
-            .app
-            .inline_review
-            .note_proposal_resolved(Some(proposal_id));
-        super::save_effects::drain_live_workspace_effects(state, window_key, tx);
-        if state.workspace.mcp().proposals().next().is_none() {
-            let ev = if accept {
-                G5Event::ApproveProposal
+            .workspace
+            .mcp_mut()
+            .reject_proposal(target_id)
+            .map_err(|err| err.to_string())
+    };
+    match outcome {
+        Ok(()) => {
+            state
+                .app
+                .inline_review
+                .note_proposal_resolved(Some(proposal_id));
+            super::save_effects::drain_live_workspace_effects_with_review(
+                state, window_key, tx, !accept,
+            );
+            if state.workspace.mcp().proposals().next().is_none() {
+                let ev = if accept {
+                    G5Event::ApproveProposal
+                } else {
+                    G5Event::RejectProposal
+                };
+                let _ = state.app.step_g5(ev, "user");
+            }
+            true
+        }
+        Err(err) => {
+            let label = crate::i18n::tr(if accept {
+                "review.accept"
             } else {
-                G5Event::RejectProposal
-            };
-            let _ = state.app.step_g5(ev, "user");
+                "review.reject"
+            });
+            state.toast_warning(window_key, format!("{label}: {err}"), tx);
+            false
         }
     }
-    ok
 }
 
 /// Accepts or rejects every pending structural proposal directly from the unified
@@ -281,28 +299,43 @@ pub(crate) fn inline_review_decide_all_proposals(
 ) -> usize {
     let manifests = state.workspace.mcp_mut().review_manifests();
     let mut handled = 0usize;
+    let mut first_err: Option<String> = None;
     for manifest in manifests {
-        let ok = if accept {
+        let res = if accept {
             state
                 .workspace
                 .mcp_mut()
                 .accept_proposal(manifest.id, &manifest.plan_hash)
-                .is_ok()
+                .map(|_| ())
+                .map_err(|err| err.to_string())
         } else {
             state
                 .workspace
                 .mcp_mut()
                 .reject_proposal(manifest.id)
-                .is_ok()
+                .map_err(|err| err.to_string())
         };
-        if ok {
-            handled += 1;
+        match res {
+            Ok(()) => handled += 1,
+            Err(err) => {
+                if first_err.is_none() {
+                    first_err = Some(err);
+                }
+            }
         }
     }
     if handled > 0 {
         state.app.inline_review.note_proposal_resolved(None);
     }
-    super::save_effects::drain_live_workspace_effects(state, window_key, tx);
+    super::save_effects::drain_live_workspace_effects_with_review(state, window_key, tx, !accept);
+    if let Some(err) = first_err {
+        let label = crate::i18n::tr(if accept {
+            "review.accept_all"
+        } else {
+            "review.reject_all"
+        });
+        state.toast_warning(window_key, format!("{label}: {err}"), tx);
+    }
     if state.workspace.mcp().proposals().next().is_none() {
         let ev = if accept {
             G5Event::ApproveProposal
@@ -476,5 +509,32 @@ pub(crate) fn inline_review_set_mode_and_center(
             first_hunk_id,
             tx,
         );
+    } else if let Some(doc) = state.workspace.document(doc_id) {
+        let proposals =
+            crate::agent_inline_review::proposal_hunks_for_doc(&state.workspace, doc_id, doc);
+        let active_target = state.app.inline_review.active_proposal_target();
+        let chosen = active_target
+            .and_then(|t| {
+                proposals.iter().find(|p| {
+                    t == crate::agent_inline_review::ReviewNavTarget::ProposalEdit {
+                        proposal_id: p.proposal_id,
+                        edit_index: p.edit_index,
+                    }
+                })
+            })
+            .or_else(|| proposals.first());
+        if let Some(prop) = chosen {
+            let target = crate::agent_inline_review::ReviewNavTarget::ProposalEdit {
+                proposal_id: prop.proposal_id,
+                edit_index: prop.edit_index,
+            };
+            crate::view::scroll_to_review_target(
+                state,
+                window_key,
+                Some((target, prop.range.clone())),
+                None,
+                tx,
+            );
+        }
     }
 }

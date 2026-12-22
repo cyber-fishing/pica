@@ -997,6 +997,10 @@ fn staged_review_required_proposal_renders_inline_and_jumps_in_virtualized_docum
         .expect("inline proposal accept button");
     rt.click_settle(&accept_key);
     assert_eq!(rt.state.workspace.mcp().proposals().count(), 0);
+    assert!(
+        !rt.state.app.inline_review.has_any_pending(),
+        "accepting a staged proposal must finish review instead of re-spawning a duplicate inline hunk"
+    );
     let doc_id = rt.state.active_doc_id(MAIN_WINDOW_KEY).unwrap();
     let final_text = rt
         .state
@@ -1006,4 +1010,250 @@ fn staged_review_required_proposal_renders_inline_and_jumps_in_virtualized_docum
         .text()
         .to_string();
     assert!(final_text.contains("Proposed deep replacement by Claude."));
+}
+
+#[test]
+fn inline_proposal_buttons_work_under_real_pointer_clicks_and_two_section_diff_modes() {
+    use crate::state::MAIN_WINDOW_KEY;
+    use crate::test_support::{TestRuntime, TestWorkbench};
+    use crate::workbench_host::handle_cli_command;
+
+    let original = "原始段落：开局先攒步数，走了第 1 步拿到 R_1，走了第 2 步拿到 R_2。";
+    let proposed = "修改后段落：开局先预热，每步滚动更新传送带上的最新状态。";
+    let md = format!("# 审阅测试\n\n{original}\n\n尾段正文。\n");
+    let mut rt = TestWorkbench::new()
+        .with_file("review.md", &md)
+        .open_markdown("review.md")
+        .live()
+        .boot((1100.0, 720.0), true);
+    let ws = rt.state.workspace.root().to_path_buf();
+
+    let stage_proposal = |rt: &mut TestRuntime, replacement: &str| {
+        let rep = replacement.to_owned();
+        let ws = ws.clone();
+        rt.update(move |s, tx| {
+            let rev = handle_cli_command(
+                s,
+                MAIN_WINDOW_KEY,
+                Some(ws.as_path()),
+                "doc_read",
+                json!({ "path": "review.md" }),
+                Some("antigravity"),
+                None,
+                tx,
+            )
+            .unwrap()["revision"]
+                .as_u64()
+                .unwrap();
+            let doc_id = s.active_doc_id(MAIN_WINDOW_KEY).unwrap();
+            let full = s.workspace.document(doc_id).unwrap().text().to_string();
+            let start = full.find("原始段落").unwrap();
+            let end = start + original.len();
+            let res = handle_cli_command(
+                s,
+                MAIN_WINDOW_KEY,
+                Some(ws.as_path()),
+                "doc_apply_edits",
+                json!({
+                    "path": "review.md",
+                    "expected_revision": rev,
+                    "edits": [{
+                        "range": { "start": start, "end": end },
+                        "replacement": rep,
+                    }],
+                }),
+                Some("antigravity"),
+                Some("review-required"),
+                tx,
+            )
+            .unwrap();
+            assert_eq!(res["status"], "pending_review");
+        });
+        rt.settle();
+    };
+
+    // Real mouse press with intervening frames + realistic 2px pointer jitter so
+    // `on_any_press`, `on_drag`, and async `tx.pick` all run while the mouse is held.
+    let real_mouse_click = |rt: &mut TestRuntime, key: &str| {
+        let (x, y) = rt
+            .find(key)
+            .unwrap_or_else(|| panic!("missing pointer target {key:?}"));
+        rt.pointer_move(x, y);
+        rt.step();
+        rt.pointer_down(x, y);
+        rt.step();
+        rt.pointer_move(x + 2.0, y + 1.0);
+        rt.step();
+        rt.pointer_up(x + 2.0, y + 1.0);
+        rt.settle();
+    };
+
+    // Focus editor with caret at the heading so we can prove clicking review
+    // buttons NEVER steals the caret down into the paragraph below.
+    rt.focus_editor();
+    rt.place_caret(2);
+    rt.settle();
+    let doc_id = rt.state.active_doc_id(MAIN_WINDOW_KEY).unwrap();
+
+    // 1. Default stacked (`上下对照`) shows separate clean `Before` and `After` sections
+    //    (never interleaving deleted and inserted text in one sentence), and real mouse
+    //    pointer click on Reject (`拒绝整份提案`) must NOT be stolen by editor gap-snap.
+    stage_proposal(&mut rt, proposed);
+    let card_texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(
+        card_texts.iter().any(|t| t == original) && card_texts.iter().any(|t| t == proposed),
+        "stacked diff must render clean separate Before and After texts, got: {card_texts:?}"
+    );
+    let reject_key = rt
+        .keys_with_prefix("agent-proposal-reject-")
+        .into_iter()
+        .next()
+        .expect("proposal reject button");
+    real_mouse_click(&mut rt, &reject_key);
+    assert_eq!(
+        rt.state.workspace.mcp().proposals().count(),
+        0,
+        "real pointer click on inline proposal Reject must dismiss the proposal"
+    );
+    assert_eq!(
+        rt.caret_head(doc_id),
+        2,
+        "clicking inline proposal button must not steal editor caret into the block below"
+    );
+    assert!(
+        rt.state
+            .workspace
+            .document(doc_id)
+            .unwrap()
+            .text()
+            .to_string()
+            .contains(original),
+        "rejecting proposal must preserve original document text"
+    );
+
+    // 2. Stage again, switch to side-by-side (`左右对照`) via real pointer click,
+    //    verify separate columns, then Accept (`接受整份提案`) via real pointer click!
+    stage_proposal(&mut rt, proposed);
+    real_mouse_click(&mut rt, "agent-inline-mode-split");
+    assert_eq!(
+        rt.state.app.inline_review.view_mode(),
+        crate::agent_inline_review::InlineDiffViewMode::Split
+    );
+    let split_texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(
+        split_texts.iter().any(|t| t == original) && split_texts.iter().any(|t| t == proposed),
+        "split diff must render clean separate Before and After columns"
+    );
+
+    let accept_key = rt
+        .keys_with_prefix("agent-proposal-accept-")
+        .into_iter()
+        .next()
+        .expect("proposal accept button");
+    real_mouse_click(&mut rt, &accept_key);
+    assert_eq!(
+        rt.state.workspace.mcp().proposals().count(),
+        0,
+        "real pointer click on inline proposal Accept must apply and clear proposal"
+    );
+    assert!(
+        !rt.state.app.inline_review.has_any_pending(),
+        "accepting staged proposal must not leave a duplicate inline hunk behind"
+    );
+    let after_doc = rt
+        .state
+        .workspace
+        .document(doc_id)
+        .unwrap()
+        .text()
+        .to_string();
+    assert!(after_doc.contains(proposed));
+    assert!(!after_doc.contains(original));
+}
+
+#[test]
+fn stale_staged_proposal_accept_surfaces_warning_toast_instead_of_silent_noop() {
+    use crate::state::MAIN_WINDOW_KEY;
+    use crate::test_support::TestWorkbench;
+    use crate::workbench_host::handle_cli_command;
+
+    let md = "# Stale\n\nAlpha line.\n";
+    let mut rt = TestWorkbench::new()
+        .with_file("stale.md", md)
+        .open_markdown("stale.md")
+        .live()
+        .boot((1000.0, 640.0), true);
+    let ws = rt.state.workspace.root().to_path_buf();
+
+    rt.update(|s, tx| {
+        let rev = handle_cli_command(
+            s,
+            MAIN_WINDOW_KEY,
+            Some(ws.as_path()),
+            "doc_read",
+            json!({ "path": "stale.md" }),
+            Some("antigravity"),
+            None,
+            tx,
+        )
+        .unwrap()["revision"]
+            .as_u64()
+            .unwrap();
+        let res = handle_cli_command(
+            s,
+            MAIN_WINDOW_KEY,
+            Some(ws.as_path()),
+            "doc_apply_edits",
+            json!({
+                "path": "stale.md",
+                "expected_revision": rev,
+                "edits": [{
+                    "range": { "start": 9, "end": 14 },
+                    "replacement": "Beta",
+                }],
+            }),
+            Some("antigravity"),
+            Some("review-required"),
+            tx,
+        )
+        .unwrap();
+        assert_eq!(res["status"], "pending_review");
+    });
+    rt.settle();
+
+    // User edits the document so the staged proposal's base_revision becomes stale.
+    rt.update(|s, _| {
+        let doc_id = s.active_doc_id(MAIN_WINDOW_KEY).unwrap();
+        let doc = s.workspace.document_mut(doc_id).unwrap();
+        let rev = doc.revision();
+        let edit_tx = Transaction::new(vec![TextEdit::insert(BufferOffset::new(0), "!")])
+            .with_origin(TransactionOrigin::User)
+            .with_undo_policy(UndoPolicy::Boundary);
+        doc.commit(None, &edit_tx, Some(rev), Timestamp::from_millis(50))
+            .unwrap();
+    });
+    rt.settle();
+
+    let accept_key = rt
+        .keys_with_prefix("agent-proposal-accept-")
+        .into_iter()
+        .next()
+        .expect("proposal accept button");
+    let (x, y) = rt.find(&accept_key).expect("proposal accept button rect");
+    rt.pointer_move(x, y);
+    rt.step();
+    rt.pointer_down(x, y);
+    rt.step();
+    rt.step();
+    rt.pointer_up(x, y);
+    rt.settle();
+    assert_eq!(
+        rt.state.workspace.mcp().proposals().count(),
+        1,
+        "stale proposal must stay pending when revision conflicted"
+    );
+    assert!(
+        !rt.main_win().sub.toasts.is_empty(),
+        "failed accept must surface a warning toast instead of silently doing nothing"
+    );
 }
