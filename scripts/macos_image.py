@@ -9,6 +9,9 @@ import tempfile
 import time
 
 
+TRANSIENT_ERRORS = ("resource busy", "resource temporarily unavailable")
+
+
 def hdiutil(*args):
     for attempt in range(5):
         result = subprocess.run(
@@ -17,10 +20,11 @@ def hdiutil(*args):
         )
         if result.returncode == 0:
             return
-        if "resource busy" not in result.stdout.lower() or attempt == 4:
+        lower = result.stdout.lower()
+        if not any(marker in lower for marker in TRANSIENT_ERRORS) or attempt == 4:
             raise RuntimeError(f"hdiutil {args[0]} failed\n{result.stdout}")
         delay = 2 << attempt
-        print(f"macOS resource busy during {args[0]}, retrying in {delay}s", file=sys.stderr)
+        print(f"macOS resource contention during {args[0]}, retrying in {delay}s", file=sys.stderr)
         time.sleep(delay)
 
 
