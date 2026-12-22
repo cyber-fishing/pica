@@ -115,7 +115,7 @@ pub(super) struct CreateRepoDialogState {
 pub(super) struct DocsReviewState {
     pub(super) preview: DocsSitePreview,
     pub(super) staged: StagedDocsSession,
-    pub(super) local_preview_url: Option<String>,
+    pub(super) local_preview: Option<PathBuf>,
     pub(super) error: Option<String>,
 }
 

@@ -11,6 +11,7 @@ use crate::text_bounds::BoundedElExt;
 use crate::theme::{WorkbenchTheme, focus_color, parse_hex_color};
 
 use super::super::state::GitHubHostState;
+use super::super::view::open_preview;
 use super::look::ThemeEditor;
 
 fn built_in_name(theme: &SiteTheme) -> String {
@@ -59,25 +60,6 @@ where
             .build(&kit);
     }
     let caption = |key: &str| text(i18n::tr(key)).font(theme.detail).color(theme.muted);
-    let mut root = col()
-        .w_full()
-        .min_w(0.0)
-        .gap(8.0)
-        .child(caption("github_manager.look_title"))
-        .child(
-            TextInput::new(&look.title)
-                .label(i18n::tr("github_manager.look_title"))
-                .placeholder(default_title)
-                .width(None)
-                .on_edit(move |s: &mut S| &mut access(s).manager.look.title)
-                .build(&kit)
-                .key("gh-mgr-look-title"),
-        )
-        .child(caption("github_manager.look_theme"))
-        .child(gallery(host, theme, access));
-    if look.editor.is_open() {
-        root = root.child(editor_view(&look.editor, theme, access));
-    }
     let problem = look.editor.problem();
     let dirty = mgr.look_dirty();
     let blocked = mgr.busy || problem.is_some();
@@ -100,10 +82,10 @@ where
             .key("gh-mgr-look-revert")
     }));
     actions = actions.child(match look.preview.clone() {
-        Some(url) => Button::new(i18n::tr("github_manager.look_open_preview"))
+        Some(page) => Button::new(i18n::tr("github_manager.look_open_preview"))
             .variant(ButtonVariant::Outline)
-            .on_press(move |_: &mut S, tx: &mut Tx| {
-                let _ = tx.open_url(&url);
+            .on_press(move |s: &mut S, tx: &mut Tx| {
+                open_preview(access(s), &page, tx);
             })
             .build(&kit)
             .key("gh-mgr-look-open-preview"),
@@ -118,20 +100,40 @@ where
             .build(&kit)
             .key("gh-mgr-look-preview"),
     });
-    root.child(
-        actions.child(
-            Button::new(i18n::tr("github_manager.look_apply"))
-                .variant(ButtonVariant::Submit)
-                .disabled(blocked || !dirty)
-                .on_press(move |s: &mut S| {
-                    let gh = access(s);
-                    let svc = Arc::clone(&gh.service);
-                    gh.manager.apply_look(svc, true);
-                })
+    // On top, so they stay in view however long the editor below gets.
+    let actions = actions.child(
+        Button::new(i18n::tr("github_manager.look_apply"))
+            .variant(ButtonVariant::Submit)
+            .disabled(blocked || !dirty)
+            .on_press(move |s: &mut S| {
+                let gh = access(s);
+                let svc = Arc::clone(&gh.service);
+                gh.manager.apply_look(svc, true);
+            })
+            .build(&kit)
+            .key("gh-mgr-look-apply"),
+    );
+    let mut root = col()
+        .w_full()
+        .min_w(0.0)
+        .gap(8.0)
+        .child(actions)
+        .child(caption("github_manager.look_title"))
+        .child(
+            TextInput::new(&look.title)
+                .label(i18n::tr("github_manager.look_title"))
+                .placeholder(default_title)
+                .width(None)
+                .on_edit(move |s: &mut S| &mut access(s).manager.look.title)
                 .build(&kit)
-                .key("gh-mgr-look-apply"),
-        ),
-    )
+                .key("gh-mgr-look-title"),
+        )
+        .child(caption("github_manager.look_theme"))
+        .child(gallery(host, theme, access));
+    if look.editor.is_open() {
+        root = root.child(editor_view(&look.editor, theme, access));
+    }
+    root
 }
 
 fn gallery<S: 'static, F>(host: &GitHubHostState, theme: WorkbenchTheme, access: F) -> El

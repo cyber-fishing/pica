@@ -99,7 +99,7 @@ pub(in crate::github_panel) struct LookState {
     pub(in crate::github_panel) title: TextEdit,
     pub(in crate::github_panel) editor: ThemeEditor,
     /// The page of a finished preview.
-    pub(super) preview: Option<String>,
+    pub(in crate::github_panel) preview: Option<PathBuf>,
 }
 
 /// How applying looks ended.
@@ -356,7 +356,7 @@ impl GitHubManagerState {
                     let page = folder
                         .map_or_else(|| staged.clone(), |folder| staged.join(folder))
                         .join("index.html");
-                    self.look.preview = url::Url::from_file_path(page).ok().map(String::from);
+                    self.look.preview = Some(page);
                 }
                 self.banner = if !outdated.is_empty() {
                     let names: Vec<String> = outdated

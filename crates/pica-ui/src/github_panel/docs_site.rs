@@ -379,12 +379,9 @@ impl StagedDocsSession {
         self.work.path().join("site")
     }
 
-    pub(super) fn local_preview_url(&self) -> Option<String> {
+    pub(super) fn local_preview(&self) -> Option<PathBuf> {
         let index = self.site_dir().join("index.html");
-        index
-            .is_file()
-            .then(|| url::Url::from_file_path(index).ok().map(String::from))
-            .flatten()
+        index.is_file().then_some(index)
     }
 }
 

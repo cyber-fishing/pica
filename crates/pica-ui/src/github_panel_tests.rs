@@ -973,6 +973,18 @@ fn buttons_beside_text_fields_stay_inside_the_dialog() {
             "{key} {button:?} must end within the dialog content, like {close:?}"
         );
     }
+
+    // A preview is a file on this computer, which `Tx::open_url` refuses.
+    let page = std::path::PathBuf::from("/tmp/预览 😀/index.html");
+    runtime.state.github.manager.look.preview = Some(page);
+    runtime.invalidate();
+    runtime.frame(1.0 / 60.0);
+    runtime.click("gh-mgr-look-open-preview");
+    runtime.frame(1.0 / 60.0);
+    let requests = runtime.take_path_requests();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert!(format!("{requests:?}").contains("index.html"));
+    assert!(runtime.state.github.take_notices().is_empty());
 }
 
 #[test]

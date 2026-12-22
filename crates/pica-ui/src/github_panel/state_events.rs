@@ -448,12 +448,12 @@ impl GitHubHostState {
                     Ok(boxed) => {
                         let (preview, staged) = *boxed;
                         self.check_persist_warning();
-                        let local_preview_url = staged.local_preview_url();
+                        let local_preview = staged.local_preview();
                         if let Some(dialog) = self.docs_dialog.as_mut() {
                             dialog.stage = DocsSiteStage::Review(Box::new(DocsReviewState {
                                 preview,
                                 staged,
-                                local_preview_url,
+                                local_preview,
                                 error: None,
                             }));
                         }
