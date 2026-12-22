@@ -638,7 +638,7 @@ pub(crate) fn status_word_count_chip<S: 'static>(
         .on_press(on_press)
         .child(
             text(label)
-                .font(theme.caption)
+                .font(theme.caption.features(crate::theme::TNUM))
                 .color(theme.muted.alpha(0.86))
                 .a11y_hidden(),
         )

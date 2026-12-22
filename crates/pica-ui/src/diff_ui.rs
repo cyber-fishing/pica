@@ -260,14 +260,14 @@ pub(crate) fn diff_stat_badges(adds: usize, dels: usize, theme: WorkbenchTheme) 
     if adds > 0 {
         out.push(
             text(format!("+{adds}"))
-                .font(theme.detail.mono())
+                .font(theme.detail.mono().features(crate::theme::TNUM))
                 .color(theme.saved),
         );
     }
     if dels > 0 {
         out.push(
             text(format!("−{dels}"))
-                .font(theme.detail.mono())
+                .font(theme.detail.mono().features(crate::theme::TNUM))
                 .color(theme.error),
         );
     }

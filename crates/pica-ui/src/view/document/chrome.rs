@@ -133,7 +133,7 @@ pub(in crate::view) fn build_inline_review_bar(
         .items_center()
         .padding(2.0)
         .gap(2.0)
-        .radius(5.0)
+        .radius(6.0)
         .fill(theme.canvas);
     for (mode, slug, label_key) in [
         (
@@ -162,17 +162,17 @@ pub(in crate::view) fn build_inline_review_bar(
                 .checked(selected)
                 .focusable(true)
                 .preserve_focus_on_press(true)
-                .h(20.0)
-                .px(7.0)
+                .h(22.0)
+                .px(8.0)
                 .center()
                 .radius(4.0)
                 .cursor(Cursor::Pointer)
                 .fill(if selected {
-                    theme.raised
+                    theme.paper
                 } else {
                     Color::TRANSPARENT
                 })
-                .hover(if selected { theme.raised } else { theme.hover })
+                .hover(if selected { theme.paper } else { theme.hover })
                 .on_press(wk.on_tx(move |s, k, tx| {
                     crate::workbench_host::inline_review_set_mode_and_center(s, k, mode, tx);
                 }))
@@ -189,6 +189,11 @@ pub(in crate::view) fn build_inline_review_bar(
         );
     }
 
+    static CHEVRON_UP_ICON: rune::Icon = rune::Icon {
+        name: "review-chevron-up",
+        view: 16.0,
+        body: r#"<path d="M4.5 9.5L8 6L11.5 9.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+    };
     let nav_pos = host
         .app
         .inline_review
@@ -208,36 +213,51 @@ pub(in crate::view) fn build_inline_review_bar(
             .child(
                 text(counter_label)
                     .key("agent-inline-nav-counter")
-                    .font(theme.caption)
-                    .color(theme.muted),
+                    .font(theme.caption.features(crate::theme::TNUM))
+                    .color(theme.muted)
+                    .px(2.0),
             )
             .child(
-                crate::ui_kit::icon_button_tx(
+                crate::ui_kit::button_base(
                     "agent-inline-prev",
-                    "↑",
                     crate::i18n::tr("review.inline_prev"),
-                    22.0,
                     theme,
-                    wk.on_tx(|s, k, tx| {
-                        crate::workbench_host::inline_review_navigate(s, k, false, tx);
-                    }),
                 )
+                .help(crate::i18n::tr("review.inline_prev"))
                 .preserve_focus_on_press(true)
-                .fill(theme.hover),
+                .size(26.0, 26.0)
+                .center()
+                .radius(6.0)
+                .fill(Color::TRANSPARENT)
+                .on_press(wk.on_tx(|s, k, tx| {
+                    crate::workbench_host::inline_review_navigate(s, k, false, tx);
+                }))
+                .child(
+                    rune::icon(&CHEVRON_UP_ICON, 14.0)
+                        .color(theme.muted)
+                        .a11y_hidden(),
+                ),
             )
             .child(
-                crate::ui_kit::icon_button_tx(
+                crate::ui_kit::button_base(
                     "agent-inline-next",
-                    "↓",
                     crate::i18n::tr("review.inline_next"),
-                    22.0,
                     theme,
-                    wk.on_tx(|s, k, tx| {
-                        crate::workbench_host::inline_review_navigate(s, k, true, tx);
-                    }),
                 )
+                .help(crate::i18n::tr("review.inline_next"))
                 .preserve_focus_on_press(true)
-                .fill(theme.hover),
+                .size(26.0, 26.0)
+                .center()
+                .radius(6.0)
+                .fill(Color::TRANSPARENT)
+                .on_press(wk.on_tx(|s, k, tx| {
+                    crate::workbench_host::inline_review_navigate(s, k, true, tx);
+                }))
+                .child(
+                    rune::icon(&rune_kit::glyphs::CHEVRON_DOWN, 14.0)
+                        .color(theme.muted)
+                        .a11y_hidden(),
+                ),
             );
     }
 
@@ -254,6 +274,8 @@ pub(in crate::view) fn build_inline_review_bar(
                     crate::workbench_host::inline_review_keep_file(s, active_doc);
                 },
             )
+            .h(26.0)
+            .radius(6.0)
             .preserve_focus_on_press(true),
         );
     }
@@ -279,6 +301,8 @@ pub(in crate::view) fn build_inline_review_bar(
                         let _ = crate::workbench_host::inline_review_revert_all(s);
                     },
                 )
+                .h(26.0)
+                .radius(6.0)
                 .preserve_focus_on_press(true),
             )
             .child(
@@ -293,7 +317,8 @@ pub(in crate::view) fn build_inline_review_bar(
                         crate::workbench_host::inline_review_keep_all(s);
                     },
                 )
-                .h(22.0)
+                .h(26.0)
+                .radius(6.0)
                 .preserve_focus_on_press(true),
             );
     }
@@ -304,7 +329,7 @@ pub(in crate::view) fn build_inline_review_bar(
         .label("Agent changes review")
         .preserve_focus_on_press(true)
         .w_full()
-        .min_h(36.0)
+        .min_h(40.0)
         .px(16.0)
         .py(6.0)
         .flex_wrap()
@@ -312,7 +337,7 @@ pub(in crate::view) fn build_inline_review_bar(
         .justify_between()
         .gap(8.0)
         .fill(theme.paper)
-        .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule)
+        .border_sides([0.0, 0.0, 1.0, 0.0], theme.kit().c.border_muted)
         .child(left)
         .child(actions)
 }
@@ -367,15 +392,15 @@ pub(crate) fn projection_control(
     .preserve_focus_on_press(true)
     .expanded(open)
     .help(crate::i18n::tr(current.3))
-    .h(25.0)
-    .px(7.0)
+    .h(26.0)
+    .px(8.0)
     .gap(5.0)
     .items_center()
     .radius(6.0)
     .fill(if projection.is_read_only() {
         theme.accent.alpha(0.12)
     } else {
-        theme.canvas
+        Color::TRANSPARENT
     })
     .hover(theme.hover)
     .child(

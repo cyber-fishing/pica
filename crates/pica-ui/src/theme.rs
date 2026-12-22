@@ -14,6 +14,9 @@ use rune::{
 use rune_kit::{BadgeMetrics, CalloutMetrics, Kit, Motion, PaletteFocus, PaletteSeed, Radius};
 use rune_mermaid::DiagramStyle;
 
+/// OpenType tabular figures for live counters so numbers never shift horizontally.
+pub(crate) const TNUM: &str = "'tnum' 1";
+
 /// Tree-sitter / fenced-code semantic highlight scope.
 #[cfg_attr(not(feature = "syntax-highlighting"), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -289,16 +292,13 @@ impl WorkbenchTheme {
         if dark {
             Self {
                 dark: true,
-                // Velvety warm-neutral charcoal surfaces & glare-free pearl ink
-                // (~9.3:1 body contrast, eliminating OLED halation on long sessions).
-                canvas: oklch(0.235, 0.010, 255.0),
+                canvas: oklch(0.212, 0.008, 255.0),
                 paper: oklch(0.255, 0.010, 255.0),
                 raised: oklch(0.262, 0.007, 255.0),
-                sunken: oklch(0.196, 0.006, 255.0),
+                sunken: oklch(0.192, 0.006, 255.0),
                 ink: oklch(0.891, 0.011, 250.0),
                 strong: oklch(0.952, 0.004, 250.0),
                 muted: oklch(0.740, 0.019, 255.0),
-                // Opaque low-contrast hairline: avoids linear-light sRGB alpha blowup on dark GPU surfaces.
                 rule: oklch(0.285, 0.006, 255.0),
                 hover: oklcha(0.64, 0.007, 255.0, 0.055),
                 active_tab: oklcha(0.66, 0.008, 255.0, 0.088),
@@ -331,10 +331,10 @@ impl WorkbenchTheme {
         } else {
             Self {
                 dark: false,
-                canvas: oklch(0.970, 0.005, 255.0),
+                canvas: oklch(0.958, 0.004, 255.0),
                 paper: oklch(1.000, 0.000, 255.0),
                 raised: oklch(0.998, 0.001, 255.0),
-                sunken: oklch(0.948, 0.003, 255.0),
+                sunken: oklch(0.944, 0.003, 255.0),
                 ink: oklch(0.280, 0.026, 255.0),
                 strong: oklch(0.175, 0.008, 255.0),
                 muted: oklch(0.515, 0.009, 255.0),

@@ -727,7 +727,7 @@ pub(crate) fn outline_inspector_visible(window: &crate::state::WindowState) -> b
 }
 
 mod width;
-pub(crate) use width::estimated_pane_width;
+pub(crate) use width::{document_stage_frame, estimated_pane_width};
 mod inspector;
 pub(crate) use inspector::outline_inspector_view;
 /// Resolves the visible primary surface, treating a closed Settings panel as

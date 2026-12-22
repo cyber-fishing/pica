@@ -39,13 +39,7 @@ pub(super) fn titlebar(
             12.0
         })
         .gap(8.0)
-        .fill(
-            if writing || studio || prefs || tool || window.search_open {
-                theme.canvas
-            } else {
-                theme.titlebar_bg()
-            },
-        )
+        .fill(theme.canvas)
         .leading(
             {
                 let launcher_label = crate::i18n::tr("shell.open_launcher");

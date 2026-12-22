@@ -124,15 +124,19 @@ pub(crate) fn view_with_projection<S: 'static>(
         } else {
             format!("← {label}")
         };
-        left = left.child(action_chip_tx(
-            format!("{pfx}location-return"),
-            text_label,
-            Tone::Subtle,
-            true,
-            false,
-            theme,
-            move |s: &mut S, tx| cb(s, LocationAction::ReturnBack, tx),
-        ));
+        left = left.child(
+            action_chip_tx(
+                format!("{pfx}location-return"),
+                text_label,
+                Tone::Neutral,
+                false,
+                false,
+                theme,
+                move |s: &mut S, tx| cb(s, LocationAction::ReturnBack, tx),
+            )
+            .h(26.0)
+            .radius(6.0),
+        );
     }
     if props.can_go_forward {
         let cb = on_action.clone();
@@ -140,12 +144,14 @@ pub(crate) fn view_with_projection<S: 'static>(
             action_chip_tx(
                 format!("{pfx}location-forward"),
                 "→",
-                Tone::Subtle,
-                true,
+                Tone::Neutral,
+                false,
                 false,
                 theme,
                 move |s: &mut S, tx| cb(s, LocationAction::GoForward, tx),
             )
+            .h(26.0)
+            .radius(6.0)
             .label(tr("menu.go_forward")),
         );
     }
@@ -283,12 +289,12 @@ pub(crate) fn view_with_projection<S: 'static>(
                     theme,
                 )
                 .help(gallery_a11y)
-                .h(22.0)
-                .px(if compact { 5.0 } else { 7.0 })
+                .h(26.0)
+                .px(if compact { 6.0 } else { 8.0 })
                 .gap(4.0)
                 .shrink_by(0.0)
                 .items_center()
-                .radius(4.0)
+                .radius(6.0)
                 .fill(rune::Color::TRANSPARENT)
                 .hover_fill(theme.hover)
                 .on_press(move |s: &mut S, tx: &mut Tx| {
@@ -365,12 +371,13 @@ pub(crate) fn view_with_projection<S: 'static>(
         .key(format!("{pfx}document-location-bar"))
         .w_full()
         .min_w(0.0)
-        .h(36.0)
+        .h(38.0)
         .px(if compact { 10.0 } else { 16.0 })
         .items_center()
         .justify_between()
         .gap(if compact { 6.0 } else { 12.0 })
         .fill(theme.paper)
+        .border_sides([0.0, 0.0, 1.0, 0.0], theme.kit().c.border_muted)
         .clip_rounded(0.0)
         .child(left)
         .child(right)

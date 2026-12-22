@@ -182,6 +182,8 @@ pub(in crate::view) fn append_unified_cow_and_proposal_actions(
                         let _ = crate::workbench_host::inline_review_discard_cow_branches(s);
                     },
                 )
+                .h(26.0)
+                .radius(6.0)
                 .preserve_focus_on_press(true),
             )
             .child(
@@ -196,7 +198,8 @@ pub(in crate::view) fn append_unified_cow_and_proposal_actions(
                         let _ = crate::workbench_host::inline_review_merge_cow_branches(s, k, tx);
                     }),
                 )
-                .h(22.0)
+                .h(26.0)
+                .radius(6.0)
                 .preserve_focus_on_press(true),
             );
     }
@@ -217,6 +220,8 @@ pub(in crate::view) fn append_unified_cow_and_proposal_actions(
                         );
                     }),
                 )
+                .h(26.0)
+                .radius(6.0)
                 .preserve_focus_on_press(true),
             )
             .child(
@@ -233,7 +238,8 @@ pub(in crate::view) fn append_unified_cow_and_proposal_actions(
                         );
                     }),
                 )
-                .h(22.0)
+                .h(26.0)
+                .radius(6.0)
                 .preserve_focus_on_press(true),
             );
     }

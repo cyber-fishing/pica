@@ -511,7 +511,7 @@ fn append_target_controls<S: 'static>(
             bar = bar.child(
                 text(pos_label)
                     .key(STATUS_POSITION_KEY)
-                    .font(theme.caption)
+                    .font(theme.caption.features(crate::theme::TNUM))
                     .color(theme.muted.alpha(0.82))
                     .shrink_by(0.0),
             );
