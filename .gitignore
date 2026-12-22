@@ -4,3 +4,6 @@
 /.claude/worktrees/
 __pycache__/
 *.py[cod]
+website/node_modules/
+website/.vitepress/cache/
+website/.vitepress/dist/
