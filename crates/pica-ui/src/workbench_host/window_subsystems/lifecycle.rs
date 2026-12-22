@@ -252,6 +252,8 @@ impl WindowSubsystems {
             restore_nav_gen: 0,
             tracked_tasks: Vec::new(),
             save_errors: BTreeMap::new(),
+            last_saved_at: HashMap::new(),
+            last_clock_secs: 0.0,
             doc_flash: None,
             pending_initial_file: None,
             unsaved_prompt: None,

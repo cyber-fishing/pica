@@ -21,8 +21,8 @@ use super::{
     STATUS_AGENT_LOCK_KEY, STATUS_BAR_HEIGHT, STATUS_BAR_KEY, STATUS_COMPACT_WIDTH,
     STATUS_FEISHU_KEY, STATUS_MEDIA_KEY, STATUS_NOTICE_KEY, STATUS_PDF_KEY, STATUS_PDF_ZOOM_KEY,
     STATUS_POSITION_KEY, STATUS_PROBLEMS_KEY, STATUS_REVIEW_KEY, STATUS_TASKS_ATTENTION_KEY,
-    STATUS_TASKS_KEY, STATUS_WORD_COUNT_KEY, SaveIndicatorKind, save_glyph_view,
-    small_ghost_button, small_icon_button,
+    STATUS_TASKS_KEY, STATUS_WORD_COUNT_KEY, SaveIndicatorKind, SavedElapsedBucket,
+    save_status_view, small_ghost_button, small_icon_button,
 };
 use crate::i18n::{tr, tr_fmt};
 use crate::theme::WorkbenchTheme;
@@ -124,8 +124,12 @@ pub(crate) const STATUS_INPUT_MODALITY_KEY: &str = "status-input-modality";
 pub(crate) struct StatusBarProps {
     /// Window width in logical points (`< 720.0` enables compact badge layout).
     pub viewport_width: f32,
-    /// Icon-only saved/dirty indicator in document-first layout.
+    /// Prominent circular badge + elapsed save timer for the active document.
     pub document_save: Option<SaveIndicatorKind>,
+    /// Elapsed time bucket since the active document last saved.
+    pub saved_elapsed: Option<SavedElapsedBucket>,
+    /// True in title-tab distraction-free writing mode (hides redundant counters).
+    pub compact_writing: bool,
     pub actions_visible: bool,
     pub tasks_reachable: bool,
     /// Active official plugin settings (`markdown_checks`, `agent_review`, `feishu`).
@@ -149,6 +153,8 @@ impl Default for StatusBarProps {
         Self {
             viewport_width: 1200.0,
             document_save: None,
+            saved_elapsed: None,
+            compact_writing: false,
             actions_visible: false,
             tasks_reachable: false,
             plugins: PluginSettings::new(),
@@ -165,6 +171,8 @@ impl Default for StatusBarProps {
 /// User interactions emitted by the status bar and its floating popovers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum StatusAction {
+    /// Save the active document immediately (clicking Unsaved / Failed save badge).
+    SaveActiveDocument,
     /// Toggle left sidebar visibility (`Mod+Shift+B`).
     ToggleSidebar,
     /// Open or focus the Workspace Problems page.
@@ -247,12 +255,18 @@ pub(crate) fn status_bar_view<S: 'static>(
         .gap(8.0)
         .items_center()
         .fill(theme.canvas);
-    let writing = props.document_save.is_some();
+    let writing = props.compact_writing;
     if let Some(save_kind) = props.document_save {
-        bar = bar.child(save_glyph_view(
+        let cb_save = on_action.clone();
+        bar = bar.child(save_status_view(
             "status-document-label".to_owned(),
             save_kind,
+            props.saved_elapsed,
+            compact,
             theme,
+            Some(move |s: &mut S, tx: &mut Tx| {
+                cb_save(s, StatusAction::SaveActiveDocument, tx);
+            }),
         ));
     }
 

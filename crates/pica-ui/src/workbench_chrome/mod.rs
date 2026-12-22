@@ -747,6 +747,15 @@ pub(crate) fn status_bar_section(
             crate::status_chrome::SaveIndicatorKind::Saved
         }
     });
+    let saved_elapsed = active.and_then(|id| {
+        (save_kind == Some(crate::status_chrome::SaveIndicatorKind::Saved)).then(|| {
+            window.sub.last_saved_at.get(&id).map(|&saved_at| {
+                crate::status_chrome::SavedElapsedBucket::from_elapsed(
+                    window.sub.last_clock_secs - saved_at,
+                )
+            })
+        })?
+    });
     let props = StatusBarProps {
         viewport_width: window.sub.viewport_width,
         actions_visible: crate::view::object_inspector_visible(window),
@@ -757,9 +766,9 @@ pub(crate) fn status_bar_section(
                 .panes
                 .values()
                 .any(|p| p.contains(&crate::dock::PaneTab::Tasks)),
-        document_save: active
-            .filter(|&id| crate::view::tab_is_title(window_view, id))
-            .and(save_kind),
+        document_save: save_kind,
+        saved_elapsed,
+        compact_writing: active.is_some_and(|id| crate::view::tab_is_title(window_view, id)),
         plugins,
         problem_count: window.sub.problems.badge_count(),
         review_pending_count: state.unified_review_pending_count(window),
@@ -783,6 +792,8 @@ pub(crate) fn status_bar_section(
             theme.cache_signature().hash(&mut h);
             props.viewport_width.to_bits().hash(&mut h);
             props.document_save.hash(&mut h);
+            props.saved_elapsed.hash(&mut h);
+            props.compact_writing.hash(&mut h);
             (props.actions_visible, props.tasks_reachable).hash(&mut h);
             props
                 .plugins

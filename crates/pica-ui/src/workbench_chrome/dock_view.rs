@@ -435,17 +435,28 @@ pub(super) fn doc_action_toast_view(
     top_offset: f32,
     theme: WorkbenchTheme,
 ) -> El {
-    let (glyph, tone, label) = match kind {
+    let (leading, label) = match kind {
         DocFlashKind::Saved => (
-            &crate::status_chrome::ICON_DOUBLE_CHECK,
-            theme.saved,
+            crate::status_chrome::save_status_circle(
+                crate::status_chrome::SaveIndicatorKind::Saved,
+                theme,
+            ),
             tr("save_state.saved"),
         ),
-        DocFlashKind::Formatted => (&glyphs::CHECK, theme.saved, tr("shell.formatted")),
-        DocFlashKind::AlreadyFormatted => {
-            (&glyphs::CHECK, theme.saved, tr("shell.format_unchanged"))
-        }
-        DocFlashKind::ReadOnly => (&glyphs::LOCK, theme.warning, tr("shell.format_read_only")),
+        DocFlashKind::Formatted => (
+            icon(&glyphs::CHECK, 13.0).color(theme.saved).shrink_by(0.0),
+            tr("shell.formatted"),
+        ),
+        DocFlashKind::AlreadyFormatted => (
+            icon(&glyphs::CHECK, 13.0).color(theme.saved).shrink_by(0.0),
+            tr("shell.format_unchanged"),
+        ),
+        DocFlashKind::ReadOnly => (
+            icon(&glyphs::LOCK, 13.0)
+                .color(theme.warning)
+                .shrink_by(0.0),
+            tr("shell.format_read_only"),
+        ),
     };
     let wk = WinKey::new(window_key);
     let pill = crate::theme::frosted_surface(
@@ -463,7 +474,7 @@ pub(super) fn doc_action_toast_view(
             .items_center()
             .hover_fill(theme.raised)
             .on_press(wk.on_state(dismiss_doc_flash))
-            .child(icon(glyph, 13.0).color(tone).shrink_by(0.0))
+            .child(leading)
             .child(
                 text(label)
                     .font(theme.label_sm)

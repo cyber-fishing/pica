@@ -311,6 +311,10 @@ pub(crate) struct WindowSubsystems {
     pub(crate) external_plugins: ExternalPluginRuntime,
     /// Active `DecisionCard` + `SettleGuard` high-risk plugin approval modal, if open.
     pub(crate) plugin_approval_modal: Option<PluginApprovalModalState>,
+    /// Last per-document save completion timestamp on Rune's monotonic clock (seconds).
+    pub(crate) last_saved_at: HashMap<DocumentId, f64>,
+    /// Most recent Rune frame clock observed during `poll_all` (seconds).
+    pub(crate) last_clock_secs: f64,
     /// Last `(doc_id, revision)` synced into external panel plugins (zero disk I/O in `view()`).
     pub(crate) last_plugin_panel_doc_sig: Option<(DocumentId, u64)>,
 }

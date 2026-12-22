@@ -118,6 +118,27 @@ pub(crate) fn poll_all(
 
     // 2. Poll window-scoped hosts via a single split-borrowed WindowCtx.
     if let Some(mut ctx) = state.window_ctx(window_key) {
+        let prev_clock = ctx.window.sub.last_clock_secs;
+        ctx.window.sub.last_clock_secs = now;
+        if let Some(active_id) = ctx.window.active_document_id()
+            && let Some(&saved_at) = ctx.window.sub.last_saved_at.get(&active_id)
+            && !ctx
+                .workspace
+                .document(active_id)
+                .is_some_and(pica_editor::DocumentSession::is_dirty)
+            && !ctx.app.save_flow.is_saving(active_id)
+        {
+            use crate::status_chrome::SavedElapsedBucket;
+            let prev_bucket = SavedElapsedBucket::from_elapsed(prev_clock - saved_at);
+            let next_bucket = SavedElapsedBucket::from_elapsed(now - saved_at);
+            if prev_bucket != next_bucket {
+                changed = true;
+            }
+            let next_wake = saved_at + SavedElapsedBucket::next_boundary_secs(now - saved_at);
+            if next_wake > now {
+                tx.wake_at(next_wake);
+            }
+        }
         ctx.app.usage_tracker.tick_activity(now_inst, false);
         changed |= ctx.window.sub.rich_editor.poll_debounce(now, tx);
         changed |= ctx.window.search_host.drain(ctx.workspace);

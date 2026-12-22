@@ -70,6 +70,7 @@ pub(super) fn handle_save_outcome(
                     )
                 });
             }
+            ctx.window.sub.last_saved_at.insert(doc_id, now);
             if newer_edits {
                 if ctx
                     .window

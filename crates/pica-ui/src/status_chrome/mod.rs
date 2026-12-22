@@ -115,15 +115,80 @@ pub(super) static ICON_CLOUD_SYNC: Icon = Icon {
     view: 16.0,
     body: r#"<path d="M4.2 12.2H11.6A2.6 2.6 0 0 0 11.9 7.05A3.9 3.9 0 0 0 4.4 6.1A2.9 2.9 0 0 0 4.2 12.2Z" stroke="currentColor" stroke-linejoin="round"/><path d="M6.4 9.6L8 8L9.6 9.6M8 8V11.2" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
-/// Telegram-style double check glyph signifying a cleanly saved document.
-pub(crate) static ICON_DOUBLE_CHECK: Icon = Icon {
-    name: "pica-double-check",
+/// Crisp bold checkmark rendered in white inside the green circular Saved badge.
+static ICON_BADGE_CHECK: Icon = Icon {
+    name: "pica-save-badge-check",
     view: 16.0,
-    body: r#"<path d="M1.6 8.6L4.9 11.9L11.2 4.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="M6.4 10.4L7.9 11.9L14.4 4.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+    body: r#"<path d="M3.2 8.4L6.6 11.7L12.8 4.6" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+/// Matching sync-arrow glyph rendered in white inside the circular Saving badge.
+static ICON_BADGE_SAVING: Icon = Icon {
+    name: "pica-save-badge-saving",
+    view: 16.0,
+    body: r#"<path d="M12.4 7.8A4.4 4.4 0 1 1 11.1 4.7M12.4 3.2V5.8H9.8" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+/// Matching exclamation glyph rendered in white inside Failed / Conflict badges.
+static ICON_BADGE_ALERT: Icon = Icon {
+    name: "pica-save-badge-alert",
+    view: 16.0,
+    body: r#"<path d="M8 4.2V8.9" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" fill="none"/><circle cx="8" cy="11.8" r="1.15" fill="currentColor"/>"#,
 };
 
-/// Compact icon-only save status rendered in Telegram style (no explanatory text):
-/// double check when saved, blue/accent dot when unsaved, single check while saving.
+/// Coarse display bucket for elapsed time since the active document last saved,
+/// hashed directly into the status-bar region signature so updates fire once
+/// per minute instead of every frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum SavedElapsedBucket {
+    JustNow,
+    Minutes(u32),
+    Hours(u32),
+}
+
+impl SavedElapsedBucket {
+    /// Classifies elapsed seconds since last save into a display bucket.
+    #[must_use]
+    pub(crate) fn from_elapsed(elapsed_secs: f64) -> Self {
+        let secs = elapsed_secs.max(0.0);
+        if secs < 60.0 {
+            Self::JustNow
+        } else if secs < 3600.0 {
+            Self::Minutes((secs / 60.0).floor() as u32)
+        } else {
+            Self::Hours((secs / 3600.0).floor().min(999.0) as u32)
+        }
+    }
+
+    /// Seconds from the original save timestamp until the next bucket boundary.
+    #[must_use]
+    pub(crate) fn next_boundary_secs(elapsed_secs: f64) -> f64 {
+        let secs = elapsed_secs.max(0.0);
+        if secs < 60.0 {
+            60.0
+        } else if secs < 3600.0 {
+            ((secs / 60.0).floor() + 1.0) * 60.0
+        } else {
+            ((secs / 3600.0).floor() + 1.0) * 3600.0
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn label(self, compact: bool) -> String {
+        match (self, compact) {
+            (Self::JustNow, false) => tr("save_state.saved_just_now"),
+            (Self::JustNow, true) => tr("save_state.saved_just_now_short"),
+            (Self::Minutes(count), false) => tr_fmt!("save_state.saved_mins_ago", count => count),
+            (Self::Minutes(count), true) => {
+                tr_fmt!("save_state.saved_mins_ago_short", count => count)
+            }
+            (Self::Hours(count), false) => tr_fmt!("save_state.saved_hours_ago", count => count),
+            (Self::Hours(count), true) => {
+                tr_fmt!("save_state.saved_hours_ago_short", count => count)
+            }
+        }
+    }
+}
+
+/// Document save lifecycle state displayed prominently in the bottom status bar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum SaveIndicatorKind {
     Saved,
@@ -133,45 +198,136 @@ pub(crate) enum SaveIndicatorKind {
     Conflict,
 }
 
-/// Renders a quiet, zero-text Telegram-style save status glyph with localized
-/// tooltip and accessibility label.
+/// Renders the unified 14×14 circular badge: green circle + white check when
+/// saved, accent circle + white sync glyph while saving, warm amber dot when
+/// unsaved, and red/amber alert circle on failure or conflict.
 #[must_use]
-pub(crate) fn save_glyph_view(key: String, kind: SaveIndicatorKind, theme: WorkbenchTheme) -> El {
-    let tip = match kind {
-        SaveIndicatorKind::Saved => tr("save_state.saved"),
-        SaveIndicatorKind::Unsaved => tr("shell.unsaved_changes"),
+pub(crate) fn save_status_circle(kind: SaveIndicatorKind, theme: WorkbenchTheme) -> El {
+    let green = if theme.dark {
+        rune::oklch(0.60, 0.14, 148.0)
+    } else {
+        rune::oklch(0.54, 0.15, 148.0)
+    };
+    let (bg, inner) = match kind {
+        SaveIndicatorKind::Saved => (
+            green,
+            icon(&ICON_BADGE_CHECK, 9.5)
+                .color(rune::Color::WHITE)
+                .a11y_hidden(),
+        ),
+        SaveIndicatorKind::Saving => (
+            theme.accent,
+            icon(&ICON_BADGE_SAVING, 9.5)
+                .color(rune::Color::WHITE)
+                .a11y_hidden(),
+        ),
+        SaveIndicatorKind::Unsaved => (
+            theme.warning,
+            el().size(4.5, 4.5)
+                .radius(2.25)
+                .fill(rune::Color::WHITE)
+                .a11y_hidden(),
+        ),
+        SaveIndicatorKind::Failed => (
+            theme.error,
+            icon(&ICON_BADGE_ALERT, 9.5)
+                .color(rune::Color::WHITE)
+                .a11y_hidden(),
+        ),
+        SaveIndicatorKind::Conflict => (
+            theme.warning,
+            icon(&ICON_BADGE_ALERT, 9.5)
+                .color(rune::Color::WHITE)
+                .a11y_hidden(),
+        ),
+    };
+    row()
+        .size(14.0, 14.0)
+        .radius(7.0)
+        .fill(bg)
+        .center()
+        .shrink_by(0.0)
+        .child(inner)
+}
+
+/// Renders the bottom status-bar save indicator combining the circular badge
+/// with a concise live state / last-saved elapsed-time readout.
+#[must_use]
+pub(crate) fn save_status_view<S: 'static>(
+    key: String,
+    kind: SaveIndicatorKind,
+    elapsed: Option<SavedElapsedBucket>,
+    compact: bool,
+    theme: WorkbenchTheme,
+    on_save: Option<impl Fn(&mut S, &mut Tx) + 'static>,
+) -> El {
+    let label = match kind {
+        SaveIndicatorKind::Saved => {
+            elapsed.map_or_else(|| tr("save_state.saved"), |b| b.label(compact))
+        }
         SaveIndicatorKind::Saving => tr("save_state.saving"),
+        SaveIndicatorKind::Unsaved => tr("shell.unsaved_changes"),
         SaveIndicatorKind::Failed => tr("save_state.failed"),
         SaveIndicatorKind::Conflict => tr("save_state.conflict"),
     };
-    let visual = match kind {
-        SaveIndicatorKind::Saved => icon(&ICON_DOUBLE_CHECK, 14.0)
-            .color(theme.saved.alpha(0.86))
-            .a11y_hidden(),
-        SaveIndicatorKind::Unsaved => el()
-            .size(6.0, 6.0)
-            .radius(3.0)
-            .fill(theme.accent)
-            .a11y_hidden(),
-        SaveIndicatorKind::Saving => icon(&glyphs::CHECK, 13.0)
-            .color(theme.muted.alpha(0.78))
-            .a11y_hidden(),
-        SaveIndicatorKind::Failed => icon(&glyphs::CIRCLE_X, 13.0)
-            .color(theme.error)
-            .a11y_hidden(),
-        SaveIndicatorKind::Conflict => icon(&glyphs::WARNING, 13.0)
-            .color(theme.warning)
-            .a11y_hidden(),
+    let tip = match kind {
+        SaveIndicatorKind::Saved => {
+            elapsed.map_or_else(|| tr("save_state.saved"), |b| b.label(false))
+        }
+        SaveIndicatorKind::Unsaved => tr("save_state.save_now_tip"),
+        SaveIndicatorKind::Saving => tr("save_state.saving"),
+        SaveIndicatorKind::Failed => tr("save_state.retry_save"),
+        SaveIndicatorKind::Conflict => tr("save_state.conflict"),
     };
-    row()
-        .key(key)
-        .role("status")
-        .label(tip.clone())
-        .help(tip)
-        .size(18.0, 18.0)
-        .center()
-        .shrink_by(0.0)
-        .child(visual)
+    let text_color = match kind {
+        SaveIndicatorKind::Saved => theme.muted,
+        SaveIndicatorKind::Saving => theme.accent,
+        SaveIndicatorKind::Unsaved | SaveIndicatorKind::Conflict => theme.warning,
+        SaveIndicatorKind::Failed => theme.error,
+    };
+    let badge = save_status_circle(kind, theme);
+    let label_el = text(label.clone())
+        .font(if matches!(kind, SaveIndicatorKind::Saved) {
+            theme.caption
+        } else {
+            theme.caption_strong
+        })
+        .color(text_color)
+        .single_line()
+        .shrink_by(0.0);
+
+    if let Some(cb) = on_save
+        && matches!(
+            kind,
+            SaveIndicatorKind::Unsaved | SaveIndicatorKind::Failed | SaveIndicatorKind::Conflict
+        )
+    {
+        button_base(key, label, theme)
+            .help(tip)
+            .preserve_focus_on_press(true)
+            .h(20.0)
+            .px(5.0)
+            .gap(5.0)
+            .items_center()
+            .radius(4.0)
+            .shrink_by(0.0)
+            .on_press(cb)
+            .child(badge)
+            .child(label_el.a11y_hidden())
+    } else {
+        row()
+            .key(key)
+            .role("status")
+            .label(label)
+            .help(tip)
+            .h(20.0)
+            .px(3.0)
+            .gap(5.0)
+            .items_center()
+            .shrink_by(0.0)
+            .child(badge)
+            .child(label_el)
+    }
 }
 
 /// Action attached to a completed task row or terminal toast notification.

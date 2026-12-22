@@ -288,6 +288,7 @@ impl WindowViewMut<'_> {
             || self.window.sub.save_errors.contains_key(&id);
         if !is_dirty_or_err {
             self.window.status = Some(format!("Saved {}", self.path_text(id)));
+            self.window.sub.last_saved_at.insert(id, tx.clock());
             let flash_until = tx.clock() + crate::workbench_host::DOC_FLASH_SECS;
             self.window
                 .sub
@@ -355,6 +356,7 @@ impl WindowViewMut<'_> {
         }
         self.window.status = Some(format!("Saved {}", self.path_text(id)));
         let now = self.window.sub.toasts.last_clock();
+        self.window.sub.last_saved_at.insert(id, now);
         self.window.sub.toasts.dismiss_top_center(now, None);
         self.window.sub.doc_flash = Some(crate::workbench_host::DocActionFlash {
             doc_id: id,

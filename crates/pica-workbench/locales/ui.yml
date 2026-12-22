@@ -3523,6 +3523,27 @@ save_state:
   saved:
     en: "Saved"
     zh-CN: "已保存"
+  saved_just_now:
+    en: "Saved · just now"
+    zh-CN: "已保存 · 刚刚"
+  saved_mins_ago:
+    en: "Saved · %{count}m ago"
+    zh-CN: "已保存 · %{count} 分钟前"
+  saved_hours_ago:
+    en: "Saved · %{count}h ago"
+    zh-CN: "已保存 · %{count} 小时前"
+  saved_just_now_short:
+    en: "Now"
+    zh-CN: "刚刚"
+  saved_mins_ago_short:
+    en: "%{count}m"
+    zh-CN: "%{count}分"
+  saved_hours_ago_short:
+    en: "%{count}h"
+    zh-CN: "%{count}时"
+  save_now_tip:
+    en: "Unsaved changes — click or press ⌘S to save"
+    zh-CN: "有未保存修改 — 点击或按 ⌘S 保存"
   retry_save:
     en: "Retry save"
     zh-CN: "重试保存"

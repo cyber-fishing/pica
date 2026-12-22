@@ -359,7 +359,12 @@ pub(crate) fn view_with_projection<S: 'static>(
         LocationBarMode::Workspace => {}
     }
 
-    if let Some(save_state) = &props.save_state {
+    if let Some(save_state) = &props.save_state
+        && matches!(
+            save_state,
+            DocumentSaveState::Failed(_) | DocumentSaveState::Conflict
+        )
+    {
         right = right.child(save_indicator_view(pfx, save_state, theme, on_action));
     }
 
@@ -404,36 +409,8 @@ fn save_indicator_view<S: 'static>(
     theme: WorkbenchTheme,
     on_action: impl Fn(&mut S, LocationAction, &mut Tx) + Clone + 'static,
 ) -> El {
-    use crate::status_chrome::{SaveIndicatorKind, save_glyph_view};
     match state {
-        DocumentSaveState::Saved => save_glyph_view(
-            format!("{pfx}location-save-idle"),
-            SaveIndicatorKind::Saved,
-            theme,
-        ),
-        DocumentSaveState::Unsaved => {
-            let tip = tr("shell.unsaved_changes");
-            button_base(format!("{pfx}location-save-unsaved"), tip.clone(), theme)
-                .help(tip)
-                .preserve_focus_on_press(true)
-                .size(22.0, 22.0)
-                .center()
-                .radius(5.0)
-                .on_press(move |s: &mut S, tx: &mut Tx| {
-                    on_action(s, LocationAction::RetrySave, tx);
-                })
-                .child(
-                    el().size(6.0, 6.0)
-                        .radius(3.0)
-                        .fill(theme.accent)
-                        .a11y_hidden(),
-                )
-        }
-        DocumentSaveState::Saving => save_glyph_view(
-            format!("{pfx}location-saving"),
-            SaveIndicatorKind::Saving,
-            theme,
-        ),
+        DocumentSaveState::Saved | DocumentSaveState::Unsaved | DocumentSaveState::Saving => el(),
         DocumentSaveState::Failed(reason) => row()
             .key(format!("{pfx}location-save-failed"))
             .items_center()

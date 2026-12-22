@@ -521,6 +521,9 @@ fn handoff_guards_preflight_blocking_autosuffix_recovery_cleanup_and_cleanup_war
         crate::persistence::RecoveryController::open(rec_dir.path().to_path_buf());
     let mut rt = TestRuntime::from_state(state, NOTEBOOK_DEFAULT_SIZE, false);
     configure_test_inbox(&mut rt, inbox.path());
+    update_test_settings(&mut rt.state, |s| {
+        s.files.auto_save = AutoSaveMode::Off;
+    });
     rt.state
         .insert_text("# 会议纪要\n\n![missing](missing-photo.png)\n");
     let doc_id = rt.active_doc();

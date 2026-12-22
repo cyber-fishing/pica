@@ -501,6 +501,8 @@ fn status_bar_renders_compact_wide_popovers_and_clipboard_details_in_headless_ru
             props: StatusBarProps {
                 viewport_width: 1024.0,
                 document_save: None,
+                saved_elapsed: None,
+                compact_writing: false,
                 actions_visible: false,
                 tasks_reachable: false,
                 plugins,
@@ -781,9 +783,13 @@ fn task_center_page_dismiss_and_clear_buttons_work_in_headless_runtime() {
 }
 
 #[test]
-fn status_bar_save_indicator_uses_icon_only_without_text_explanation() {
+fn status_bar_save_indicator_shows_circular_badge_states_timer_and_click_to_save() {
+    use super::SavedElapsedBucket;
+
     struct App {
         save: SaveIndicatorKind,
+        elapsed: Option<SavedElapsedBucket>,
+        saved_clicks: usize,
         tasks: TaskCenterHost,
         notices: NotificationCenterHost,
     }
@@ -791,6 +797,7 @@ fn status_bar_save_indicator_uses_icon_only_without_text_explanation() {
         let mut overlays = Vec::new();
         let props = StatusBarProps {
             document_save: Some(state.save),
+            saved_elapsed: state.elapsed,
             ..StatusBarProps::default()
         };
         status_bar_view(
@@ -799,13 +806,19 @@ fn status_bar_save_indicator_uses_icon_only_without_text_explanation() {
             &state.notices,
             WorkbenchTheme::new(true),
             &mut overlays,
-            |_: &mut App, _, _| {},
+            |s: &mut App, action, _| {
+                if action == StatusAction::SaveActiveDocument {
+                    s.saved_clicks += 1;
+                }
+            },
         )
     }
 
     let mut rt = Runtime::new(
         App {
             save: SaveIndicatorKind::Saved,
+            elapsed: Some(SavedElapsedBucket::JustNow),
+            saved_clicks: 0,
             tasks: TaskCenterHost::new(),
             notices: NotificationCenterHost::new(),
         },
@@ -814,33 +827,69 @@ fn status_bar_save_indicator_uses_icon_only_without_text_explanation() {
         Env::new(true, 1.0),
     );
     settle(&mut rt);
+
+    // 1. Saved state: green circular checkmark badge + "Saved · just now" elapsed readout.
     let saved_el = rt
         .elements()
         .into_iter()
         .find(|e| e.key.as_deref() == Some("status-document-label"))
         .expect("saved indicator mounted");
     assert_eq!(
-        saved_el.text, None,
-        "saved indicator must be icon-only (no text)"
-    );
-    assert_eq!(
         saved_el.label.as_deref(),
-        Some(tr("save_state.saved").as_str())
+        Some(tr("save_state.saved_just_now").as_str())
+    );
+    let badge_circle = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.path.starts_with(&saved_el.path) && e.fill.g > e.fill.r && e.fill.g > e.fill.b)
+        .expect("saved badge must render a green circular background");
+    assert!(
+        (badge_circle.rect[2] - 14.0).abs() <= 0.5 && (badge_circle.rect[3] - 14.0).abs() <= 0.5
     );
 
+    // 2. Elapsed timer bucket updates cleanly (minutes / hours).
+    rt.update(|s, _| s.elapsed = Some(SavedElapsedBucket::Minutes(3)));
+    settle(&mut rt);
+    assert!(
+        rt.elements().iter().any(|e| e.text.as_deref()
+            == Some(tr_fmt!("save_state.saved_mins_ago", count => 3).as_str()))
+    );
+    assert_eq!(
+        SavedElapsedBucket::from_elapsed(59.9),
+        SavedElapsedBucket::JustNow
+    );
+    assert_eq!(
+        SavedElapsedBucket::from_elapsed(60.0),
+        SavedElapsedBucket::Minutes(1)
+    );
+    assert_eq!(
+        SavedElapsedBucket::from_elapsed(7200.0),
+        SavedElapsedBucket::Hours(2)
+    );
+
+    // 3. Saving state: matching circular badge + "Saving…" label.
+    rt.update(|s, _| s.save = SaveIndicatorKind::Saving);
+    settle(&mut rt);
+    let saving_el = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("status-document-label"))
+        .expect("saving indicator mounted");
+    assert_eq!(
+        saving_el.label.as_deref(),
+        Some(tr("save_state.saving").as_str())
+    );
+
+    // 4. Unsaved state: matching circular badge + clickable button triggering SaveActiveDocument.
     rt.update(|s, _| s.save = SaveIndicatorKind::Unsaved);
     settle(&mut rt);
     let dirty_el = rt
         .elements()
         .into_iter()
         .find(|e| e.key.as_deref() == Some("status-document-label"))
-        .expect("unsaved dot mounted");
-    assert_eq!(
-        dirty_el.text, None,
-        "unsaved indicator must be dot-only (no text)"
-    );
-    assert_eq!(
-        dirty_el.label.as_deref(),
-        Some(tr("shell.unsaved_changes").as_str())
-    );
+        .expect("unsaved indicator mounted");
+    assert_eq!(dirty_el.role, "button");
+    rt.click("status-document-label");
+    settle(&mut rt);
+    assert_eq!(rt.state.saved_clicks, 1);
 }

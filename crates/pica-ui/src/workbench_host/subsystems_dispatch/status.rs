@@ -25,6 +25,9 @@ pub(crate) fn dispatch_status_action(
     tx: &mut Tx,
 ) {
     match action {
+        StatusAction::SaveActiveDocument => {
+            crate::workbench_host::save_active_document_with_feedback(state, window_key, tx);
+        }
         StatusAction::ToggleSidebar => {
             dispatch_command_effect(state, window_key, CommandEffect::ToggleSidebar, tx);
         }
