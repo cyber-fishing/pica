@@ -31,22 +31,30 @@ pub enum OpTestSuite {
     Review,
 }
 
+/// Arguments of `pica skill` (and `pica op skill`).
+#[derive(Clone, Debug, Default, Args)]
+pub struct SkillArgs {
+    /// Emit structured JSON instead of raw Markdown (includes exact version & schema fingerprint).
+    #[arg(long)]
+    pub json: bool,
+    /// Optional target directory to write `SKILL.md` into (e.g. `.claude/skills/pica`).
+    #[arg(long, value_name = "DIR")]
+    pub install: Option<PathBuf>,
+    /// Preview the install target and content metadata without writing files.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Assert this CLI matches the expected Pica version (e.g. `1.0.4` or `v1.0.4`);
+    /// exits non-zero when a cached skill is bound to a different version.
+    #[arg(long, value_name = "VERSION")]
+    pub expect_version: Option<String>,
+}
+
 /// Subcommands under `pica op`.
 #[derive(Debug, Subcommand)]
 pub enum OpAction {
-    /// Emit or install the canonical self-describing `SKILL.md` for AI Agents
-    /// (same source of truth as `pica --skill`).
-    Skill {
-        /// Emit structured JSON instead of raw Markdown.
-        #[arg(long)]
-        json: bool,
-        /// Optional target directory to write `SKILL.md` into (e.g. `.claude/skills/pica`).
-        #[arg(long, value_name = "DIR")]
-        install: Option<PathBuf>,
-        /// Preview the install target and content hash without writing files.
-        #[arg(long)]
-        dry_run: bool,
-    },
+    /// Emit or install the canonical version-pinned `SKILL.md` for AI Agents
+    /// (same source of truth as `pica skill` and `pica --skill`).
+    Skill(SkillArgs),
     /// Emit the live machine-readable capability & CoW schema manifest.
     Capabilities {
         /// Emit formatted JSON (default when piped; pass explicitly for guaranteed JSON).

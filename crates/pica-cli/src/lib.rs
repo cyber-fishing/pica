@@ -20,9 +20,9 @@ pub use cli::{
     MetadataArgs, ModeArg, OpAction, OpArgs, OpCowAction, OpTestSuite, OpenArgs, OutputFormat,
     PluginsAction, PluginsArgs, ProjectionArg, PromptAction, PromptArgs, ProposalAction,
     ProposalArgs, PublishSiteArgs, RangeArgs, SearchArgs, SectionOpArg, SettingsCommandArgs,
-    SiteBuildArgs, SiteTheme, StateGraphAction, StateGraphArgs, StateGraphTarget, StatusArgs,
-    StyleAction, StyleArgs, TargetFormat, TextPayloadArgs, UiAction, UiArgs, UpdateArgs, WatchArgs,
-    WorkspaceJsonArgs,
+    SiteBuildArgs, SiteTheme, SkillArgs, StateGraphAction, StateGraphArgs, StateGraphTarget,
+    StatusArgs, StyleAction, StyleArgs, TargetFormat, TextPayloadArgs, UiAction, UiArgs,
+    UpdateArgs, WatchArgs, WorkspaceJsonArgs,
 };
 pub use commands::Outcome;
 pub use error::CliError;
@@ -44,12 +44,13 @@ pub fn run(
     }
     let Some(command) = &cli.command else {
         return Err(CliError::Usage(
-            "a subcommand or `--skill` is required (run `pica --help` or `pica --skill`)"
+            "a subcommand is required (run `pica --help`, or `pica skill` if you are an AI agent)"
                 .to_owned(),
         ));
     };
     enforce_cli_profile_guard(command)?;
     match command {
+        Command::Skill(args) => commands::op::run_skill(args, output),
         Command::Op(args) => commands::op::run(args, input, output),
         Command::Update(args) => commands::update::run(args, output),
         Command::Status(args) => commands::control::run_status(args, output),
@@ -100,15 +101,16 @@ fn guard_optional_config_dir(config_dir: Option<&std::path::Path>) -> Result<(),
 /// CLI command touches default real user configuration or data directories.
 fn enforce_cli_profile_guard(command: &Command) -> Result<(), CliError> {
     match command {
+        Command::Skill(args) => match (&args.install, args.dry_run) {
+            (Some(dir), false) => guard_target(dir),
+            _ => Ok(()),
+        },
         Command::Op(args) => match &args.action {
-            OpAction::Skill {
-                install: Some(dir),
-                dry_run: false,
-                ..
-            } => guard_target(dir),
-            OpAction::Skill { .. } | OpAction::Capabilities { .. } | OpAction::Test { .. } => {
-                Ok(())
-            }
+            OpAction::Skill(skill_args) => match (&skill_args.install, skill_args.dry_run) {
+                (Some(dir), false) => guard_target(dir),
+                _ => Ok(()),
+            },
+            OpAction::Capabilities { .. } | OpAction::Test { .. } => Ok(()),
             OpAction::Cow { conn, .. } => guard_target(&conn.workspace),
         },
         Command::Style(args) => guard_optional_config_dir(args.settings.config_dir.as_deref()),

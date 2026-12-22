@@ -5,8 +5,8 @@
 
 use std::io::Cursor;
 
-use clap::Parser;
-use pica_cli::{Cli, Outcome, run};
+use clap::{CommandFactory, Parser};
+use pica_cli::{Cli, CliError, Outcome, run};
 use serde_json::Value;
 
 fn run_cli(args: &[&str], stdin_data: &str) -> (Outcome, String) {
@@ -18,15 +18,70 @@ fn run_cli(args: &[&str], stdin_data: &str) -> (Outcome, String) {
 }
 
 #[test]
-fn top_level_skill_flag_matches_op_skill_and_installs_cleanly() {
+fn help_directs_ai_agents_to_version_pinned_skill_command() {
+    let version = env!("CARGO_PKG_VERSION");
+    let help = Cli::command().render_long_help().to_string();
+    assert!(
+        help.contains("AI Agents") && help.contains("pica skill"),
+        "top-level --help must instruct AI agents to run `pica skill`: {help}"
+    );
+    assert!(
+        help.contains(&format!("Pica v{version}"))
+            && help.contains(&format!("--expect-version {version}")),
+        "top-level --help must pin the current version v{version}: {help}"
+    );
+}
+
+#[test]
+fn top_level_skill_command_is_version_pinned_and_matches_aliases() {
+    let version = env!("CARGO_PKG_VERSION");
+    let (o0, top_md) = run_cli(&["pica", "skill"], "");
     let (o1, flag_md) = run_cli(&["pica", "--skill"], "");
     let (o2, sub_md) = run_cli(&["pica", "op", "skill"], "");
+    assert_eq!(o0, Outcome::Success);
     assert_eq!(o1, Outcome::Success);
     assert_eq!(o2, Outcome::Success);
+    assert_eq!(top_md, flag_md);
     assert_eq!(flag_md, sub_md);
-    assert!(flag_md.starts_with("---\nname: pica\n"));
-    assert!(flag_md.contains("pica op test"));
-    assert!(flag_md.contains("cow_merge"));
+    assert!(top_md.starts_with("---\nname: pica\n"));
+    assert!(top_md.contains(&format!("version: {version}\n")));
+    assert!(top_md.contains(&format!("pica_version: \"={version}\"\n")));
+    assert!(top_md.contains("skill_fingerprint: \"v"));
+    assert!(top_md.contains("pica op test"));
+    assert!(top_md.contains("cow_merge"));
+
+    // Matching `--expect-version` (bare or `v`-prefixed) succeeds and exposes fingerprint in JSON.
+    let (ok_bare, json_out) = run_cli(
+        &["pica", "skill", "--expect-version", version, "--json"],
+        "",
+    );
+    assert_eq!(ok_bare, Outcome::Success);
+    let parsed_skill: Value = serde_json::from_str(&json_out).unwrap();
+    assert_eq!(parsed_skill["version"], version);
+    assert_eq!(parsed_skill["pica_version"], format!("={version}"));
+    assert!(
+        parsed_skill["skill_fingerprint"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("v{version}-"))
+    );
+
+    let (ok_v, _) = run_cli(
+        &["pica", "skill", "--expect-version", &format!("v{version}")],
+        "",
+    );
+    assert_eq!(ok_v, Outcome::Success);
+
+    // Mismatched `--expect-version` fails cleanly with SKILL_VERSION_MISMATCH.
+    let mismatch_cli =
+        Cli::try_parse_from(["pica", "skill", "--expect-version", "0.0.1"]).expect("parse");
+    let mut input = Cursor::new(b"".as_slice());
+    let mut out = Vec::new();
+    let err = run(&mismatch_cli, &mut input, &mut out).expect_err("must reject stale version");
+    assert!(
+        matches!(err, CliError::CommandFailed { ref code, .. } if code == "SKILL_VERSION_MISMATCH"),
+        "expected SKILL_VERSION_MISMATCH, got {err:?}"
+    );
 
     let dir = tempfile::tempdir().unwrap();
     let target = dir.path().join("skills/pica");

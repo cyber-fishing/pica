@@ -33,18 +33,44 @@ pub use export::{
     DryRunJsonArgs, ExportArgs, ExportSiteArgs, GlossaryModeArg, LinkPolicyArg, PublishSiteArgs,
     SiteBuildArgs, SiteTheme, TargetFormat,
 };
-pub use op::{OpAction, OpArgs, OpCowAction, OpTestSuite};
+pub use op::{OpAction, OpArgs, OpCowAction, OpTestSuite, SkillArgs};
 pub use workspace::{
     BackupAction, BackupArgs, CheckArgs, CleanArgs, ConflictPolicyArg, FormatArgs, MediaAction,
     MediaArgs, SearchArgs,
 };
 
+const CLI_ABOUT: &str = concat!(
+    "Pica v",
+    env!("CARGO_PKG_VERSION"),
+    ": local-first Markdown workbench & AI Agent CLI control plane."
+);
+
+const AI_AGENT_HELP: &str = concat!(
+    "AI Agents (bound to Pica v",
+    env!("CARGO_PKG_VERSION"),
+    "):\n",
+    "  If you are an AI agent using Pica, run `pica skill` first to load the\n",
+    "  canonical SKILL.md bound strictly to Pica v",
+    env!("CARGO_PKG_VERSION"),
+    " (`pica --skill` is an alias).\n",
+    "  Verify exact binary parity with `pica skill --expect-version ",
+    env!("CARGO_PKG_VERSION"),
+    "`.\n",
+    "  Inspect live schemas via `pica op capabilities --json` and dry-run plans\n",
+    "  in a zero-disk sandbox via `pica op test --json`."
+);
+
 /// Pica: a Markdown notes workbench on the command line.
 #[derive(Debug, Parser)]
-#[command(name = "pica", version, about, propagate_version = true)]
+#[command(
+    name = "pica",
+    version,
+    about = CLI_ABOUT,
+    after_help = AI_AGENT_HELP,
+    propagate_version = true
+)]
 pub struct Cli {
-    /// Print the canonical self-describing AI Agent skill (`SKILL.md`) and exit
-    /// (same source of truth as `pica op skill`, matching `hc --skill`).
+    /// Shorthand for `pica skill`: print the canonical version-pinned AI Agent skill (`SKILL.md`) and exit.
     #[arg(long)]
     pub skill: bool,
     /// What to do.
@@ -55,7 +81,9 @@ pub struct Cli {
 /// The subcommands.
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Inject AI Agent skills, inspect live capabilities, run zero-mutation CoW mock tests, and manage CoW branches.
+    /// Print or install the canonical AI Agent skill (`SKILL.md`) bound strictly to this Pica version.
+    Skill(SkillArgs),
+    /// Inspect live capabilities, run zero-mutation CoW mock tests, and manage CoW branches.
     Op(OpArgs),
     /// Check GitHub for a newer stable Pica release, optionally saving the verified package.
     Update(UpdateArgs),

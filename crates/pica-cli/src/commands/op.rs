@@ -1,34 +1,60 @@
-//! Agent skill injection (`pica --skill`, `pica op skill`), capability discovery
-//! (`pica op capabilities`), ephemeral mock test runner (`pica op test` / `mock`),
-//! and live CoW branch operator commands (`pica op cow`).
+//! Agent skill injection (`pica skill`, `pica --skill`, `pica op skill`),
+//! capability discovery (`pica op capabilities`), ephemeral mock test runner
+//! (`pica op test` / `mock`), and live CoW branch operator commands (`pica op cow`).
 
 use std::fmt::Write as _;
 use std::io::{BufRead, Write};
-use std::path::Path;
 
 use serde_json::json;
 
-use crate::cli::{CallArgs, OpAction, OpArgs, OpCowAction};
+use crate::cli::{CallArgs, OpAction, OpArgs, OpCowAction, SkillArgs};
 use crate::commands::Outcome;
 use crate::error::CliError;
 use crate::output::write_json_pretty;
 
-/// Renders the canonical, version-pinned `SKILL.md` injected into AI Agents by
-/// `pica --skill` and `pica op skill`.
+/// Computes a deterministic fingerprint binding this Pica binary's version and
+/// live command catalog so AI agents detect skill/binary drift immediately.
+#[must_use]
+pub fn skill_fingerprint() -> String {
+    let version = env!("CARGO_PKG_VERSION");
+    let catalog = pica_mcp::command_catalog_json();
+    let payload = format!("{version}\n{catalog}");
+    // 64-bit FNV-1a over version + canonical catalog JSON.
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in payload.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("v{version}-{hash:016x}")
+}
+
+/// Renders the canonical, version-pinned `SKILL.md` emitted by `pica skill`,
+/// `pica --skill`, and `pica op skill`.
 #[must_use]
 pub fn render_skill_markdown() -> String {
     let version = env!("CARGO_PKG_VERSION");
+    let catalog = pica_mcp::command_catalog_json();
+    let command_count = catalog["command_count"].as_u64().unwrap_or(0);
+    let fingerprint = skill_fingerprint();
     let mut out = String::new();
     let _ = writeln!(out, "---");
     let _ = writeln!(out, "name: pica");
     let _ = writeln!(out, "version: {version}");
+    let _ = writeln!(out, "pica_version: \"={version}\"");
+    let _ = writeln!(out, "command_count: {command_count}");
+    let _ = writeln!(out, "skill_fingerprint: \"{fingerprint}\"");
     let _ = writeln!(
         out,
-        "description: \"Pica lossless-CST Markdown workbench: Copy-on-Write multi-agent editing, 3-way merge, unified in-editor review, and zero-mutation mock testing.\""
+        "description: \"Pica v{version} lossless-CST Markdown workbench: Copy-on-Write multi-agent editing, 3-way merge, unified in-editor review, and zero-mutation mock testing.\""
     );
     let _ = writeln!(out, "---");
     let _ = writeln!(out);
-    let _ = writeln!(out, "# Pica Agent Skill (v{version})");
+    let _ = writeln!(out, "# Pica Agent Skill (pinned to Pica v{version})");
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "> **Version binding (`={version}` · `{fingerprint}`):** This skill contract is generated directly by `pica v{version}` and is valid **only** for Pica `v{version}`. Before running edits against a workspace, confirm binary parity with `pica skill --expect-version {version}`. If `pica --version` changes after an upgrade, discard cached copies and re-run `pica skill`."
+    );
     let _ = writeln!(out);
     let _ = writeln!(
         out,
@@ -40,19 +66,23 @@ pub fn render_skill_markdown() -> String {
     let _ = writeln!(out, "```sh");
     let _ = writeln!(
         out,
-        "pica --skill                         # Print this skill manual (same as `pica op skill`)"
+        "pica skill                                     # Print this version-pinned skill (aliases: `pica --skill`, `pica op skill`)"
     );
     let _ = writeln!(
         out,
-        "pica op capabilities --json          # Exact live command & schema manifest"
+        "pica skill --expect-version {version} --json   # Fail fast if installed CLI != v{version}"
     );
     let _ = writeln!(
         out,
-        "pica op test --json                  # Run built-in ephemeral CoW + 3-way merge mock suite"
+        "pica op capabilities --json                    # Exact live command & schema manifest ({command_count} commands)"
     );
     let _ = writeln!(
         out,
-        "pica op mock --scenario plan.json    # Dry-run your multi-step edits in a zero-disk sandbox"
+        "pica op test --json                            # Run built-in ephemeral CoW + 3-way merge mock suite"
+    );
+    let _ = writeln!(
+        out,
+        "pica op mock --scenario plan.json              # Dry-run your multi-step edits in a zero-disk sandbox"
     );
     let _ = writeln!(out, "```");
     let _ = writeln!(out);
@@ -124,11 +154,11 @@ pub fn render_skill_markdown() -> String {
     let _ = writeln!(out);
     let _ = writeln!(
         out,
-        "- All Agent changes, merged CoW hunks, conflict choices, and staged structural actions present inside ONE unified in-editor review bar and inline diff layer."
+        "- All Agent changes, merged CoW hunks, conflict choices, and staged proposals present inside ONE unified in-editor review bar and inline diff layer with direct `↑`/`↓` jumping."
     );
     let _ = writeln!(
         out,
-        "- Disk files are not overwritten until the user explicitly confirms Keep / Save."
+        "- Disk files are not overwritten until the user explicitly confirms Keep / Accept / Save."
     );
     let _ = writeln!(out);
     let _ = writeln!(
@@ -175,46 +205,36 @@ pub fn render_skill_markdown() -> String {
 
 /// Prints the canonical `SKILL.md` for top-level `pica --skill`.
 pub fn run_skill_flag(output: &mut dyn Write) -> Result<Outcome, CliError> {
-    let md = render_skill_markdown();
-    output
-        .write_all(md.as_bytes())
-        .map_err(|err| CliError::io("writing skill output", err))?;
-    Ok(Outcome::Success)
+    run_skill(&SkillArgs::default(), output)
 }
 
-/// Dispatches `pica op <skill|capabilities|test|mock|cow>`.
-pub fn run(
-    args: &OpArgs,
-    input: &mut dyn BufRead,
-    output: &mut dyn Write,
-) -> Result<Outcome, CliError> {
-    match &args.action {
-        OpAction::Skill {
-            json: as_json,
-            install,
-            dry_run,
-        } => run_op_skill(*as_json, install.as_deref(), *dry_run, output),
-        OpAction::Capabilities { json: as_json } => run_op_capabilities(*as_json, output),
-        OpAction::Test {
-            suite,
-            scenario,
-            json: as_json,
-        } => super::op_mock::run(*suite, scenario.as_deref(), *as_json, input, output),
-        OpAction::Cow { conn, action } => run_op_cow(conn, action, output),
+/// Dispatches top-level `pica skill` and `pica op skill`.
+pub fn run_skill(args: &SkillArgs, output: &mut dyn Write) -> Result<Outcome, CliError> {
+    let actual = env!("CARGO_PKG_VERSION");
+    if let Some(expected_raw) = args.expect_version.as_deref() {
+        let expected = expected_raw
+            .trim()
+            .trim_start_matches('=')
+            .trim_start_matches('v');
+        if expected != actual {
+            return Err(CliError::CommandFailed {
+                code: "SKILL_VERSION_MISMATCH".to_owned(),
+                message: format!(
+                    "skill expects Pica v{expected}, but this binary is v{actual}; re-run `pica skill` to refresh for v{actual}"
+                ),
+            });
+        }
     }
-}
 
-fn run_op_skill(
-    as_json: bool,
-    install_dir: Option<&Path>,
-    dry_run: bool,
-    output: &mut dyn Write,
-) -> Result<Outcome, CliError> {
     let markdown = render_skill_markdown();
+    let fingerprint = skill_fingerprint();
+    let command_count = pica_mcp::command_catalog_json()["command_count"]
+        .as_u64()
+        .unwrap_or(0);
     let mut written = false;
-    let install_path = install_dir.map(|dir| dir.join("SKILL.md"));
+    let install_path = args.install.as_ref().map(|dir| dir.join("SKILL.md"));
     if let Some(ref target) = install_path
-        && !dry_run
+        && !args.dry_run
     {
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent).map_err(|err| {
@@ -229,11 +249,14 @@ fn run_op_skill(
         written = true;
     }
 
-    if as_json {
+    if args.json {
         let payload = json!({
             "name": "pica",
-            "version": env!("CARGO_PKG_VERSION"),
-            "dry_run": dry_run,
+            "version": actual,
+            "pica_version": format!("={actual}"),
+            "command_count": command_count,
+            "skill_fingerprint": fingerprint,
+            "dry_run": args.dry_run,
             "written": written,
             "install_path": install_path.as_ref().map(|p| p.display().to_string()),
             "bytes": markdown.len(),
@@ -241,15 +264,14 @@ fn run_op_skill(
         });
         write_json_pretty(output, &payload)?;
     } else if let Some(ref target) = install_path {
-        let status = if dry_run {
+        let status = if args.dry_run {
             "dry-run (not written)"
         } else {
             "installed"
         };
         writeln!(
             output,
-            "pica skill v{} {status}: {} ({} bytes)",
-            env!("CARGO_PKG_VERSION"),
+            "pica skill v{actual} ({fingerprint}) {status}: {} ({} bytes)",
             target.display(),
             markdown.len()
         )
@@ -260,6 +282,24 @@ fn run_op_skill(
             .map_err(|err| CliError::io("writing skill output", err))?;
     }
     Ok(Outcome::Success)
+}
+
+/// Dispatches `pica op <skill|capabilities|test|mock|cow>`.
+pub fn run(
+    args: &OpArgs,
+    input: &mut dyn BufRead,
+    output: &mut dyn Write,
+) -> Result<Outcome, CliError> {
+    match &args.action {
+        OpAction::Skill(skill_args) => run_skill(skill_args, output),
+        OpAction::Capabilities { json: as_json } => run_op_capabilities(*as_json, output),
+        OpAction::Test {
+            suite,
+            scenario,
+            json: as_json,
+        } => super::op_mock::run(*suite, scenario.as_deref(), *as_json, input, output),
+        OpAction::Cow { conn, action } => run_op_cow(conn, action, output),
+    }
 }
 
 fn run_op_capabilities(as_json: bool, output: &mut dyn Write) -> Result<Outcome, CliError> {
