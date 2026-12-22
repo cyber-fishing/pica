@@ -436,7 +436,11 @@ pub(super) fn doc_action_toast_view(
     theme: WorkbenchTheme,
 ) -> El {
     let (glyph, tone, label) = match kind {
-        DocFlashKind::Saved => (&glyphs::CHECK, theme.saved, tr("save_state.saved")),
+        DocFlashKind::Saved => (
+            &crate::status_chrome::ICON_DOUBLE_CHECK,
+            theme.saved,
+            tr("save_state.saved"),
+        ),
         DocFlashKind::Formatted => (&glyphs::CHECK, theme.saved, tr("shell.formatted")),
         DocFlashKind::AlreadyFormatted => {
             (&glyphs::CHECK, theme.saved, tr("shell.format_unchanged"))

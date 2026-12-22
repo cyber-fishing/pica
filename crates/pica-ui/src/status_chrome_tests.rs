@@ -500,7 +500,7 @@ fn status_bar_renders_compact_wide_popovers_and_clipboard_details_in_headless_ru
         App {
             props: StatusBarProps {
                 viewport_width: 1024.0,
-                document_status: None,
+                document_save: None,
                 actions_visible: false,
                 tasks_reachable: false,
                 plugins,
@@ -778,4 +778,69 @@ fn task_center_page_dismiss_and_clear_buttons_work_in_headless_runtime() {
     assert!(!rt.state.tasks.is_open());
     assert!(rt.state.tasks.history().is_empty());
     assert!(rt.find(STATUS_TASKS_ATTENTION_KEY).is_none());
+}
+
+#[test]
+fn status_bar_save_indicator_uses_icon_only_without_text_explanation() {
+    struct App {
+        save: SaveIndicatorKind,
+        tasks: TaskCenterHost,
+        notices: NotificationCenterHost,
+    }
+    fn view(state: &App, _: &mut Cx<App>) -> El {
+        let mut overlays = Vec::new();
+        let props = StatusBarProps {
+            document_save: Some(state.save),
+            ..StatusBarProps::default()
+        };
+        status_bar_view(
+            &props,
+            &state.tasks,
+            &state.notices,
+            WorkbenchTheme::new(true),
+            &mut overlays,
+            |_: &mut App, _, _| {},
+        )
+    }
+
+    let mut rt = Runtime::new(
+        App {
+            save: SaveIndicatorKind::Saved,
+            tasks: TaskCenterHost::new(),
+            notices: NotificationCenterHost::new(),
+        },
+        view,
+        (900.0, 200.0),
+        Env::new(true, 1.0),
+    );
+    settle(&mut rt);
+    let saved_el = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("status-document-label"))
+        .expect("saved indicator mounted");
+    assert_eq!(
+        saved_el.text, None,
+        "saved indicator must be icon-only (no text)"
+    );
+    assert_eq!(
+        saved_el.label.as_deref(),
+        Some(tr("save_state.saved").as_str())
+    );
+
+    rt.update(|s, _| s.save = SaveIndicatorKind::Unsaved);
+    settle(&mut rt);
+    let dirty_el = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("status-document-label"))
+        .expect("unsaved dot mounted");
+    assert_eq!(
+        dirty_el.text, None,
+        "unsaved indicator must be dot-only (no text)"
+    );
+    assert_eq!(
+        dirty_el.label.as_deref(),
+        Some(tr("shell.unsaved_changes").as_str())
+    );
 }

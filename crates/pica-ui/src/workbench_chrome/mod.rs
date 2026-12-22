@@ -734,14 +734,19 @@ pub(crate) fn status_bar_section(
 
     let feishu_status = window.sub.cached_feishu_status;
 
-    let save_state = match active {
-        Some(id) if window.sub.autosave.is_conflicted(id) => tr("save_state.conflict"),
-        Some(id) if window.sub.save_errors.contains_key(&id) => tr("save_state.failed"),
-        Some(id) if state.app.save_flow.is_saving(id) => tr("save_state.saving"),
-        Some(_) if dirty => tr("shell.unsaved_changes"),
-        Some(_) => tr("save_state.saved"),
-        None => tr("outline.no_document"),
-    };
+    let save_kind = active.map(|id| {
+        if window.sub.autosave.is_conflicted(id) {
+            crate::status_chrome::SaveIndicatorKind::Conflict
+        } else if window.sub.save_errors.contains_key(&id) {
+            crate::status_chrome::SaveIndicatorKind::Failed
+        } else if state.app.save_flow.is_saving(id) {
+            crate::status_chrome::SaveIndicatorKind::Saving
+        } else if dirty {
+            crate::status_chrome::SaveIndicatorKind::Unsaved
+        } else {
+            crate::status_chrome::SaveIndicatorKind::Saved
+        }
+    });
     let props = StatusBarProps {
         viewport_width: window.sub.viewport_width,
         actions_visible: crate::view::object_inspector_visible(window),
@@ -752,9 +757,9 @@ pub(crate) fn status_bar_section(
                 .panes
                 .values()
                 .any(|p| p.contains(&crate::dock::PaneTab::Tasks)),
-        document_status: active
+        document_save: active
             .filter(|&id| crate::view::tab_is_title(window_view, id))
-            .map(|_| save_state.clone()),
+            .and(save_kind),
         plugins,
         problem_count: window.sub.problems.badge_count(),
         review_pending_count: state.unified_review_pending_count(window),
@@ -777,7 +782,7 @@ pub(crate) fn status_bar_section(
             state.app.locale.epoch().hash(&mut h);
             theme.cache_signature().hash(&mut h);
             props.viewport_width.to_bits().hash(&mut h);
-            props.document_status.hash(&mut h);
+            props.document_save.hash(&mut h);
             (props.actions_visible, props.tasks_reachable).hash(&mut h);
             props
                 .plugins
@@ -892,7 +897,15 @@ pub(crate) fn status_bar_section(
     // compact top-right corner checkmark badge (`✓ Saved`), and non-save notices
     // render as a compact dismissible floating pill in `mount_overlays`.
     let status_text = window.notice.as_deref().or_else(|| window_view.status());
-    let display_msg = status_text.map_or(save_state, str::to_owned);
+    let save_a11y = match save_kind {
+        Some(crate::status_chrome::SaveIndicatorKind::Conflict) => tr("save_state.conflict"),
+        Some(crate::status_chrome::SaveIndicatorKind::Failed) => tr("save_state.failed"),
+        Some(crate::status_chrome::SaveIndicatorKind::Saving) => tr("save_state.saving"),
+        Some(crate::status_chrome::SaveIndicatorKind::Unsaved) => tr("shell.unsaved_changes"),
+        Some(crate::status_chrome::SaveIndicatorKind::Saved) => tr("save_state.saved"),
+        None => tr("outline.no_document"),
+    };
+    let display_msg = status_text.map_or(save_a11y, str::to_owned);
 
     col()
         .key("document-status")

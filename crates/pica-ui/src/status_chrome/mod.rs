@@ -14,7 +14,7 @@ mod toasts;
 
 use std::path::PathBuf;
 
-use rune::{El, Icon, Spring, SpringPair, Transition, Tx, el, text};
+use rune::{El, Icon, Spring, SpringPair, Transition, Tx, el, icon, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, ToastRegion, glyphs,
 };
@@ -115,6 +115,64 @@ pub(super) static ICON_CLOUD_SYNC: Icon = Icon {
     view: 16.0,
     body: r#"<path d="M4.2 12.2H11.6A2.6 2.6 0 0 0 11.9 7.05A3.9 3.9 0 0 0 4.4 6.1A2.9 2.9 0 0 0 4.2 12.2Z" stroke="currentColor" stroke-linejoin="round"/><path d="M6.4 9.6L8 8L9.6 9.6M8 8V11.2" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
+/// Telegram-style double check glyph signifying a cleanly saved document.
+pub(crate) static ICON_DOUBLE_CHECK: Icon = Icon {
+    name: "pica-double-check",
+    view: 16.0,
+    body: r#"<path d="M1.6 8.6L4.9 11.9L11.2 4.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="M6.4 10.4L7.9 11.9L14.4 4.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+
+/// Compact icon-only save status rendered in Telegram style (no explanatory text):
+/// double check when saved, blue/accent dot when unsaved, single check while saving.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum SaveIndicatorKind {
+    Saved,
+    Unsaved,
+    Saving,
+    Failed,
+    Conflict,
+}
+
+/// Renders a quiet, zero-text Telegram-style save status glyph with localized
+/// tooltip and accessibility label.
+#[must_use]
+pub(crate) fn save_glyph_view(key: String, kind: SaveIndicatorKind, theme: WorkbenchTheme) -> El {
+    let tip = match kind {
+        SaveIndicatorKind::Saved => tr("save_state.saved"),
+        SaveIndicatorKind::Unsaved => tr("shell.unsaved_changes"),
+        SaveIndicatorKind::Saving => tr("save_state.saving"),
+        SaveIndicatorKind::Failed => tr("save_state.failed"),
+        SaveIndicatorKind::Conflict => tr("save_state.conflict"),
+    };
+    let visual = match kind {
+        SaveIndicatorKind::Saved => icon(&ICON_DOUBLE_CHECK, 14.0)
+            .color(theme.saved.alpha(0.86))
+            .a11y_hidden(),
+        SaveIndicatorKind::Unsaved => el()
+            .size(6.0, 6.0)
+            .radius(3.0)
+            .fill(theme.accent)
+            .a11y_hidden(),
+        SaveIndicatorKind::Saving => icon(&glyphs::CHECK, 13.0)
+            .color(theme.muted.alpha(0.78))
+            .a11y_hidden(),
+        SaveIndicatorKind::Failed => icon(&glyphs::CIRCLE_X, 13.0)
+            .color(theme.error)
+            .a11y_hidden(),
+        SaveIndicatorKind::Conflict => icon(&glyphs::WARNING, 13.0)
+            .color(theme.warning)
+            .a11y_hidden(),
+    };
+    row()
+        .key(key)
+        .role("status")
+        .label(tip.clone())
+        .help(tip)
+        .size(18.0, 18.0)
+        .center()
+        .shrink_by(0.0)
+        .child(visual)
+}
 
 /// Action attached to a completed task row or terminal toast notification.
 #[derive(Clone, Debug, PartialEq, Eq)]
