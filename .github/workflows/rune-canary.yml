@@ -111,7 +111,7 @@ jobs:
     name: Verify Linux (Clippy + UI + Fuzz + Build)
     needs: [detect, prepare]
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     outputs:
       failed_cmd: ${{ steps.gate.outputs.failed_cmd }}
     steps:
@@ -319,7 +319,7 @@ jobs:
         needs.verify-windows.result == 'failure'
       )
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -353,7 +353,8 @@ jobs:
             --pinned "${{ needs.detect.outputs.pinned_rev }}" \
             --target "${{ needs.detect.outputs.target_rev }}" \
             --check-cmd "${{ needs.verify-linux.outputs.failed_cmd }}" \
-            --max-steps 8 \
+            --failure-log /tmp/canary-logs/canary-linux.log \
+            --max-steps 7 \
             --out /tmp/bisect.json
       - name: Create or update deduplicated rune-canary issue
         env:

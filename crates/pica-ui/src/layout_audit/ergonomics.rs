@@ -805,7 +805,7 @@ fn clicking_deep_math_or_mermaid_preserves_scroll_position_in_standard_and_virtu
         let mut md = String::from("# 第 4 讲 蒙特卡洛学习\n\n## 内容提要\n\n");
         for i in 0..filler_before {
             md.push_str(&format!(
-                "{}. 第 {i} 段正文内容，用于在公式与 Mermaid 块之前拉开足够高的滚动距离，确保用户滚动到页面深处再点击块。\n\n",
+                "{}. Paragraph {i} — 第 {i} 段正文内容，用于在公式与 Mermaid 块之前拉开足够高的滚动距离，确保无论系统是否安装中文字体都处于页面深处。\n\n",
                 i + 1
             ));
         }
@@ -826,7 +826,9 @@ fn clicking_deep_math_or_mermaid_preserves_scroll_position_in_standard_and_virtu
             "收尾过渡段，用于退出 Mermaid 预览后保持滚动位置稳定。\n\n",
         ));
         for i in 0..filler_after {
-            md.push_str(&format!("尾部段落 {i}，保持下方有足够滚动余量。\n\n"));
+            md.push_str(&format!(
+                "Tail paragraph {i} — 尾部段落 {i}，保持下方在任意字体环境下都有充足的滚动余量。\n\n"
+            ));
         }
 
         let mut rt = boot_audit(&[("mc.md", &md)], "mc.md", (vw, 760.0), true);
@@ -842,24 +844,49 @@ fn clicking_deep_math_or_mermaid_preserves_scroll_position_in_standard_and_virtu
         });
         settle_math_and_layout(&mut rt);
 
-        // Scroll deep down in <half-viewport steps so we never jump past the math block.
-        for _ in 0..36 {
-            if rt.elements().iter().any(|e| {
-                !e.exiting
-                    && key_of(e).starts_with("math-capture-b")
-                    && e.visible[3] >= (e.rect[3] * 0.6).min(80.0)
-                    && e.visible[3] > 20.0
-            }) {
-                break;
+        // Steers `document-scroll` up or down in bounded steps until the matching
+        // element's vertical center is cleanly inside the visible scroll viewport,
+        // avoiding fixed-direction overshoots across differing OS font metrics.
+        let scroll_center_into_view = |rt: &mut crate::test_support::TestRuntime,
+                                       matches: &dyn Fn(&rune::ElementInfo) -> bool|
+         -> Option<String> {
+            let mut dir = -1.0_f32;
+            let mut stuck_steps = 0_u8;
+            for _ in 0..72 {
+                let sr = rt.element_rect("document-scroll");
+                let top = sr[1] + 12.0;
+                let bottom = sr[1] + sr[3] - 12.0;
+                let els = rt.elements();
+                if let Some(el) = els.iter().find(|e| matches(e)) {
+                    let cy = el.rect[1] + el.rect[3] * 0.5;
+                    if cy >= top && cy <= bottom && el.visible[3] > 24.0 {
+                        return el.key.clone();
+                    }
+                    let step = if cy < top { 110.0 } else { -110.0 };
+                    rt.scroll_wheel("document-scroll", 1, step);
+                    settle_math_and_layout(rt);
+                    continue;
+                }
+                let y_before = rt.main_win().editor_scroll_y.get();
+                rt.scroll_wheel("document-scroll", 1, 150.0 * dir);
+                settle_math_and_layout(rt);
+                let y_after = rt.main_win().editor_scroll_y.get();
+                if (y_after - y_before).abs() < 1.0 {
+                    stuck_steps += 1;
+                    if stuck_steps >= 2 {
+                        dir = -dir;
+                        stuck_steps = 0;
+                    }
+                } else {
+                    stuck_steps = 0;
+                }
             }
-            rt.scroll_wheel("document-scroll", 2, -160.0);
-            settle_math_and_layout(&mut rt);
-        }
-        let math_key = rt
-            .elements()
-            .into_iter()
-            .find(|e| !e.exiting && key_of(e).starts_with("math-capture-b") && e.visible[3] > 20.0)
-            .and_then(|e| e.key)
+            None
+        };
+
+        let is_math_capture =
+            |e: &rune::ElementInfo| !e.exiting && key_of(e).starts_with("math-capture-b");
+        let math_key = scroll_center_into_view(&mut rt, &is_math_capture)
             .expect("deep math block must scroll into view");
         let scroll_before_math = rt.main_win().editor_scroll_y.get();
         assert!(
@@ -904,7 +931,7 @@ fn clicking_deep_math_or_mermaid_preserves_scroll_position_in_standard_and_virtu
              {scroll_after_math:.1}pt back to {scroll_after_done:.1}pt"
         );
 
-        // Now scroll slightly if needed so the Mermaid block center is genuinely onscreen.
+        // Steer the Mermaid block cleanly into the visible viewport regardless of OS font metrics.
         let is_mermaid_root = |e: &rune::ElementInfo| {
             let k = key_of(e);
             !e.exiting
@@ -914,22 +941,7 @@ fn clicking_deep_math_or_mermaid_preserves_scroll_position_in_standard_and_virtu
                 && !k.ends_with("-export-png")
                 && !k.ends_with("-canvas")
         };
-        for _ in 0..16 {
-            if rt.elements().iter().any(|e| {
-                is_mermaid_root(e)
-                    && e.visible[3] >= (e.rect[3] * 0.65).min(120.0)
-                    && e.visible[3] > 30.0
-            }) {
-                break;
-            }
-            rt.scroll_wheel("document-scroll", 2, -160.0);
-            settle_math_and_layout(&mut rt);
-        }
-        let mermaid_key = rt
-            .elements()
-            .into_iter()
-            .find(|e| is_mermaid_root(e) && e.visible[3] > 30.0)
-            .and_then(|e| e.key)
+        let mermaid_key = scroll_center_into_view(&mut rt, &is_mermaid_root)
             .expect("deep Mermaid block must be visible");
         let scroll_before_mermaid = rt.main_win().editor_scroll_y.get();
         rt.click_frame(&mermaid_key);

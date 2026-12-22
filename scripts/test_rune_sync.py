@@ -95,6 +95,38 @@ class RuneSyncTests(unittest.TestCase):
         self.assertIn("fix(text): tweak shaping", body)
         self.assertIn("test layout_audit FAILED", body)
 
+    def test_narrow_check_cmd_targets_single_failed_test(self) -> None:
+        log = "test foo::bar ... ok\ntest layout_audit::ergonomics::deep_scroll ... FAILED\n"
+        self.assertEqual(
+            rune_sync.narrow_check_cmd("cargo test --locked -p pica-ui --lib", log),
+            "cargo test --locked -p pica-ui --lib layout_audit::ergonomics::deep_scroll -- --exact",
+        )
+        multi = "test a::b ... FAILED\ntest c::d ... FAILED\n"
+        self.assertEqual(
+            rune_sync.narrow_check_cmd("cargo test --locked -p pica-ui --lib", multi),
+            "cargo test --locked -p pica-ui --lib",
+        )
+
+    def test_render_issue_markdown_reports_broken_baseline(self) -> None:
+        _, body = rune_sync.render_issue_markdown(
+            pinned=OLD_SHA,
+            target=NEW_SHA,
+            run_url="https://github.com/cyber-fishing/pica/actions/runs/2",
+            prepare_result="success",
+            linux_result="failure",
+            macos_result="success",
+            windows_result="success",
+            bisect_data={
+                "baseline_broken": True,
+                "check_cmd": "cargo test --locked -p pica-ui --lib foo -- --exact",
+                "culprit": None,
+                "failure_tail": "panicked at foo",
+            },
+            failure_logs={},
+        )
+        self.assertIn("非上游 Rune 回归", body)
+        self.assertIn("panicked at foo", body)
+
 
 if __name__ == "__main__":
     unittest.main()
