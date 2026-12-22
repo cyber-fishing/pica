@@ -2,11 +2,13 @@
 
 use std::rc::Rc;
 
-use pica_github::release::{DownloadError, PackageKind, RELEASES_URL, ReleasePackage};
+use pica_github::release::{
+    DOCS_URL, DownloadError, MACOS_INSTALL_COMMAND, PackageKind, RELEASES_URL, ReleasePackage,
+};
 use rune::{El, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize};
 
-use crate::i18n::{tr, tr_fmt};
+use crate::i18n::{SIMPLIFIED_CHINESE, current_locale, tr, tr_fmt};
 use crate::setting_item::{self, SettingItemMeta};
 use crate::settings::{DownloadState, PanelLens, SettingsPanel, UpdateCheckState};
 use crate::theme::WorkbenchTheme;
@@ -53,6 +55,20 @@ pub(crate) fn about_section<S: 'static>(
                 match panel.download_state() {
                     DownloadState::Idle | DownloadState::Failed(_) | DownloadState::Changed => {
                         actions = actions.child(download_button(package, theme, Rc::clone(&lens)));
+                        if package.kind() == PackageKind::MacDmg {
+                            let copy_lens = Rc::clone(&lens);
+                            actions = actions.child(small_button(
+                                "settings-about-copy-macos-update",
+                                tr("settings.update_copy_macos_cmd"),
+                                theme,
+                                move |host, tx| {
+                                    tx.copy(MACOS_INSTALL_COMMAND.to_owned());
+                                    copy_lens(host).set_update_action_error(Some(
+                                        "settings.update_macos_cmd_copied",
+                                    ));
+                                },
+                            ));
+                        }
                         if let DownloadState::Failed(error) = panel.download_state() {
                             detail = Some((tr(download_error(*error)), theme.error));
                         } else if matches!(panel.download_state(), DownloadState::Changed) {
@@ -147,6 +163,28 @@ pub(crate) fn about_section<S: 'static>(
                 .key("settings-about-open-release"),
         );
     }
+    {
+        let open_docs = Rc::clone(&lens);
+        let docs_url = if current_locale() == SIMPLIFIED_CHINESE {
+            DOCS_URL.to_owned()
+        } else {
+            format!("{DOCS_URL}en/")
+        };
+        actions = actions.child(
+            Button::new(tr("settings.about_open_docs"))
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .on_press(move |host: &mut S, tx: &mut rune::Tx| {
+                    let error = tx
+                        .open_url(&docs_url)
+                        .err()
+                        .map(|_| "settings.update_link_error");
+                    open_docs(host).set_update_action_error(error);
+                })
+                .build(&theme.kit())
+                .key("settings-about-open-docs"),
+        );
+    }
 
     let mut identity = row().min_w(0.0).items_center().gap(14.0);
     if let Some(mark) = crate::app_icon::about_icon(theme.dark) {
@@ -206,10 +244,15 @@ pub(crate) fn about_section<S: 'static>(
         );
     }
     if let Some(message) = panel.update_action_error() {
+        let msg_color = if message == "settings.update_macos_cmd_copied" {
+            theme.saved
+        } else {
+            theme.error
+        };
         info = info.child(
             text(tr(message))
                 .font(theme.detail)
-                .color(theme.error)
+                .color(msg_color)
                 .w_full()
                 .wrap_anywhere(),
         );

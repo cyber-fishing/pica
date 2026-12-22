@@ -22,6 +22,11 @@ pub const LATEST_RELEASE_URL: &str =
     "https://api.github.com/repos/cyber-fishing/pica/releases/latest";
 /// The repository release page a result may link to.
 pub const RELEASES_URL: &str = "https://github.com/cyber-fishing/pica/releases";
+/// Official bilingual documentation website hosted on GitHub Pages.
+pub const DOCS_URL: &str = "https://cyber-fishing.github.io/pica/";
+/// Zero-cost macOS install and update command (HTTPS + SHA-256 verified, no browser quarantine).
+pub const MACOS_INSTALL_COMMAND: &str =
+    "curl -fsSL https://cyber-fishing.github.io/pica/install-macos.sh | bash";
 
 const MAX_RESPONSE_BYTES: u64 = 256 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);

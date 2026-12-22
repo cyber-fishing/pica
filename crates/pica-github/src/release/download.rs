@@ -286,8 +286,11 @@ fn allowed_asset_url(location: &str) -> bool {
         })
 }
 
-// Keep the operating system's downloaded-file protections when the user
-// later opens the package. Only the new, verified temporary file is marked.
+// Keep Windows Mark-of-the-Web on downloaded installers. On macOS, Pica builds
+// use ad-hoc signing (not Apple notarized) while already enforcing strict HTTPS
+// host allowlisting and exact SHA-256 digest verification above, so we avoid
+// stamping an artificial browser `com.apple.quarantine` xattr that would cause
+// Gatekeeper to falsely report a verified in-app update as "damaged".
 #[cfg(target_os = "windows")]
 fn mark_internet_origin(path: &Path) -> io::Result<()> {
     let mut zone = path.as_os_str().to_owned();
@@ -295,24 +298,7 @@ fn mark_internet_origin(path: &Path) -> io::Result<()> {
     fs::write(zone, b"[ZoneTransfer]\r\nZoneId=3\r\n")
 }
 
-#[cfg(target_os = "macos")]
-fn mark_internet_origin(path: &Path) -> io::Result<()> {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    let status = std::process::Command::new("/usr/bin/xattr")
-        .args(["-w", "com.apple.quarantine", &format!("0081;{now:x};Pica;")])
-        .arg(path.canonicalize()?)
-        .status()?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(io::Error::other("unable to record download origin"))
-    }
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(not(target_os = "windows"))]
 fn mark_internet_origin(_: &Path) -> io::Result<()> {
     Ok(())
 }

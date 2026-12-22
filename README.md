@@ -15,6 +15,8 @@
   </p>
 
   <p>
+    <a href="https://cyber-fishing.github.io/pica/">中文文档</a> ·
+    <a href="https://cyber-fishing.github.io/pica/en/">English Docs</a> ·
     <a href="#快速开始">快速开始</a> ·
     <a href="docs/desktop-release.zh-CN.md">安装说明</a> ·
     <a href="docs/feature-status.zh-CN.md">能力状态</a> ·
@@ -91,7 +93,13 @@ pica ui changes --live --workspace "$WS" --json
 
 Pica 的打包流程支持 macOS（Apple 芯片 / Intel）、Windows x64（MSI / ZIP）和 Linux x86_64（DEB / tar.gz）。安装包包含桌面应用、`pica` CLI 与离线导出运行时。
 
-前往 [Releases](https://github.com/cyber-fishing/pica/releases) 查看已发布的安装包；安装、校验、更新与卸载步骤见[桌面端安装指南](docs/desktop-release.zh-CN.md)。
+**macOS 零成本一键安装 / 原地更新**（自动校验 SHA-256、自动识别 Apple Silicon / Intel、链接 `pica` CLI，避免浏览器下载触发 Gatekeeper 报错）：
+
+```bash
+curl -fsSL https://cyber-fishing.github.io/pica/install-macos.sh | bash
+```
+
+前往 [Releases](https://github.com/cyber-fishing/pica/releases) 查看全平台安装包；完整文档与安装排障见 [Pica 文档站](https://cyber-fishing.github.io/pica/) 与[桌面端安装指南](docs/desktop-release.zh-CN.md)。
 
 ### 从源码构建
 

@@ -94,11 +94,20 @@ fn report(
                     escape_control(&path.to_string_lossy())
                 ),
             )?;
-        } else if check.package.is_some() {
+        } else if let Some(pkg) = &check.package {
             write_line(
                 out,
                 "Run pica update --download <DIR> to save the verified package.",
             )?;
+            if pkg.kind() == release::PackageKind::MacDmg {
+                write_line(
+                    out,
+                    &format!(
+                        "Or upgrade in place on macOS: {}",
+                        release::MACOS_INSTALL_COMMAND
+                    ),
+                )?;
+            }
         } else {
             write_line(out, "See the release page for available packages.")?;
         }

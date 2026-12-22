@@ -74,7 +74,17 @@ cd Pica-<version>-linux-<arch>
 
 ### macOS
 
-打开 DMG，将 `Pica.app` 拖入 Applications。未公证的 ad-hoc 签名构建首次可能被 Gatekeeper 阻止；只有确认 SHA-256 来自可信发布后才按系统提示显式打开，不应绕过来源不明的包。CLI 在 `Pica.app/Contents/MacOS/pica`，用户可另行创建指向它的 PATH 链接。macOS 的应用内更新检查同样只打开发布页，不替换应用。
+**推荐（免 Gatekeeper 弹窗，安装与更新共用同一条命令）**：
+
+```bash
+curl -fsSL https://cyber-fishing.github.io/pica/install-macos.sh | bash
+```
+
+该脚本（源码见 [scripts/install-macos.sh](../scripts/install-macos.sh)）自动识别 Apple 芯片 / Intel，通过 HTTPS 拉取官方 GitHub Releases 最新稳定版 DMG 并核验 `.sha256` 与 GitHub API digest，校验 `codesign` 完整性后原子替换 `/Applications/Pica.app`（支持 `--dry-run`、`--version vX.Y.Z`、`--uninstall`），并自动将 `pica` CLI 链接至 PATH；由于不经浏览器下载，不会写入 `com.apple.quarantine` 属性，因此无需购买 Apple Developer 证书即可直接打开与升级。
+
+若手动从浏览器下载 DMG：打开 DMG，将 `Pica.app` 拖入 Applications。未公证的 ad-hoc 签名构建首次可能被 Gatekeeper 阻止；确认 `.sha256` 校验通过后，可执行 `xattr -dr com.apple.quarantine /Applications/Pica.app` 或按系统提示显式打开，不应绕过来源不明的包。桌面端「设置 → 关于」内下载的更新包已通过应用内 SHA-256 校验，亦提供一键复制终端更新命令。CLI 在 `Pica.app/Contents/MacOS/pica`。
+
+维护者还可通过 `python3 -I scripts/render_homebrew_cask.py vX.Y.Z release-assets/` 从发布产物生成自托管 Homebrew Tap 的 `Casks/pica.rb`。
 
 bundle 以 `Alternate` 声明 Markdown、普通文本、音频、视频和普通文件夹：`.md` / `.markdown` 使用 `net.daringfireball.markdown`，普通文本仅使用 `public.plain-text` / `public.utf8-plain-text`（不注册过宽的 `public.text`），音频/视频分别使用 `public.audio` / `public.movie`，目录使用独立 `public.folder`。文本和目录角色为 `Editor`，音视频为 `Viewer`。Finder 的“打开方式 → Pica”对文件按单文件模式（工作区外）或活动标签（工作区内）经统一资源路由打开，对目录直接打开该工作区；冷启动事件先排队，已运行实例复用同一窗口和未保存修改确认。关联声明不会自行执行“全部更改”，也不会改变 Finder 默认打开目录的方式；是否把 Pica 设为默认编辑器或播放器完全由用户在 Finder 中选择。独立顶层“用 Pica 打开”Finder Sync / Quick Action 尚未交付，不能把“打开方式”子菜单宣称为该能力。
 
