@@ -34,9 +34,17 @@ class RenderHomebrewCaskTests(unittest.TestCase):
             self.assertIn(sha_arm, rb)
             self.assertIn(sha_x64, rb)
             self.assertIn("strategy :github_latest", rb)
-            self.assertIn('system_command "/usr/bin/xattr"', rb)
+            self.assertIn("depends_on macos: :monterey", rb)
+            self.assertIn("postflight_steps do", rb)
+            self.assertIn('run "/usr/bin/xattr"', rb)
+            self.assertIn('"{{appdir}}/Pica.app"', rb)
             self.assertIn("must_succeed: false", rb)
             self.assertIn("Pica.app/Contents/MacOS/pica", rb)
+            # Ensure none of the deprecated Homebrew 7.x stanzas creep back in.
+            self.assertNotIn("verified:", rb)
+            self.assertNotIn('">= :monterey"', rb)
+            self.assertNotIn("postflight do", rb)
+            self.assertNotIn("system_command", rb)
 
 
 if __name__ == "__main__":

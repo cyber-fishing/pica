@@ -34,8 +34,7 @@ def render_cask(version: str, sha_arm64: str, sha_x86_64: str) -> str:
   sha256 arm:   "{sha_arm64}",
          intel: "{sha_x86_64}"
 
-  url "https://github.com/cyber-fishing/pica/releases/download/v#{{version}}/Pica-#{{version}}-#{{arch}}.dmg",
-      verified: "github.com/cyber-fishing/pica/"
+  url "https://github.com/cyber-fishing/pica/releases/download/v#{{version}}/Pica-#{{version}}-#{{arch}}.dmg"
   name "Pica"
   desc "Local-first native GPU Markdown knowledge workbench & AI Agent CLI control plane"
   homepage "https://cyber-fishing.github.io/pica/"
@@ -45,18 +44,17 @@ def render_cask(version: str, sha_arm64: str, sha_x86_64: str) -> str:
     strategy :github_latest
   end
 
-  depends_on macos: ">= :monterey"
+  depends_on macos: :monterey
 
   app "Pica.app"
   binary "#{{appdir}}/Pica.app/Contents/MacOS/pica"
 
-  postflight do
+  postflight_steps do
     # Pica macOS builds currently use local ad-hoc signing (not Apple notarized).
     # Clear quarantine only after Homebrew verifies the pinned SHA-256 above.
-    system_command "/usr/bin/xattr",
-                   args: ["-dr", "com.apple.quarantine", "#{{appdir}}/Pica.app"],
-                   sudo: false,
-                   must_succeed: false
+    run "/usr/bin/xattr",
+        args:         ["-dr", "com.apple.quarantine", "{{{{appdir}}}}/Pica.app"],
+        must_succeed: false
   end
 
   zap trash: [
