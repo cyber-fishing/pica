@@ -72,7 +72,7 @@ slots = ["command.palette"]
         .iter()
         .find(|p| p["id"] == "github_manager")
         .expect("github_manager official plugin");
-    assert_eq!(gh_manager["enabled"], false);
+    assert_eq!(gh_manager["enabled"], true);
     for (entry, canonical) in official.iter().zip(pica_settings::OFFICIAL_PLUGINS.iter()) {
         assert_eq!(entry["id"], canonical.id);
         assert_eq!(entry["category"], canonical.category.slug());

@@ -76,7 +76,7 @@
 | --- | --- | --- |
 | 三层粒度通知体系与紧凑带执行方任务中心 | 已实装 | 屏幕中上方单槽胶囊承接瞬时完成提示；右下角仅展示长耗时进度卡与错误/警告；紧凑任务中心单行标注 `核心 / 格式化 / 导出 / 发布 / 备份 / 媒体库 / 飞书 / Agent` 来源，阅后关闭自动清理 |
 | 字数与「设置 → 数据统计」 | 已实装 | 状态栏显示当前笔记字数与预计阅读时间，选中时显示选区和全文字数。统计页区分当前文档、近期使用和工作区存储。当前文档含未保存的编辑，工作区字数以磁盘文件为准，未能统计的条目单独提示。使用记录只保存在本机 |
-| 16 个官方内置插件与运行时热启停 | 已实装 | 在「设置 → 官方插件」按场景分组管理，启停立即生效并回收对应缓存/播放器；`backup_sync` 默认开启，其余 15 项默认关闭 |
+| 17 个官方内置插件与运行时热启停 | 已实装 | 在「设置 → 官方插件」按场景分组管理，启停立即生效并回收对应缓存/播放器；`backup_sync`、`github` 与 `github_manager` 默认开启，其余 14 项默认关闭 |
 | 将选区交给 Agent | 已实装 | 右侧「操作」可预览选区、补充指令并复制。长选区按需显示，复制前校验当前文档、版本与选区，实际复制完整内容。粘贴给哪个 Agent 由用户决定。需要直接读取实时上下文的 Agent 可参考 [Pica Skill](../skills/pica/SKILL.md) |
 | `pica` CLI 控制面、多模态阅读与行内审阅 | 已实装 | 16 组顶层命令（`status / open / ui / style / doc / proposal / call / check / format / search / export / export-site / publish-site / backup / media / clean`）；桌面在线直连本地 Unix IPC，默认 `inline-review` 行内逐处保留/撤销；`pica doc read --multimodal` 严格按原文顺序输出图文；配套单一 [`skills/pica/SKILL.md`](../skills/pica/SKILL.md) |
 | 独立 `pica daemon` 与 Windows IPC | 规划中 | 详见 [#420](https://github.com/cyber-fishing/pica/issues/420) |

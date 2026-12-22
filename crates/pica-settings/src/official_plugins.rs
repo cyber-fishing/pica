@@ -353,7 +353,7 @@ pub const OFFICIAL_PLUGINS: &[PluginDescriptor] = &[
         cli_description: "GitHub device sign-in and repository creation",
         category: PluginCategory::Connections,
         use_hint_key: "settings.plugin_github_use",
-        default_enabled: false,
+        default_enabled: true,
         panels: &[],
         actions: &[
             "github.sign_in",
@@ -372,7 +372,7 @@ pub const OFFICIAL_PLUGINS: &[PluginDescriptor] = &[
         cli_description: "GitHub Manager for published docs sites, public/private repo files, protected sync overwrite, and Git branches",
         category: PluginCategory::Connections,
         use_hint_key: "settings.plugin_github_manager_use",
-        default_enabled: false,
+        default_enabled: true,
         panels: &[],
         actions: &["github.open_manager"],
         contributions: &[
@@ -427,8 +427,8 @@ pub fn plugin_by_id(id: &str) -> Option<&'static PluginDescriptor> {
 /// Returns the default activation state for `id` when no explicit override
 /// exists in `settings.toml`.
 ///
-/// Official plugins use [`PluginDescriptor::default_enabled`] (`backup_sync` is
-/// `true`; the other 16 default to `false`). External packs, actions, and
+/// Official plugins use [`PluginDescriptor::default_enabled`] (`backup_sync`,
+/// `github` and `github_manager` are `true`; the other 14 default to `false`). External packs, actions, and
 /// third-party plugins always default to `false` until explicitly enabled by
 /// the user.
 #[must_use]
@@ -474,20 +474,22 @@ mod tests {
     use std::collections::BTreeSet;
 
     #[test]
-    fn official_catalog_has_17_unique_entries_and_backup_sync_default_on() {
+    fn official_catalog_has_17_unique_entries_and_the_default_on_set() {
         assert_eq!(OFFICIAL_PLUGINS.len(), 17);
         let mut seen = BTreeSet::new();
         for plugin in OFFICIAL_PLUGINS {
             assert!(seen.insert(plugin.id), "duplicate id {}", plugin.id);
             assert!(!plugin.cli_description.trim().is_empty());
             assert!(!plugin.contributions.is_empty());
-            if plugin.id == ids::BACKUP_SYNC {
-                assert!(plugin.default_enabled);
-                assert!(default_enabled_for_plugin(plugin.id));
-            } else {
-                assert!(!plugin.default_enabled);
-                assert!(!default_enabled_for_plugin(plugin.id));
-            }
+            // The manager opens from the `github` account button, so both ship on.
+            let on = [ids::BACKUP_SYNC, ids::GITHUB, ids::GITHUB_MANAGER].contains(&plugin.id);
+            assert_eq!(plugin.default_enabled, on, "{}", plugin.id);
+            assert_eq!(default_enabled_for_plugin(plugin.id), on);
+            // Settings must agree with the catalog, and an explicit choice wins.
+            let mut settings = PluginSettings::default();
+            assert_eq!(settings.enabled(plugin.id), on, "{}", plugin.id);
+            settings.set_enabled(plugin.id, !on);
+            assert_eq!(settings.enabled(plugin.id), !on, "{}", plugin.id);
         }
         // Unknown / external imported packs and plugins default to disabled.
         assert!(!default_enabled_for_plugin("pack.external-imported"));
