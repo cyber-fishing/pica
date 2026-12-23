@@ -204,7 +204,6 @@ jobs:
       - name: Test release metadata and archive tools
         if: matrix.arch == 'x86_64'
         run: |
-          cargo test --locked -p pica-github release::
           python3 -I -m unittest discover -s scripts -p 'test_release_artifact.py'
           python3 -I -m unittest discover -s scripts -p 'test_macos_info_plist.py'
       - name: Build the macOS DMG

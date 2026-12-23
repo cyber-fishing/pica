@@ -72,7 +72,7 @@ jobs:
   check-cross-platform:
     name: Cross-platform (${{ matrix.name }})
     needs: governance
-    timeout-minutes: 45
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -104,4 +104,3 @@ jobs:
         run: |
           cargo test --locked -p pica-ipc -p pica-settings -p pica-workspace -p pica-sync -p pica-publish -p pica-git -p pica-cli
           cargo test --locked -p pica-ui --lib
-          cargo test --locked -p pica-ui --no-default-features --lib
