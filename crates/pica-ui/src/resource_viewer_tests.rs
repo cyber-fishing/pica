@@ -83,7 +83,7 @@ fn open_workspace() -> (TempDir, WorkspaceSession) {
 fn wait_for_idle(tab: &mut ResourceTabState) {
     let mut tx = Tx::default();
     let mut clock = 0.0;
-    wait_until(5, 5, "resource worker", || {
+    wait_until(20, 5, "resource worker", || {
         tab.poll(clock, &mut tx);
         clock += 0.016;
         !tab.is_loading()

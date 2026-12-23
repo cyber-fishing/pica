@@ -112,11 +112,18 @@ const FANTASY_PREFERRED: &[&str] = &[
 
 /// Process-wide lazily loaded system font database shared by all SVG rasterizers.
 static SVG_FONTDB: OnceLock<Arc<fontdb::Database>> = OnceLock::new();
+/// Zero-I/O empty font database reused by SVGs that contain no `<text>` elements.
+static EMPTY_SVG_FONTDB: OnceLock<Arc<fontdb::Database>> = OnceLock::new();
 
 /// Returns the process-wide system font database with configured generic families.
 #[must_use]
 pub(crate) fn shared_svg_fontdb() -> Arc<fontdb::Database> {
     Arc::clone(SVG_FONTDB.get_or_init(build_system_fontdb))
+}
+
+#[must_use]
+fn empty_svg_fontdb() -> Arc<fontdb::Database> {
+    Arc::clone(EMPTY_SVG_FONTDB.get_or_init(|| Arc::new(fontdb::Database::new())))
 }
 
 fn build_system_fontdb() -> Arc<fontdb::Database> {
@@ -199,6 +206,17 @@ pub(crate) fn svg_parse_options() -> usvg::Options<'static> {
         font_family: default_family,
         fontdb,
         font_resolver: svg_font_resolver(),
+        image_href_resolver: sandboxed_href_resolver(),
+        ..Default::default()
+    }
+}
+
+/// Builds sandboxed [`usvg::Options`] without scanning system fonts, used for
+/// pure-geometry SVGs that contain no `<text>` / `<tspan>` / `<textPath>` nodes.
+#[must_use]
+pub(crate) fn svg_parse_options_without_fonts() -> usvg::Options<'static> {
+    usvg::Options {
+        fontdb: empty_svg_fontdb(),
         image_href_resolver: sandboxed_href_resolver(),
         ..Default::default()
     }
@@ -391,16 +409,22 @@ pub(crate) fn parse_svg_tree(bytes: &[u8]) -> Result<usvg::Tree, String> {
     };
     let doc = usvg::roxmltree::Document::parse_with_options(text, xml_opt)
         .map_err(|err| format!("parse SVG XML: {err}"))?;
-    check_xml_bounds(&doc)?;
-    let tree = usvg::Tree::from_xmltree(&doc, &svg_parse_options())
-        .map_err(|err| format!("parse SVG: {err}"))?;
+    let has_text = check_xml_bounds(&doc)?;
+    let options = if has_text {
+        svg_parse_options()
+    } else {
+        svg_parse_options_without_fonts()
+    };
+    let tree =
+        usvg::Tree::from_xmltree(&doc, &options).map_err(|err| format!("parse SVG: {err}"))?;
     check_tree_node_budget(&tree)?;
     Ok(tree)
 }
 
-fn check_xml_bounds(doc: &usvg::roxmltree::Document<'_>) -> Result<(), String> {
+fn check_xml_bounds(doc: &usvg::roxmltree::Document<'_>) -> Result<bool, String> {
     let mut stack = vec![(doc.root(), 0_usize)];
     let mut visited = 0_usize;
+    let mut has_text = false;
     while let Some((node, depth)) = stack.pop() {
         if depth > MAX_XML_DEPTH {
             return Err(format!(
@@ -411,13 +435,22 @@ fn check_xml_bounds(doc: &usvg::roxmltree::Document<'_>) -> Result<(), String> {
         if visited > MAX_SVG_NODES {
             return Err(format!("SVG exceeds maximum node count of {MAX_SVG_NODES}"));
         }
+        if node.is_element() {
+            let tag = node.tag_name().name();
+            if tag.eq_ignore_ascii_case("text")
+                || tag.eq_ignore_ascii_case("tspan")
+                || tag.eq_ignore_ascii_case("textpath")
+            {
+                has_text = true;
+            }
+        }
         for child in node.children() {
             if child.is_element() {
                 stack.push((child, depth + 1));
             }
         }
     }
-    Ok(())
+    Ok(has_text)
 }
 
 fn check_tree_node_budget(tree: &usvg::Tree) -> Result<(), String> {

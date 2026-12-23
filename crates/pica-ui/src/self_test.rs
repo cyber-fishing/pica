@@ -35,7 +35,23 @@ const FRAME_DT: f64 = 1.0 / 60.0;
 ///
 /// Refuses non-empty directories and any path inside default real user
 /// config/data directories so release smoke tests never touch user state.
+/// Executes on an explicit 8 MiB worker thread so callers with small main-thread
+/// stacks (such as Windows' default 1 MiB PE stack in debug builds) never overflow.
 pub(crate) fn run_self_test(target_dir: &Path) -> Result<(), String> {
+    const SELF_TEST_STACK_BYTES: usize = 8 * 1024 * 1024;
+    std::thread::scope(|scope| {
+        let handle = std::thread::Builder::new()
+            .name("pica-self-test".to_owned())
+            .stack_size(SELF_TEST_STACK_BYTES)
+            .spawn_scoped(scope, || run_self_test_inner(target_dir))
+            .map_err(|err| format!("failed to spawn self-test thread: {err}"))?;
+        handle
+            .join()
+            .map_err(|_| "self-test worker thread panicked".to_owned())?
+    })
+}
+
+fn run_self_test_inner(target_dir: &Path) -> Result<(), String> {
     let started = Instant::now();
     let dir = prepare_empty_target_dir(target_dir)?;
     let guard_cfg = pica_settings::ProfileGuardConfig::from_env_for_target(&dir)
@@ -251,4 +267,24 @@ fn run_phase_two(ws_dir: &Path, cfg_file: &Path) -> Result<usize, String> {
         return Err("[phase2] reopened document unexpectedly dirty".to_owned());
     }
     Ok(img_count)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    #[test]
+    fn self_test_succeeds_from_1mib_windows_sized_caller_stack() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("self-test-root");
+        let handle = std::thread::Builder::new()
+            .name("win-1mib-caller".to_owned())
+            .stack_size(1024 * 1024)
+            .spawn(move || super::run_self_test(&target))
+            .expect("spawn 1 MiB caller thread");
+        let outcome = handle
+            .join()
+            .expect("1 MiB caller thread must not overflow stack");
+        assert_eq!(outcome, Ok(()));
+    }
 }

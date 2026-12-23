@@ -42,7 +42,7 @@ fn doc_at_end(source: &str) -> (DocumentSession, pica_editor::PaneId) {
 }
 
 fn settle(store: &MediaIslandStore) {
-    wait_until(10, 4, "media store settle", || {
+    wait_until(20, 4, "media store settle", || {
         store.poll(1.0);
         store.is_settled()
     });

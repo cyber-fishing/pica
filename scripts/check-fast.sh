@@ -15,3 +15,5 @@ python3 -I scripts/check-ui-invariants.py
 cargo test --locked -p pica-ui --lib cross_platform_profiles_and_concurrent_toast_overlay_collision_matrix
 cargo test --locked -p pica-ui --lib planted_bug_toast_above_popover_caught_by_z_order_oracle
 cargo test --locked -p pica-ui --lib full_ui_overlay_collision_matrix_enforces_single_layer
+cargo test --locked -p pica-ui --lib self_test_succeeds_from_1mib_windows_sized_caller_stack
+cargo test --locked -p pica-ui --lib text_free_svg_skips_system_font_lookup_while_text_svg_requests_fonts

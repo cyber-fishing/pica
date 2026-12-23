@@ -148,3 +148,46 @@ fn sandbox_blocks_external_file_hrefs_deep_nesting_and_oversized_dimensions() {
         u64::from(clamped.pixel_size[0]) * u64::from(clamped.pixel_size[1]) <= MAX_RASTER_PIXELS
     );
 }
+
+#[test]
+fn text_free_svg_skips_system_font_lookup_while_text_svg_requests_fonts() {
+    let pure_shape_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80" viewBox="0 0 120 80">
+  <rect width="120" height="80" fill="white"/>
+  <rect x="12" y="16" width="96" height="48" rx="8" fill="#23324d"/>
+  <circle cx="60" cy="40" r="14" fill="#4f74ad"/>
+</svg>"##;
+    let doc_shape = usvg::roxmltree::Document::parse(pure_shape_svg).unwrap();
+    assert_eq!(
+        check_xml_bounds(&doc_shape),
+        Ok(false),
+        "pure-geometry SVG must skip system font scanning"
+    );
+    let tree = usvg::Tree::from_xmltree(&doc_shape, &svg_parse_options_without_fonts()).unwrap();
+    let raster = rasterize_parsed_tree(&tree, 120.0, 1.0).unwrap();
+    assert!(
+        count_non_white_pixels(&raster, 12, 16, 108, 64) > 1000,
+        "pure-geometry SVG must paint shape pixels without loading system fonts"
+    );
+
+    for (label, svg) in [
+        (
+            "plain-text",
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="30"><text x="4" y="20">Hi</text></svg>"#,
+        ),
+        (
+            "defs-text",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="30"><defs><text id="t">Hi</text></defs><use href="#t"/></svg>"##,
+        ),
+        (
+            "namespaced-text",
+            r#"<svg:svg xmlns:svg="http://www.w3.org/2000/svg" width="60" height="30"><svg:text x="4" y="20">Hi</svg:text></svg:svg>"#,
+        ),
+    ] {
+        let doc = usvg::roxmltree::Document::parse(svg).unwrap();
+        assert_eq!(
+            check_xml_bounds(&doc),
+            Ok(true),
+            "{label}: SVG with text elements must opt into system font lookup"
+        );
+    }
+}
