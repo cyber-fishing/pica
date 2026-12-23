@@ -5,8 +5,15 @@
 //! `PICA_THEME=light|dark` overrides the theme at startup, and
 //! `PICA_PERF_MONITOR=1|log` enables Rune's live frame performance monitor.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
+use std::path::Path;
 use std::process::ExitCode;
+
+fn invoked_as_pica_cli(arg0: Option<&OsStr>) -> bool {
+    arg0.and_then(|a| Path::new(a).file_stem())
+        .and_then(OsStr::to_str)
+        .is_some_and(|stem| stem.eq_ignore_ascii_case("pica"))
+}
 
 #[cfg(target_os = "macos")]
 const MALLOC_LARGE_CACHE_ENV: &str = "MallocLargeCache";
@@ -50,7 +57,21 @@ fn ensure_macos_malloc_large_cache_disabled(is_help: bool) {
 }
 
 fn main() -> ExitCode {
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let raw_args: Vec<OsString> = std::env::args_os().collect();
+    if invoked_as_pica_cli(raw_args.first().map(OsString::as_os_str)) {
+        return pica_cli::run_cli_from_args(raw_args);
+    }
+    if raw_args.get(1).is_some_and(|a| a == "--cli") {
+        let mut cli_args = Vec::with_capacity(raw_args.len().saturating_sub(1));
+        cli_args.push(OsString::from("pica"));
+        cli_args.extend(raw_args.into_iter().skip(2));
+        return pica_cli::run_cli_from_args(cli_args);
+    }
+    if pica_cli::askpass::requested() {
+        let prompt = raw_args.get(1).map_or(OsStr::new(""), OsString::as_os_str);
+        return pica_cli::askpass::run(prompt);
+    }
+    let args: Vec<_> = raw_args.into_iter().skip(1).collect();
     if matches!(args.as_slice(), [arg] if arg == "--version" || arg == "-V") {
         println!("pica-desktop {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;

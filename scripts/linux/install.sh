@@ -57,7 +57,12 @@ trap 'exit 1' HUP INT TERM
 for entry in "${entries[@]}"; do
   mkdir -p "$payload/${entry%/*}" "$previous/${entry%/*}" "$prefix/${entry%/*}"
 done
-install -m755 "$source_dir/bin/pica-desktop" "$source_dir/bin/pica" "$payload/bin/"
+install -m755 "$source_dir/bin/pica-desktop" "$payload/bin/pica-desktop"
+if [[ -L "$source_dir/bin/pica" ]]; then
+  cp -P "$source_dir/bin/pica" "$payload/bin/pica"
+else
+  install -m755 "$source_dir/bin/pica" "$payload/bin/pica"
+fi
 install -m644 "$source_dir/share/icons/hicolor/scalable/apps/pica.svg" \
   "$payload/share/icons/hicolor/scalable/apps/pica.svg"
 cp -R "$source_dir/share/pica/export-runtime" "$payload/share/pica/export-runtime"

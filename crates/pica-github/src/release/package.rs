@@ -85,8 +85,11 @@ pub(super) struct Target {
 pub(super) fn native_target() -> Option<Target> {
     // Only the installer and the .deb ship a marker next to the executable.
     // This also works for custom install directories and symlinked launchers.
-    let installed =
-        std::env::current_exe().is_ok_and(|exe| exe.with_file_name("pica-installed").is_file());
+    let installed = std::env::current_exe().is_ok_and(|exe| {
+        exe.with_file_name("pica-installed").is_file()
+            || std::fs::canonicalize(&exe)
+                .is_ok_and(|canon| canon.with_file_name("pica-installed").is_file())
+    });
     target_for(std::env::consts::OS, std::env::consts::ARCH, installed)
 }
 

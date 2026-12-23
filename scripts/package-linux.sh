@@ -32,14 +32,15 @@ if [[ $# -eq 1 && ( "$arch" != x86_64 || -e "$deb" || -e "$deb.sha256" ) ]]; the
   exit 1
 fi
 
-cargo build --locked --release --package pica-desktop --package pica-cli
+cargo build --locked --release --package pica-desktop
 mkdir -p dist
 staging="$(mktemp -d dist/.package-linux.XXXXXX)"
 trap 'rm -rf "${staging}"' EXIT
 root="${staging}/${package}"
 mkdir -p "${root}/bin" "${root}/share/applications" \
   "${root}/share/icons/hicolor/scalable/apps" "${root}/share/pica"
-cp target/release/pica-desktop target/release/pica "${root}/bin/"
+cp target/release/pica-desktop "${root}/bin/pica-desktop"
+ln -s pica-desktop "${root}/bin/pica"
 cp docs/assets/pica.svg "${root}/share/icons/hicolor/scalable/apps/pica.svg"
 cp LICENSE "$root/"
 cp docs/desktop-release.zh-CN.md "${root}/RELEASE.md"

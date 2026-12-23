@@ -61,6 +61,8 @@ jobs:
           "$root/bin/pica" --help >/dev/null
           [[ "$("$root/bin/pica" --version)" == "pica $version" ]]
           [[ "$("$root/bin/pica-desktop" --version)" == "pica-desktop $version" ]]
+          mkdir -p "$RUNNER_TEMP/pica-self-test"
+          "$root/bin/pica-desktop" --self-test "$RUNNER_TEMP/pica-self-test" | grep -Fq '"ok": true'
           "$root/install.sh" "$RUNNER_TEMP/pica-local"
           "$root/install.sh" "$RUNNER_TEMP/pica-local"
           "$root/uninstall.sh" "$RUNNER_TEMP/pica-local"
@@ -132,6 +134,10 @@ jobs:
           $root = Join-Path $smoke $zip.BaseName
           if ((& "$root/pica.exe" --version) -ne "pica $version") { throw "CLI version mismatch" }
           if ((& "$root/pica-desktop.exe" --version) -ne "pica-desktop $version") { throw "desktop version mismatch" }
+          $selfTestDir = Join-Path $env:RUNNER_TEMP "pica-self-test"
+          New-Item -ItemType Directory -Force -Path $selfTestDir | Out-Null
+          $selfTestOut = & "$root/pica-desktop.exe" --self-test $selfTestDir | Out-String
+          if ($LASTEXITCODE -ne 0 -or -not $selfTestOut.Contains('"ok": true')) { throw "desktop --self-test failed: $selfTestOut" }
           & "$root/pica.exe" --help | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "pica.exe --help failed" }
           $sample = Join-Path $env:RUNNER_TEMP "pica-smoke.md"
@@ -229,6 +235,8 @@ jobs:
           if [[ "$(uname -m)" == "${{ matrix.arch }}" ]]; then
             [[ "$("$app/MacOS/pica" --version)" == "pica $version" ]]
             [[ "$("$app/MacOS/pica-desktop" --version)" == "pica-desktop $version" ]]
+            mkdir -p "$RUNNER_TEMP/pica-self-test"
+            "$app/MacOS/pica-desktop" --self-test "$RUNNER_TEMP/pica-self-test" | grep -Fq '"ok": true'
             "$app/MacOS/pica" --help >/dev/null
             "$app/MacOS/pica" export export-runtime/acceptance/fixture.md --to pdf --output "$RUNNER_TEMP/pica-mac.pdf"
             grep -aF '%PDF' "$RUNNER_TEMP/pica-mac.pdf" >/dev/null

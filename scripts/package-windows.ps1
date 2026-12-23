@@ -30,7 +30,7 @@ $msi = Join-Path $dist "$package.msi"
 if ($Installer -and ((Test-Path $msi) -or (Test-Path "$msi.sha256"))) {
     throw "refusing to replace $msi or its checksum"
 }
-Invoke-Native cargo @("build", "--locked", "--release", "--package", "pica-desktop", "--package", "pica-cli")
+Invoke-Native cargo @("build", "--locked", "--release", "--package", "pica-desktop")
 
 New-Item -ItemType Directory -Path $dist -Force | Out-Null
 $staging = Join-Path $dist (".package-windows-" + [Guid]::NewGuid().ToString("N"))
@@ -38,7 +38,7 @@ $root = Join-Path $staging $package
 try {
     New-Item -ItemType Directory -Path $root -Force | Out-Null
     Copy-Item "target/release/pica-desktop.exe" $root
-    Copy-Item "target/release/pica.exe" $root
+    Copy-Item "target/release/pica-cli-shim.exe" (Join-Path $root "pica.exe")
     Copy-Item "LICENSE" $root
     Copy-Item "docs/assets/pica.ico" (Join-Path $root "pica.ico")
     Copy-Item "docs/desktop-release.zh-CN.md" (Join-Path $root "RELEASE.md")

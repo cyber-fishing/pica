@@ -61,26 +61,26 @@ if [[ -e "${image}" || -e "${image}.sha256" ]]; then
 fi
 
 if [[ "${arch}" == "${host_arch}" ]]; then
-  cargo build --locked --release --package pica-desktop --package pica-cli
+  cargo build --locked --release --package pica-desktop
   bin_dir="target/release"
 else
   if command -v rustup >/dev/null 2>&1 && ! rustup target list --installed | grep -qx "${target}"; then
     echo "missing Rust target ${target}; run: rustup target add ${target}" >&2
     exit 2
   fi
-  cargo build --locked --release --target "${target}" --package pica-desktop --package pica-cli
+  cargo build --locked --release --target "${target}" --package pica-desktop
   bin_dir="target/${target}/release"
 fi
 
 rm -rf "${app}" "${staging}"
 mkdir -p "${app}/Contents/MacOS" "${app}/Contents/Resources"
 cp "${bin_dir}/pica-desktop" "${app}/Contents/MacOS/pica-desktop"
-cp "${bin_dir}/pica" "${app}/Contents/MacOS/pica"
+ln -s pica-desktop "${app}/Contents/MacOS/pica"
 cp LICENSE "$app/Contents/Resources/LICENSE"
 cp docs/assets/pica.icns "${app}/Contents/Resources/pica.icns"
 python3 -I scripts/fetch-export-runtime.py "${target}" "${runtime}"
 
-for executable in "${runtime}"/bin/* "${app}/Contents/MacOS/pica" "${app}/Contents/MacOS/pica-desktop"; do
+for executable in "${runtime}"/bin/* "${app}/Contents/MacOS/pica-desktop"; do
   actual_archs="$(lipo -archs "${executable}")"
   if [[ " ${actual_archs} " != *" ${arch} "* ]]; then
     echo "expected ${executable} to contain Mach-O slice '${arch}', got '${actual_archs}'" >&2
@@ -100,8 +100,8 @@ done
 # Validate the generated bundle itself, before any signature seals it.
 python3 -I scripts/check_macos_info_plist.py "${app}/Contents/Info.plist"
 
-# Inside-out: nested executables first, then the app that seals them.
-for executable in "${runtime}"/bin/* "${app}/Contents/MacOS/pica" "${app}/Contents/MacOS/pica-desktop"; do
+# Inside-out: nested executables first (never re-sign the `pica` symlink directly), then seal the app.
+for executable in "${runtime}"/bin/* "${app}/Contents/MacOS/pica-desktop"; do
   codesign --force --sign "${identity}" "${executable}"
 done
 # Signing rewrites the executables, so the installed manifest is re-hashed

@@ -15,7 +15,7 @@ trap 'rm -rf "$tmp"' EXIT
 pkg="$tmp/package"
 mkdir -p "$tmp/debian" "$pkg/DEBIAN" "$pkg/usr/lib/pica/share" "$pkg/usr/bin" \
   "$pkg/usr/share/doc/pica-desktop" "$pkg/usr/share/applications"
-cp -R "$src/bin" "$pkg/usr/lib/pica/bin"
+cp -RP "$src/bin" "$pkg/usr/lib/pica/bin"
 cp -R "$src/share/pica" "$pkg/usr/lib/pica/share/"
 printf 'deb\n' > "$pkg/usr/lib/pica/bin/pica-installed"
 for exe in pica pica-desktop; do
@@ -37,8 +37,11 @@ Package: pica-desktop
 Architecture: amd64
 Description: Pica Markdown workbench
 CONTROL
-deps="$(cd "$tmp" && dpkg-shlibdeps -O -epackage/usr/lib/pica/bin/pica-desktop \
-  -epackage/usr/lib/pica/bin/pica | sed -n 's/^shlibs:Depends=//p')"
+shlib_targets=(-epackage/usr/lib/pica/bin/pica-desktop)
+if [[ ! -L "$pkg/usr/lib/pica/bin/pica" ]]; then
+  shlib_targets+=(-epackage/usr/lib/pica/bin/pica)
+fi
+deps="$(cd "$tmp" && dpkg-shlibdeps -O "${shlib_targets[@]}" | sed -n 's/^shlibs:Depends=//p')"
 test -n "$deps"
 cat > "$pkg/DEBIAN/control" <<CONTROL
 Package: pica-desktop
@@ -57,6 +60,9 @@ CONTROL
 # Package modes must be independent of the builder's umask and UID.
 find "$pkg" -type d -exec chmod 0755 {} +
 find "$pkg" -type f -exec chmod 0644 {} +
-chmod 0755 "$pkg"/usr/lib/pica/bin/{pica,pica-desktop} "$pkg"/usr/lib/pica/share/pica/export-runtime/bin/*
+chmod 0755 "$pkg"/usr/lib/pica/bin/pica-desktop "$pkg"/usr/lib/pica/share/pica/export-runtime/bin/*
+if [[ ! -L "$pkg/usr/lib/pica/bin/pica" ]]; then
+  chmod 0755 "$pkg/usr/lib/pica/bin/pica"
+fi
 dpkg-deb --root-owner-group -Zxz -z4 --build "$pkg" "$tmp/Pica.deb"
 ln "$tmp/Pica.deb" "$dest"

@@ -61,4 +61,14 @@ test ! -e "${prefix}/share/applications/pica.desktop"
 test -f "${prefix}/notes/CJK-emoji.md"
 test -f "${tmp}/home/.config/pica/settings.toml"
 test -f "${package}/bin/pica-desktop"
+
+# Verify unified single-binary relative symlink (`bin/pica -> pica-desktop`) is preserved.
+rm -f "${package}/bin/pica"
+ln -s pica-desktop "${package}/bin/pica"
+"${package}/install.sh" "${prefix}"
+test -L "${prefix}/bin/pica"
+test "$(readlink "${prefix}/bin/pica")" = "pica-desktop"
+"${package}/uninstall.sh" "${prefix}"
+test ! -L "${prefix}/bin/pica"
+test ! -e "${prefix}/bin/pica-desktop"
 printf 'Linux install/uninstall layout passed without touching notes or settings.\n'

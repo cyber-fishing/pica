@@ -22,8 +22,8 @@ class ArtifactError(Exception):
     """The package layout or destination is unsafe."""
 
 
-def files_below(root):
-    """Yield directories and regular files in stable order; reject links."""
+def files_below(root, *, allow_relative_symlinks=False):
+    """Yield directories, regular files, and optional intra-package relative symlinks."""
     if root.is_symlink():
         raise ArtifactError(f"package directory is a symlink: {root}")
     root = root.resolve()
@@ -31,7 +31,20 @@ def files_below(root):
         raise ArtifactError(f"package directory is missing: {root}")
     entries = [root]
     for path in sorted(root.rglob("*")):
-        if path.is_symlink() or not (path.is_dir() or path.is_file()):
+        if path.is_symlink():
+            if not allow_relative_symlinks:
+                raise ArtifactError(f"package entry is a symlink: {path}")
+            target_raw = path.readlink()
+            if target_raw.is_absolute():
+                raise ArtifactError(f"absolute symlink is not allowed: {path} -> {target_raw}")
+            resolved = (path.parent / target_raw).resolve()
+            if not resolved.is_relative_to(root) or not resolved.exists():
+                raise ArtifactError(
+                    f"symlink escapes package or target is missing: {path} -> {target_raw}"
+                )
+            entries.append(path)
+            continue
+        if not (path.is_dir() or path.is_file()):
             raise ArtifactError(f"package entry is not a regular file or directory: {path}")
         entries.append(path)
     return root, entries
@@ -39,14 +52,14 @@ def files_below(root):
 
 def archive(root, output):
     """Archive `root` below its own directory name, exclusively creating output."""
-    root, entries = files_below(root)
     output = output.resolve()
-    output.parent.mkdir(parents=True, exist_ok=True)
-    if output == root or root in output.parents:
-        raise ArtifactError("the archive cannot be inside the package directory")
     is_tar = output.name.endswith(".tar.gz")
     if not is_tar and output.suffix != ".zip":
         raise ArtifactError("archive output must end in .tar.gz or .zip")
+    root, entries = files_below(root, allow_relative_symlinks=is_tar)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    if output == root or root in output.parents:
+        raise ArtifactError("the archive cannot be inside the package directory")
     created = False
     try:
         with open(output, "xb") as handle:

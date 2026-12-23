@@ -28,6 +28,7 @@ pica-pdf = { path = "crates/pica-pdf" }
 pica-publish = { path = "crates/pica-publish" }
 pica-media = { path = "crates/pica-media" }
 pica-sync = { path = "crates/pica-sync" }
+pica-cli = { path = "crates/pica-cli" }
 pica-ui = { path = "crates/pica-ui" }
 
 # Third-party crates. Versions are managed here only; crates opt in with `workspace = true`.

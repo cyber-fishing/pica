@@ -283,3 +283,103 @@ fn desktop_serve_binary_succeeds_with_explicit_allow_user_data_opt_in() {
     let status = guard.0.take().unwrap().wait().unwrap();
     assert!(status.success());
 }
+
+#[test]
+fn desktop_self_test_two_phase_durable_roundtrip_and_non_empty_refusal() {
+    let dir = TempDirGuard::new("pica-self-test-bin");
+    let out = Command::new(env!("CARGO_BIN_EXE_pica-desktop"))
+        .arg("--self-test")
+        .arg(dir.path())
+        .env_remove("PICA_DATA_DIR")
+        .env_remove("PICA_CONFIG_DIR")
+        .env_remove("PICA_ALLOW_USER_DATA")
+        .output()
+        .expect("run pica-desktop --self-test");
+    assert!(
+        out.status.success(),
+        "expected --self-test exit 0, stdout={}, stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("\"ok\": true"), "unexpected JSON: {stdout}");
+    assert!(
+        stdout.contains("author_and_persist") && stdout.contains("reopen_and_verify"),
+        "expected both phases in report: {stdout}"
+    );
+    assert!(
+        dir.path().join("文档库 Library").join("note.md").is_file(),
+        "expected persisted CJK+space workspace note"
+    );
+
+    // Re-running on the same now-non-empty directory must refuse cleanly.
+    let second = Command::new(env!("CARGO_BIN_EXE_pica-desktop"))
+        .arg("--self-test")
+        .arg(dir.path())
+        .output()
+        .expect("run pica-desktop --self-test on non-empty dir");
+    assert!(
+        !second.status.success(),
+        "expected --self-test to refuse non-empty dir"
+    );
+    let stderr = String::from_utf8_lossy(&second.stderr);
+    assert!(stderr.contains("non-empty"), "{stderr}");
+}
+
+#[test]
+fn desktop_unified_cli_dispatch_via_flag_and_argv0_symlink() {
+    let exe = PathBuf::from(env!("CARGO_BIN_EXE_pica-desktop"));
+    let version = env!("CARGO_PKG_VERSION");
+
+    // 1. `--cli --version` dispatches straight into embedded `pica` CLI.
+    let out = Command::new(&exe)
+        .args(["--cli", "--version"])
+        .output()
+        .expect("run pica-desktop --cli --version");
+    assert!(
+        out.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        format!("pica {version}")
+    );
+
+    // 2. `--cli op test --json` runs the built-in CLI mock suite cleanly.
+    let op = Command::new(&exe)
+        .args(["--cli", "op", "test", "--json"])
+        .output()
+        .expect("run pica-desktop --cli op test --json");
+    assert!(
+        op.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&op.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&op.stdout).contains("\"ok\": true"),
+        "stdout={}",
+        String::from_utf8_lossy(&op.stdout)
+    );
+
+    // 3. Unix `pica -> pica-desktop` symlink dispatches via `argv[0]`.
+    #[cfg(unix)]
+    {
+        let dir = TempDirGuard::new("pica-argv0-link");
+        let link = dir.path().join("pica");
+        std::os::unix::fs::symlink(&exe, &link).expect("create symlink");
+        let linked_out = Command::new(&link)
+            .arg("--version")
+            .output()
+            .expect("run symlinked pica --version");
+        assert!(
+            linked_out.status.success(),
+            "stderr={}",
+            String::from_utf8_lossy(&linked_out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&linked_out.stdout).trim(),
+            format!("pica {version}")
+        );
+    }
+}

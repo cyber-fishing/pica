@@ -86,6 +86,29 @@ class ReleaseArtifactTests(unittest.TestCase):
             self.skipTest("symlinks are unavailable on this host")
         with self.assertRaises(release.ArtifactError):
             release.archive(self.package, self.root / "linked.tar.gz")
+        link.unlink()
+
+        # Relative intra-package symlink (`bin/pica -> pica-desktop`) is allowed in .tar.gz
+        # but still rejected in .zip, and escaping/broken relative symlinks are rejected.
+        (self.package / "bin/pica").unlink()
+        (self.package / "bin/pica").symlink_to("pica-desktop")
+        tar_out = release.archive(self.package, self.root / "relative-ok.tar.gz")
+        with tarfile.open(tar_out) as bundle:
+            member = bundle.getmember(self.package.name + "/bin/pica")
+            self.assertTrue(member.issym())
+            self.assertEqual(member.linkname, "pica-desktop")
+        with self.assertRaises(release.ArtifactError):
+            release.archive(self.package, self.root / "relative-bad.zip")
+        escaping = self.package / "bin/escape"
+        escaping.symlink_to("../../outside")
+        with self.assertRaises(release.ArtifactError):
+            release.archive(self.package, self.root / "escape.tar.gz")
+        escaping.unlink()
+        broken = self.package / "bin/broken"
+        broken.symlink_to("does-not-exist")
+        with self.assertRaises(release.ArtifactError):
+            release.archive(self.package, self.root / "broken.tar.gz")
+        broken.unlink()
 
 
 class ReleaseSetTests(unittest.TestCase):

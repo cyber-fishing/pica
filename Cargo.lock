@@ -2752,6 +2752,7 @@ dependencies = [
 name = "pica-desktop"
 version = "1.0.9"
 dependencies = [
+ "pica-cli",
  "pica-ui",
  "winresource",
 ]

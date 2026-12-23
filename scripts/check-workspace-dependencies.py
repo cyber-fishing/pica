@@ -16,7 +16,7 @@ PRODUCTION = {
         "pica-markdown", "pica-mcp", "pica-settings", "pica-sync", "pica-workbench",
         "pica-workspace",
     },
-    "pica-desktop": {"pica-ui"},
+    "pica-desktop": {"pica-cli", "pica-ui"},
     "pica-editor": {"pica-buffer", "pica-markdown"},
     "pica-export": {"pica-buffer", "pica-markdown", "pica-media", "pica-workspace"},
     "pica-git": set(),
