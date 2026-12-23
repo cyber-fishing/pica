@@ -45,10 +45,14 @@ pub(crate) fn rich_icon_button<S: 'static>(
     rich_icon_button_with_visibility(key, glyph, tooltip, active, true, theme, on_press)
 }
 
-/// Compact 22×22 icon button whose inner glyph quietly fades from `0 -> 1` inside
-/// an enclosing `.hover_group()` unless `visible_at_rest` (active caret / edit mode)
-/// is true — keeping reading flow calm (`#583`) while preserving full hit-target &
-/// AccessKit discoverability at all times.
+/// Compact 22×22 icon button that quietly fades from `0 -> 1` inside an
+/// enclosing `.hover_group()` unless `visible_at_rest` (active caret / edit
+/// mode) is true — keeping reading flow calm (`#583`) while preserving full
+/// hit-target & AccessKit discoverability at all times.
+///
+/// `.group_opacity(0.0, 1.0)` MUST live on the button itself (not on its child
+/// glyph): `button_base` registers `.hover(theme.hover)`, which shadows the
+/// enclosing card's `hover_group` for every descendant node in Rune.
 #[must_use]
 pub(crate) fn rich_icon_button_with_visibility<S: 'static>(
     key: String,
@@ -70,16 +74,13 @@ pub(crate) fn rich_icon_button_with_visibility<S: 'static>(
         .on_press(on_press);
     if active {
         btn = btn.fill(theme.accent.alpha(0.14));
+    } else if !visible_at_rest {
+        btn = btn.group_opacity(0.0, 1.0);
     }
     let glyph_el = icon(glyph, 13.0)
         .color(if active { theme.accent } else { theme.muted })
         .a11y_hidden();
-    let visual = if visible_at_rest || active {
-        glyph_el
-    } else {
-        glyph_el.group_opacity(0.0, 1.0)
-    };
-    btn.child(visual)
+    btn.child(glyph_el)
 }
 
 /// Optional callbacks for a rich object's `[Edit] [Copy Image] [Copy] [Export]` icon bar.

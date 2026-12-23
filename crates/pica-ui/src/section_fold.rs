@@ -390,16 +390,10 @@ pub(crate) fn heading_fold_trailing_controls<S: 'static>(
             .font(theme.label_sm)
             .color(theme.muted)
             .a11y_hidden();
-        let inner = if visual.default_collapsed {
-            row().size(20.0, 18.0).center().child(glyph)
-        } else {
-            row()
-                .size(20.0, 18.0)
-                .center()
-                .group_opacity(0.0, 1.0)
-                .child(glyph)
-        };
-        button_base(
+        let inner = row().size(20.0, 18.0).center().child(glyph);
+        // Attach `group_opacity` to the button itself because `.hover(...)`
+        // shadows the enclosing heading's `hover_group` for child nodes.
+        let btn = button_base(
             format!("{key_prefix}heading-fold-b{block_index}"),
             tip.clone(),
             theme,
@@ -412,7 +406,12 @@ pub(crate) fn heading_fold_trailing_controls<S: 'static>(
         .cursor(Cursor::Pointer)
         .hover(theme.hover)
         .on_press(on_toggle)
-        .child(inner)
+        .child(inner);
+        if visual.default_collapsed {
+            btn
+        } else {
+            btn.group_opacity(0.0, 1.0)
+        }
     }
 }
 
