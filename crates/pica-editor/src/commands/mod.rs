@@ -43,7 +43,7 @@ pub use block::{
 pub use enter::{TrailingEscape, enter, leave_trailing_block, soft_enter};
 pub use heading::set_heading_level;
 pub use inline::{InlineFormat, toggle_inline};
-pub use link::{insert_link, insert_link_template, paste, paste_at, paste_html};
+pub use link::{insert_link, insert_link_template, paste, paste_at, paste_html, paste_plain_raw};
 pub use list::{indent, indent_code_block, outdent};
 pub use pair::{SmartInput, smart_backspace, smart_insert_text};
 pub use spell::{replace_spell_range, replace_spell_range_with_options};

@@ -200,6 +200,18 @@ pub fn paste(session: &DocumentSession, pane: &PaneState, clipboard: &str) -> Op
     paste_at(session, pane, pane.selections(), clipboard)
 }
 
+/// Pastes `clipboard` verbatim as plain text (without HTML conversion or
+/// plain-text LaTeX/TUI gutter normalization), used by `Paste as Plain Text`
+/// (`Cmd/Ctrl+Shift+V`).
+#[must_use]
+pub fn paste_plain_raw(
+    session: &DocumentSession,
+    pane: &PaneState,
+    clipboard: &str,
+) -> Option<Transaction> {
+    paste_at_inner(session, pane, pane.selections(), clipboard, false)
+}
+
 /// Pastes over an explicit selection set captured by an asynchronous operation.
 /// Grapheme snapping, container continuation, URL wrapping and the one-step undo
 /// policy are identical to [`paste`]. The caller should additionally pin the
@@ -211,11 +223,23 @@ pub fn paste_at(
     selections: &SelectionSet,
     clipboard: &str,
 ) -> Option<Transaction> {
+    paste_at_inner(session, pane, selections, clipboard, true)
+}
+
+fn paste_at_inner(
+    session: &DocumentSession,
+    pane: &PaneState,
+    selections: &SelectionSet,
+    clipboard: &str,
+    normalize_prose: bool,
+) -> Option<Transaction> {
     if pane.marked_range().is_some() || clipboard.is_empty() {
         return None;
     }
     let selections = snap_selections(session, selections);
-    if let Some(selection) = single_selection(&selections).filter(|s| !s.is_empty()) {
+    if normalize_prose
+        && let Some(selection) = single_selection(&selections).filter(|s| !s.is_empty())
+    {
         let candidate = clipboard.trim();
         let single_url = !candidate.chars().any(char::is_whitespace)
             && classify(candidate) == Some(Target::Absolute);
@@ -231,7 +255,16 @@ pub fn paste_at(
     }
     let primary = selections.primary();
     let line_ending = Context::new(session, primary.start()).line_ending();
-    let text = line_ending.normalize(clipboard);
+    let normalized_lf = if normalize_prose
+        && !selections
+            .iter()
+            .any(|selection| literal_selection(session, selection))
+    {
+        crate::html_paste::normalize_plain_paste(clipboard)
+    } else {
+        clipboard.to_owned()
+    };
+    let text = line_ending.normalize(&normalized_lf);
     let (edits, after) = replace_each(&selections, |selection| {
         let prefix = Context::new(session, selection.start()).continuation_prefix();
         prefix_lines(&text, line_ending.as_str(), &prefix)

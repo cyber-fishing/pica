@@ -30,6 +30,7 @@ pub use frontmatter::{
     frontmatter_publication, frontmatter_rewrite, frontmatter_set_draft, frontmatter_summary,
     has_frontmatter,
 };
+pub use html_paste::{HtmlPasteError, html_to_markdown, normalize_plain_paste};
 pub use pane::{PaneId, PaneState};
 pub use presentation::{
     BlockPresentation, Container, Leaf, LeafKind, LinkTarget, ListMarker, Run, RunStyle,
