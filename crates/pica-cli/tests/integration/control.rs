@@ -313,10 +313,7 @@ fn live_ipc_socket_round_trip_serves_status_and_in_memory_document_reads() {
                             None,
                         ) {
                             Ok(data) => Response::CommandResult { data },
-                            Err(failure) => Response::Error {
-                                code: failure.code.as_str().to_owned(),
-                                message: failure.message,
-                            },
+                            Err(failure) => Response::error(failure.code.as_str(), failure.message),
                         }
                     }
                 }
@@ -456,10 +453,7 @@ fn multiprocess_pica_cli_binary_roundtrips_status_style_reload_and_ui_audit_over
                         None,
                     ) {
                         Ok(data) => Response::CommandResult { data },
-                        Err(failure) => Response::Error {
-                            code: failure.code.as_str().to_owned(),
-                            message: failure.message,
-                        },
+                        Err(failure) => Response::error(failure.code.as_str(), failure.message),
                     },
                 },
                 other => panic!("unexpected request: {other:?}"),

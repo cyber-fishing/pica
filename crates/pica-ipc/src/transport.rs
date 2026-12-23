@@ -58,6 +58,8 @@ pub enum IpcError {
         code: String,
         /// Human-readable detail.
         message: String,
+        /// Optional actionable next-step hint returned by the host.
+        hint: Option<String>,
     },
     /// This target has no safe current-user transport implementation yet.
     #[error("local IPC is unsupported on this platform")]

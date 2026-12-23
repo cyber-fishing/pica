@@ -560,6 +560,16 @@ impl ProposalStore {
         self.pending.iter().find(|proposal| proposal.id == id)
     }
 
+    /// One mutable pending proposal for partial per-block / per-edit acceptance or rejection.
+    pub(crate) fn get_mut(&mut self, id: ProposalId) -> Option<&mut PendingAgentProposal> {
+        self.pending.iter_mut().find(|proposal| proposal.id == id)
+    }
+
+    /// Bumps the store generation after an in-place edit update.
+    pub(crate) fn bump_generation(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+    }
+
     /// Removes pending proposals created during an aborted atomic batch.
     pub(crate) fn discard_pending(&mut self, ids: &[ProposalId]) {
         let mut changed = false;

@@ -221,10 +221,8 @@ fn cli_daemon_commands_converge_to_single_desktop_host_without_spawning_duplicat
                                 let _ = conn.respond(&Response::CommandResult { data });
                             }
                             Err(err) => {
-                                let _ = conn.respond(&Response::Error {
-                                    code: err.code.as_str().to_owned(),
-                                    message: err.message,
-                                });
+                                let _ =
+                                    conn.respond(&Response::error(err.code.as_str(), err.message));
                             }
                         },
                     }

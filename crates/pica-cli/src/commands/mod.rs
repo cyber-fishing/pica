@@ -42,6 +42,7 @@ pub mod media;
 pub mod op;
 mod op_mock;
 mod op_scenario;
+pub mod open_cmd;
 pub mod plugins;
 pub mod prompt;
 pub mod publish_site;

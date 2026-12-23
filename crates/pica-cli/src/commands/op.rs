@@ -97,6 +97,48 @@ pub fn render_skill_markdown() -> String {
     let _ = writeln!(out);
     let _ = writeln!(
         out,
+        "## 1b. Self-Verifying `block_ref`, Non-Focus `pica open` & Error Recovery"
+    );
+    let _ = writeln!(out);
+    let _ = writeln!(out, "```sh");
+    let _ = writeln!(
+        out,
+        "# List addressable `#3~k7f2` block fingerprints alongside document outline"
+    );
+    let _ = writeln!(out, "pica doc outline notes/guide.md --json");
+    let _ = writeln!(
+        out,
+        "pica doc read notes/guide.md --block-ref '#3~k7f2' --json"
+    );
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "# Edit by self-verifying block_ref (survives block moves; returns exit code 3 + `current_ref` on STALE_REF)"
+    );
+    let _ = writeln!(
+        out,
+        "pica doc edit notes/guide.md --edits-json '[{{\"block_ref\":\"#3~k7f2\",\"replacement\":\"Revised.\"}}]' --dry-run --json"
+    );
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "# Open a note in Pica Desktop without stealing terminal focus (auto-scrolls & highlights target for 5s)"
+    );
+    let _ = writeln!(out, "pica open 'notes/guide.md#3~k7f2' --json");
+    let _ = writeln!(out, "pica open 'notes/guide.md#setup-guide' --json");
+    let _ = writeln!(
+        out,
+        "pica open 'notes/guide.md#L42' --focus --json   # Opt-in window focus"
+    );
+    let _ = writeln!(out, "```");
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "- With `--json`, runtime/usage failures emit `{{\"ok\":false,\"error\":{{\"code\":...,\"message\":...,\"hint\":...}}}}` on stderr; follow `error.hint` directly to self-correct."
+    );
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
         "## 2. Multi-Agent Concurrent Editing (Copy-on-Write + Merge)"
     );
     let _ = writeln!(out);

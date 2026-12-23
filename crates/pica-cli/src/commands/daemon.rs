@@ -208,6 +208,13 @@ fn run_start(
     let exe = std::env::current_exe()
         .map_err(|err| CliError::io("locating current pica executable", err))?;
     let mut cmd = Command::new(&exe);
+    if !exe
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case("pica"))
+    {
+        cmd.arg("--cli");
+    }
     cmd.arg("daemon")
         .arg("--ipc-dir")
         .arg(endpoint.directory())
@@ -499,35 +506,23 @@ struct DaemonHttpHandler {
 impl DaemonHttpHandler {
     fn send_and_wait(&self, req: DaemonRequest, reply_rx: &mpsc::Receiver<Response>) -> Response {
         if self.tx.send(req).is_err() {
-            return Response::Error {
-                code: "shutting_down".to_owned(),
-                message: "daemon is shutting down".to_owned(),
-            };
+            return Response::error("shutting_down", "daemon is shutting down");
         }
         let deadline = Instant::now() + Duration::from_secs(180);
         loop {
             if self.shutdown.load(Ordering::Acquire) {
-                return Response::Error {
-                    code: "shutting_down".to_owned(),
-                    message: "daemon is shutting down".to_owned(),
-                };
+                return Response::error("shutting_down", "daemon is shutting down");
             }
             let now = Instant::now();
             if now >= deadline {
-                return Response::Error {
-                    code: "timeout".to_owned(),
-                    message: "daemon timed out processing HTTP request".to_owned(),
-                };
+                return Response::error("timeout", "daemon timed out processing HTTP request");
             }
             let slice = (deadline - now).min(Duration::from_millis(25));
             match reply_rx.recv_timeout(slice) {
                 Ok(resp) => return resp,
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    return Response::Error {
-                        code: "shutting_down".to_owned(),
-                        message: "daemon disconnected".to_owned(),
-                    };
+                    return Response::error("shutting_down", "daemon disconnected");
                 }
             }
         }
@@ -552,9 +547,13 @@ impl HttpHandler for DaemonHttpHandler {
                 }
                 redact_sensitive_json(&data)
             }
-            Response::Error { code, message } => json!({
+            Response::Error {
+                code,
+                message,
+                hint,
+            } => json!({
                 "running": false,
-                "error": { "code": code, "message": message },
+                "error": { "code": code, "message": message, "hint": hint },
             }),
             Response::Opened | Response::Ready { .. } => json!({ "running": true }),
         }
@@ -589,7 +588,7 @@ impl HttpHandler for DaemonHttpHandler {
         };
         match self.send_and_wait(req, &reply_rx) {
             Response::CommandResult { data } => Ok(redact_sensitive_json(&data)),
-            Response::Error { code, message } => Err((code, message)),
+            Response::Error { code, message, .. } => Err((code, message)),
             Response::Opened | Response::Ready { .. } => Ok(json!({ "opened": true })),
         }
     }
@@ -774,19 +773,19 @@ fn handle_daemon_peer(
                         }
                     }
                     Err(_) => {
-                        let _ = conn.respond(&Response::Error {
-                            code: "timeout".to_owned(),
-                            message: "daemon timed out processing request".to_owned(),
-                        });
+                        let _ = conn.respond(&Response::error(
+                            "timeout",
+                            "daemon timed out processing request",
+                        ));
                         break;
                     }
                 }
             }
             _ => {
-                let _ = conn.respond(&Response::Error {
-                    code: "invalid_request".to_owned(),
-                    message: "daemon only accepts CLI control-plane commands".to_owned(),
-                });
+                let _ = conn.respond(&Response::error(
+                    "invalid_request",
+                    "daemon only accepts CLI control-plane commands",
+                ));
             }
         }
     }
@@ -880,10 +879,10 @@ impl DaemonState {
             }
             "daemon_warm" => {
                 let Some(ws) = workspace else {
-                    return Response::Error {
-                        code: "invalid_argument".to_owned(),
-                        message: "daemon_warm requires a workspace path".to_owned(),
-                    };
+                    return Response::error(
+                        "invalid_argument",
+                        "daemon_warm requires a workspace path",
+                    );
                 };
                 match self.get_or_open(ws) {
                     Ok(warm) => {
@@ -894,15 +893,15 @@ impl DaemonState {
                         }
                         Response::CommandResult { data: status }
                     }
-                    Err((code, message)) => Response::Error { code, message },
+                    Err((code, message)) => Response::error(code, message),
                 }
             }
             "daemon_events" => {
                 let Some(ws) = workspace else {
-                    return Response::Error {
-                        code: "invalid_argument".to_owned(),
-                        message: "daemon_events requires a workspace path".to_owned(),
-                    };
+                    return Response::error(
+                        "invalid_argument",
+                        "daemon_events requires a workspace path",
+                    );
                 };
                 let since = args.get("since").and_then(Value::as_u64).unwrap_or(0);
                 match self.get_or_open(ws) {
@@ -921,19 +920,19 @@ impl DaemonState {
                             }),
                         }
                     }
-                    Err((code, message)) => Response::Error { code, message },
+                    Err((code, message)) => Response::error(code, message),
                 }
             }
             _ => {
                 let Some(ws) = workspace else {
-                    return Response::Error {
-                        code: "no_workspace".to_owned(),
-                        message: "daemon command requires a workspace path".to_owned(),
-                    };
+                    return Response::error(
+                        "no_workspace",
+                        "daemon command requires a workspace path",
+                    );
                 };
                 let warm = match self.get_or_open(ws) {
                     Ok(w) => w,
-                    Err((code, message)) => return Response::Error { code, message },
+                    Err((code, message)) => return Response::error(code, message),
                 };
                 warm.sync_file_events(&broadcaster);
                 warm.execute(command, args, client, mode, &broadcaster)
@@ -1113,10 +1112,7 @@ impl WarmWorkspace {
                     }
                     Response::CommandResult { data }
                 }
-                Err(failure) => Response::Error {
-                    code: failure.code.as_str().to_owned(),
-                    message: failure.message,
-                },
+                Err(failure) => Response::error(failure.code.as_str(), failure.message),
             };
         }
 
@@ -1202,10 +1198,7 @@ impl WarmWorkspace {
                     data: redact_sensitive_json(&data),
                 }
             }
-            Err(failure) => Response::Error {
-                code: failure.code.as_str().to_owned(),
-                message: failure.message,
-            },
+            Err(failure) => Response::error(failure.code.as_str(), failure.message),
         }
     }
 }

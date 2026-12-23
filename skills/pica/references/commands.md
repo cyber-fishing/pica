@@ -16,8 +16,13 @@ pica daemon stop --json
 # Check live Desktop + background daemon status
 pica status --json
 
-# Open a folder or file in the running Desktop window
+# Open a folder or file in Pica Desktop without stealing terminal focus (auto-launches if offline)
 pica open /path/to/workspace/or/note.md --json
+pica open '/path/to/note.md#3~k7f2' --json       # Scroll & 5s highlight on block_ref
+pica open '/path/to/note.md#setup-guide' --json  # Scroll & 5s highlight on heading slug
+pica open '/path/to/note.md#L42' --focus --json  # Opt-in foreground focus
+pica open '/path/to/note.md#L42' --bg --json     # Open in background tab without raising window
+pica open '/path/to/note.md#L42' --dry-run --json # Inspect resolved path/anchor/focus payload only
 
 # Stream NDJSON workspace/save/active-doc/review events (supports --once and --timeout)
 pica watch --workspace . --json

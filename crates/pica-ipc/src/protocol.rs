@@ -135,5 +135,34 @@ pub enum Response {
         code: String,
         /// Safe human-readable detail.
         message: String,
+        /// Optional actionable next-step hint for CLI/agent self-recovery.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hint: Option<String>,
     },
+}
+
+impl Response {
+    /// Builds a [`Response::Error`] with no extra hint.
+    #[must_use]
+    pub fn error(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::Error {
+            code: code.into(),
+            message: message.into(),
+            hint: None,
+        }
+    }
+
+    /// Builds a [`Response::Error`] carrying an actionable recovery hint.
+    #[must_use]
+    pub fn error_with_hint(
+        code: impl Into<String>,
+        message: impl Into<String>,
+        hint: impl Into<String>,
+    ) -> Self {
+        Self::Error {
+            code: code.into(),
+            message: message.into(),
+            hint: Some(hint.into()),
+        }
+    }
 }

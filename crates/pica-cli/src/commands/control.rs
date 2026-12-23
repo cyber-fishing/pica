@@ -16,8 +16,8 @@ use pica_workspace::{WorkspaceConfig, WorkspaceSession};
 use serde_json::{Map, Value, json};
 
 use crate::cli::{
-    CallArgs, ControlConnArgs, DocAction, DocArgs, MetadataAction, ModeArg, OpenArgs,
-    ProposalAction, ProposalArgs, RangeArgs, StatusArgs, UiAction, UiArgs,
+    CallArgs, ControlConnArgs, DocAction, DocArgs, MetadataAction, ModeArg, ProposalAction,
+    ProposalArgs, RangeArgs, StatusArgs, UiAction, UiArgs,
 };
 use crate::commands::Outcome;
 use crate::commands::daemon::send_daemon_command;
@@ -223,7 +223,9 @@ pub(crate) fn send_live_command(
         mode.map(|m| m.as_str().to_owned()),
     ) {
         Ok(data) => Ok(data),
-        Err(IpcError::Remote { code, message }) => Err(LiveDispatchError::Remote { code, message }),
+        Err(IpcError::Remote { code, message, .. }) => {
+            Err(LiveDispatchError::Remote { code, message })
+        }
         Err(other) => Err(LiveDispatchError::Offline(other)),
     }
 }
@@ -350,7 +352,7 @@ fn dispatch_daemon_or_headless(
         conn.mode,
     ) {
         Ok(data) => Ok((data, false)),
-        Err(IpcError::Remote { code, message }) => {
+        Err(IpcError::Remote { code, message, .. }) => {
             if code == "STALE_REF" {
                 Err(ControlDispatchError::StaleRef(json!({
                     "code": "STALE_REF",
@@ -671,39 +673,6 @@ pub fn run_status(args: &StatusArgs, output: &mut dyn Write) -> Result<Outcome, 
             Err(CliError::CommandFailed { code, message })
         }
     }
-}
-
-/// Runs `pica open <PATH>`.
-pub fn run_open(args: &OpenArgs, output: &mut dyn Write) -> Result<Outcome, CliError> {
-    let target = if args.path.is_absolute() {
-        args.path.clone()
-    } else {
-        std::env::current_dir()
-            .map(|cwd| cwd.join(&args.path))
-            .unwrap_or_else(|_| args.path.clone())
-    };
-    let resolved = fs::canonicalize(&target).unwrap_or(target);
-    let data = send_live_command(
-        args.ipc.ipc_dir.as_deref(),
-        None,
-        "ui_open",
-        json!({ "path": resolved.display().to_string() }),
-        Some("pica-cli"),
-        None,
-    )
-    .map_err(|err| match err {
-        LiveDispatchError::Offline(ipc) => CliError::Usage(format!(
-            "Pica desktop is not running ({ipc}); launch pica-desktop first"
-        )),
-        LiveDispatchError::Remote { code, message } => CliError::CommandFailed { code, message },
-    })?;
-    if args.ipc.json {
-        write_json_pretty(output, &data)?;
-    } else {
-        writeln!(output, "opened {}", resolved.display())
-            .map_err(|e| CliError::io("writing output", e))?;
-    }
-    Ok(Outcome::Success)
 }
 
 /// Runs `pica ui <ACTION>`.

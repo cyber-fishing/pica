@@ -52,35 +52,26 @@ struct ServeHttpHandler {
 impl ServeHttpHandler {
     fn send_and_wait(&self, req: ServeRequest, reply_rx: &Receiver<Response>) -> Response {
         if self.tx.send(req).is_err() {
-            return Response::Error {
-                code: "shutting_down".to_owned(),
-                message: "headless host is shutting down".to_owned(),
-            };
+            return Response::error("shutting_down", "headless host is shutting down");
         }
         let deadline = Instant::now() + Duration::from_secs(180);
         loop {
             if self.shutdown.load(Ordering::Acquire) {
-                return Response::Error {
-                    code: "shutting_down".to_owned(),
-                    message: "headless host is shutting down".to_owned(),
-                };
+                return Response::error("shutting_down", "headless host is shutting down");
             }
             let now = Instant::now();
             if now >= deadline {
-                return Response::Error {
-                    code: "timeout".to_owned(),
-                    message: "headless host timed out processing HTTP request".to_owned(),
-                };
+                return Response::error(
+                    "timeout",
+                    "headless host timed out processing HTTP request",
+                );
             }
             let slice = (deadline - now).min(Duration::from_millis(25));
             match reply_rx.recv_timeout(slice) {
                 Ok(resp) => return resp,
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    return Response::Error {
-                        code: "shutting_down".to_owned(),
-                        message: "headless host disconnected".to_owned(),
-                    };
+                    return Response::error("shutting_down", "headless host disconnected");
                 }
             }
         }
@@ -106,10 +97,14 @@ impl HttpHandler for ServeHttpHandler {
                 }
                 redact_sensitive_json(&data)
             }
-            Response::Error { code, message } => json!({
+            Response::Error {
+                code,
+                message,
+                hint,
+            } => json!({
                 "live": false,
                 "running": false,
-                "error": { "code": code, "message": message },
+                "error": { "code": code, "message": message, "hint": hint },
             }),
             Response::Opened | Response::Ready { .. } => json!({ "live": true, "running": true }),
         }
@@ -145,7 +140,7 @@ impl HttpHandler for ServeHttpHandler {
         };
         match self.send_and_wait(req, &reply_rx) {
             Response::CommandResult { data } => Ok(redact_sensitive_json(&data)),
-            Response::Error { code, message } => Err((code, message)),
+            Response::Error { code, message, .. } => Err((code, message)),
             Response::Opened | Response::Ready { .. } => Ok(json!({ "opened": true })),
         }
     }
@@ -348,10 +343,10 @@ fn handle_serve_peer(
                 let _ = conn.respond(&Response::Opened);
             }
             (ClientKind::Desktop, Request::Command { .. }) => {
-                let _ = conn.respond(&Response::Error {
-                    code: "invalid_request".to_owned(),
-                    message: "desktop connection only accepts activate/open requests".to_owned(),
-                });
+                let _ = conn.respond(&Response::error(
+                    "invalid_request",
+                    "desktop connection only accepts activate/open requests",
+                ));
             }
             (
                 ClientKind::Cli,
@@ -389,10 +384,10 @@ fn handle_serve_peer(
                         }
                     }
                     Err(_) => {
-                        let _ = conn.respond(&Response::Error {
-                            code: "timeout".to_owned(),
-                            message: "headless host timed out processing request".to_owned(),
-                        });
+                        let _ = conn.respond(&Response::error(
+                            "timeout",
+                            "headless host timed out processing request",
+                        ));
                         break;
                     }
                 }
@@ -511,10 +506,10 @@ impl ServeHostState {
             }
             "daemon_warm" => {
                 let Some(ws) = workspace else {
-                    return Response::Error {
-                        code: "invalid_argument".to_owned(),
-                        message: "daemon_warm requires a workspace path".to_owned(),
-                    };
+                    return Response::error(
+                        "invalid_argument",
+                        "daemon_warm requires a workspace path",
+                    );
                 };
                 match self.get_or_open(ws) {
                     Ok(_) => {
@@ -525,7 +520,7 @@ impl ServeHostState {
                         }
                         Response::CommandResult { data: status }
                     }
-                    Err((code, message)) => Response::Error { code, message },
+                    Err((code, message)) => Response::error(code, message),
                 }
             }
             "daemon_events" => {
@@ -555,7 +550,7 @@ impl ServeHostState {
                             }),
                         }
                     }
-                    Err((code, message)) => Response::Error { code, message },
+                    Err((code, message)) => Response::error(code, message),
                 }
             }
             _ => {
@@ -563,10 +558,10 @@ impl ServeHostState {
                     .map(Path::to_path_buf)
                     .or_else(|| self.default_workspace.clone());
                 let Some(ws) = target else {
-                    return Response::Error {
-                        code: "no_workspace".to_owned(),
-                        message: "headless host command requires a workspace path".to_owned(),
-                    };
+                    return Response::error(
+                        "no_workspace",
+                        "headless host command requires a workspace path",
+                    );
                 };
                 let effective_mode = if scope == Some(TokenScope::ReadOnly) {
                     Some("read-only")
@@ -576,7 +571,7 @@ impl ServeHostState {
                 let broadcaster = self.broadcaster.clone();
                 let warm = match self.get_or_open(&ws) {
                     Ok(w) => w,
-                    Err((code, message)) => return Response::Error { code, message },
+                    Err((code, message)) => return Response::error(code, message),
                 };
                 warm.sync_file_events(&broadcaster);
                 warm.execute(command, args, client, effective_mode, &broadcaster)
@@ -756,10 +751,7 @@ impl WarmServeWorkspace {
                         data: redact_sensitive_json(&data),
                     }
                 }
-                Err(failure) => Response::Error {
-                    code: failure.code.as_str().to_owned(),
-                    message: failure.message,
-                },
+                Err(failure) => Response::error(failure.code.as_str(), failure.message),
             };
         }
 
@@ -844,10 +836,7 @@ impl WarmServeWorkspace {
                     data: redact_sensitive_json(&data),
                 }
             }
-            Err(failure) => Response::Error {
-                code: failure.code.as_str().to_owned(),
-                message: failure.message,
-            },
+            Err(failure) => Response::error(failure.code.as_str(), failure.message),
         }
     }
 }

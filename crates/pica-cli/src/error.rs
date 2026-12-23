@@ -84,6 +84,104 @@ impl CliError {
             .collect::<Vec<_>>()
             .join(" ")
     }
+
+    /// Stable machine-readable error code for structured JSON error envelopes.
+    #[must_use]
+    pub fn code(&self) -> &str {
+        match self {
+            Self::CommandFailed { code, .. } => code.as_str(),
+            Self::Ipc(pica_ipc::IpcError::Remote { code, .. }) => code.as_str(),
+            Self::Ipc(_) => "IPC_ERROR",
+            Self::Workspace(_) => "WORKSPACE_ERROR",
+            Self::Export(_) => "EXPORT_ERROR",
+            Self::Git(_) => "GIT_ERROR",
+            Self::Sync(_) => "SYNC_ERROR",
+            Self::ProfileGuard(_) => "PROFILE_GUARD_BLOCKED",
+            Self::Io { .. } => "IO_ERROR",
+            Self::Decode { .. } => "DECODE_ERROR",
+            Self::Json(_) => "JSON_ERROR",
+            Self::Usage(_) => "USAGE_ERROR",
+        }
+    }
+
+    /// Actionable recovery suggestion for CLI users and autonomous AI agents.
+    #[must_use]
+    pub fn hint(&self) -> Option<String> {
+        match self {
+            Self::Ipc(pica_ipc::IpcError::Remote {
+                hint: Some(h), ..
+            }) => Some(h.clone()),
+            Self::CommandFailed { code, .. }
+            | Self::Ipc(pica_ipc::IpcError::Remote { code, .. }) => hint_for_code(code),
+            Self::Ipc(_) => Some(
+                "Run `pica status --json` to check if Pica desktop is running, or pass `--headless` for disk-only workspace commands.".to_owned(),
+            ),
+            Self::ProfileGuard(_) => Some(
+                "Pass an isolated temporary `--workspace <DIR>` or set `PICA_ISOLATED=1` in debug/automated sessions.".to_owned(),
+            ),
+            Self::Usage(msg) if msg.contains("--revision") => Some(
+                "Run `pica doc read <PATH> --live --json` to obtain `revision` and pass `--revision <REV>`, or use `block_ref` edits.".to_owned(),
+            ),
+            Self::Usage(msg) if msg.contains("not running") => Some(
+                "Launch Pica desktop (`pica open <DIR>`), or pass `--headless` for offline workspace commands.".to_owned(),
+            ),
+            Self::Usage(_) => Some(
+                "Run `pica --help`, or `pica op capabilities --json` to inspect valid subcommands and flags.".to_owned(),
+            ),
+            Self::Workspace(_) => Some(
+                "Run `pica doc list --json` to verify workspace-relative paths inside `--workspace <DIR>`.".to_owned(),
+            ),
+            _ => None,
+        }
+    }
+
+    /// Structured JSON error envelope emitted on stderr when `--json` is active.
+    #[must_use]
+    pub fn json_envelope(&self) -> serde_json::Value {
+        let mut err = serde_json::json!({
+            "code": self.code(),
+            "message": self.one_line(),
+        });
+        if let Some(hint) = self.hint()
+            && let Some(obj) = err.as_object_mut()
+        {
+            obj.insert("hint".to_owned(), serde_json::Value::String(hint));
+        }
+        serde_json::json!({
+            "ok": false,
+            "error": err,
+        })
+    }
+}
+
+fn hint_for_code(code: &str) -> Option<String> {
+    match code.to_ascii_uppercase().as_str() {
+        "REVISION_CONFLICT" | "STALE_REVISION" => Some(
+            "Run `pica doc read <PATH> --json` to fetch the latest revision, or use `pica op cow begin` / `cow: true` to branch and 3-way merge.".to_owned(),
+        ),
+        "STALE_REF" => Some(
+            "Run `pica doc outline <PATH> --json` to refresh `#<path>~<fp>` block references and retry.".to_owned(),
+        ),
+        "SECTION_NOT_FOUND" => Some(
+            "Run `pica doc outline <PATH> --json` to list valid heading slugs.".to_owned(),
+        ),
+        "NOT_FOUND" | "DOCUMENT_NOT_FOUND" | "NOT_OPEN" => Some(
+            "Run `pica doc list --json` to inspect available workspace-relative Markdown paths.".to_owned(),
+        ),
+        "WRITE_FORBIDDEN" | "READ_ONLY" | "FORBIDDEN" => Some(
+            "Write is blocked by policy; preview with `--dry-run` or ask the user to change write mode.".to_owned(),
+        ),
+        "NO_WORKSPACE" | "WORKSPACE_MISMATCH" => Some(
+            "Pass `--workspace <DIR>` matching the open workspace, or pass `--headless` for disk-only execution.".to_owned(),
+        ),
+        "SKILL_VERSION_MISMATCH" => Some(
+            "Run `pica skill` to refresh the version-pinned skill contract for this binary.".to_owned(),
+        ),
+        "SINGLE_FILE_DISALLOWED" | "PATH_OUTSIDE_WORKSPACE" => Some(
+            "Pass `--workspace <DIR>` pointing to a folder workspace containing the note.".to_owned(),
+        ),
+        _ => None,
+    }
 }
 
 impl From<ExportError> for CliError {

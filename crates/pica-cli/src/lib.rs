@@ -3,12 +3,17 @@
 //!
 //! See `docs/mcp-server.zh-CN.md` §3 and `docs/architecture.zh-CN.md` §12.
 
+pub mod askpass;
 mod cli;
 pub mod commands;
 mod error;
 mod output;
 
+use std::ffi::{OsStr, OsString};
 use std::io::{BufRead, Write};
+use std::process::ExitCode;
+
+use clap::Parser as _;
 
 pub use cli::{
     ArtifactAction, ArtifactArgs, BackupAction, BackupArgs, CallArgs, CheckArgs, CleanArgs, Cli,
@@ -26,6 +31,69 @@ pub use cli::{
 };
 pub use commands::Outcome;
 pub use error::CliError;
+
+/// Runs the `pica` CLI directly from an explicit `argv` iterator (including `argv[0]`).
+///
+/// Used both by the standalone `pica` binary and by unified `pica-desktop`
+/// single-binary dispatch (`argv[0] == "pica"` or `pica-desktop --cli ...`).
+pub fn run_cli_from_args<I, T>(args: I) -> ExitCode
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString> + Clone,
+{
+    let args_vec: Vec<OsString> = args.into_iter().map(Into::into).collect();
+    if askpass::requested() {
+        let prompt = args_vec.get(1).map_or(OsStr::new(""), OsString::as_os_str);
+        return askpass::run(prompt);
+    }
+    let json_flag = args_vec.iter().any(|a| a == "--json");
+    let cli = match Cli::try_parse_from(&args_vec) {
+        Ok(cli) => cli,
+        Err(err) => {
+            if !err.use_stderr() {
+                let _ = err.print();
+                return ExitCode::SUCCESS;
+            }
+            if json_flag {
+                let usage = CliError::Usage(err.to_string().trim().to_owned());
+                if let Ok(encoded) = serde_json::to_string_pretty(&usage.json_envelope()) {
+                    eprintln!("{encoded}");
+                } else {
+                    let _ = err.print();
+                }
+            } else {
+                let _ = err.print();
+            }
+            let code = u8::try_from(err.exit_code()).unwrap_or(2);
+            return ExitCode::from(code);
+        }
+    };
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    let mut input = stdin.lock();
+    let mut output = stdout.lock();
+    let result = run(&cli, &mut input, &mut output).and_then(|outcome| match output.flush() {
+        Ok(()) => Ok(outcome),
+        Err(source) => Err(CliError::io("writing to stdout", source)),
+    });
+    match result {
+        Ok(outcome) => outcome.exit_code(),
+        Err(error) => {
+            if json_flag {
+                if let Ok(encoded) = serde_json::to_string_pretty(&error.json_envelope()) {
+                    eprintln!("{encoded}");
+                } else {
+                    eprintln!("pica: {}", error.one_line());
+                }
+            } else if let Some(hint) = error.hint() {
+                eprintln!("pica: {} (hint: {hint})", error.one_line());
+            } else {
+                eprintln!("pica: {}", error.one_line());
+            }
+            error.exit_code()
+        }
+    }
+}
 
 /// Runs the parsed command line. `input` is read by interactive/stdin commands;
 /// `output` receives everything a command prints to standard output.
@@ -56,7 +124,7 @@ pub fn run(
         Command::Status(args) => commands::control::run_status(args, output),
         Command::Daemon(args) => commands::daemon::run(args, output),
         Command::Watch(args) => commands::watch::run(args, output),
-        Command::Open(args) => commands::control::run_open(args, output),
+        Command::Open(args) => commands::open_cmd::run_open(args, output),
         Command::Ui(args) => commands::control::run_ui(args, output),
         Command::Style(args) => commands::style::run(args, output),
         Command::Prompt(args) => commands::prompt::run(args, output),
@@ -167,7 +235,10 @@ fn enforce_cli_profile_guard(command: &Command) -> Result<(), CliError> {
         Command::Update(args) => args.download.as_deref().map_or(Ok(()), guard_target),
         Command::Status(args) => guard_target(&args.workspace),
         Command::Watch(args) => guard_target(&args.workspace),
-        Command::Open(args) => guard_target(&args.path),
+        Command::Open(args) => {
+            let (path, _) = commands::open_cmd::split_target_anchor(&args.target);
+            guard_target(&path)
+        }
         Command::Ui(args) => guard_target(&args.conn.workspace),
         Command::Doc(args) => guard_target(&args.conn.workspace),
         Command::Proposal(args) => guard_target(&args.conn.workspace),

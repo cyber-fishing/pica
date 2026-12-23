@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use pica_buffer::TextSource as _;
 use pica_export::{BundledEnvironment, ExportEnvironment};
 use pica_workspace::WorkspaceSession;
 use serde_json::Value;
@@ -458,5 +459,236 @@ impl McpServer {
         let result = self.proposals.reject(id, DecisionActor::Human, None);
         self.tidy();
         result
+    }
+
+    /// Rejects one `edit_index` (or one block sub-range via `updated_replacement`)
+    /// inside a staged `ProposalAction::Edits` proposal without discarding sibling
+    /// edits. Returns `Ok(true)` when the entire proposal has been resolved.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`McpError::ProposalNotFound`] or [`McpError::Tool`].
+    pub fn reject_proposal_edit(
+        &mut self,
+        id: ProposalId,
+        edit_index: usize,
+        updated_replacement: Option<String>,
+    ) -> Result<bool, McpError> {
+        let mut drop_whole = false;
+        let updated_action = {
+            let proposal = self
+                .proposals
+                .get_mut(id)
+                .ok_or(McpError::ProposalNotFound(id))?;
+            let ProposalAction::Edits { edits, .. } = &mut proposal.action else {
+                return self.reject_proposal(id).map(|()| true);
+            };
+            if edit_index >= edits.len() {
+                return Err(McpError::ProposalNotFound(id));
+            }
+            if let Some(new_rep) = updated_replacement {
+                let is_noop = match &proposal.review.base {
+                    crate::proposal::ReviewBase::Edits(base_rope) => {
+                        let r = edits[edit_index].range.clone();
+                        r.end <= base_rope.end() && base_rope.slice(r) == new_rep
+                    }
+                    crate::proposal::ReviewBase::FileOperation => false,
+                };
+                if is_noop {
+                    edits.remove(edit_index);
+                } else {
+                    edits[edit_index].replacement = new_rep;
+                }
+            } else {
+                edits.remove(edit_index);
+            }
+            if edits.is_empty() {
+                drop_whole = true;
+                None
+            } else {
+                Some(proposal.action.clone())
+            }
+        };
+        if drop_whole {
+            self.reject_proposal(id)?;
+            return Ok(true);
+        }
+        if let Some(action) = updated_action {
+            let review = {
+                let mut gate = DocGate::new(
+                    &mut self.workspace,
+                    &mut self.ledger,
+                    &mut self.cache,
+                    &*self.export,
+                );
+                crate::proposal::ProposalReview::capture(&mut gate, &action)?
+            };
+            if let Some(proposal) = self.proposals.get_mut(id) {
+                proposal.review = review;
+            }
+            self.proposals.bump_generation();
+        }
+        self.tidy();
+        Ok(false)
+    }
+
+    /// Accepts one `edit_index` (or one block sub-range via `sub_edit`) inside a
+    /// staged `ProposalAction::Edits` proposal, shifting any remaining edits to
+    /// the newly committed revision. Returns `(outcome, fully_resolved)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`McpError::ProposalNotFound`], [`McpError::PlanHashMismatch`], or
+    /// the underlying edit gate error.
+    pub fn accept_proposal_edit(
+        &mut self,
+        id: ProposalId,
+        edit_index: usize,
+        sub_edit: Option<pica_buffer::TextEdit>,
+    ) -> Result<(ProposalOutcome, bool), McpError> {
+        let (path, base_revision, client, total_edits, chosen_edit) = {
+            let proposal = self
+                .proposals
+                .get(id)
+                .ok_or(McpError::ProposalNotFound(id))?;
+            let ProposalAction::Edits {
+                path,
+                base_revision,
+                edits,
+            } = &proposal.action
+            else {
+                let hash = proposal.plan_hash().to_owned();
+                let outcome = self.accept_proposal(id, &hash)?;
+                return Ok((outcome, true));
+            };
+            if edit_index >= edits.len() {
+                return Err(McpError::ProposalNotFound(id));
+            }
+            if edits.len() == 1 && sub_edit.is_none() {
+                let hash = proposal.plan_hash().to_owned();
+                let outcome = self.accept_proposal(id, &hash)?;
+                return Ok((outcome, true));
+            }
+            let chosen = sub_edit
+                .clone()
+                .unwrap_or_else(|| edits[edit_index].clone());
+            (
+                path.clone(),
+                *base_revision,
+                proposal.client.clone(),
+                edits.len(),
+                chosen,
+            )
+        };
+
+        let delta = chosen_edit.replacement.len() as isize
+            - (chosen_edit.range.end.get() as isize - chosen_edit.range.start.get() as isize);
+        let single_action = ProposalAction::Edits {
+            path: path.clone(),
+            base_revision,
+            edits: vec![chosen_edit.clone()],
+        };
+        let mut changes = Vec::new();
+        let outcome = {
+            let mut gate = DocGate::new(
+                &mut self.workspace,
+                &mut self.ledger,
+                &mut self.cache,
+                &*self.export,
+            );
+            crate::policy::apply(&mut gate, &client, &single_action, &mut changes)?
+        };
+        self.record_agent_changes(changes);
+
+        let new_rev = match &outcome {
+            ProposalOutcome::Edited { revision, .. } => *revision,
+            _ => {
+                self.tidy();
+                return Ok((outcome, true));
+            }
+        };
+
+        let shift = |off: pica_buffer::BufferOffset, d: isize| -> pica_buffer::BufferOffset {
+            let v = (off.get() as isize + d).max(0) as usize;
+            pica_buffer::BufferOffset::new(v)
+        };
+        let mut remaining_empty = false;
+        let next_action = {
+            let Some(proposal) = self.proposals.get_mut(id) else {
+                self.tidy();
+                return Ok((outcome, true));
+            };
+            if let ProposalAction::Edits {
+                base_revision: rev,
+                edits,
+                ..
+            } = &mut proposal.action
+            {
+                *rev = new_rev;
+                if sub_edit.is_some() {
+                    // The accepted block slice now matches `replacement` in the live document;
+                    // widen/shrink `edits[edit_index].range.end` by `delta` and keep the same
+                    // `replacement` so accepted blocks collapse cleanly while undecided sibling
+                    // blocks remain pending.
+                    let cur = &mut edits[edit_index];
+                    cur.range.end = shift(cur.range.end, delta);
+                    if let Some(doc_id) = self.workspace.find_open(&path)
+                        && let Some(doc) = self.workspace.document(doc_id)
+                        && cur.range.end <= doc.text().end()
+                        && doc.text().slice(cur.range.clone()) == cur.replacement
+                    {
+                        edits.remove(edit_index);
+                        for later in edits.iter_mut().skip(edit_index) {
+                            later.range.start = shift(later.range.start, delta);
+                            later.range.end = shift(later.range.end, delta);
+                        }
+                    } else {
+                        for later in edits.iter_mut().skip(edit_index + 1) {
+                            later.range.start = shift(later.range.start, delta);
+                            later.range.end = shift(later.range.end, delta);
+                        }
+                    }
+                } else {
+                    edits.remove(edit_index);
+                    for later in edits.iter_mut().skip(edit_index) {
+                        later.range.start = shift(later.range.start, delta);
+                        later.range.end = shift(later.range.end, delta);
+                    }
+                }
+                remaining_empty = edits.is_empty() || total_edits == 0;
+                (!remaining_empty).then(|| proposal.action.clone())
+            } else {
+                None
+            }
+        };
+
+        if remaining_empty {
+            let _ = self.proposals.remove(id);
+            self.proposals.resolve(
+                id,
+                crate::history::ProposalState::Accepted,
+                DecisionActor::Human,
+                Some(outcome.review_summary()),
+            );
+            self.tidy();
+            return Ok((outcome, true));
+        }
+        if let Some(action) = next_action {
+            let review = {
+                let mut gate = DocGate::new(
+                    &mut self.workspace,
+                    &mut self.ledger,
+                    &mut self.cache,
+                    &*self.export,
+                );
+                crate::proposal::ProposalReview::capture(&mut gate, &action)?
+            };
+            if let Some(proposal) = self.proposals.get_mut(id) {
+                proposal.review = review;
+            }
+            self.proposals.bump_generation();
+        }
+        self.tidy();
+        Ok((outcome, false))
     }
 }

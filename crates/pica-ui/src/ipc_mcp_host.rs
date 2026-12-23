@@ -372,9 +372,13 @@ impl DesktopRpcBridge {
                 }
                 redact_sensitive_json(&data)
             }
-            Response::Error { code, message } => serde_json::json!({
+            Response::Error {
+                code,
+                message,
+                hint,
+            } => serde_json::json!({
                 "live": false,
-                "error": { "code": code, "message": message },
+                "error": { "code": code, "message": message, "hint": hint },
             }),
             Response::Opened | Response::Ready { .. } => serde_json::json!({ "live": true }),
         }
@@ -392,15 +396,15 @@ impl DesktopRpcBridge {
         if let Some(actual_scope) = scope {
             let required = required_scope_for_command(&command);
             if !actual_scope.satisfies(required) {
-                return Response::Error {
-                    code: "forbidden".to_owned(),
-                    message: format!(
+                return Response::error(
+                    "forbidden",
+                    format!(
                         "scope '{}' cannot invoke '{}' (requires '{}')",
                         actual_scope.as_str(),
                         command,
                         required.as_str(),
                     ),
-                };
+                );
             }
         }
         let effective_mode = if scope == Some(TokenScope::ReadOnly) {
@@ -425,7 +429,7 @@ impl DesktopRpcBridge {
                         Ok(data) => Response::CommandResult {
                             data: redact_sensitive_json(&data),
                         },
-                        Err((code, message)) => Response::Error { code, message },
+                        Err((code, message)) => Response::error(code, message),
                     };
                     let _ = reply_tx.send(response);
                     // Read-only probe: strictly zero view rebuilds and zero extra draws.
@@ -448,16 +452,18 @@ impl DesktopRpcBridge {
                         Ok(data) => Response::CommandResult {
                             data: redact_sensitive_json(&data),
                         },
-                        Err((code, message)) => Response::Error { code, message },
+                        Err((code, message)) => Response::error(code, message),
                     };
                     let _ = reply_tx.send(response);
                     ui_mutated
                 });
             }
             return recv_with_shutdown(&reply_rx, &self.shutdown, Duration::from_secs(180))
-                .unwrap_or_else(|| Response::Error {
-                    code: "timeout".to_owned(),
-                    message: "desktop UI timed out processing control-plane request".to_owned(),
+                .unwrap_or_else(|| {
+                    Response::error(
+                        "timeout",
+                        "desktop UI timed out processing control-plane request",
+                    )
                 });
         }
 
@@ -495,14 +501,10 @@ impl DesktopRpcBridge {
             },
         );
         if !sent {
-            return Response::Error {
-                code: "shutting_down".to_owned(),
-                message: "desktop host is shutting down".to_owned(),
-            };
+            return Response::error("shutting_down", "desktop host is shutting down");
         }
-        recv_with_shutdown(&reply_rx, &self.shutdown, timeout).unwrap_or_else(|| Response::Error {
-            code: "timeout".to_owned(),
-            message: "desktop UI timed out processing IPC request".to_owned(),
+        recv_with_shutdown(&reply_rx, &self.shutdown, timeout).unwrap_or_else(|| {
+            Response::error("timeout", "desktop UI timed out processing IPC request")
         })
     }
 }
@@ -530,7 +532,7 @@ impl HttpHandler for DesktopHttpHandler {
             Some(scope),
         ) {
             Response::CommandResult { data } => Ok(redact_sensitive_json(&data)),
-            Response::Error { code, message } => Err((code, message)),
+            Response::Error { code, message, .. } => Err((code, message)),
             Response::Opened | Response::Ready { .. } => Ok(serde_json::json!({ "opened": true })),
         }
     }
@@ -897,10 +899,10 @@ fn handle_ipc_peer(pending: pica_ipc::PendingConnection, bridge: &DesktopRpcBrid
                 }
             }
             (ClientKind::Desktop, Request::Command { .. }) => {
-                let _ = conn.respond(&Response::Error {
-                    code: "invalid_request".to_owned(),
-                    message: "desktop connection only accepts activate/open requests".to_owned(),
-                });
+                let _ = conn.respond(&Response::error(
+                    "invalid_request",
+                    "desktop connection only accepts activate/open requests",
+                ));
             }
             (
                 ClientKind::Cli,
@@ -949,20 +951,16 @@ mod tests {
         let mcp = McpSettings::default();
         let ka = pool.attach(&a, &mcp).expect("open alpha");
         assert_eq!(pool.get(&ka).expect("host").refcount, 1);
-
         let ka2 = pool.attach(&a, &mcp).expect("reattach alpha");
         assert_eq!(ka, ka2);
         assert_eq!(pool.get(&ka).expect("host").refcount, 2);
-
         let overlap = pool.attach(&child, &mcp);
         assert!(matches!(
             overlap,
             Err(RootOpenError::OverlappingWorkspace { .. })
         ));
-
         let kb = pool.attach(&b, &mcp).expect("open beta");
         assert_ne!(ka, kb);
-
         pool.detach(&ka);
         assert!(pool.get(&ka).is_some());
         pool.detach(&ka);

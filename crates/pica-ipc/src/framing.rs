@@ -203,10 +203,7 @@ impl<S: Read + Write + StreamTimeout> FramedStream<S> {
                 .is_some_and(|presented| constant_time_str_eq(presented, expected));
             if !token_ok {
                 let _ = framed.write_frame(
-                    &Response::Error {
-                        code: "unauthorized".to_owned(),
-                        message: "invalid or missing loopback IPC auth token".to_owned(),
-                    },
+                    &Response::error("unauthorized", "invalid or missing loopback IPC auth token"),
                     MAX_HANDSHAKE_BYTES,
                 );
                 return Err(IpcError::Protocol(
@@ -218,12 +215,10 @@ impl<S: Read + Write + StreamTimeout> FramedStream<S> {
         if !matches!(handshake.version, LEGACY_VERSION | PROTOCOL_VERSION) {
             let peer = handshake.version;
             framed.write_frame(
-                &Response::Error {
-                    code: "version_mismatch".to_owned(),
-                    message: format!(
-                        "host supports IPC protocols {LEGACY_VERSION} and {PROTOCOL_VERSION}"
-                    ),
-                },
+                &Response::error(
+                    "version_mismatch",
+                    format!("host supports IPC protocols {LEGACY_VERSION} and {PROTOCOL_VERSION}"),
+                ),
                 MAX_HANDSHAKE_BYTES,
             )?;
             return Err(IpcError::VersionMismatch {
@@ -253,7 +248,15 @@ impl<S: Read + Write + StreamTimeout> FramedStream<S> {
                 local: version_requested,
                 peer: version,
             }),
-            Some(Response::Error { code, message }) => Err(IpcError::Remote { code, message }),
+            Some(Response::Error {
+                code,
+                message,
+                hint,
+            }) => Err(IpcError::Remote {
+                code,
+                message,
+                hint,
+            }),
             Some(_) => Err(IpcError::Protocol(
                 "expected a handshake response".to_owned(),
             )),
@@ -294,7 +297,15 @@ impl<S: Read + Write + StreamTimeout> FramedStream<S> {
     pub fn request(&mut self, request: &Request) -> Result<Response, IpcError> {
         self.write_frame(request, MAX_MESSAGE_BYTES)?;
         match self.read_frame_with_deadline::<Response>(self.frame_timeout, MAX_MESSAGE_BYTES)? {
-            Some(Response::Error { code, message }) => Err(IpcError::Remote { code, message }),
+            Some(Response::Error {
+                code,
+                message,
+                hint,
+            }) => Err(IpcError::Remote {
+                code,
+                message,
+                hint,
+            }),
             Some(response) => Ok(response),
             None => Err(IpcError::Protocol(
                 "host closed before responding".to_owned(),

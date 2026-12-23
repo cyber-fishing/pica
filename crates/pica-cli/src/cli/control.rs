@@ -91,9 +91,18 @@ pub struct WatchArgs {
 /// Arguments of `pica open`.
 #[derive(Debug, Args)]
 pub struct OpenArgs {
-    /// File or workspace folder to open in the running Pica desktop.
-    #[arg(value_name = "PATH")]
-    pub path: PathBuf,
+    /// File or workspace folder to open, with optional `#3~k7f2`, `#heading-slug`, or `#L42` anchor.
+    #[arg(value_name = "PATH[#REF]")]
+    pub target: String,
+    /// Activate and focus Pica desktop window (default: open without stealing terminal focus).
+    #[arg(long)]
+    pub focus: bool,
+    /// Open in background without raising the desktop window.
+    #[arg(long, conflicts_with = "focus")]
+    pub bg: bool,
+    /// Print the resolved open request without contacting or launching Pica desktop.
+    #[arg(long)]
+    pub dry_run: bool,
     /// Shared JSON output and IPC directory flags.
     #[command(flatten)]
     pub ipc: IpcOutputArgs,
