@@ -331,12 +331,12 @@ fn dashboard_view<S: 'static>(
             let meta = tr_text(
                 "sync.snapshot_meta",
                 &[
-                    ("files".to_owned(), snap.entries.len().to_string()),
+                    ("files".to_owned(), snap.total_files.to_string()),
                     ("size".to_owned(), format_bytes(snap.total_bytes)),
                 ],
                 &format!(
                     "{} files · {}",
-                    snap.entries.len(),
+                    snap.total_files,
                     format_bytes(snap.total_bytes)
                 ),
             );

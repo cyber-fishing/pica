@@ -23,6 +23,7 @@ use crate::model::{
     RestoreFileAction, RestoreFilePlan, RestorePlan, RestoreReport, SnapshotEntry,
     SnapshotManifest, SyncConflict, SyncPlan, SyncProgress, SyncRepoConfig, SyncReport,
 };
+use crate::snapshot_io::{self, SnapshotSummary, partition_kept_pruned};
 
 const REPO_HEADER_KEY: &str = "repo.json";
 const CURSORS_PREFIX: &str = "cursors/";
@@ -190,8 +191,8 @@ impl<'a> SyncEngine<'a> {
     /// or snapshot manifests.
     pub fn plan_backup(&self) -> SyncResult<BackupPlan> {
         let entries = self.scan_local_entries_inner(&mut |_| {}, false)?;
-        let snapshots = self.list_snapshots()?;
-        let latest = snapshots.first();
+        let latest = self.latest_snapshot()?;
+        let latest = latest.as_ref();
 
         if let Some(prev) = latest
             && entries_match_content(&prev.entries, &entries)
@@ -272,8 +273,8 @@ impl<'a> SyncEngine<'a> {
     ) -> SyncResult<BackupReport> {
         let mut entries = self.scan_local_entries(&mut on_progress)?;
         let mut state = self.load_local_state();
-        let snapshots = self.list_snapshots()?;
-        let latest = snapshots.first();
+        let latest = self.latest_snapshot()?;
+        let latest = latest.as_ref();
 
         if let Some(prev) = latest
             && entries_match_content(&prev.entries, &entries)
@@ -403,6 +404,22 @@ impl<'a> SyncEngine<'a> {
         })
     }
 
+    /// Counts snapshot manifests in the repository without reading any manifest body.
+    pub fn count_snapshots(&self) -> SyncResult<usize> {
+        Ok(snapshot_io::list_snapshot_keys(self.backend)?.len())
+    }
+
+    /// Lists lightweight metadata summaries for every snapshot sorted newest-first,
+    /// streaming each manifest JSON without allocating `Vec<SnapshotEntry>`.
+    pub fn list_snapshot_summaries(&self) -> SyncResult<Vec<SnapshotSummary>> {
+        snapshot_io::list_snapshot_summaries(self.backend, self.crypto.as_ref())
+    }
+
+    /// Loads only the single newest snapshot manifest in the repository.
+    pub fn latest_snapshot(&self) -> SyncResult<Option<SnapshotManifest>> {
+        snapshot_io::latest_snapshot(self.backend, self.crypto.as_ref())
+    }
+
     /// Lists every snapshot in the repository sorted newest-first.
     pub fn list_snapshots(&self) -> SyncResult<Vec<SnapshotManifest>> {
         let keys = self.backend.list_prefix(SNAPSHOTS_PREFIX)?;
@@ -435,12 +452,17 @@ impl<'a> SyncEngine<'a> {
     pub fn plan_sync(&self) -> SyncResult<SyncPlan> {
         let local_list = self.scan_local_entries_inner(&mut |_| {}, false)?;
         let state = self.load_local_state_readonly();
-        let snapshots = self.list_snapshots()?;
-        let remote_latest = snapshots.first();
-        let baseline = state
-            .baseline_snapshot_id
-            .as_deref()
-            .and_then(|id| snapshots.iter().find(|s| s.id == id));
+        let remote_latest = self.latest_snapshot()?;
+        let remote_latest = remote_latest.as_ref();
+        let baseline_owned = match state.baseline_snapshot_id.as_deref() {
+            Some(id) if remote_latest.is_some_and(|r| r.id == id) => None,
+            Some(id) => self.read_snapshot_by_key(&snapshot_object_key(id))?,
+            None => None,
+        };
+        let baseline = match (state.baseline_snapshot_id.as_deref(), remote_latest) {
+            (Some(id), Some(r)) if r.id == id => Some(r),
+            _ => baseline_owned.as_ref(),
+        };
 
         let local_map: BTreeMap<&str, &SnapshotEntry> =
             local_list.iter().map(|e| (e.path.as_str(), e)).collect();
@@ -771,8 +793,8 @@ impl<'a> SyncEngine<'a> {
     /// unreferenced image/video/document blobs using metadata sizes (zero downloads).
     pub fn garbage_collect(&self, keep_last: usize) -> SyncResult<GcReport> {
         let keep = keep_last.max(1);
-        let snapshots = self.list_snapshots()?;
-        if snapshots.is_empty() {
+        let snapshot_ids = self.list_snapshot_ids_newest_first()?;
+        if snapshot_ids.is_empty() {
             return Ok(GcReport {
                 pruned_snapshots: 0,
                 kept_snapshots: 0,
@@ -780,34 +802,16 @@ impl<'a> SyncEngine<'a> {
                 reclaimed_bytes: 0,
             });
         }
-
         let pinned_ids = self.collect_active_peer_baselines();
-        let mut kept: Vec<&SnapshotManifest> = Vec::new();
-        let mut pruned: Vec<&SnapshotManifest> = Vec::new();
-        for (idx, snap) in snapshots.iter().enumerate() {
-            if idx < keep || pinned_ids.contains(&snap.id) {
-                kept.push(snap);
-            } else {
-                pruned.push(snap);
-            }
+        let (kept_ids, pruned_ids) = partition_kept_pruned(snapshot_ids, keep, &pinned_ids);
+        for old_id in &pruned_ids {
+            self.backend.delete_object(&snapshot_object_key(old_id))?;
         }
-
-        for old in &pruned {
-            self.backend.delete_object(&snapshot_object_key(&old.id))?;
-        }
-
-        let mut live_hashes: BTreeSet<&str> = BTreeSet::new();
-        for snap in &kept {
-            for entry in &snap.entries {
-                live_hashes.insert(entry.sha256.as_str());
-            }
-        }
-
+        let live_hashes = self.collect_live_hashes_for_ids(&kept_ids)?;
         let all_blobs = self.backend.list_prefix_with_sizes(BLOBS_PREFIX)?;
         let mut deleted_blobs = 0_usize;
         let mut reclaimed_bytes = 0_u64;
         let mut state = self.load_local_state();
-
         for (key, size) in all_blobs {
             let Some(hash) = key.rsplit('/').next() else {
                 continue;
@@ -820,10 +824,9 @@ impl<'a> SyncEngine<'a> {
             }
         }
         self.save_local_state_without_cursor(&state);
-
         Ok(GcReport {
-            pruned_snapshots: pruned.len(),
-            kept_snapshots: kept.len(),
+            pruned_snapshots: pruned_ids.len(),
+            kept_snapshots: kept_ids.len(),
             deleted_blobs,
             reclaimed_bytes,
         })
@@ -833,8 +836,8 @@ impl<'a> SyncEngine<'a> {
     /// deleting blobs, or writing local state.
     pub fn plan_garbage_collect(&self, keep_last: usize) -> SyncResult<GcPlan> {
         let keep = keep_last.max(1);
-        let snapshots = self.list_snapshots()?;
-        if snapshots.is_empty() {
+        let snapshot_ids = self.list_snapshot_ids_newest_first()?;
+        if snapshot_ids.is_empty() {
             return Ok(GcPlan {
                 keep_snapshots: keep,
                 pruned_snapshots: 0,
@@ -844,25 +847,9 @@ impl<'a> SyncEngine<'a> {
                 reclaimable_bytes: 0,
             });
         }
-
         let pinned_ids = self.collect_active_peer_baselines_readonly();
-        let mut kept: Vec<&SnapshotManifest> = Vec::new();
-        let mut pruned_ids: Vec<String> = Vec::new();
-        for (idx, snap) in snapshots.iter().enumerate() {
-            if idx < keep || pinned_ids.contains(&snap.id) {
-                kept.push(snap);
-            } else {
-                pruned_ids.push(snap.id.clone());
-            }
-        }
-
-        let mut live_hashes: BTreeSet<&str> = BTreeSet::new();
-        for snap in &kept {
-            for entry in &snap.entries {
-                live_hashes.insert(entry.sha256.as_str());
-            }
-        }
-
+        let (kept_ids, pruned_ids) = partition_kept_pruned(snapshot_ids, keep, &pinned_ids);
+        let live_hashes = self.collect_live_hashes_for_ids(&kept_ids)?;
         let all_blobs = self.backend.list_prefix_with_sizes(BLOBS_PREFIX)?;
         let mut reclaimable_blobs = 0_usize;
         let mut reclaimable_bytes = 0_u64;
@@ -875,15 +862,22 @@ impl<'a> SyncEngine<'a> {
                 reclaimable_blobs += 1;
             }
         }
-
         Ok(GcPlan {
             keep_snapshots: keep,
             pruned_snapshots: pruned_ids.len(),
             pruned_snapshot_ids: pruned_ids,
-            kept_snapshots: kept.len(),
+            kept_snapshots: kept_ids.len(),
             reclaimable_blobs,
             reclaimable_bytes,
         })
+    }
+
+    fn list_snapshot_ids_newest_first(&self) -> SyncResult<Vec<String>> {
+        snapshot_io::list_snapshot_ids_newest_first(self.backend, self.crypto.as_ref())
+    }
+
+    fn collect_live_hashes_for_ids(&self, kept_ids: &[String]) -> SyncResult<BTreeSet<String>> {
+        snapshot_io::collect_live_hashes_for_ids(self.backend, self.crypto.as_ref(), kept_ids)
     }
 
     // -------------------------------------------------------------------------

@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use chrono::{DateTime, Local};
 use pica_sync::{
     BackendConfig, BackupReport, CONFIG_FILE_NAME, ConflictPolicy, GcReport, RepoSecrets,
-    RestoreReport, SecretSlot, SnapshotManifest, SyncCredentialStore, SyncEngine, SyncRepoConfig,
+    RestoreReport, SecretSlot, SnapshotSummary, SyncCredentialStore, SyncEngine, SyncRepoConfig,
     SyncReport, open_backend, sha256_hex,
 };
 use rune::TextEdit;
@@ -232,8 +232,8 @@ impl SyncPanelState {
                 let backend = open_backend(&cfg.backend, &secrets).map_err(|e| e.to_string())?;
                 let engine = SyncEngine::open(&root, &cfg, backend.as_ref(), &secrets)
                     .map_err(|e| e.to_string())?;
-                let snaps = engine.list_snapshots().map_err(|e| e.to_string())?;
-                Ok(snaps.len())
+                let count = engine.count_snapshots().map_err(|e| e.to_string())?;
+                Ok(count)
             })();
             SyncWorkerResult::Tested(res)
         });
@@ -293,7 +293,7 @@ impl SyncPanelState {
         let creds = Arc::clone(&self.credentials);
         self.spawn_worker(op_kind, "pica-sync-op", move || match op {
             PendingSyncOp::Backup => {
-                let res = (|| -> Result<(BackupReport, Vec<SnapshotManifest>), String> {
+                let res = (|| -> Result<(BackupReport, Vec<SnapshotSummary>), String> {
                     if !root.join(CONFIG_FILE_NAME).exists() {
                         let _ = cfg.save_to_workspace(&root);
                     }
@@ -305,13 +305,15 @@ impl SyncPanelState {
                     let report = engine
                         .backup("Desktop backup", |_| {})
                         .map_err(|e| e.to_string())?;
-                    let snaps = engine.list_snapshots().map_err(|e| e.to_string())?;
+                    let snaps = engine
+                        .list_snapshot_summaries()
+                        .map_err(|e| e.to_string())?;
                     Ok((report, snaps))
                 })();
                 SyncWorkerResult::BackedUp(res)
             }
             PendingSyncOp::Sync => {
-                let res = (|| -> Result<(SyncReport, Vec<SnapshotManifest>), String> {
+                let res = (|| -> Result<(SyncReport, Vec<SnapshotSummary>), String> {
                     let secrets = load_required_secrets(&cfg, creds.as_ref())?;
                     let backend =
                         open_backend(&cfg.backend, &secrets).map_err(|e| e.to_string())?;
@@ -320,7 +322,9 @@ impl SyncPanelState {
                     let report = engine
                         .sync(ConflictPolicy::KeepBoth, "Desktop sync", |_| {})
                         .map_err(|e| e.to_string())?;
-                    let snaps = engine.list_snapshots().map_err(|e| e.to_string())?;
+                    let snaps = engine
+                        .list_snapshot_summaries()
+                        .map_err(|e| e.to_string())?;
                     Ok((report, snaps))
                 })();
                 SyncWorkerResult::Synced(res)
@@ -353,7 +357,7 @@ impl SyncPanelState {
         let root = self.workspace_root.clone();
         let creds = Arc::clone(&self.credentials);
         self.spawn_worker(SyncOpKind::Gc, "pica-sync-gc", move || {
-            let res = (|| -> Result<(GcReport, Vec<SnapshotManifest>), String> {
+            let res = (|| -> Result<(GcReport, Vec<SnapshotSummary>), String> {
                 let secrets = load_required_secrets(&cfg, creds.as_ref())?;
                 let backend = open_backend(&cfg.backend, &secrets).map_err(|e| e.to_string())?;
                 let engine = SyncEngine::open(&root, &cfg, backend.as_ref(), &secrets)
@@ -361,7 +365,9 @@ impl SyncPanelState {
                 let report = engine
                     .garbage_collect(cfg.keep_snapshots)
                     .map_err(|e| e.to_string())?;
-                let snaps = engine.list_snapshots().map_err(|e| e.to_string())?;
+                let snaps = engine
+                    .list_snapshot_summaries()
+                    .map_err(|e| e.to_string())?;
                 Ok((report, snaps))
             })();
             SyncWorkerResult::GarbageCollected(res)
@@ -409,11 +415,11 @@ pub(super) fn default_local_config_for(workspace_root: &Path, isolated: bool) ->
     }
 }
 
-pub(super) fn load_snapshots_blocking(
+pub(super) fn load_snapshot_summaries_blocking(
     root: &Path,
     cfg: &SyncRepoConfig,
     creds: &dyn SyncCredentialStore,
-) -> Result<Vec<SnapshotManifest>, String> {
+) -> Result<Vec<SnapshotSummary>, String> {
     // Avoid creating the default local backup folder or `repo.json` until the user
     // actually runs their first backup.
     if let BackendConfig::LocalDir { path } = &cfg.backend
@@ -425,14 +431,15 @@ pub(super) fn load_snapshots_blocking(
     let backend = open_backend(&cfg.backend, &secrets).map_err(|e| e.to_string())?;
     let engine =
         SyncEngine::open(root, cfg, backend.as_ref(), &secrets).map_err(|e| e.to_string())?;
-    engine.list_snapshots().map_err(|e| e.to_string())
+    engine.list_snapshot_summaries().map_err(|e| e.to_string())
 }
 
 pub(super) fn run_quiet_auto_backup_blocking(
     root: &Path,
     cfg: &SyncRepoConfig,
     creds: &dyn SyncCredentialStore,
-) -> Option<(BackupReport, Vec<SnapshotManifest>)> {
+    refresh_summaries: bool,
+) -> Option<(BackupReport, Option<Vec<SnapshotSummary>>)> {
     let secrets = load_required_secrets(cfg, creds).ok()?;
     let backend = open_backend(&cfg.backend, &secrets).ok()?;
     let engine = SyncEngine::open(root, cfg, backend.as_ref(), &secrets).ok()?;
@@ -440,7 +447,7 @@ pub(super) fn run_quiet_auto_backup_blocking(
     if report.unchanged {
         return None;
     }
-    let snapshots = engine.list_snapshots().unwrap_or_default();
+    let snapshots = refresh_summaries.then(|| engine.list_snapshot_summaries().unwrap_or_default());
     Some((report, snapshots))
 }
 

@@ -2945,7 +2945,9 @@ name = "pica-sync"
 version = "1.0.10"
 dependencies = [
  "chrono",
+ "criterion",
  "keyring",
+ "procwatch",
  "ring",
  "secrecy",
  "serde",

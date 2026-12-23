@@ -204,3 +204,49 @@ fn sync_config_form_uses_segmented_backend_selector_and_switches_fields_cleanly(
     assert_eq!(rt.state.panel.backend_choice, BackendChoice::LocalDir);
     assert!(has_live_key(&rt, "sync-local-path"));
 }
+
+#[test]
+fn tick_auto_backup_loads_config_only_and_trims_summaries_when_closed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = tmp.path().join("notes");
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&ws).unwrap();
+    let mut cfg = SyncRepoConfig::new(
+        "repo-lazy".to_owned(),
+        BackendConfig::LocalDir { path: repo.clone() },
+        false,
+    );
+    cfg.auto_backup_on_save = false;
+    cfg.save_to_workspace(&ws).unwrap();
+
+    let backend = pica_sync::LocalDirBackend::new(repo.clone()).unwrap();
+    let engine = SyncEngine::open(&ws, &cfg, &backend, &RepoSecrets::default()).unwrap();
+    for i in 0..5 {
+        std::fs::write(ws.join("note.md"), format!("version {i}\n")).unwrap();
+        engine.backup(&format!("snap {i}"), |_| {}).unwrap();
+    }
+
+    let mut panel = SyncPanelState::new(&ws, true);
+    panel.tick_auto_backup(Instant::now(), true);
+    wait_until_idle(&mut panel);
+    assert!(panel.config_loaded);
+    assert!(!panel.snapshots_loaded);
+    assert!(panel.snapshots().is_empty());
+    assert_eq!(panel.cached_snapshot_count(), 0);
+    assert_eq!(panel.cached_snapshot_bytes(), 0);
+
+    // Opening the Backup settings card loads lightweight summaries lazily.
+    panel.set_visible(true);
+    wait_until_idle(&mut panel);
+    assert!(panel.snapshots_loaded);
+    assert_eq!(panel.cached_snapshot_count(), 5);
+    assert!(panel.cached_snapshot_bytes() > 0);
+    assert!(panel.cached_snapshot_bytes() < 4096);
+
+    // Closing the card and trimming idle capacity releases cached summary memory back to 0.
+    panel.set_visible(false);
+    panel.trim_idle_capacity();
+    assert!(!panel.snapshots_loaded);
+    assert_eq!(panel.cached_snapshot_count(), 0);
+    assert_eq!(panel.cached_snapshot_bytes(), 0);
+}

@@ -17,17 +17,23 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use pica_buffer::{BufferOffset, Revision, Rope, TextSource};
-#[cfg(test)]
-use pica_editor::Run;
-use pica_editor::RunStyle;
-use pica_markdown::{RedNode, SyntaxKind};
+use pica_buffer::{BufferOffset, Revision};
 use pica_workbench::render_queue::{RenderCache, Slot};
 use pica_workspace::DocumentId;
 use rune::{Waker, task};
 
 use super::async_store::{DeferredQueue, WakerSlot, lock, shrink_capacity_target};
+use super::budget::{BudgetAccount, CacheKind, RichIslandMemoryBudget};
 use crate::theme::CodeScope;
+
+#[path = "highlight_source.rs"]
+mod source;
+
+#[cfg(test)]
+pub(crate) use self::source::code_body_range;
+#[cfg(all(test, feature = "syntax-highlighting"))]
+use self::source::within_limits;
+pub(crate) use self::source::{CodeSegment, CodeSource, code_body_range_in};
 
 /// Largest fenced code body submitted to the syntax highlighter (256 KiB).
 pub(crate) const MAX_CODE_BYTES: usize = 256 * 1024;
@@ -55,185 +61,6 @@ pub(crate) enum HighlightError {
     /// The syntax highlighter failed or panicked while highlighting the source.
     #[error("syntax highlighting failed: {0}")]
     Backend(Arc<str>),
-}
-
-/// One contiguous mapping between code-local UTF-8 bytes and document buffer offsets.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct CodeSegment {
-    /// Byte range inside [`CodeSource::content`].
-    pub code: Range<usize>,
-    /// Corresponding byte range inside the document [`Rope`].
-    pub buffer: Range<BufferOffset>,
-}
-
-/// Extracted literal code body of a fenced block without fences or quote/list prefixes.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct CodeSource {
-    /// Exact UTF-8 code bytes passed to the syntax highlighter.
-    pub content: Arc<str>,
-    /// Ordered segment mapping back to document buffer offsets.
-    pub segments: Arc<[CodeSegment]>,
-}
-
-impl CodeSource {
-    /// Extracts the code body from `runs` clipped to a CST `CodeBody` range `body`.
-    ///
-    /// Trailing `\r`/`\n` characters are stripped so Live and Source projections share
-    /// the exact same cache key. Returns `None` for empty bodies or bodies exceeding
-    /// [`MAX_CODE_BYTES`] or [`MAX_CODE_LINE_BYTES`].
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) fn from_runs(text: &Rope, body: &Range<BufferOffset>, runs: &[Run]) -> Option<Self> {
-        Self::from_styled_ranges(text, body, runs.iter().map(|r| (r.range.clone(), r.style)))
-    }
-
-    /// Extracts the code body from arbitrary `(range, style)` runs clipped to a CST
-    /// `CodeBody` range `body`, skipping `SYNTAX` container prefixes and fences while
-    /// preserving per-segment buffer mappings.
-    #[must_use]
-    pub(crate) fn from_styled_ranges(
-        text: &Rope,
-        body: &Range<BufferOffset>,
-        runs: impl IntoIterator<Item = (Range<BufferOffset>, RunStyle)>,
-    ) -> Option<Self> {
-        let mut content = String::new();
-        let mut segments: Vec<CodeSegment> = Vec::new();
-        for (run_range, style) in runs {
-            if !style.contains(RunStyle::CODE) || style.contains(RunStyle::SYNTAX) {
-                continue;
-            }
-            let buffer = run_range.start.max(body.start)..run_range.end.min(body.end);
-            if buffer.start >= buffer.end {
-                continue;
-            }
-            let start = content.len();
-            content.push_str(&text.slice(buffer.clone()));
-            let code = start..content.len();
-            if let Some(prev) = segments.last_mut()
-                && prev.code.end == code.start
-                && prev.buffer.end == buffer.start
-            {
-                prev.code.end = code.end;
-                prev.buffer.end = buffer.end;
-            } else {
-                segments.push(CodeSegment { code, buffer });
-            }
-        }
-        while content.ends_with(['\n', '\r']) {
-            content.pop();
-            if let Some(last) = segments.last_mut() {
-                last.code.end = last.code.end.saturating_sub(1);
-                last.buffer.end = BufferOffset::new(last.buffer.end.get().saturating_sub(1));
-                if last.code.is_empty() {
-                    segments.pop();
-                }
-            }
-        }
-        if !within_limits(&content) {
-            return None;
-        }
-        Some(Self {
-            content: Arc::from(content),
-            segments: Arc::from(segments),
-        })
-    }
-
-    /// Builds a [`CodeSource`] directly from contiguous code text anchored at `origin`.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) fn from_plain(code: &str, origin: BufferOffset) -> Option<Self> {
-        let trimmed = code.trim_end_matches(['\n', '\r']);
-        if !within_limits(trimmed) {
-            return None;
-        }
-        let len = trimmed.len();
-        Some(Self {
-            content: Arc::from(trimmed),
-            segments: Arc::from([CodeSegment {
-                code: 0..len,
-                buffer: origin..(origin + len),
-            }]),
-        })
-    }
-
-    /// Maps one code-local UTF-8 byte range to document buffer ranges, splitting cleanly
-    /// across container prefixes (blockquotes, lists, callouts).
-    #[must_use]
-    pub(crate) fn map_scope(&self, range: &Range<usize>, scope: CodeScope) -> Vec<BufferScopeSpan> {
-        let mut mapped: Vec<BufferScopeSpan> = Vec::new();
-        for segment in self.segments.iter() {
-            let start = range.start.max(segment.code.start);
-            let end = range.end.min(segment.code.end);
-            if start >= end {
-                continue;
-            }
-            let buf_start = segment.buffer.start + (start - segment.code.start);
-            let buf_end = segment.buffer.start + (end - segment.code.start);
-            if let Some(prev) = mapped.last_mut()
-                && prev.scope == scope
-                && prev.range.end == buf_start
-            {
-                prev.range.end = buf_end;
-            } else {
-                mapped.push(BufferScopeSpan {
-                    range: buf_start..buf_end,
-                    scope,
-                });
-            }
-        }
-        mapped
-    }
-}
-
-fn within_limits(content: &str) -> bool {
-    !content.is_empty()
-        && content.len() <= MAX_CODE_BYTES
-        && !content
-            .as_bytes()
-            .split(|byte| *byte == b'\n')
-            .any(|line| line.len() > MAX_CODE_LINE_BYTES)
-}
-
-/// Finds the literal `SyntaxKind::CodeBody` range beneath a top-level CST block,
-/// including fenced blocks nested inside quotes, lists, or callouts.
-#[cfg(test)]
-#[must_use]
-pub(crate) fn code_body_range(block: &RedNode) -> Option<Range<BufferOffset>> {
-    let mut stack = vec![block.clone()];
-    while let Some(node) = stack.pop() {
-        if node.kind() == SyntaxKind::CodeBody {
-            return Some(node.range());
-        }
-        let mut children: Vec<_> = node.child_nodes().collect();
-        stack.extend(children.drain(..).rev());
-    }
-    None
-}
-
-/// Finds the literal `SyntaxKind::CodeBody` range beneath `block` that lies within
-/// `leaf_range`, disambiguating containers (blockquotes, lists, callouts) holding
-/// multiple fenced code blocks.
-#[must_use]
-pub(crate) fn code_body_range_in(
-    block: &RedNode,
-    leaf_range: &Range<BufferOffset>,
-) -> Option<Range<BufferOffset>> {
-    let mut stack = vec![block.clone()];
-    while let Some(node) = stack.pop() {
-        let range = node.range();
-        if range.end <= leaf_range.start || range.start >= leaf_range.end {
-            continue;
-        }
-        if node.kind() == SyntaxKind::CodeBody
-            && range.start >= leaf_range.start
-            && range.end <= leaf_range.end
-        {
-            return Some(range);
-        }
-        let mut children: Vec<_> = node.child_nodes().collect();
-        stack.extend(children.drain(..).rev());
-    }
-    None
 }
 
 /// One semantic highlight span over code-local UTF-8 byte offsets.
@@ -404,13 +231,48 @@ pub(crate) struct HighlightStore {
     inner: Arc<Mutex<Inner>>,
     waker: WakerSlot,
     ready_epoch: Arc<AtomicU64>,
+    budget: Option<Arc<BudgetAccount>>,
 }
 
 impl HighlightStore {
-    /// Creates an empty highlight store.
+    /// Creates an empty highlight store without a shared process memory budget.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    /// Creates an empty highlight store registered against `budget`.
+    #[must_use]
+    pub(crate) fn with_budget(budget: &RichIslandMemoryBudget) -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(Inner::default())),
+            waker: WakerSlot::new(),
+            ready_epoch: Arc::new(AtomicU64::new(0)),
+            budget: Some(Arc::new(budget.register(CacheKind::Highlight))),
+        }
+    }
+
+    /// Returns total bytes accounted across cached syntax highlight entries.
+    #[must_use]
+    pub(crate) fn resident_bytes(&self) -> usize {
+        lock(&self.inner).cache.total_cost()
+    }
+
+    /// Evicts oldest cached highlight entries until resident bytes are at or below `max_bytes`.
+    pub(crate) fn trim_to_bytes(&self, max_bytes: usize) -> usize {
+        let (evicted, remaining) = {
+            let mut inner = lock(&self.inner);
+            let evicted = inner.cache.trim_to_cost(max_bytes);
+            if evicted > 0 {
+                self.ready_epoch.fetch_add(1, Ordering::AcqRel);
+            }
+            (evicted, inner.cache.total_cost())
+        };
+        if let Some(ref acct) = self.budget {
+            acct.set_bytes(remaining);
+        }
+        evicted
     }
 
     /// Monotonic counter incremented whenever any highlight batch lands or clears.
@@ -629,19 +491,32 @@ impl HighlightStore {
             inner.pending.remove(&request.key);
             match outcome {
                 Ok(spans) => {
+                    let cost = spans
+                        .len()
+                        .saturating_mul(std::mem::size_of::<ScopeSpan>())
+                        .saturating_add(request.key.language.len());
                     inner
                         .cache
-                        .finish(request.key, Slot::Ready(Arc::from(spans)));
+                        .finish_with_cost(request.key, Slot::Ready(Arc::from(spans)), cost);
                 }
                 Err(error) => {
                     #[cfg(test)]
                     inner.failed_keys.insert(request.key.clone());
+                    let msg: Arc<str> = Arc::from(error.to_string());
+                    let cost = msg.len().saturating_add(request.key.language.len());
                     inner
                         .cache
-                        .finish(request.key, Slot::Failed(Arc::from(error.to_string())));
+                        .finish_with_cost(request.key, Slot::Failed(msg), cost);
                 }
             }
             changed = true;
+        }
+        let total_cost = changed.then(|| inner.cache.total_cost());
+        drop(inner);
+        if let Some(bytes) = total_cost
+            && let Some(ref acct) = self.budget
+        {
+            acct.set_bytes(bytes);
         }
         if changed {
             self.ready_epoch.fetch_add(1, Ordering::AcqRel);
@@ -669,6 +544,10 @@ impl HighlightStore {
         inner.failed_keys.clear();
         inner.owner_revisions.clear();
         inner.landed.clear();
+        drop(inner);
+        if let Some(ref acct) = self.budget {
+            acct.set_bytes(0);
+        }
         self.ready_epoch.fetch_add(1, Ordering::AcqRel);
     }
 

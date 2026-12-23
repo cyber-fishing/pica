@@ -51,3 +51,29 @@ cargo bench -p pica-markdown --bench markdown --locked -- --measurement-time 1 -
 4. **Mermaid 仍在主线程同步绘制**：`crates/pica-ui/src/rich_islands/mermaid.rs` 在 `view()` 中同步执行图表绘制，尚未移至后台线程。
 
 > **历史数据说明**：2026-11 记录的旧 GPUI 桌面端 RSS（~575–604 MiB）与 `m4_performance` 固定宽度 shaper 数据均来自已归档的 GPUI 版本（`archive/main-gpui`），不再代表当前 Rune 桌面宿主。建立 Rune 桌面端真机基线及与 `quiet-md` 的 10 万 / 100 万字同口径对比测试已排入 [#419](https://github.com/cyber-fishing/pica/issues/419)。
+
+---
+
+## 3. #592 排查更新：macOS 1.5 GiB 常驻内存根因与治理（2026-12-24）
+
+### 3.1 现场取证与根因定位
+对运行中的 macOS `pica-desktop`（v1.0.10，单标签打开）采样显示：`RSS = 186 MiB`，但 `physical_footprint = 1,508 MiB`（`1,581,288,136 B`，峰值 `1.61 GiB`），堆碎片率 `0%`，C 分配器泄漏仅 `128 B`。
+
+- **1,466 MiB（约 95%）来自 `pica-sync` 快照全量常驻**：`WindowSubsystems.sync_panel.snapshots: Vec<SnapshotManifest>` 在首帧即被 `tick_auto_backup` 触发全量加载——即便备份设置面板处于关闭状态且 `auto_backup_on_save == false`。该仓库含 14 个快照、每个约 33 万条记录（`SnapshotEntry` 72 B × `Vec` 容量 `524,288` ≈ 36 MiB/快照，外加每条记录的 `sha256` 与 `path` `String`）。
+- **为何 Linux 回归和旧无头基准未捕获**：Linux 回归工作区无大规模备份快照历史，且旧无头基准仅覆盖编辑器语料、未挂载 `sync_panel` 备份仓库；此外 macOS `physical_footprint` 计入已换出/压缩匿名页，仅看 `RSS`（186 MiB）也会严重低估真实占用。
+
+### 3.2 已落地的修复与护栏
+1. **流式零 `Vec<SnapshotEntry>` 快照解析**（`crates/pica-sync/src/snapshot_io.rs`、`engine.rs`）：新增 `SnapshotSummary` 与流式 `parse_snapshot_summary` / `collect_snapshot_sha256s`（不构造 `Vec<SnapshotEntry>`、不分配 `path` 字符串、重复哈希不分配 `String`）；提供 `count_snapshots`、`list_snapshot_summaries`、`latest_snapshot`，并改造 `plan_backup` / `backup` / `plan_sync` / `garbage_collect` / `plan_garbage_collect` 不再调用 `list_snapshots()`。
+2. **备份面板惰性加载与关闭 Trim**（`crates/pica-ui/src/sync_panel/`）：拆分为 `config_loaded` / `snapshots_loaded` 两阶段，`tick_auto_backup` 仅加载配置；打开备份设置时才拉取 `SnapshotSummary`；关闭且空闲时 `trim_idle_capacity()` 清空并收缩 `snapshots`。实测 10,000 文件 × 15 快照场景下：启动关闭时为 `0` 个 / `0.0 KiB`，打开后为 `15` 个 / `3.3 KiB`（对比 `list_snapshots` 的 `29.6 MiB`），关闭后回落 `0.0 KiB`。
+3. **Rune GPU 预算、代码高亮记账与生命周期回收**：
+   - 在 `prepare_desktop_startup()`（`crates/pica-ui/src/lib.rs`）中仅当 `!rune::is_headless()` 时调用 `ImageCache::set_gpu_budget(Some(rune::GpuBudget { resident: 96 MiB, volatile: 32 MiB }))`，避免无头测试 / pre-device 阶段将图像提交推迟到 `DeferredTail::PreDevice`。
+   - 将 `HighlightStore` 纳入 `RichIslandMemoryBudget`（`CacheKind::Highlight`）。
+   - 在 `crates/pica-ui/src/window/lifecycle.rs` 接入 `.on_active_trim(...)`、`.release_gpu_when_closed()` 以及关闭隐藏窗口时的空闲缓存 Trim。
+   - `[profile.release]` 启用 `lto = "thin"` 与 `strip = "symbols"`（`Cargo.toml`）。
+4. **桌面内存归因遥测扩展**（`crates/pica-ui/src/workbench_host/ipc_save/cli_router.rs`）：`pica status --json` 的 `memory` 字段新增 `rich_island_limit_bytes`、`rich_island_breakdown`、`sync_panel_snapshots_count`、`sync_panel_snapshots_bytes`、`open_documents_bytes`、`rune_image_gpu` 与 `procwatch_gauges`（注：`procwatch::gauges()` 在默认 release 构建下返回空集合，需 debug 或 `release-gauges` 特性）。
+
+### 3.3 已知上游字体基线（本仓暂不修补，单独跟踪）
+- `rune-text`：在堆上持有一份 `PingFangUI.ttc` 副本，约 **58.6 MiB**（`61,489,152 B`，路径 `/System/Library/PrivateFrameworks/FontServices.framework/Versions/A/Resources/Reserved/PingFangUI.ttc`）。
+- `ratex-unicode-font`：通过 `std::fs::read` 在 `OnceLock` 中持有一份 `Arial Unicode.ttf` 副本，约 **22.2 MiB**（`23,281,664 B`，路径 `/System/Library/Fonts/Supplemental/Arial Unicode.ttf`）。
+
+完整三层基准测试命令与实测表格见[性能与内存基准测试报告](perf-memory-benchmark.zh-CN.md)。

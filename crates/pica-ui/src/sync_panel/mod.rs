@@ -46,7 +46,7 @@ use {
     pica_sync::{
         BackendConfig, BackupReport, CONFIG_FILE_NAME, ConflictPolicy,
         DEFAULT_AUTO_BACKUP_INTERVAL_MINS, GcReport, KeyringSyncCredentials, MemorySyncCredentials,
-        RepoSecrets, RestoreReport, SecretSlot, SnapshotManifest, SyncCredentialStore, SyncEngine,
+        RepoSecrets, RestoreReport, SecretSlot, SnapshotSummary, SyncCredentialStore, SyncEngine,
         SyncRepoConfig, SyncReport, open_backend, sha256_hex,
     },
     rune::{Cursor, El, FileDialogOptions, TextEdit, TextStyle, Tx, Waker, col, icon, row, text},

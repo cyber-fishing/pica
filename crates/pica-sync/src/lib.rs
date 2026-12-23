@@ -17,6 +17,7 @@ mod engine;
 mod engine_helpers;
 mod error;
 mod model;
+mod snapshot_io;
 pub mod state_graph;
 
 pub use backend::{LocalDirBackend, S3Backend, SyncBackend, WebDavBackend, open_backend};
@@ -33,6 +34,7 @@ pub use model::{
     SnapshotManifest, SyncConflict, SyncPlan, SyncProgress, SyncRepoConfig, SyncReport,
     default_local_backup_dir,
 };
+pub use snapshot_io::SnapshotSummary;
 
 #[cfg(test)]
 mod tests;

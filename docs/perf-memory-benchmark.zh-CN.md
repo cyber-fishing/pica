@@ -190,3 +190,90 @@ Linux x86_64，Pica release，Xvfb 1200×800，软件渲染。每组重新启动
 单独用同一无头窗口反复打开含 80 张图片的 Markdown，编辑、滚动、关闭共 30 轮。首次空窗为 63.4 MiB，第 11 到 30 轮空闲后 RSS 在 95.0 至 97.4 MiB 之间。30 轮关页后的富内容缓存计数均为 0。这个计数不涵盖字体、布局和分配器保留的内存。
 
 桌面运行时可用 `pica status --json` 观察 `memory` 下的进程 RSS、macOS 物理占用与峰值、UI 历史正文和富内容缓存字节数。平台不支持的进程指标返回 null。各项统计口径有重叠，不应相加。对照启动、开库、保存、关闭文档四个阶段时，应比较同一进程的同一指标。使用 `perf_memory_bench <workspace> --cycles 5 --close-wait 0 <file.md>` 可在同一无头窗口重复开关文档，返回每轮测量的 JSON 数组。`after_rest_rss_bytes` 记录退出动画推进 30 帧、Rune 执行空闲清理后的 RSS。无头基准不包含桌面 GPU 和真实磁盘历史。
+
+---
+
+## 6. #592 三层基准体系与 macOS Release 实测（2026-12-24）
+
+> 测试环境：`macOS-27.3-arm64-arm-64bit`（基线提交 `0ed5c963`），release profile（`lto = "thin"`、`strip = "symbols"`）。根因取证与上游字体基线见[全链路内存基线](memory-baseline.zh-CN.md)。
+
+### 6.1 三层基准命令
+
+```bash
+# 1. pica-sync 引擎 Criterion 基准（2,000 文件 × 10 快照）
+cargo bench --locked -p pica-sync --bench sync_perf -- --measurement-time 1 --warm-up-time 0.2 --sample-size 10
+
+# 2. 工作台无头套件 + SyncPanelState 启动惰性 + pica-sync 内存基准（支持 --scenarios / --compare）
+python3 scripts/bench-perf-memory.py --close-wait 2 --json /tmp/pica-bench-after.json
+python3 scripts/bench-perf-memory.py --skip-build --scenarios 100k_plain,sync_baseline --close-wait 1 --compare /tmp/pica-bench-after.json
+
+# 3. 桌面端实进程归因与隔离启动基准
+python3 scripts/desktop_memory_bench.py --attach --os-detail
+python3 scripts/desktop_memory_bench.py --launch --background --seed-backups 5 --seed-files 500 \
+  --desktop-bin target/release/pica-desktop --pica-bin target/release/pica-desktop
+```
+
+### 6.2 `SyncPanelState` 启动惰性加载基准（10,000 文件 × 15 快照）
+
+| 阶段 | 耗时 | 快照数量 | 摘要堆内存 | Footprint | RSS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 启动（面板关闭） | 6.4 ms | 0 | 0.0 KiB | 28.1 MiB | 34.6 MiB |
+| 打开备份设置 | 31.3 ms | 15 | 3.3 KiB | 28.2 MiB | 34.7 MiB |
+| 关闭并 Trim | — | 0 | 0.0 KiB | 28.2 MiB | — |
+
+### 6.3 `pica-sync` 引擎基准
+
+**独立 release 内存采样（10,000 文件 × 15 快照）：**
+
+| 操作 | 耗时 | Δ Footprint | 驻留堆估算 | 峰值 Footprint | 计数 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `count_snapshots` | 8.68 ms | 0.0 KiB | 0.0 KiB | 21.5 MiB | 15 |
+| `list_snapshot_summaries` | 23.96 ms | 0.0 KiB | 3.3 KiB | 21.5 MiB | 15 |
+| `list_snapshots` | 26.42 ms | 18.8 MiB | 29.6 MiB | 40.3 MiB | 15 |
+| `latest_snapshot` | 9.70 ms | 0.0 KiB | 2.0 MiB | 40.3 MiB | 10,000 |
+| `plan_backup_unchanged` | 41.06 ms | 944.0 KiB | N/A | 40.3 MiB | 10,000 |
+| `backup_incremental_1_file` | 76.38 ms | 304.0 KiB | N/A | 40.3 MiB | 10,000 |
+| `plan_sync_clean` | 45.39 ms | 528.0 KiB | N/A | 40.3 MiB | 0 |
+| `plan_garbage_collect` | 65.86 ms | 800.0 KiB | N/A | 40.3 MiB | 11 |
+
+**Criterion 基准（`pica_sync_2000x10`，2,000 文件 × 10 快照）：**
+
+| 操作 | 中位耗时 | 置信区间 |
+| --- | ---: | ---: |
+| `count_snapshots` | 3.90 ms | [3.89, 3.92] ms |
+| `list_snapshot_summaries` | 6.04 ms | [6.03, 6.05] ms |
+| `list_snapshots` | 6.49 ms | [6.48, 6.49] ms |
+| `latest_snapshot` | 4.14 ms | [4.13, 4.16] ms |
+| `plan_backup_unchanged` | 9.52 ms | [9.46, 9.61] ms |
+| `plan_sync_clean` | 10.47 ms | [10.30, 10.83] ms |
+| `plan_garbage_collect_keep_5` | 18.73 ms | [18.35, 19.15] ms |
+
+### 6.4 六场景无头工作台实测（含 P50/P95/P99、`tab_switch` 与 Footprint）
+
+| 语料 / 场景 | 字符数 | CST (B/char) | 冷启动 | 打开+首帧 | 输入 P50/P95/P99 | 退格 P50/P95/P99 | 滚动 P50/P95/P99 | 切标签 P50/P95/P99 | 峰值 RSS | 峰值 Footprint | 关闭后 Footprint | Rest 后 Footprint |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `100k_plain` | 107,386 | 1.17 | 172.4 ms | 41.7 ms | 0.73 / 1.28 / 1.98 ms | 0.69 / 1.83 / 2.09 ms | 0.87 / 1.37 / 2.33 ms | N/A | 151.0 MiB | 96.6 MiB | 96.6 MiB | 96.7 MiB |
+| `1m_long` | 1,089,069 | 0.85 | 50.4 ms | 51.9 ms | 3.04 / 5.56 / 5.94 ms | 3.08 / 3.66 / 6.10 ms | 2.88 / 3.72 / 9.31 ms | N/A | 358.5 MiB | 301.9 MiB | 302.0 MiB | 302.0 MiB |
+| `multi_table_math` | 19,106 | 2.17 | 48.6 ms | 23.1 ms | 0.92 / 1.26 / 2.03 ms | 0.89 / 1.89 / 1.97 ms | 0.85 / 1.48 / 2.49 ms | N/A | 155.5 MiB | 98.5 MiB | 98.6 MiB | 98.7 MiB |
+| `multi_image` | 904 | 5.87 | 51.7 ms | 15.9 ms | 0.68 / 1.11 / 2.26 ms | 0.66 / 1.95 / 2.01 ms | 0.00 / 0.28 / 0.76 ms | N/A | 136.6 MiB | 85.8 MiB | 85.9 MiB | 86.0 MiB |
+| `multi_tab_4_notes` | 1,176 | 12.02 | 52.3 ms | 16.7 ms | 0.78 / 1.16 / 2.07 ms | 0.76 / 1.86 / 1.90 ms | 0.00 / 0.25 / 3.20 ms | 0.97 / 1.82 / 4.43 ms | 138.5 MiB | 84.9 MiB | 85.0 MiB | 85.1 MiB |
+| `album` | 21,465 | 4.40 | 33.2 ms | 17.7 ms | 1.44 / 2.73 / 2.95 ms | 1.44 / 2.76 / 2.83 ms | 1.33 / 2.03 / 3.24 ms | N/A | 151.7 MiB | 98.7 MiB | 98.8 MiB | 98.8 MiB |
+
+同期 `memory_baseline` Green CST 密度：`rich_10_mib` **3.65** B/source-byte（377.0 ms）、`500_tables` **1.57**（3.7 ms）、`dense_cjk_emoji` **3.25**（4.5 ms）、`single_block_edits` **0.50**（24.5 ms）。`1m_long` 连续输入 P50 `3.04 ms` / P95 `5.56 ms`、退格 P50 `3.08 ms`（均已低于 `quiet-md` 公开基线 5.06 / 5.78 / 4.99 ms），滚动 P50 `2.88 ms`。
+
+### 6.5 隔离桌面端启动归因与产物体积
+
+使用 `desktop_memory_bench.py --launch --background --seed-backups 5 --seed-files 500` 启动隔离 `pica-desktop`（冷启动就绪 **`132.2 ms`**，运行 2 s 后通过 `daemon stop` 干净退出）：
+
+| 指标 | 占用 |
+| --- | ---: |
+| Physical Footprint | 24.7 MiB |
+| Peak Physical Footprint | 26.6 MiB |
+| RSS | 86.2 MiB |
+| Rich Islands 总计（Media / Math / Mermaid / PDF / Highlight） | 0.0 KiB |
+| Sync Panel 快照摘要（预置 500 文件 × 5 快照） | **0 个 / 0.0 KiB** |
+| 历史记录 UI 正文 / 已打开文档 Rope + Green CST | 0.0 KiB |
+| Rune Image GPU（resident / volatile / tail / textures） | 0.0 KiB / 0.0 KiB / 0.0 KiB / 0 |
+| 未归因（Rune / 系统字体 / GPU / 分配器等） | 24.7 MiB |
+
+发布产物体积（`lto = "thin"`、`strip = "symbols"`）：`target/release/pica-desktop` 为 **`99M`**，Mach-O `__TEXT` 段 `98,484,224 B`（98.48 MB，其中 `__text` `77,107,860 B`、`__const` `7,334,216 B`、`__eh_frame` `8,625,624 B`）。

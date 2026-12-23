@@ -89,6 +89,7 @@ pub(crate) fn app(mut state: WorkbenchState) -> App<WorkbenchState> {
         .wheel_glide(true)
         .wheel_curve(rune::WheelCurve::FastStart)
         .trim_c_heap_at_rest(true)
+        .on_active_trim(active_trim)
         .on_ready(move |_window_handle| {
             first_frame_ready.store(true, std::sync::atomic::Ordering::Release);
             if let Some(age) = rune::process_age() {
@@ -109,9 +110,13 @@ pub(crate) fn app(mut state: WorkbenchState) -> App<WorkbenchState> {
         .on_reopen(reopen_request)
         .on_quit_request_with_reason(quit_request);
     if start_background {
-        app = app.windowless().keep_running().accessory();
+        app = app
+            .windowless()
+            .keep_running()
+            .release_gpu_when_closed()
+            .accessory();
     } else if enable_keep_running {
-        app = app.keep_running();
+        app = app.keep_running().release_gpu_when_closed();
     }
     if register_global_hotkey {
         app = app.global_shortcut_named(
@@ -132,6 +137,15 @@ pub(crate) fn app(mut state: WorkbenchState) -> App<WorkbenchState> {
     }
     *app_handle_slot.borrow_mut() = Some(handle);
     app
+}
+
+fn active_trim(state: &mut WorkbenchState, _tx: &mut Tx) -> bool {
+    state.app.islands.trim_idle_capacity();
+    let _ = state.app.islands.enforce_memory_budget();
+    for window in state.windows.values_mut() {
+        window.sub.sync_panel.trim_idle_capacity();
+    }
+    false
 }
 
 fn handle_global_quick_note(state: &mut WorkbenchState, tx: &mut Tx) {
@@ -171,6 +185,10 @@ pub(crate) fn primary_window_closed(state: &mut WorkbenchState, tx: &mut Tx) {
     }
     if state.should_keep_running_on_close() {
         state.app.main_window_visible = false;
+        state.app.islands.trim_idle_capacity();
+        for window in state.windows.values_mut() {
+            window.sub.sync_panel.trim_idle_capacity();
+        }
         let has_secondary_window = state.windows.keys().any(|k| k != MAIN_WINDOW_KEY);
         if !has_secondary_window {
             state.set_dock_icon_visible(false);
