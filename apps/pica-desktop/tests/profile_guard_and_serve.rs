@@ -18,11 +18,24 @@ use std::time::{Duration, Instant};
 struct TempDirGuard(PathBuf);
 
 impl TempDirGuard {
-    fn new(prefix: &str) -> Self {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let dir = std::env::temp_dir().join(format!("{prefix}-{}-{nanos}", std::process::id()));
+    fn new(_prefix: &str) -> Self {
+        static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // Keep Unix domain socket paths well below macOS's 104-byte `SUN_LEN`
+        // limit (where `std::env::temp_dir()` is `/var/folders/.../T`, ~49 bytes).
+        #[cfg(unix)]
+        let base = {
+            let short = Path::new("/tmp");
+            if short.is_dir() {
+                short.to_path_buf()
+            } else {
+                std::env::temp_dir()
+            }
+        };
+        #[cfg(not(unix))]
+        let base = std::env::temp_dir();
+        let dir = base.join(format!("pica-t-{}-{seq}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("create temp dir");
         Self(dir)
     }
@@ -189,7 +202,11 @@ fn desktop_serve_binary_succeeds_when_isolated_and_cleans_up_on_owner_shutdown()
         if let Some(child) = guard.0.as_mut()
             && let Ok(Some(status)) = child.try_wait()
         {
-            panic!("pica-desktop --serve exited early: {status}");
+            let mut err_buf = String::new();
+            if let Some(mut stderr) = child.stderr.take() {
+                let _ = stderr.read_to_string(&mut err_buf);
+            }
+            panic!("pica-desktop --serve exited early: {status}, stderr={err_buf}");
         }
         thread::sleep(Duration::from_millis(20));
     }
@@ -262,6 +279,15 @@ fn desktop_serve_binary_succeeds_with_explicit_allow_user_data_opt_in() {
     let discovery = ipc.join("desktop.http.json");
     let deadline = Instant::now() + Duration::from_secs(5);
     while !discovery.exists() && Instant::now() < deadline {
+        if let Some(child) = guard.0.as_mut()
+            && let Ok(Some(status)) = child.try_wait()
+        {
+            let mut err_buf = String::new();
+            if let Some(mut stderr) = child.stderr.take() {
+                let _ = stderr.read_to_string(&mut err_buf);
+            }
+            panic!("pica-desktop --serve opt-in exited early: {status}, stderr={err_buf}");
+        }
         thread::sleep(Duration::from_millis(20));
     }
     assert!(

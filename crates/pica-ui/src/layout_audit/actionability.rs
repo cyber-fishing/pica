@@ -77,11 +77,20 @@ fn is_floating_covering_overlay(el: &ElementInfo) -> bool {
         || k.ends_with("-menu")
         || k.ends_with("-backdrop")
         || k.ends_with("-overlay")
+        || k.ends_with("-scrim")
         || k.starts_with("toast-")
         || k.starts_with("live-task-")
         || k == "top-center-toast-anchor"
         || k == crate::status_chrome::NOTICE_POPOVER_KEY
         || k == crate::export_panel::EXPORT_PANEL_KEY
+}
+
+fn is_active_popover_card(el: &ElementInfo) -> bool {
+    let k = key_of(el);
+    let base = k.strip_suffix("-content").unwrap_or(k);
+    crate::ui_layers::ActivePopoverLayer::ALL
+        .iter()
+        .any(|layer| layer.matches_root_element(base, el.role))
 }
 
 fn find_topmost_modal_card<'a>(live: &[&'a ElementInfo]) -> Option<&'a ElementInfo> {
@@ -91,25 +100,22 @@ fn find_topmost_modal_card<'a>(live: &[&'a ElementInfo]) -> Option<&'a ElementIn
         if r.w < 40.0 || r.h < 40.0 {
             return false;
         }
+        if is_active_popover_card(el) {
+            return false;
+        }
         MODAL_CARD_KEYS.contains(&k)
             || (matches!(el.role, "dialog" | "alertdialog")
                 && !MODAL_BACKDROP_KEYS.contains(&k)
                 && !k.ends_with("-backdrop")
-                && !k.ends_with("-overlay"))
+                && !k.ends_with("-overlay")
+                && !k.ends_with("-scrim"))
     })
 }
 
 fn find_topmost_popover_card<'a>(live: &[&'a ElementInfo]) -> Option<&'a ElementInfo> {
     live.iter().rev().copied().find(|el| {
-        let k = key_of(el);
-        let base = k.strip_suffix("-content").unwrap_or(k);
         let r = AuditRect::from_raw(el.visible);
-        if r.w < 32.0 || r.h < 24.0 {
-            return false;
-        }
-        crate::ui_layers::ActivePopoverLayer::ALL
-            .iter()
-            .any(|layer| layer.matches_root_element(base, el.role))
+        r.w >= 32.0 && r.h >= 24.0 && is_active_popover_card(el)
     })
 }
 
@@ -234,6 +240,7 @@ pub(crate) fn audit_pointer_actionability<S: 'static>(
                     let hit_k = hit.key().unwrap_or("");
                     if !is_descendant_or_self(hit.path(), &modal.path)
                         && !is_backdrop_key(hit_k)
+                        && !hit_k.starts_with("rune-caption-")
                         && !hit.path().contains("-scrim")
                         && !hit.path().contains("-backdrop")
                         && !hit.path().contains("-overlay")

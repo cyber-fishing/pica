@@ -512,8 +512,10 @@ fn apply_workbench_settings(
 /// Retina scaling are verified locally in milliseconds instead of waiting for OS CI.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum PlatformProfile {
-    /// Linux / Windows CSD (`leading = 0`, `top = 0`, `scale = 1.0`).
+    /// Linux CSD (`leading = 0`, `trailing = 0`, `top = 0`, `scale = 1.0`).
     LinuxCsd,
+    /// Windows native caption buttons (`trailing = 138pt`, `height = TITLEBAR_HEIGHT`, `scale = 1.0`).
+    WindowsCaption,
     /// macOS windowed traffic lights (`leading = 78pt`, `height = TITLEBAR_HEIGHT`, `scale = 1.0`).
     MacWindowed,
     /// macOS native fullscreen with revealed menu bar (`top = 28pt`, `height = TITLEBAR_HEIGHT`, `scale = 1.0`).
@@ -523,8 +525,9 @@ pub(crate) enum PlatformProfile {
 }
 
 impl PlatformProfile {
-    pub(crate) const ALL: [Self; 4] = [
+    pub(crate) const ALL: [Self; 5] = [
         Self::LinuxCsd,
+        Self::WindowsCaption,
         Self::MacWindowed,
         Self::MacFullscreenRevealed,
         Self::MacRetina2x,
@@ -534,25 +537,36 @@ impl PlatformProfile {
     pub(crate) fn chrome_insets(self) -> rune::ChromeInsets {
         let mut insets = rune::ChromeInsets::default();
         match self {
-            Self::LinuxCsd => insets,
+            Self::LinuxCsd => {}
+            Self::WindowsCaption => {
+                insets.height = crate::window::TITLEBAR_HEIGHT;
+                insets.trailing = 138.0;
+            }
             Self::MacWindowed | Self::MacRetina2x => {
                 insets.height = crate::window::TITLEBAR_HEIGHT;
                 insets.leading = 78.0;
-                insets
             }
             Self::MacFullscreenRevealed => {
                 insets.height = crate::window::TITLEBAR_HEIGHT;
                 insets.top = 28.0;
-                insets
             }
         }
+        if cfg!(target_os = "windows") {
+            // On Windows builds, `rune_kit::WindowTitlebar` always renders the 138pt
+            // native minimize/maximize/close caption buttons at the right edge.
+            insets.trailing = insets.trailing.max(138.0);
+        }
+        insets
     }
 
     #[must_use]
     pub(crate) const fn scale(self) -> f32 {
         match self {
             Self::MacRetina2x => 2.0,
-            Self::LinuxCsd | Self::MacWindowed | Self::MacFullscreenRevealed => 1.0,
+            Self::LinuxCsd
+            | Self::WindowsCaption
+            | Self::MacWindowed
+            | Self::MacFullscreenRevealed => 1.0,
         }
     }
 
@@ -560,6 +574,7 @@ impl PlatformProfile {
     pub(crate) const fn label(self) -> &'static str {
         match self {
             Self::LinuxCsd => "linux-csd",
+            Self::WindowsCaption => "windows-caption",
             Self::MacWindowed => "mac-windowed",
             Self::MacFullscreenRevealed => "mac-fullscreen",
             Self::MacRetina2x => "mac-retina-2x",
