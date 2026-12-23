@@ -60,6 +60,7 @@ pub(crate) fn rich_icon_button_with_visibility<S: 'static>(
     on_press: impl Fn(&mut S, &mut Tx) + 'static,
 ) -> El {
     let mut btn = button_base(key, tooltip.clone(), theme)
+        .motion(rune::Spring::NONE)
         .help(tooltip)
         .preserve_focus_on_press(true)
         .size(22.0, 22.0)
@@ -130,6 +131,7 @@ where
     let visible = spec.visible_at_rest || spec.edit_active;
     let mut bar = row()
         .key(format!("rich-obj-bar-{}", spec.key_stem))
+        .motion(rune::Spring::NONE)
         .items_center()
         .gap(2.0)
         .shrink_by(0.0);

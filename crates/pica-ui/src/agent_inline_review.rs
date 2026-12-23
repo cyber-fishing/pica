@@ -88,108 +88,7 @@ pub(crate) enum DiffOp {
     Insert(String),
 }
 
-/// Tokenizes prose into Latin/numeric words, whitespace runs, punctuation, and
-/// individual CJK/emoji clusters so word-level diffs pinpoint exact edits in
-/// both English and Chinese text without highlighting whole paragraphs.
-fn tokenize_editorial(text: &str) -> Vec<&str> {
-    let mut tokens = Vec::new();
-    let mut chars = text.char_indices().peekable();
-    while let Some((start, ch)) = chars.next() {
-        if ch.is_ascii_alphanumeric() || ch == '_' {
-            let mut end = start + ch.len_utf8();
-            while let Some(&(idx, next)) = chars.peek() {
-                if next.is_ascii_alphanumeric() || next == '_' {
-                    end = idx + next.len_utf8();
-                    chars.next();
-                } else {
-                    break;
-                }
-            }
-            tokens.push(&text[start..end]);
-        } else if ch.is_whitespace() && ch != '\n' {
-            let mut end = start + ch.len_utf8();
-            while let Some(&(idx, next)) = chars.peek() {
-                if next.is_whitespace() && next != '\n' {
-                    end = idx + next.len_utf8();
-                    chars.next();
-                } else {
-                    break;
-                }
-            }
-            tokens.push(&text[start..end]);
-        } else {
-            // Individual CJK ideographs, punctuation, newlines, and symbols each get
-            // exact character-level diff precision.
-            tokens.push(&text[start..start + ch.len_utf8()]);
-        }
-    }
-    tokens
-}
-
-/// Computes a merged word/CJK-level editorial diff between `before` and `after`
-/// using `similar`'s Myers algorithm (no DP table size ceiling).
-#[must_use]
-pub(crate) fn diff_editorial_tokens(before: &str, after: &str) -> Vec<DiffOp> {
-    if before == after {
-        return if before.is_empty() {
-            Vec::new()
-        } else {
-            vec![DiffOp::Equal(before.to_owned())]
-        };
-    }
-    if before.is_empty() {
-        return vec![DiffOp::Insert(after.to_owned())];
-    }
-    if after.is_empty() {
-        return vec![DiffOp::Delete(before.to_owned())];
-    }
-
-    let a = tokenize_editorial(before);
-    let b = tokenize_editorial(after);
-    let mut ops: Vec<DiffOp> = Vec::new();
-    let push_slice = |ops: &mut Vec<DiffOp>, kind: u8, slice: &[&str]| {
-        if slice.is_empty() {
-            return;
-        }
-        let joined: String = slice.iter().copied().collect();
-        match (ops.last_mut(), kind) {
-            (Some(DiffOp::Equal(s)), 0) => s.push_str(&joined),
-            (Some(DiffOp::Delete(s)), 1) => s.push_str(&joined),
-            (Some(DiffOp::Insert(s)), 2) => s.push_str(&joined),
-            (_, 0) => ops.push(DiffOp::Equal(joined)),
-            (_, 1) => ops.push(DiffOp::Delete(joined)),
-            _ => ops.push(DiffOp::Insert(joined)),
-        }
-    };
-
-    for op in similar::capture_diff_slices(similar::Algorithm::Myers, &a, &b) {
-        match op {
-            similar::DiffOp::Equal { old_index, len, .. } => {
-                push_slice(&mut ops, 0, &a[old_index..old_index + len]);
-            }
-            similar::DiffOp::Delete {
-                old_index, old_len, ..
-            } => {
-                push_slice(&mut ops, 1, &a[old_index..old_index + old_len]);
-            }
-            similar::DiffOp::Insert {
-                new_index, new_len, ..
-            } => {
-                push_slice(&mut ops, 2, &b[new_index..new_index + new_len]);
-            }
-            similar::DiffOp::Replace {
-                old_index,
-                old_len,
-                new_index,
-                new_len,
-            } => {
-                push_slice(&mut ops, 1, &a[old_index..old_index + old_len]);
-                push_slice(&mut ops, 2, &b[new_index..new_index + new_len]);
-            }
-        }
-    }
-    ops
-}
+pub(crate) use block_diff::diff_editorial_tokens;
 
 /// Unified target address cycled by the editor review bar's `↑` / `↓` controls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -224,6 +123,7 @@ pub(crate) struct InlineReviewStore {
     active_proposal_target: Option<ReviewNavTarget>,
     nav_cursor_visited: bool,
     view_mode: InlineDiffViewMode,
+    view_prefs: block_diff::ReviewViewPrefs,
     hunks: Vec<InlineChangeHunk>,
     conflicts: conflicts::InlineConflictStore,
     /// Documents that had at least one `in_memory_only` Agent edit kept or pending
@@ -251,6 +151,33 @@ impl InlineReviewStore {
             self.view_mode = mode;
             self.generation = self.generation.saturating_add(1);
         }
+    }
+
+    pub(crate) fn is_source_mode(&self, target: ReviewNavTarget) -> bool {
+        self.view_prefs.is_source_mode(target)
+    }
+
+    pub(crate) fn toggle_source_mode(&mut self, target: ReviewNavTarget) {
+        self.view_prefs.toggle_source_mode(target);
+        self.generation = self.generation.saturating_add(1);
+    }
+
+    pub(crate) fn is_unchanged_expanded(&self, target: ReviewNavTarget, hunk_idx: usize) -> bool {
+        self.view_prefs.is_unchanged_expanded(target, hunk_idx)
+    }
+
+    pub(crate) fn toggle_unchanged(&mut self, target: ReviewNavTarget, hunk_idx: usize) {
+        self.view_prefs.toggle_unchanged(target, hunk_idx);
+        self.generation = self.generation.saturating_add(1);
+    }
+
+    pub(crate) fn is_overflow_expanded(&self, target: ReviewNavTarget) -> bool {
+        self.view_prefs.is_overflow_expanded(target)
+    }
+
+    pub(crate) fn toggle_overflow(&mut self, target: ReviewNavTarget) {
+        self.view_prefs.toggle_overflow(target);
+        self.generation = self.generation.saturating_add(1);
     }
     /// Monotonic generation bumped on every hunk record, keep, or revert.
     #[must_use]
@@ -369,6 +296,7 @@ impl InlineReviewStore {
             self.active_proposal_target = None;
             self.nav_cursor_visited = false;
         }
+        self.view_prefs.clear_proposal(proposal_id);
         self.generation = self.generation.saturating_add(1);
     }
 
@@ -658,8 +586,10 @@ impl InlineReviewStore {
     }
 }
 
+pub(crate) mod block_diff;
 mod collision;
 mod conflicts;
+mod inline_atoms;
 mod proposals;
 mod resolution;
 

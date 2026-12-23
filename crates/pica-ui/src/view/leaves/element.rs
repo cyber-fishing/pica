@@ -94,7 +94,9 @@ pub(in crate::view) fn leaf_element(
     code_overlay: Option<CodeBlockOverlayCtx>,
     code_rich_actions: Option<(bool, El)>,
     source_start_line: Option<usize>,
+    source_bookmarked_lines: &[usize],
     user_sans_family: Option<&str>,
+    heading_fold: Option<heading::HeadingFoldSlot<'_>>,
 ) -> El {
     let LeafDisplay {
         text: content,
@@ -353,7 +355,13 @@ pub(in crate::view) fn leaf_element(
             header_trailing = header_trailing.child(bar);
         }
         header = header.child(header_trailing);
-        card = card.hover_group().child(header);
+        card = card
+            .hover_group()
+            .hover_delays(
+                std::time::Duration::ZERO,
+                std::time::Duration::from_millis(140),
+            )
+            .child(header);
         if code_folded {
             let summary_text =
                 crate::i18n::tr_fmt!("code.folded_lines", count => content_line_count);
@@ -462,6 +470,7 @@ pub(in crate::view) fn leaf_element(
             sheet,
             leaf_revealed,
             window_key,
+            heading_fold,
         )
     } else if is_live
         && !in_quote
@@ -488,9 +497,17 @@ pub(in crate::view) fn leaf_element(
         p.child(element)
     } else if let Some(start_line) = source_start_line {
         let line_labels: Vec<String> = (start_line..start_line + content_line_count)
-            .map(|n| n.to_string())
+            .map(|n| {
+                if source_bookmarked_lines.contains(&n) {
+                    format!("◆ {n}")
+                } else {
+                    n.to_string()
+                }
+            })
             .collect();
-        let gutter_color = if caret_at.is_some() {
+        let gutter_color = if !source_bookmarked_lines.is_empty() {
+            theme.accent
+        } else if caret_at.is_some() {
             theme.ink.alpha(0.82)
         } else {
             theme.muted.alpha(0.62)

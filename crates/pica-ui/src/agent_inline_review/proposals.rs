@@ -28,6 +28,14 @@ pub(crate) struct InlineProposalHunkSnapshot {
     pub before_text: String,
     /// Proposed replacement text from the Agent.
     pub after_text: String,
+    /// Enclosing complete top-level CST block range for rich visual rendering.
+    pub block_range: Range<BufferOffset>,
+    /// Complete enclosing block(s) Markdown before this edit.
+    pub block_before: String,
+    /// Complete enclosing block(s) Markdown after this edit.
+    pub block_after: String,
+    /// Byte offset of `range.start` relative to `block_range.start`.
+    pub edit_prefix_bytes: usize,
 }
 
 /// Immutable per-frame snapshot of one file-level staged proposal
@@ -78,6 +86,8 @@ pub(crate) fn proposal_hunks_for_doc(
         for (edit_index, edit) in edits.iter().enumerate() {
             let clamped = clamp_offset_range(edit.range.clone(), end);
             let before_text = document.text().slice(clamped.clone()).into_owned();
+            let (block_range, block_before, block_after, edit_prefix_bytes) =
+                super::block_diff::expand_to_block_context(document, &clamped, &edit.replacement);
             out.push(InlineProposalHunkSnapshot {
                 proposal_id: proposal.id.get(),
                 edit_index,
@@ -86,6 +96,10 @@ pub(crate) fn proposal_hunks_for_doc(
                 range: clamped,
                 before_text,
                 after_text: edit.replacement.clone(),
+                block_range,
+                block_before,
+                block_after,
+                edit_prefix_bytes,
             });
         }
     }

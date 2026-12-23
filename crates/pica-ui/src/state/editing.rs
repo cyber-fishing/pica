@@ -443,6 +443,7 @@ impl WindowViewMut<'_> {
     /// image bytes (when `note_media` is enabled) -> HTML in Live mode -> plain text.
     /// Returns encoded PNG bytes if the host should run background `MediaImportHost`.
     pub fn paste_clipboard(&mut self, content: &rune::ClipboardContent) -> Option<Vec<u8>> {
+        let plain_only = std::mem::take(&mut self.window.sub.pending_plain_paste);
         if self.is_read_only() {
             return None;
         }
@@ -458,14 +459,18 @@ impl WindowViewMut<'_> {
             .enabled(pica_workbench::plugins::ids::NOTE_MEDIA);
         let outcome = {
             let (document, pane) = self.document_and_pane(id)?;
-            crate::clipboard::resolve_paste(
-                document,
-                pane,
-                pane.projection(),
-                is_markdown,
-                note_media_enabled,
-                content,
-            )
+            if plain_only {
+                crate::clipboard::resolve_plain_paste(document, pane, content)
+            } else {
+                crate::clipboard::resolve_paste(
+                    document,
+                    pane,
+                    pane.projection(),
+                    is_markdown,
+                    note_media_enabled,
+                    content,
+                )
+            }
         };
         match outcome {
             crate::clipboard::PasteOutcome::ImportImagePng(bytes) => Some(bytes),

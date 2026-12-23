@@ -400,6 +400,21 @@ impl TestWorkbench {
         let (temp, state, _) = self.into_state_and_ids();
         TestRuntime::boot_ime_app_from(Some(temp), state, size, dark)
     }
+
+    /// Boots the isolated `--components` design system gallery in a strict headless Rune runtime.
+    pub(crate) fn component_gallery(
+        size: (f32, f32),
+        dark: bool,
+    ) -> Runtime<crate::component_gallery::ComponentGalleryState> {
+        let mut rt =
+            crate::component_gallery::gallery_app().headless_runtime(size, Env::new(dark, 1.0));
+        rt.set_paint_keep_strict(true);
+        rt.set_strict_keys(true);
+        rt.enable_key_warnings();
+        rt.frame(0.0);
+        rt.frame(FRAME_DT);
+        rt
+    }
 }
 
 #[inline(never)]

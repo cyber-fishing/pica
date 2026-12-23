@@ -8,9 +8,7 @@
 #[cfg(test)]
 use pica_settings::TypographySettings;
 use pica_settings::{AccentPalette, rose_oklch};
-use rune::{
-    Color, Cursor, El, Key, KeyEvent, Shadow, Spring, TextStyle, Tx, el, oklch, oklcha, row, text,
-};
+use rune::{Color, Cursor, El, Key, KeyEvent, Spring, TextStyle, Tx, el, oklch, oklcha, row, text};
 use rune_kit::{BadgeMetrics, CalloutMetrics, Kit, Motion, PaletteFocus, PaletteSeed, Radius};
 use rune_mermaid::DiagramStyle;
 
@@ -53,9 +51,11 @@ pub enum CodeScope {
     Embedded,
 }
 
-/// Callout admonition family (`[!NOTE]`, `[!TIP]`, `[!WARNING]`, `[!CAUTION]`).
+/// Callout admonition family (`[!NOTE]`, `[!TIP]`, `[!WARNING]`, `[!CAUTION]`, `[!PROOF]`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CalloutFamily {
+    /// Quiet editorial neutral (proof / lemma / derivation / fold / details).
+    Neutral,
     /// Informational note / abstract / info / todo.
     Info,
     /// Tip / hint / success / check / example.
@@ -71,6 +71,7 @@ impl CalloutFamily {
     #[must_use]
     pub fn from_kind(kind: &str) -> Self {
         match kind.to_ascii_lowercase().as_str() {
+            "proof" | "lemma" | "derivation" | "fold" | "details" | "optional" => Self::Neutral,
             "tip" | "hint" | "important" | "success" | "check" | "done" | "example" => {
                 Self::Success
             }
@@ -408,6 +409,12 @@ impl WorkbenchTheme {
     /// Restrained callout label ink and opaque perceptually calibrated tonal surface fill.
     #[must_use]
     pub(crate) fn callout_colors(self, family: CalloutFamily) -> (Color, Color) {
+        if family == CalloutFamily::Neutral {
+            return (
+                self.muted,
+                self.ink.alpha(if self.dark { 0.03 } else { 0.025 }),
+            );
+        }
         let (fl, fc, fh, bl, bc) = match (self.dark, family) {
             (true, CalloutFamily::Info | CalloutFamily::Success) => {
                 (0.715, 0.010, 255.0, 0.275, 0.008)
@@ -419,6 +426,7 @@ impl WorkbenchTheme {
             }
             (false, CalloutFamily::Warning) => (0.465, 0.052, 68.0, 0.976, 0.007),
             (false, CalloutFamily::Danger) => (0.455, 0.060, 24.0, 0.976, 0.007),
+            (_, CalloutFamily::Neutral) => unreachable!(),
         };
         (oklch(fl, fc, fh), oklch(bl, bc, fh))
     }
@@ -619,20 +627,12 @@ impl WorkbenchTheme {
             disclosure: Spring::new(0.3, 0.0),
             ..Motion::default()
         };
-        let shadow_alpha = if self.dark { 0.34 } else { 0.08 };
-        let sh = |y, blur, spread, a| {
-            vec![Shadow {
-                x: 0.0,
-                y,
-                blur,
-                spread,
-                color: Color::BLACK.alpha(a),
-                inset: false,
-            }]
-        };
-        kit.elevation.raised = Vec::new();
-        kit.elevation.floating = sh(6.0, 18.0, -2.0, shadow_alpha * 1.4);
-        kit.elevation.overlay = sh(10.0, 24.0, -4.0, shadow_alpha * 1.6);
+        kit.elevation.raised =
+            crate::elevation::shadows_for(crate::elevation::ElevationLevel::Raised, self.dark);
+        kit.elevation.floating =
+            crate::elevation::shadows_for(crate::elevation::ElevationLevel::Floating, self.dark);
+        kit.elevation.overlay =
+            crate::elevation::shadows_for(crate::elevation::ElevationLevel::Overlay, self.dark);
         kit.metrics.badge = Some(BadgeMetrics {
             radius: 3.0,
             border_width: 0.0,
@@ -711,18 +711,11 @@ pub(crate) fn mix_surface(base: Color, tint: Color, weight: f32) -> Color {
 /// to floating overlays with zero glassmorphism (#583).
 #[must_use]
 pub(crate) fn frosted_surface(element: El, theme: WorkbenchTheme, radius: f32) -> El {
-    element
-        .fill(theme.raised)
-        .radius(radius)
-        .border(1.0, theme.rule)
-        .box_shadow(Shadow {
-            x: 0.0,
-            y: 10.0,
-            blur: 22.0,
-            spread: -4.0,
-            color: Color::BLACK.alpha(if theme.dark { 0.34 } else { 0.12 }),
-            inset: false,
-        })
+    crate::elevation::apply_elevation(
+        element.fill(theme.raised).radius(radius),
+        crate::elevation::ElevationLevel::Floating,
+        theme.dark,
+    )
 }
 
 /// Resolves a built-in [`AccentPalette`] to a perceptually calibrated OKLCH color

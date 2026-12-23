@@ -194,6 +194,8 @@ pub(super) fn prepare_visual<S: WindowHost>(
     });
     let block_count = document.syntax().top_level_count();
     let key_prefix = view.window.active_pane_key_prefix();
+    let collapsed_sections =
+        active_section_folds_for_motion(view.window, id, document, pane, primary.head);
 
     let env = VisualLeafEnv {
         state,
@@ -209,6 +211,7 @@ pub(super) fn prepare_visual<S: WindowHost>(
         sheet: &sheet,
         scale,
         trailing_empty_line,
+        collapsed_sections: collapsed_sections.as_ref(),
     };
 
     let (leaf, previous, next) =
@@ -491,6 +494,7 @@ pub(super) struct VisualLeafEnv<'a, S: WindowHost> {
     pub(super) sheet: &'a crate::layout_engine::DocumentStyleSheet,
     pub(super) scale: f32,
     pub(super) trailing_empty_line: bool,
+    pub(super) collapsed_sections: Option<&'a crate::section_fold::ActiveSectionFolds>,
 }
 
 impl<S: WindowHost> VisualLeafEnv<'_, S> {
@@ -533,6 +537,12 @@ impl<S: WindowHost> VisualLeafEnv<'_, S> {
             let mut idx = anchor_block;
             while idx > 0 {
                 idx -= 1;
+                if self
+                    .collapsed_sections
+                    .is_some_and(|folds| folds.is_block_hidden(idx))
+                {
+                    continue;
+                }
                 if let Some(block) =
                     crate::document::block_snapshot_projected(self.document, self.vp, idx)
                     && let Some(last_leaf) = block.leaves.last()
@@ -544,6 +554,13 @@ impl<S: WindowHost> VisualLeafEnv<'_, S> {
         } else {
             let mut idx = anchor_block + 1;
             while idx < self.block_count {
+                if self
+                    .collapsed_sections
+                    .is_some_and(|folds| folds.is_block_hidden(idx))
+                {
+                    idx += 1;
+                    continue;
+                }
                 if let Some(block) =
                     crate::document::block_snapshot_projected(self.document, self.vp, idx)
                     && let Some(first_leaf) = block.leaves.first()
@@ -580,6 +597,13 @@ pub(super) fn next_seek_neighbour<S: WindowHost>(
     let theme = crate::settings_host::applied_theme(&view, system_dark);
     let sheet = crate::settings_host::applied_stylesheet(&view, system_dark);
     let scale = view.window.display_scale.max(1.0);
+    let collapsed_sections = active_section_folds_for_motion(
+        view.window,
+        prep.fence.document,
+        document,
+        pane,
+        prep.head,
+    );
     let env = VisualLeafEnv {
         state,
         key_prefix: &prep.key_prefix,
@@ -594,6 +618,7 @@ pub(super) fn next_seek_neighbour<S: WindowHost>(
         sheet: &sheet,
         scale,
         trailing_empty_line,
+        collapsed_sections: collapsed_sections.as_ref(),
     };
     env.find_neighbour(after_block, prep.up)
 }

@@ -173,6 +173,10 @@ pub(in crate::view) fn callout_default_title(kind: &str) -> String {
         "important" => crate::i18n::tr("callout.important"),
         "warning" => crate::i18n::tr("callout.warning"),
         "caution" => crate::i18n::tr("callout.caution"),
+        "proof" => crate::i18n::tr("callout.proof"),
+        "lemma" => crate::i18n::tr("callout.lemma"),
+        "derivation" => crate::i18n::tr("callout.derivation"),
+        "fold" | "details" | "optional" => crate::i18n::tr("callout.fold"),
         other => {
             let mut chars = other.chars();
             match chars.next() {
@@ -423,13 +427,19 @@ pub(super) fn render_html_details_card(
         .key(format!("{}html-details-card-{start_idx}", ctx.key_prefix))
         .w_full()
         .min_w(0.0)
-        .px(12.0)
-        .py(8.0)
         .gap(8.0)
-        .radius(8.0)
-        .fill(theme.sunken.alpha(if theme.dark { 0.55 } else { 0.65 }))
-        .border(1.0, theme.rule.alpha(0.7))
-        .child(header);
+        .fill(Color::TRANSPARENT);
+    card = if expanded {
+        card.pl(12.0)
+            .pr(2.0)
+            .py(4.0)
+            .border_sides([0.0, 0.0, 0.0, 2.0], theme.rule.alpha(0.60))
+    } else {
+        card.px(2.0)
+            .py(5.0)
+            .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.32))
+    };
+    card = card.child(header);
 
     if expanded && !details.inline_body.trim().is_empty() {
         let math_ctx = ctx

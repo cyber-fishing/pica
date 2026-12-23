@@ -9,6 +9,7 @@
 
 use rune::{El, Tx, el, icon, row, text};
 
+use crate::bookmarks::view::bookmarks_trigger_button;
 use crate::dock::ReturnOrigin;
 use crate::files_panel::ICON_GALLERY_GRID;
 use crate::i18n::{tr, tr_fmt};
@@ -67,6 +68,11 @@ pub(crate) enum LocationAction {
         /// Rune element key of the clicked breadcrumb trigger.
         anchor_key: String,
     },
+    /// Toggle the anchored per-document Line Bookmarks popover.
+    ToggleBookmarks {
+        /// Rune element key of the bookmarks trigger button.
+        anchor_key: String,
+    },
     /// Retry saving the active document.
     RetrySave,
     /// Open the read-only Disk Conflict comparison dialog.
@@ -103,6 +109,12 @@ pub(crate) struct LocationBarProps {
     pub pane_width: f32,
     /// Current window session mode (`Workspace`, `SingleFile`, or `QuickNote`).
     pub mode: LocationBarMode,
+    /// Whether to display the document Line Bookmarks trigger button.
+    pub show_bookmarks_trigger: bool,
+    /// Number of bookmarks in the active document.
+    pub bookmark_count: usize,
+    /// Whether the active caret line is currently bookmarked.
+    pub current_line_bookmarked: bool,
 }
 
 /// Renders one pane's Document Location header bar with an optional inline
@@ -381,7 +393,33 @@ pub(crate) fn view_with_projection<S: 'static>(
             DocumentSaveState::Failed(_) | DocumentSaveState::Conflict
         )
     {
-        right = right.child(save_indicator_view(pfx, save_state, theme, on_action));
+        right = right.child(save_indicator_view(
+            pfx,
+            save_state,
+            theme,
+            on_action.clone(),
+        ));
+    }
+
+    if props.show_bookmarks_trigger {
+        let bm_key = format!("{pfx}location-bookmarks-btn");
+        let bm_anchor = bm_key.clone();
+        let cb_bm = on_action;
+        right = right.child(bookmarks_trigger_button(
+            bm_key,
+            props.bookmark_count,
+            props.current_line_bookmarked,
+            theme,
+            move |s: &mut S, tx: &mut Tx| {
+                cb_bm(
+                    s,
+                    LocationAction::ToggleBookmarks {
+                        anchor_key: bm_anchor.clone(),
+                    },
+                    tx,
+                );
+            },
+        ));
     }
 
     if let Some(projection_el) = projection_slot {

@@ -105,6 +105,18 @@ pub(super) fn land<S: WindowHost>(
                 upstream_hint = None;
                 resolved = marker_end;
             }
+            if let Some(skipped) = skip_collapsed_section_landing(
+                window.window,
+                prep.fence.document,
+                document,
+                pane,
+                prep.head,
+                resolved,
+                prep.up,
+            ) {
+                upstream_hint = None;
+                resolved = skipped;
+            }
             let upstream_affinity = upstream_hint.and_then(|hint| {
                 let row = text.line_range(text.offset_to_point(resolved).row)?;
                 (resolved < row.end).then_some(crate::state::CaretAffinityState {
@@ -426,12 +438,30 @@ impl WindowViewMut<'_> {
             .collect();
         let map = projection(document, pane);
         let primary_index = selections.primary_index();
+        let move_up = matches!(motion, Motion::Up | Motion::PageUp(_));
         let moved_entries: Vec<(Selection, usize, bool)> = selections
             .iter()
             .enumerate()
             .map(|(index, selection)| {
                 let goal = resolved_goals[index];
-                let next_sel = moved_selection(text, &map, *selection, motion, extend, goal);
+                let mut next_sel = moved_selection(text, &map, *selection, motion, extend, goal);
+                if vertical
+                    && let Some(skipped) = skip_collapsed_section_landing(
+                        self.window,
+                        id,
+                        document,
+                        pane,
+                        selection.head,
+                        next_sel.head,
+                        move_up,
+                    )
+                {
+                    next_sel = if extend {
+                        Selection::new(selection.anchor, skipped)
+                    } else {
+                        Selection::caret(skipped)
+                    };
+                }
                 (next_sel, goal.graphemes, index == primary_index)
             })
             .collect();
@@ -553,4 +583,83 @@ pub(super) fn map_normalized_goals(
             }
         })
         .collect()
+}
+
+/// Computes the active collapsed heading sections for `doc_id` relative to
+/// `caret_head` so both visual neighbor probing and logical landing skip hidden
+/// body blocks consistently.
+pub(super) fn active_section_folds_for_motion(
+    window: &crate::state::WindowState,
+    doc_id: DocumentId,
+    document: &pica_editor::DocumentSession,
+    pane: &pica_editor::PaneState,
+    caret_head: BufferOffset,
+) -> Option<crate::section_fold::ActiveSectionFolds> {
+    if !pane.projection().is_rendered() {
+        return None;
+    }
+    let sections = crate::section_fold::scan_heading_sections(document.syntax(), document.text());
+    if sections.is_empty() {
+        return None;
+    }
+    let sidecar_doc = window.sub.sidecar.for_document(doc_id);
+    let find_matches = window.search_highlights(doc_id, None, pane, document.revision());
+    let active_find = find_matches.active_range();
+    Some(crate::section_fold::ActiveSectionFolds::resolve(
+        &sections,
+        true,
+        pane.projection().is_read_only(),
+        caret_head,
+        &(caret_head..caret_head),
+        active_find,
+        |sec| {
+            let r = BufferOffset::new(sec.heading_byte_range.start)
+                ..BufferOffset::new(sec.heading_byte_range.end);
+            sidecar_doc
+                .and_then(|s| {
+                    s.fold_for_range(&r, &[pica_workspace::FoldBlockKind::HeadingSection])
+                })
+                .map_or((None, None), |lk| {
+                    (
+                        Some(lk.fold_key.to_owned()),
+                        lk.presentation.and_then(|p| p.folded),
+                    )
+                })
+        },
+        |blk_idx| {
+            window
+                .sub
+                .toggled_heading_sections
+                .contains(&(doc_id, blk_idx))
+        },
+    ))
+}
+
+/// When vertical `Up`/`Down` navigation in rendered Live/Reading mode lands
+/// inside an actively collapsed heading section body, skips cleanly across the
+/// hidden blocks instead of stepping into invisible content.
+fn skip_collapsed_section_landing(
+    window: &crate::state::WindowState,
+    doc_id: DocumentId,
+    document: &pica_editor::DocumentSession,
+    pane: &pica_editor::PaneState,
+    prev_head: BufferOffset,
+    candidate: BufferOffset,
+    up: bool,
+) -> Option<BufferOffset> {
+    if candidate == prev_head {
+        return None;
+    }
+    let active = active_section_folds_for_motion(window, doc_id, document, pane, prev_head)?;
+    let (heading_idx, end_idx) = active.hidden_section_covering_offset(candidate.get())?;
+    let syntax = document.syntax();
+    if up {
+        let heading_range = syntax.top_level_range(heading_idx)?;
+        Some(heading_range.start)
+    } else if let Some(next_range) = syntax.top_level_range(end_idx + 1) {
+        Some(next_range.start)
+    } else {
+        // Section runs to EOF: remain on the collapsed heading line instead of stepping into hidden body.
+        Some(prev_head)
+    }
 }

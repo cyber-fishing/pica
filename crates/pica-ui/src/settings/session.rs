@@ -19,9 +19,8 @@ pub(crate) fn user_settings() -> SharedSettings {
     Rc::new(RefCell::new(SettingsSession::user()))
 }
 
-/// A test session over one explicit settings file, so tests never touch the
-/// platform user configuration.
-#[cfg(test)]
+/// A session over one explicit settings file, used by tests and `--self-test`
+/// so isolated runs never touch the platform user configuration.
 pub(crate) fn session_at(path: impl Into<std::path::PathBuf>) -> SharedSettings {
     Rc::new(RefCell::new(SettingsSession::load(path)))
 }
@@ -57,7 +56,6 @@ impl SettingsSession {
         session
     }
 
-    #[cfg(test)]
     pub(super) fn load(path: impl Into<std::path::PathBuf>) -> Self {
         Self::from_store(SettingsStore::load(path))
     }

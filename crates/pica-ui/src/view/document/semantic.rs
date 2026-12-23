@@ -45,6 +45,7 @@ pub(super) fn memoized_block_row(
         .html_details_blocks
         .iter()
         .any(|d| block_index >= d.start_block_index && block_index <= d.end_block_index);
+    let is_hidden_in_section = shared.collapsed_sections.is_block_hidden(block_index);
     if is_oversized
         || caret_in_block
         || revealed_in_block
@@ -54,6 +55,7 @@ pub(super) fn memoized_block_row(
         || is_glossary_block
         || is_custom_block
         || is_html_details_block
+        || is_hidden_in_section
     {
         return build(false);
     }
@@ -166,6 +168,12 @@ pub(super) fn memoized_block_row(
             (doc_id == id && revision == document.revision() && block_range.contains(&start))
                 .then_some(start.get())
         });
+    let code_lang_open_here = is_code_block
+        && window
+            .sub
+            .code_lang_popover
+            .as_ref()
+            .is_some_and(|p| p.doc_id == id && p.block_index == block_index);
     let is_live = policy.is_rendered();
     let is_read_only = policy.is_read_only();
     let (prev_is_first, prev_mb) = shared.sheet.preceding_block_margin_bottom(
@@ -187,6 +195,20 @@ pub(super) fn memoized_block_row(
     let width_bucket = (shared.avail_width / 16.0).round() as i32;
     let source_start_row =
         (!is_live).then(|| document.text().offset_to_point(block_range.start).row);
+    let heading_fold_sig = shared.collapsed_sections.heading_memo_sig(block_index);
+    let is_foldable_heading = heading_fold_sig.is_some();
+    let block_bookmark_sig = if shared.resolved_bookmarks.is_empty() {
+        None
+    } else {
+        let mut bh = None;
+        for bm in shared.resolved_bookmarks.iter() {
+            if bm.byte_offset >= block_range.start.get() && bm.byte_offset < block_range.end.get() {
+                let acc = bh.unwrap_or(0xcbf2_9ce4_8422_2325_u64);
+                bh = Some((acc ^ (bm.line as u64)).wrapping_mul(0x0100_0000_01b3));
+            }
+        }
+        bh
+    };
     let id_key = memo_id();
     let memo_ver = (
         // Inner block/leaf/gutter keys and click-offset resolvers embed `block_index`,
@@ -202,6 +224,7 @@ pub(super) fn memoized_block_row(
             (is_table
                 || is_code_block
                 || has_nested_code
+                || is_foldable_heading
                 || matches!(kind, Some(pica_markdown::SyntaxKind::Callout)))
             .then(|| document.revision().get()),
         ),
@@ -217,7 +240,10 @@ pub(super) fn memoized_block_row(
                 crate::workbench_chrome::actions::focused(window),
             ),
             copied_start,
+            code_lang_open_here,
             is_callout_toggled,
+            heading_fold_sig,
+            block_bookmark_sig,
         ),
         (
             shared.theme_epoch,
@@ -253,6 +279,9 @@ pub(super) fn memoized_block_row(
             shared.agent_sig,
             shared.inline_review_gen,
             shared.proposal_sig,
+            shared.math_epoch,
+            shared.mermaid_epoch,
+            shared.highlight_epoch,
         )),
         (
             scale.to_bits(),

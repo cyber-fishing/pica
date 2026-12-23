@@ -100,6 +100,7 @@ pub(crate) struct CachedDocMetadata {
     pub(crate) custom_blocks: std::rc::Rc<Vec<pica_markdown::CustomBlockMatch>>,
     pub(crate) protected_ranges: std::rc::Rc<Vec<Range<usize>>>,
     pub(crate) html_details_blocks: std::rc::Rc<Vec<crate::view::HtmlDetailsBlock>>,
+    pub(crate) heading_sections: std::rc::Rc<Vec<crate::section_fold::HeadingSection>>,
 }
 
 /// Maximum projected `BlockSnapshot` entries retained inside one virtualized

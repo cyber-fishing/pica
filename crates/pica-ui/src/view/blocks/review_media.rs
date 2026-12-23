@@ -39,82 +39,6 @@ pub(in crate::view) fn hunk_anchor_block(
     range_anchor_block(doc, &hunk.range)
 }
 
-pub(in crate::view) fn clamp_diff_preview(raw: &str, max_chars: usize) -> String {
-    clamp_diff_lines(raw, 16, max_chars)
-}
-
-fn clamp_diff_lines(raw: &str, max_lines: usize, max_chars: usize) -> String {
-    let mut out = String::new();
-    let mut truncated = false;
-    for (line_idx, line) in raw.trim().lines().enumerate() {
-        if line_idx >= max_lines || out.chars().count() >= max_chars {
-            truncated = true;
-            break;
-        }
-        if !out.is_empty() {
-            out.push('\n');
-        }
-        for ch in line.chars() {
-            if out.chars().count() >= max_chars {
-                truncated = true;
-                break;
-            }
-            out.push(ch);
-        }
-    }
-    if truncated {
-        out.push('…');
-    }
-    out
-}
-
-/// Strips leading Markdown block markers (`# `, `- `, `> `) for cleaner editorial
-/// pre-edit previews while keeping inline prose intact.
-fn strip_block_prefix_noise(raw: &str) -> String {
-    raw.lines()
-        .map(|line| {
-            let trimmed = line.trim_start();
-            if let Some(rest) = trimmed
-                .strip_prefix("###### ")
-                .or_else(|| trimmed.strip_prefix("##### "))
-                .or_else(|| trimmed.strip_prefix("#### "))
-                .or_else(|| trimmed.strip_prefix("### "))
-                .or_else(|| trimmed.strip_prefix("## "))
-                .or_else(|| trimmed.strip_prefix("# "))
-            {
-                rest
-            } else {
-                line
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-pub(super) fn collect_clamped_hunk_ops(
-    hunks: &[&crate::agent_inline_review::InlineHunkSnapshot],
-    max_lines: usize,
-    max_chars: usize,
-) -> Vec<crate::agent_inline_review::DiffOp> {
-    let mut before_all = String::new();
-    let mut after_all = String::new();
-    for h in hunks {
-        if !before_all.is_empty() && !h.before_text.is_empty() {
-            before_all.push('\n');
-        }
-        before_all.push_str(h.before_text.trim());
-        if !after_all.is_empty() && !h.after_text.is_empty() {
-            after_all.push('\n');
-        }
-        after_all.push_str(h.after_text.trim());
-    }
-    let before_clean = strip_block_prefix_noise(&before_all);
-    let after_clean = strip_block_prefix_noise(&after_all);
-    let before_clamped = clamp_diff_lines(&before_clean, max_lines, max_chars);
-    let after_clamped = clamp_diff_lines(&after_clean, max_lines, max_chars);
-    crate::agent_inline_review::diff_editorial_tokens(&before_clamped, &after_clamped)
-}
-
 fn diff_char_counts(ops: &[crate::agent_inline_review::DiffOp]) -> (usize, usize) {
     let (mut adds, mut dels) = (0usize, 0usize);
     for op in ops {
@@ -210,10 +134,29 @@ fn render_before_prose_el(
 /// live `block_el` (showing the full un-interleaved original text with deleted
 /// spans gently highlighted, separated from the live `After` block by a hairline).
 /// Returns `None` for pure insertions so nothing extra clutters the document.
+fn join_hunk_texts(hunks: &[&crate::agent_inline_review::InlineHunkSnapshot]) -> (String, String) {
+    let mut before_all = String::new();
+    let mut after_all = String::new();
+    for h in hunks {
+        if !before_all.is_empty() && !h.before_text.is_empty() {
+            before_all.push('\n');
+        }
+        before_all.push_str(h.before_text.trim());
+        if !after_all.is_empty() && !h.after_text.is_empty() {
+            after_all.push('\n');
+        }
+        after_all.push_str(h.after_text.trim());
+    }
+    (before_all, after_all)
+}
+
 fn build_open_deleted_strip(
-    key_prefix: &str,
+    ctx: &BlockRenderCtx<'_>,
     first_id: u64,
+    before_md: &str,
+    after_md: &str,
     ops: &[crate::agent_inline_review::DiffOp],
+    source_mode: bool,
     theme: WorkbenchTheme,
 ) -> Option<El> {
     let has_deletions = ops.iter().any(|op| {
@@ -225,8 +168,29 @@ fn build_open_deleted_strip(
     if !has_deletions {
         return None;
     }
+    let key_prefix = ctx.key_prefix;
     let style = crate::diff_ui::EditorialDiffStyle::inline_review(theme);
-    let body = render_before_prose_el(ops, style, false)?;
+    let body = if source_mode {
+        render_before_prose_el(ops, style, false)?
+    } else {
+        let env = super::visual_diff_islands::VisualDiffEnv {
+            host: ctx.host,
+            sheet: &ctx.sheet,
+            theme,
+            scale: ctx.scale,
+            avail_width: ctx.avail_width,
+            key_prefix,
+        };
+        super::visual_diff::render_visual_side_blocks(
+            &env,
+            &format!("{key_prefix}review-hunk-b-{first_id}"),
+            before_md,
+            after_md,
+            super::visual_diff_islands::DiffSide::Before,
+            (ctx.avail_width - 28.0).max(200.0),
+            style,
+        )
+    };
     Some(
         col()
             .key(format!("{key_prefix}agent-hunk-diff-{first_id}"))
@@ -257,20 +221,43 @@ fn build_open_deleted_strip(
     )
 }
 
-/// Builds a true 1:1 open two-column Split comparison:
-/// - Left column: pre-edit prose with soft terracotta strikethrough on deletions.
-/// - Right column: the real live editable `block_el` directly (with word/CJK-level
-///   insertion highlights painted in place — never duplicated a 3rd time below).
+#[allow(clippy::too_many_arguments)]
 fn build_open_split_comparison(
-    key_prefix: &str,
+    ctx: &BlockRenderCtx<'_>,
     first_id: u64,
+    before_md: &str,
+    after_md: &str,
     ops: &[crate::agent_inline_review::DiffOp],
+    source_mode: bool,
     block_el: El,
     theme: WorkbenchTheme,
 ) -> El {
+    let key_prefix = ctx.key_prefix;
     let style = crate::diff_ui::EditorialDiffStyle::inline_review(theme);
-    let before_el = render_before_prose_el(ops, style, false)
-        .unwrap_or_else(|| text("—").font(style.split_font).color(theme.muted));
+    let before_el = if before_md.trim().is_empty() {
+        text("—").font(style.split_font).color(theme.muted)
+    } else if source_mode {
+        render_before_prose_el(ops, style, false)
+            .unwrap_or_else(|| text("—").font(style.split_font).color(theme.muted))
+    } else {
+        let env = super::visual_diff_islands::VisualDiffEnv {
+            host: ctx.host,
+            sheet: &ctx.sheet,
+            theme,
+            scale: ctx.scale,
+            avail_width: ctx.avail_width,
+            key_prefix,
+        };
+        super::visual_diff::render_visual_side_blocks(
+            &env,
+            &format!("{key_prefix}review-hunk-s-{first_id}"),
+            before_md,
+            after_md,
+            super::visual_diff_islands::DiffSide::Before,
+            ((ctx.avail_width - 48.0) * 0.5).max(180.0),
+            style,
+        )
+    };
     let left_col = col()
         .grow(1.0)
         .shrink()
@@ -312,16 +299,18 @@ fn build_open_split_comparison(
 
 #[allow(clippy::too_many_arguments)]
 pub(in crate::view) fn wrap_block_with_inline_review(
-    key_prefix: &str,
+    ctx: &BlockRenderCtx<'_>,
     block_el: El,
     hunks: &[&crate::agent_inline_review::InlineHunkSnapshot],
     is_active: bool,
     is_read_only: bool,
     mode: crate::agent_inline_review::InlineDiffViewMode,
-    avail_width: f32,
     theme: WorkbenchTheme,
 ) -> El {
+    let key_prefix = ctx.key_prefix;
     let first_id = hunks[0].id;
+    let nav_target = crate::agent_inline_review::ReviewNavTarget::Hunk(first_id);
+    let source_mode = ctx.host.app.inline_review.is_source_mode(nav_target);
     let ids_keep: Vec<u64> = hunks.iter().map(|h| h.id).collect();
     let ids_revert = ids_keep.clone();
     let client_name =
@@ -333,16 +322,18 @@ pub(in crate::view) fn wrap_block_with_inline_review(
     };
     let undo_label = crate::i18n::tr("review.inline_undo");
     let keep_label = crate::i18n::tr("review.inline_keep");
-    let ops = match mode {
-        crate::agent_inline_review::InlineDiffViewMode::Clean => Vec::new(),
-        crate::agent_inline_review::InlineDiffViewMode::Inline => {
-            collect_clamped_hunk_ops(hunks, 10, 640)
-        }
-        crate::agent_inline_review::InlineDiffViewMode::Split => {
-            collect_clamped_hunk_ops(hunks, 12, 900)
-        }
+    let (before_md, after_md) = join_hunk_texts(hunks);
+    let ops = if mode == crate::agent_inline_review::InlineDiffViewMode::Clean {
+        Vec::new()
+    } else {
+        crate::agent_inline_review::diff_editorial_tokens(&before_md, &after_md)
     };
     let (adds, dels) = diff_char_counts(&ops);
+    let toggle_label = crate::i18n::tr(if source_mode {
+        "review.view_rendered"
+    } else {
+        "review.view_source"
+    });
 
     let mut meta = row()
         .min_w(0.0)
@@ -374,6 +365,21 @@ pub(in crate::view) fn wrap_block_with_inline_review(
                 .flex_wrap()
                 .items_center()
                 .gap(6.0)
+                .child(
+                    crate::ui_kit::action_chip_tx(
+                        format!("{key_prefix}agent-hunk-view-toggle-{first_id}"),
+                        toggle_label,
+                        crate::ui_kit::Tone::Subtle,
+                        source_mode,
+                        false,
+                        theme,
+                        move |s: &mut WorkbenchState, _| {
+                            crate::workbench_host::inline_review_toggle_source_mode(s, nav_target);
+                        },
+                    )
+                    .h(20.0)
+                    .preserve_focus_on_press(true),
+                )
                 .child(
                     crate::ui_kit::action_chip_tx(
                         format!("{key_prefix}agent-hunk-revert-{first_id}"),
@@ -432,21 +438,41 @@ pub(in crate::view) fn wrap_block_with_inline_review(
 
     match mode {
         crate::agent_inline_review::InlineDiffViewMode::Inline => {
-            if let Some(deleted_strip) = build_open_deleted_strip(key_prefix, first_id, &ops, theme)
-            {
+            if let Some(deleted_strip) = build_open_deleted_strip(
+                ctx,
+                first_id,
+                &before_md,
+                &after_md,
+                &ops,
+                source_mode,
+                theme,
+            ) {
                 wrap = wrap.child(deleted_strip);
             }
             wrap.child(block_el)
         }
         crate::agent_inline_review::InlineDiffViewMode::Split => {
-            if avail_width >= 520.0 {
+            if ctx.avail_width >= 520.0 {
                 wrap.child(build_open_split_comparison(
-                    key_prefix, first_id, &ops, block_el, theme,
+                    ctx,
+                    first_id,
+                    &before_md,
+                    &after_md,
+                    &ops,
+                    source_mode,
+                    block_el,
+                    theme,
                 ))
             } else {
-                if let Some(deleted_strip) =
-                    build_open_deleted_strip(key_prefix, first_id, &ops, theme)
-                {
+                if let Some(deleted_strip) = build_open_deleted_strip(
+                    ctx,
+                    first_id,
+                    &before_md,
+                    &after_md,
+                    &ops,
+                    source_mode,
+                    theme,
+                ) {
                     wrap = wrap.child(deleted_strip);
                 }
                 wrap.child(block_el)

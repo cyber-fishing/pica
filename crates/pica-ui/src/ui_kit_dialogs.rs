@@ -1,6 +1,6 @@
 //! Shared dialog footers, `rune_kit::Dialog` mounting helpers, and spotlight overlays.
 
-use rune::{El, KeyEvent, Spring, SpringPair, Transition, Tx, col, el, row};
+use rune::{Cursor, El, KeyEvent, Spring, SpringPair, Transition, Tx, col, el, row};
 use rune_kit::{Button, ButtonVariant, Dialog, Kit};
 
 use crate::theme::{WorkbenchTheme, frosted_surface};
@@ -38,21 +38,24 @@ pub(crate) fn dialog_footer_tx<S: 'static>(
     confirm_disabled: bool,
     on_confirm: impl Fn(&mut S, &mut Tx) + 'static,
 ) -> El {
+    let mut confirm = Button::new(confirm_label)
+        .variant(confirm_variant)
+        .disabled(confirm_disabled)
+        .on_press(on_confirm)
+        .build(kit);
+    if !confirm_disabled {
+        confirm = confirm.cursor(Cursor::Pointer);
+    }
     row()
         .gap(8.0)
         .child(
             Button::new(cancel_label)
                 .variant(ButtonVariant::Neutral)
                 .on_press(on_cancel)
-                .build(kit),
+                .build(kit)
+                .cursor(Cursor::Pointer),
         )
-        .child(
-            Button::new(confirm_label)
-                .variant(confirm_variant)
-                .disabled(confirm_disabled)
-                .on_press(on_confirm)
-                .build(kit),
-        )
+        .child(confirm)
 }
 
 /// Mounts a standard padded `rune_kit::Dialog` with soft-broken title into `overlays`.
@@ -185,6 +188,7 @@ pub(crate) fn spotlight_modal<S: 'static>(
 
     let card = frosted_surface(panel, theme, config.radius)
         .role("presentation")
+        .cursor(Cursor::Default)
         .transition(overlay_transition(config.initial_scale))
         .on_press(|_: &mut S| {});
 
@@ -192,6 +196,7 @@ pub(crate) fn spotlight_modal<S: 'static>(
         .key(config.overlay_key)
         .role("dialog")
         .label(config.a11y_label)
+        .cursor(Cursor::Default)
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()

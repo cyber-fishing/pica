@@ -50,9 +50,11 @@ pub(crate) enum ActivePopoverLayer {
     TabContextMenu,
     CodeLang,
     LocationSiblings,
+    Bookmarks,
     Definition,
     Spell,
     QuickFix,
+    SlashMenu,
     NotificationCenter,
     ProjectionMenu,
     TableMenu,
@@ -193,6 +195,9 @@ fn resolve_window_popover(window: &WindowState) -> Option<ActivePopoverLayer> {
     if sub.location_siblings.is_some() {
         return Some(ActivePopoverLayer::LocationSiblings);
     }
+    if doc_surface && sub.bookmarks_popover.is_some() {
+        return Some(ActivePopoverLayer::Bookmarks);
+    }
     if doc_surface
         && let Some(popover) = &sub.definition_popover
         && popover.doc_id.is_none_or(|d| active_doc == Some(d))
@@ -217,6 +222,9 @@ fn resolve_window_popover(window: &WindowState) -> Option<ActivePopoverLayer> {
             .is_some()
     {
         return Some(ActivePopoverLayer::QuickFix);
+    }
+    if doc_surface && sub.slash_menu.is_open() {
+        return Some(ActivePopoverLayer::SlashMenu);
     }
     if sub.notifications.is_open() {
         return Some(ActivePopoverLayer::NotificationCenter);

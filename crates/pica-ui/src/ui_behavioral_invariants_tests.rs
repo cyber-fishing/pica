@@ -717,3 +717,223 @@ $$
         audit_runtime(&rt).assert_clean(&format!("{label}-settled-close"));
     }
 }
+
+#[test]
+fn slash_menu_cjk_ime_uninterrupted_and_inserts_table() {
+    let mut rt = TestWorkbench::new()
+        .with_file("slash.md", "# Title\n\n")
+        .enable_all_plugins()
+        .open_markdown("slash.md")
+        .live()
+        .boot_strict((1280.0, 820.0), true);
+    let end = rt.active_text().len();
+    rt.place_caret(end);
+    rt.focus_editor();
+    rt.settle();
+
+    // 1. Typing `/` on an empty line opens the caret-anchored slash menu without stealing focus.
+    rt.press_key(Key::Text("/".to_owned()));
+    rt.settle();
+    assert!(
+        rt.has_key(crate::slash_menu::SLASH_MENU_KEY),
+        "typing `/` at start of line must mount slash-menu-popover"
+    );
+
+    // 2. CJK IME Preedit ("biaoge") keeps slash menu open, filters live, and NEVER hijacks Enter while composing.
+    rt.ime_frame(Ime::Preedit("biaoge".to_owned(), Some((6, 6)), Vec::new()));
+    rt.settle();
+    assert!(
+        rt.has_key(crate::slash_menu::SLASH_MENU_KEY),
+        "slash-menu-popover must stay open during IME preedit"
+    );
+    assert!(
+        rt.has_key("slash-item-Table"),
+        "pinyin query 'biaoge' must filter down to Table candidate"
+    );
+    let text_during_preedit = rt.active_text();
+    rt.press_key(Key::Enter);
+    rt.settle();
+    assert_eq!(
+        rt.active_text(),
+        text_during_preedit,
+        "Enter during active IME composition must not execute slash insertion prematurely"
+    );
+
+    // 3. Committing CJK "表格" and confirming with Enter replaces `/表格` with a GFM table.
+    rt.ime_frame(Ime::Commit("表格".to_owned()));
+    rt.settle();
+    assert!(
+        rt.has_key("slash-item-Table"),
+        "committed Chinese query '表格' must keep Table candidate selected"
+    );
+    rt.press_key(Key::Enter);
+    rt.settle();
+    assert!(
+        !rt.has_key(crate::slash_menu::SLASH_MENU_KEY),
+        "slash-menu-popover must close after confirming a block command"
+    );
+    let after = rt.active_text();
+    assert!(
+        after.contains("| Column 1 | Column 2 |"),
+        "confirming Table via slash menu must insert a Markdown table, got: {after:?}"
+    );
+    assert!(
+        !after.contains("/表格"),
+        "inserted block must replace the `/表格` trigger text cleanly, got: {after:?}"
+    );
+    audit_runtime(&rt).assert_clean("slash-menu-after-table-insert");
+}
+
+#[test]
+fn code_block_toolbar_stays_pinned_while_language_picker_open() {
+    let md = "# Code Pin\n\nIntro paragraph.\n\n```rust\nfn main() {}\n```\n";
+    let mut rt = TestWorkbench::new()
+        .with_file("code.md", md)
+        .enable_all_plugins()
+        .open_markdown("code.md")
+        .live()
+        .boot_strict((1280.0, 820.0), true);
+    rt.place_caret_at("Intro paragraph.");
+    rt.update(|s, _| {
+        s.windows
+            .get_mut(MAIN_WINDOW_KEY)
+            .unwrap()
+            .outline_inspector_open = false;
+    });
+    rt.settle();
+
+    let lang_btn_key = rt
+        .elements()
+        .into_iter()
+        .find_map(|e| e.key.filter(|k| k.contains("code-lang-btn-")))
+        .expect("expected fenced code block language picker trigger");
+    let copy_btn_key = rt
+        .elements()
+        .into_iter()
+        .find_map(|e| e.key.filter(|k| k.starts_with("code-copy-btn-")))
+        .expect("expected fenced code block copy button");
+    let glyph_opacity = |rt: &TestRuntime| -> f32 {
+        let needle = format!("/{copy_btn_key}/");
+        rt.elements()
+            .into_iter()
+            .find(|e| e.path.contains(&needle))
+            .map(|e| e.opacity)
+            .expect("expected inner glyph inside code-copy-btn")
+    };
+    assert!(
+        glyph_opacity(&rt) <= 0.05,
+        "code toolbar icon must start hidden at rest before hovering, got {}",
+        glyph_opacity(&rt)
+    );
+
+    // Hovering code block and clicking the language picker opens `code-lang-popover`.
+    let (lx, ly) = rt.find(&lang_btn_key).expect("lang btn center");
+    rt.pointer_move(lx, ly);
+    rt.settle_frames(6);
+    rt.click_frame(&lang_btn_key);
+    rt.settle();
+    assert!(
+        rt.has_key("code-lang-popover"),
+        "clicking '{lang_btn_key}' must open code-lang-popover"
+    );
+
+    // Moving the pointer far away and leaving the window past the 140ms hover grace
+    // must keep the code toolbar pinned at full visibility while the language picker is open.
+    rt.pointer_move(10.0, 10.0);
+    rt.pointer_leave();
+    rt.settle_frames(24);
+    assert!(
+        glyph_opacity(&rt) >= 0.95,
+        "code block toolbar glyph must remain pinned (opacity >= 0.95) while code-lang-popover is open, got {}",
+        glyph_opacity(&rt)
+    );
+    rt.press_key(Key::Escape);
+    rt.settle_frames(24);
+    rt.settle();
+    assert!(!rt.has_key("code-lang-popover"));
+    assert!(
+        glyph_opacity(&rt) <= 0.05,
+        "code block toolbar glyph must return to hidden at rest after closing language picker, got {}",
+        glyph_opacity(&rt)
+    );
+}
+
+#[test]
+fn sonner_toast_pauses_on_hover_and_window_blur_and_resumes_on_focus() {
+    let mut rt = TestWorkbench::new()
+        .with_file("toast.md", "# Toast Pause\n")
+        .enable_all_plugins()
+        .open_markdown("toast.md")
+        .live()
+        .boot_strict((1280.0, 820.0), true);
+    rt.settle();
+
+    // Push an actionable warning toast (bottom-right stack, ACTION_TOAST_SECS = 6.0s).
+    rt.update(|s, tx| {
+        s.toast_warning(MAIN_WINDOW_KEY, "Paused toast check".to_owned(), tx);
+    });
+    rt.settle_frames(6);
+    let toast_key = rt
+        .elements()
+        .into_iter()
+        .find_map(|e| {
+            e.key.filter(|k| {
+                k.strip_prefix("toast-")
+                    .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+            })
+        })
+        .expect("expected mounted bottom-right numeric toast card");
+
+    let advance_clock = |rt: &mut TestRuntime, secs: f64| {
+        let mut t0 = 0.0;
+        rt.update(|_, tx| t0 = tx.clock());
+        let target = t0 + secs;
+        for _ in 0..400 {
+            rt.frame(0.05);
+            let mut now = 0.0;
+            rt.update(|_, tx| now = tx.clock());
+            if now >= target {
+                break;
+            }
+        }
+    };
+
+    // 1. Hover over the bottom-right toast and advance clock well past ACTION_TOAST_SECS (7.0s).
+    let (tx_x, tx_y) = rt.find(&toast_key).expect("toast card center");
+    rt.pointer_move(tx_x, tx_y);
+    rt.frame(FRAME_DT);
+    advance_clock(&mut rt, 7.0);
+    assert!(
+        rt.has_key(&toast_key),
+        "hovered bottom-right toast must pause auto-dismiss past ACTION_TOAST_SECS"
+    );
+
+    // 2. Move pointer off, blur the window, and advance clock well past ACTION_TOAST_SECS again.
+    rt.pointer_move(20.0, 20.0);
+    rt.pointer_leave();
+    rt.frame(FRAME_DT);
+    rt.update(|s, tx| {
+        if let Some(w) = s.windows.get_mut(MAIN_WINDOW_KEY) {
+            w.sub.toasts.set_window_focused(false, tx.clock(), Some(tx));
+        }
+    });
+    advance_clock(&mut rt, 7.0);
+    assert!(
+        rt.has_key(&toast_key),
+        "blurred window must keep toast auto-dismiss timer paused"
+    );
+
+    // 3. Refocus window and advance past remaining duration -> toast auto-dismisses cleanly.
+    rt.update(|s, tx| {
+        if let Some(w) = s.windows.get_mut(MAIN_WINDOW_KEY) {
+            w.sub.toasts.set_window_focused(true, tx.clock(), Some(tx));
+        }
+    });
+    advance_clock(&mut rt, 7.0);
+    rt.settle_frames(24);
+    rt.settle();
+    assert!(
+        rt.main_win().sub.toasts.is_empty() && !rt.has_key(&toast_key),
+        "refocusing window after hover leave must resume timer and auto-dismiss toast '{toast_key}'"
+    );
+}

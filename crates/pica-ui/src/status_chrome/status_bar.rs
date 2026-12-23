@@ -426,6 +426,7 @@ fn feishu_badge_button<S: 'static>(
             .help(tip)
             .on_press(move |s: &mut S, tx: &mut Tx| on_action(s, StatusAction::SyncFeishu, tx))
             .build(kit)
+            .cursor(rune::Cursor::Pointer)
             .key(STATUS_FEISHU_KEY)
     } else {
         let badge = Badge::new(label.clone())
@@ -437,6 +438,7 @@ fn feishu_badge_button<S: 'static>(
             .help(tip)
             .on_press(move |s: &mut S, tx: &mut Tx| on_action(s, StatusAction::SyncFeishu, tx))
             .build(kit)
+            .cursor(rune::Cursor::Pointer)
             .key(STATUS_FEISHU_KEY)
     }
 }
@@ -487,6 +489,7 @@ fn notice_summary_slot<S: 'static>(
                 on_action(s, StatusAction::ToggleNotificationCenter, tx)
             })
             .build(kit)
+            .cursor(rune::Cursor::Pointer)
             .key(STATUS_NOTICE_KEY)
             .max_w(420.0),
     )
@@ -540,6 +543,7 @@ fn append_target_controls<S: 'static>(
                             on_goto(s, StatusAction::OpenPdfGoToPage, tx)
                         })
                         .build(kit)
+                        .cursor(rune::Cursor::Pointer)
                         .key(STATUS_PDF_KEY),
                 )
                 .child(
@@ -549,6 +553,7 @@ fn append_target_controls<S: 'static>(
                             on_zoom(s, StatusAction::CyclePdfZoom, tx)
                         })
                         .build(kit)
+                        .cursor(rune::Cursor::Pointer)
                         .key(STATUS_PDF_ZOOM_KEY),
                 );
         }
@@ -594,6 +599,7 @@ fn status_badge_button<S: 'static>(
             small_icon_button(glyph, summary)
                 .on_press(on_press)
                 .build(kit)
+                .cursor(rune::Cursor::Pointer)
                 .key(key)
         } else {
             small_ghost_button(short)
@@ -601,6 +607,7 @@ fn status_badge_button<S: 'static>(
                 .help(summary)
                 .on_press(on_press)
                 .build(kit)
+                .cursor(rune::Cursor::Pointer)
                 .key(key)
         };
     }
@@ -622,7 +629,7 @@ fn status_badge_button<S: 'static>(
                 .child(badge)
         })
     };
-    btn.build(kit).key(key)
+    btn.build(kit).cursor(rune::Cursor::Pointer).key(key)
 }
 
 fn agent_read_only_button<S: 'static>(
@@ -641,29 +648,7 @@ fn agent_read_only_button<S: 'static>(
     } else {
         tr("status.agent_ro_unlocked_tip")
     };
-    if compact {
-        if locked {
-            let badge = Badge::new(label.clone())
-                .variant(BadgeVariant::Warning)
-                .icon(&glyphs::LOCK)
-                .build(kit);
-            small_ghost_button(label)
-                .label_with(move |_, _| badge)
-                .help(tip)
-                .on_press(move |s: &mut S, tx: &mut Tx| {
-                    on_action(s, StatusAction::ToggleAgentReadOnly, tx)
-                })
-                .build(kit)
-                .key(STATUS_AGENT_LOCK_KEY)
-        } else {
-            small_icon_button(&glyphs::LOCK, tip)
-                .on_press(move |s: &mut S, tx: &mut Tx| {
-                    on_action(s, StatusAction::ToggleAgentReadOnly, tx)
-                })
-                .build(kit)
-                .key(STATUS_AGENT_LOCK_KEY)
-        }
-    } else if locked {
+    if locked {
         let badge = Badge::new(label.clone())
             .variant(BadgeVariant::Warning)
             .icon(&glyphs::LOCK)
@@ -675,6 +660,15 @@ fn agent_read_only_button<S: 'static>(
                 on_action(s, StatusAction::ToggleAgentReadOnly, tx)
             })
             .build(kit)
+            .cursor(rune::Cursor::Pointer)
+            .key(STATUS_AGENT_LOCK_KEY)
+    } else if compact {
+        small_icon_button(&glyphs::LOCK, tip)
+            .on_press(move |s: &mut S, tx: &mut Tx| {
+                on_action(s, StatusAction::ToggleAgentReadOnly, tx)
+            })
+            .build(kit)
+            .cursor(rune::Cursor::Pointer)
             .key(STATUS_AGENT_LOCK_KEY)
     } else {
         small_ghost_button(label)
@@ -684,6 +678,7 @@ fn agent_read_only_button<S: 'static>(
                 on_action(s, StatusAction::ToggleAgentReadOnly, tx)
             })
             .build(kit)
+            .cursor(rune::Cursor::Pointer)
             .key(STATUS_AGENT_LOCK_KEY)
     }
 }

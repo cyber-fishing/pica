@@ -12,7 +12,7 @@
 //!    interactive buttons must resolve cleanly to themselves (or their own
 //!    subtree), catching invisible full-screen containers stealing pointer hits.
 
-use rune::{ElementInfo, Pick, Runtime};
+use rune::{Cursor, ElementInfo, Pick, Runtime};
 
 use super::{AuditRect, LayoutAuditReport};
 
@@ -287,7 +287,20 @@ pub(crate) fn audit_pointer_actionability<S: 'static>(
         match rt.element_at_with(cx, cy, interactive_pick) {
             Some(hit)
                 if is_descendant_or_self(hit.path(), &btn.path)
-                    || is_descendant_or_self(&btn.path, hit.path()) => {}
+                    || is_descendant_or_self(&btn.path, hit.path()) =>
+            {
+                let (cursor, _, _) = rt.core().resolve_cursor_at(cx, cy);
+                if !matches!(cursor, Cursor::Pointer) {
+                    report.push(
+                        "cursor_semantics",
+                        format!(
+                            "interactive button '{}' at ({cx:.1}, {cy:.1}) resolved cursor {:?} instead of Cursor::Pointer",
+                            key_of(btn),
+                            cursor,
+                        ),
+                    );
+                }
+            }
             Some(hit) => {
                 report.push(
                     "pointer_occlusion",

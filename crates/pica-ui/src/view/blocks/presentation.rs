@@ -1,11 +1,13 @@
 //! Presentation changes belong to the document revision whose controls were drawn.
-use pica_buffer::Revision;
+use std::ops::Range;
+
+use pica_buffer::{BufferOffset, Revision};
 use pica_workspace::{DocumentId, SidecarError};
 use rune::Tx;
 
 use crate::i18n::tr;
 use crate::sidecar_host::{SidecarDocRef, SidecarHost};
-use crate::state::WorkbenchState;
+use crate::state::{WindowHost as _, WorkbenchState};
 
 use super::containers::toggle_doc_block_flag;
 
@@ -54,6 +56,11 @@ pub(in crate::view) enum DisplayChange {
     CodeFold(bool, usize),
     Callout(bool),
     Custom(bool),
+    HeadingSection {
+        collapsed: bool,
+        body_range: Range<BufferOffset>,
+        heading_end: BufferOffset,
+    },
 }
 
 impl BlockControl {
@@ -73,6 +80,31 @@ impl BlockControl {
         {
             return;
         }
+        // When collapsing a heading section whose body currently contains the
+        // caret or selection, snap the caret cleanly to the end of the heading
+        // line so auto-peek never blocks an explicit collapse click.
+        if let DisplayChange::HeadingSection {
+            collapsed: true,
+            ref body_range,
+            heading_end,
+        } = change
+            && !body_range.is_empty()
+        {
+            let body_r = body_range.clone();
+            let _ = host.route(window, |w| {
+                let inside = w.document_and_pane(self.id).is_some_and(|(_, pane)| {
+                    let sel = pane.selections().primary();
+                    let range = sel.range();
+                    (sel.head >= body_r.start && sel.head < body_r.end)
+                        || (!range.is_empty()
+                            && range.start < body_r.end
+                            && range.end > body_r.start)
+                });
+                if inside {
+                    w.select_buffer_range(heading_end..heading_end, false);
+                }
+            });
+        }
         if let Some(key) = self.fold_key.as_deref()
             && host.is_workspace_session(window)
         {
@@ -80,7 +112,8 @@ impl BlockControl {
                 DisplayChange::CodeWrap(v, _) => (Some(v), None),
                 DisplayChange::CodeFold(v, _)
                 | DisplayChange::Callout(v)
-                | DisplayChange::Custom(v) => (None, Some(v)),
+                | DisplayChange::Custom(v)
+                | DisplayChange::HeadingSection { collapsed: v, .. } => (None, Some(v)),
             };
             write_presentation(host, window, self.id, tx, |sidecar, target| {
                 sidecar.set_block_overlay(target, key, wrap, fold)
@@ -101,6 +134,13 @@ impl BlockControl {
                 }
                 DisplayChange::Custom(_) => {
                     return toggle_doc_block_flag(&mut w.sub.toggled_custom_blocks, self.id, block);
+                }
+                DisplayChange::HeadingSection { .. } => {
+                    return toggle_doc_block_flag(
+                        &mut w.sub.toggled_heading_sections,
+                        self.id,
+                        block,
+                    );
                 }
             };
             let key = (self.id, (block, relative));

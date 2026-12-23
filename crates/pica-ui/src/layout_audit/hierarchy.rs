@@ -398,7 +398,12 @@ fn audit_h3_chrome_bar_controls(
 
     for bar in bars {
         let bk = key_of(bar);
-        let br = AuditRect::from_raw(bar.rect);
+        let use_target_space = bar.moving;
+        let br = AuditRect::from_raw(if use_target_space {
+            bar.target
+        } else {
+            bar.rect
+        });
         if br.w < 4.0 || br.h < 4.0 {
             continue;
         }
@@ -414,10 +419,14 @@ fn audit_h3_chrome_bar_controls(
             })
             .collect();
 
-        // Check viewport + bar containment for every visible control (using settled
-        // Taffy target boxes when a keyed control is mid-spring).
+        // Check viewport + bar containment for every visible control, staying in one
+        // consistent coordinate space with the enclosing bar (`target` vs `rect`).
         let clip_rect_for = |ctrl: &ElementInfo| -> AuditRect {
-            let mut r = AuditRect::from_raw(if ctrl.moving { ctrl.target } else { ctrl.rect });
+            let mut r = AuditRect::from_raw(if use_target_space && ctrl.moving {
+                ctrl.target
+            } else {
+                ctrl.rect
+            });
             let mut cur = super::parent_path(&ctrl.path);
             while let Some(ap) = cur {
                 if ap == bar.path {
@@ -426,7 +435,11 @@ fn audit_h3_chrome_bar_controls(
                 if let Some(anc) = by_path.get(ap)
                     && anc.clips
                 {
-                    let ar = AuditRect::from_raw(if anc.moving { anc.target } else { anc.rect });
+                    let ar = AuditRect::from_raw(if use_target_space && anc.moving {
+                        anc.target
+                    } else {
+                        anc.rect
+                    });
                     let x0 = r.x.max(ar.x);
                     let y0 = r.y.max(ar.y);
                     let x1 = r.right().min(ar.right());

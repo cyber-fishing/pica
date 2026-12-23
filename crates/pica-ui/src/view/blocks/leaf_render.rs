@@ -2,10 +2,12 @@
 
 #[allow(unused_imports)]
 use super::super::{chrome_tabs::*, document::*, launcher::*, leaves::*, *};
+pub(super) use super::callout_image::render_callout_title_row;
 #[allow(unused_imports)]
 use super::{
-    BlockControl, DisplayChange, containers::*, cow_conflicts::*, leaf_islands::*,
-    math_wrappers::*, review_media::*, semantic::*, staged_proposals::*, table_code::*,
+    BlockControl, DisplayChange, callout_image::*, containers::*, cow_conflicts::*,
+    leaf_islands::*, math_wrappers::*, review_media::*, semantic::*, staged_proposals::*,
+    table_code::*,
 };
 
 #[allow(clippy::too_many_arguments)]
@@ -99,6 +101,14 @@ pub(super) fn render_default_leaf(
             .rich_editor
             .active_range_for(ctx.id)
             .is_some_and(|r| r.start < leaf.range.end && r.end > leaf.range.start);
+        let lang_picker_open = ctx
+            .state
+            .window
+            .sub
+            .code_lang_popover
+            .as_ref()
+            .is_some_and(|p| p.doc_id == ctx.id && p.block_index == block.index);
+        let pinned = caret_here || edit_active || lang_picker_open;
         let can_edit = !ctx.policy.is_read_only();
         let body_export = extract_code_body_text(ctx.document, block.index, leaf);
         let ext = super::object_toolbar::code_language_extension(language.as_deref().unwrap_or(""));
@@ -109,7 +119,7 @@ pub(super) fn render_default_leaf(
             super::object_toolbar::RichObjectBarSpec {
                 key_stem: format!("{}code-b{}-{}", ctx.key_prefix, block.index, leaf.index),
                 edit_active,
-                visible_at_rest: caret_here || edit_active,
+                visible_at_rest: pinned,
                 copied: false,
                 edit_tip: crate::i18n::tr("editor.edit_object"),
                 copy_tip: crate::i18n::tr("editor.copy_source"),
@@ -133,12 +143,39 @@ pub(super) fn render_default_leaf(
             },
             ctx.theme,
         );
-        Some((caret_here || edit_active, bar))
+        Some((pinned, bar))
     } else {
         None
     };
     let source_start_line =
         (!is_live).then(|| ctx.document.text().offset_to_point(leaf.range.start).row as usize + 1);
+    let source_bookmarked_lines: Vec<usize> = if source_start_line.is_some()
+        && !ctx.resolved_bookmarks.is_empty()
+    {
+        ctx.resolved_bookmarks
+            .iter()
+            .filter(|bm| {
+                bm.byte_offset >= leaf.range.start.get() && bm.byte_offset < leaf.range.end.get()
+            })
+            .map(|bm| bm.line)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let heading_fold = if is_live && matches!(leaf.kind, LeafKind::Heading { .. }) {
+        ctx.collapsed_sections
+            .heading_visual(block.index)
+            .map(|visual| crate::view::leaves::HeadingFoldSlot {
+                visual,
+                control: BlockControl {
+                    id: ctx.id,
+                    revision: ctx.document.revision(),
+                    fold_key: visual.fold_key.clone(),
+                },
+            })
+    } else {
+        None
+    };
     let mut base = leaf_element(
         ctx.key_prefix,
         block.index,
@@ -159,7 +196,9 @@ pub(super) fn render_default_leaf(
         code_overlay,
         code_rich_actions,
         source_start_line,
+        &source_bookmarked_lines,
         ctx.typography.font_family.as_deref(),
+        heading_fold,
     );
     if ctx.math_enabled
         && is_live
@@ -200,207 +239,6 @@ pub(super) fn render_default_leaf(
     base
 }
 
-fn wrap_image_object_card(
-    ctx: &BlockRenderCtx<'_>,
-    blk_idx: usize,
-    embed: &crate::rich_islands::MediaEmbed,
-    box_key: String,
-    key_stem: String,
-    caret_here: bool,
-    card: El,
-) -> El {
-    let selected = ctx.selection_buffer == embed.node_range || caret_here;
-    let edit_active = ctx
-        .state
-        .window
-        .sub
-        .rich_editor
-        .active_range_for(ctx.id)
-        .is_some_and(|r| r.start < embed.node_range.end && r.end > embed.node_range.start);
-    let node_start = embed.node_range.start;
-    let can_edit = !ctx.policy.is_read_only();
-    let raw_md = ctx
-        .document
-        .text()
-        .slice(embed.node_range.clone())
-        .into_owned();
-    let doc_id = ctx.id;
-    let dest_copy_img = embed.destination.clone();
-    let dest_export = embed.destination.clone();
-    let doc_path_export = ctx.doc_path.cloned();
-    let wk_edit = ctx.wk.clone();
-    let wk_copy_img = ctx.wk.clone();
-    let wk_copy = ctx.wk.clone();
-    let wk_export = ctx.wk.clone();
-    let action_bar = super::object_toolbar::rich_object_icon_bar_with_copy_image(
-        super::object_toolbar::RichObjectBarSpec {
-            key_stem,
-            edit_active,
-            visible_at_rest: selected || edit_active,
-            copied: false,
-            edit_tip: crate::i18n::tr("editor.edit_object"),
-            copy_tip: crate::i18n::tr("editor.copy_image_link"),
-            export_tip: crate::i18n::tr("editor.export_image"),
-            on_edit: can_edit.then(|| {
-                wk_edit.on_tx(move |s, k, tx| {
-                    let _ = crate::rich_editor::open_rich_editor_at(s, k, blk_idx, node_start, tx);
-                })
-            }),
-            on_copy: Some(wk_copy.on_tx(move |s, k, tx| {
-                tx.copy(raw_md.clone());
-                if let Some(w) = s.windows.get_mut(k) {
-                    w.sub.toasts.push_success(
-                        crate::i18n::tr("editor.copied_code"),
-                        tx.clock(),
-                        Some(tx),
-                    );
-                }
-            })),
-            on_export: doc_path_export.map(|open_doc_path| {
-                wk_export.on_tx(move |s, k, tx| {
-                    if let Some(rel) = crate::rich_islands::local_destination(&dest_export)
-                        && let Some(abs) = s
-                            .workspace
-                            .media_files(&open_doc_path)
-                            .resolve_local_preview(rel)
-                    {
-                        let name = abs
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or("image.png")
-                            .to_owned();
-                        crate::native_export::export_local_file_copy(
-                            s,
-                            abs,
-                            name,
-                            k.to_owned(),
-                            tx,
-                        );
-                    } else {
-                        s.toast_warning(k, crate::i18n::tr("editor.export_image"), tx);
-                    }
-                })
-            }),
-        },
-        Some((
-            crate::i18n::tr("editor.copy_image"),
-            wk_copy_img.on_tx(move |s, k, tx| {
-                let _ =
-                    crate::rich_editor::copy_image_to_clipboard(s, k, doc_id, &dest_copy_img, tx);
-            }),
-        )),
-        ctx.theme,
-    );
-    let mut box_el = col()
-        .key(box_key)
-        .hover_group()
-        .w_full()
-        .radius(8.0)
-        .gap(2.0)
-        .fill(if selected {
-            ctx.theme.accent.alpha(0.08)
-        } else {
-            Color::TRANSPARENT
-        });
-    if selected || edit_active {
-        box_el = box_el.border(1.0, ctx.theme.accent.alpha(0.55));
-    }
-    box_el
-        .child(
-            row()
-                .w_full()
-                .px(4.0)
-                .pt(2.0)
-                .items_center()
-                .child(rune::spacer())
-                .child(action_bar),
-        )
-        .child(card)
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn render_callout_title_row(
-    ctx: &BlockRenderCtx<'_>,
-    block: &BlockSnapshot,
-    leaf: &LeafSnapshot,
-    kind: &str,
-    callout_fold: Option<bool>,
-    callout_fold_key: Option<&str>,
-    callout_is_collapsed: bool,
-    empty_callout_title: bool,
-    rendered_leaf: El,
-) -> El {
-    let theme = ctx.theme;
-    let family = CalloutFamily::from_kind(kind);
-    let (accent, _) = theme.callout_colors(family);
-    let title_content = if empty_callout_title {
-        let blk_idx = block.index;
-        let rel_off = leaf
-            .content_range
-            .start
-            .get()
-            .saturating_sub(block.range.start.get());
-        text(callout_default_title(kind))
-            .key(format!(
-                "{}{}",
-                ctx.key_prefix,
-                crate::document::indexed_leaf_key(block.index, leaf.index)
-            ))
-            .font(TextStyle::new(theme.label_sm.size, 620.0).lh(theme.label_sm.line_height))
-            .color(accent)
-            .cursor(Cursor::Pointer)
-            .on_press(move |s: &mut WorkbenchState, tx: &mut rune::Tx| {
-                focus_block_offset(s, tx, blk_idx, rel_off);
-            })
-    } else {
-        rendered_leaf
-    };
-    let mut title_row = row()
-        .w_full()
-        .gap(8.0)
-        .items_center()
-        .child(el().grow(1.0).min_w(0.0).child(title_content));
-    if callout_fold.is_some() {
-        let control = BlockControl {
-            id: ctx.id,
-            revision: ctx.document.revision(),
-            fold_key: callout_fold_key.map(str::to_owned),
-        };
-        let blk_idx_fold = block.index;
-        let next_collapsed = !callout_is_collapsed;
-        let chevron = if callout_is_collapsed { "▸" } else { "▾" };
-        let toggle_btn = crate::ui_kit::button_base(
-            format!("{}callout-fold-b{blk_idx_fold}", ctx.key_prefix),
-            if callout_is_collapsed {
-                "Expand callout"
-            } else {
-                "Collapse callout"
-            },
-            theme,
-        )
-        .size(22.0, 22.0)
-        .center()
-        .radius(4.0)
-        .on_press(ctx.wk.on_tx(move |s, k, tx| {
-            control.apply(
-                s,
-                k,
-                blk_idx_fold,
-                DisplayChange::Callout(next_collapsed),
-                tx,
-            );
-        }))
-        .child(
-            text(chevron)
-                .font(theme.label_sm)
-                .color(accent)
-                .a11y_hidden(),
-        );
-        title_row = title_row.child(toggle_btn);
-    }
-    title_row
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(super) fn finalize_block_wrapper(
     ctx: &BlockRenderCtx<'_>,
@@ -427,15 +265,36 @@ pub(super) fn finalize_block_wrapper(
         let (accent, default_fill) = theme.callout_colors(family);
         let cb = ctx.sheet.callout;
         outer_box = cb;
-        let fill = cb.background.unwrap_or(default_fill);
+        let fill = if family == CalloutFamily::Neutral && outer.callout_is_collapsed {
+            Color::TRANSPARENT
+        } else {
+            cb.background.unwrap_or(default_fill)
+        };
+        let py = if outer.callout_is_collapsed {
+            cb.padding_y.min(6.0)
+        } else {
+            cb.padding_y
+        };
         let mut card = col()
             .w_full()
             .min_w(0.0)
-            .px(cb.padding_x)
-            .py(cb.padding_y)
-            .radius(cb.radius)
+            .px(
+                if family == CalloutFamily::Neutral && outer.callout_is_collapsed {
+                    cb.padding_x.min(10.0)
+                } else {
+                    cb.padding_x
+                },
+            )
+            .py(py)
+            .radius(if family == CalloutFamily::Neutral {
+                0.0
+            } else {
+                cb.radius
+            })
             .fill(fill);
-        if cb.border_left > 0.0 {
+        if family == CalloutFamily::Neutral && outer.callout_is_collapsed {
+            card = card.border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.32));
+        } else if cb.border_left > 0.0 {
             card = card.border_sides([0.0, 0.0, 0.0, cb.border_left], accent.alpha(0.50));
         }
         block_element = card.child(block_element);
@@ -461,13 +320,12 @@ pub(super) fn finalize_block_wrapper(
         let is_active =
             active_hunk_id.is_some_and(|aid| block_level_hunks.iter().any(|h| h.id == aid));
         block_element = wrap_block_with_inline_review(
-            ctx.key_prefix,
+            ctx,
             block_element,
             block_level_hunks,
             is_active,
             ctx.policy.is_read_only(),
             inline_diff_mode,
-            ctx.avail_width,
             theme,
         );
     }
@@ -478,7 +336,7 @@ pub(super) fn finalize_block_wrapper(
         .collect();
     if !block_conflicts.is_empty() {
         block_element = wrap_block_with_merge_conflicts(
-            ctx.key_prefix,
+            ctx,
             block_element,
             &block_conflicts,
             ctx.policy.is_read_only(),
@@ -492,14 +350,12 @@ pub(super) fn finalize_block_wrapper(
         .collect();
     if !block_proposals.is_empty() {
         block_element = wrap_block_with_staged_proposals(
-            ctx.key_prefix,
-            ctx.wk,
+            ctx,
             block_element,
             &block_proposals,
             ctx.host.app.inline_review.active_proposal_target(),
             ctx.policy.is_read_only(),
             inline_diff_mode,
-            ctx.avail_width,
             theme,
         );
     }
@@ -552,6 +408,33 @@ pub(super) fn finalize_block_wrapper(
             .pl(14.0)
             .border_sides([0.0, 0.0, 0.0, 2.0], theme.rule.alpha(0.6))
             .child(block_element);
+    }
+    if is_live && !ctx.resolved_bookmarks.is_empty() {
+        let block_bm_lines: Vec<usize> = ctx
+            .resolved_bookmarks
+            .iter()
+            .filter(|bm| {
+                bm.byte_offset >= block.range.start.get() && bm.byte_offset < block.range.end.get()
+            })
+            .map(|bm| bm.line)
+            .collect();
+        if !block_bm_lines.is_empty() {
+            let tag = crate::bookmarks::view::block_bookmark_tag::<WorkbenchState>(
+                format!("{}block-bookmark-b{}", ctx.key_prefix, block.index),
+                &block_bm_lines,
+                theme,
+                ctx.wk.on_tx(|s, k, _| {
+                    crate::workbench_host::toggle_bookmarks_popover(s, k, None);
+                }),
+            );
+            block_element = row()
+                .w_full()
+                .min_w(0.0)
+                .items_start()
+                .gap(6.0)
+                .child(col().grow(1.0).min_w(0.0).child(block_element))
+                .child(tag);
+        }
     }
     let studio_wrap = ctx.state.window.syntax_studio.is_open() && !is_blank_block;
     let block_inner = if mt > 0.0 || mb > 0.0 || !block_level_hunks.is_empty() {

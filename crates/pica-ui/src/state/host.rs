@@ -620,7 +620,6 @@ pub(crate) trait WorkbenchRead {
         self.document_and_pane(self.active_document()?)
             .map(|(_, pane)| pane.projection())
     }
-    #[cfg(test)]
     fn composition_text(&self) -> Option<&str> {
         self.window()
             .composition

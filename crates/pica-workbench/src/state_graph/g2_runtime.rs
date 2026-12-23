@@ -80,11 +80,15 @@ pub enum OverlayKind {
     SyntaxStudioOverlay = 29,
     /// Rank 7j: Z-axis floating draft editor for atomic rich blocks (Math, Mermaid, Code, Image).
     RichBlockEditor = 30,
+    /// Rank 5d: Non-blocking inline `/` slash block-insert menu (keeps editor focus & CJK IME live).
+    SlashMenu = 31,
+    /// Rank 3c: Document location line-bookmarks jump-back popover.
+    BookmarksPopover = 32,
 }
 
 impl OverlayKind {
     /// All overlay variants in strict highest-to-lowest z-order.
-    pub const ALL_BY_Z_DESC: [Self; 31] = [
+    pub const ALL_BY_Z_DESC: [Self; 33] = [
         Self::TabOverflow,
         Self::TabContextMenu,
         Self::PluginApprovalModal,
@@ -92,12 +96,14 @@ impl OverlayKind {
         Self::DiscardRecoveryConfirm,
         Self::CodeLangPopover,
         Self::LocationSiblings,
+        Self::BookmarksPopover,
         Self::MoveToWorkspaceModal,
         Self::HistoryModal,
         Self::GlossaryBrowser,
         Self::DefinitionPopover,
         Self::SpellPopover,
         Self::QuickFixPopover,
+        Self::SlashMenu,
         Self::NotificationCenter,
         Self::PublishWizard,
         Self::PublishRemoveConfirm,
@@ -126,11 +132,16 @@ impl OverlayKind {
             Self::PluginApprovalModal | Self::UnsavedPrompt | Self::DiscardRecoveryConfirm => {
                 "ConfirmModal"
             }
-            Self::CodeLangPopover | Self::LocationSiblings => "UtilityPopover",
+            Self::CodeLangPopover | Self::LocationSiblings | Self::BookmarksPopover => {
+                "UtilityPopover"
+            }
             Self::MoveToWorkspaceModal | Self::HistoryModal | Self::GlossaryBrowser => {
                 "SecondaryModal"
             }
-            Self::DefinitionPopover | Self::SpellPopover | Self::QuickFixPopover => "EditorPopover",
+            Self::DefinitionPopover
+            | Self::SpellPopover
+            | Self::QuickFixPopover
+            | Self::SlashMenu => "EditorPopover",
             Self::NotificationCenter => "NotificationCenter",
             Self::PublishWizard
             | Self::PublishRemoveConfirm
@@ -162,12 +173,14 @@ impl OverlayKind {
             Self::DiscardRecoveryConfirm => "discard_recovery_confirm",
             Self::CodeLangPopover => "code_lang_popover",
             Self::LocationSiblings => "location_siblings",
+            Self::BookmarksPopover => "bookmarks_popover",
             Self::MoveToWorkspaceModal => "move_to_workspace_modal",
             Self::HistoryModal => "history_modal",
             Self::GlossaryBrowser => "glossary_browser",
             Self::DefinitionPopover => "definition_popover",
             Self::SpellPopover => "spell_popover",
             Self::QuickFixPopover => "quickfix_popover",
+            Self::SlashMenu => "slash_menu",
             Self::NotificationCenter => "notification_center",
             Self::PublishWizard => "publish_wizard",
             Self::PublishRemoveConfirm => "publish_remove_confirm",
@@ -221,14 +234,14 @@ impl OverlayKind {
         )
     }
 
-    const fn bit(self) -> u32 {
-        1u32 << (self as u8)
+    const fn bit(self) -> u64 {
+        1u64 << (self as u8)
     }
 }
 
 /// Compact zero-allocation bitset of overlays currently mounted on one window.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct ActiveOverlaySet(u32);
+pub struct ActiveOverlaySet(u64);
 
 impl ActiveOverlaySet {
     /// Empty overlay set (`BaseSurface`).
@@ -388,12 +401,15 @@ pub fn resolve_overlay_key(
         return OverlayKeyResolution::DelegateToMountedOverlay { owner };
     }
 
-    // Tier 3: Anchored utility popovers (`CodeLangPopover` > `LocationSiblings`).
+    // Tier 3: Anchored utility popovers (`CodeLangPopover` > `LocationSiblings` > `BookmarksPopover`).
     if overlays.is_active(OverlayKind::CodeLangPopover) {
         return anchored_popover_rule(OverlayKind::CodeLangPopover, input, true);
     }
     if overlays.is_active(OverlayKind::LocationSiblings) {
         return anchored_popover_rule(OverlayKind::LocationSiblings, input, false);
+    }
+    if overlays.is_active(OverlayKind::BookmarksPopover) {
+        return anchored_popover_rule(OverlayKind::BookmarksPopover, input, true);
     }
 
     // Tier 4: Full-window secondary modals (`MoveToWorkspaceModal` > `HistoryModal` > `GlossaryBrowser`).
@@ -417,13 +433,14 @@ pub fn resolve_overlay_key(
         return OverlayKeyResolution::DelegateToMountedOverlay { owner: kind };
     }
 
-    // Tier 5: Document-anchored popovers (`DefinitionPopover` > `SpellPopover` > `QuickFixPopover`).
+    // Tier 5: Document-anchored popovers (`DefinitionPopover` > `SpellPopover` > `QuickFixPopover` > `SlashMenu`).
     if let Some(kind) = first_active(
         overlays,
         &[
             OverlayKind::DefinitionPopover,
             OverlayKind::SpellPopover,
             OverlayKind::QuickFixPopover,
+            OverlayKind::SlashMenu,
         ],
     ) {
         return anchored_popover_rule(kind, input, false);

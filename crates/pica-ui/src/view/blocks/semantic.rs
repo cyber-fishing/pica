@@ -246,13 +246,12 @@ pub(super) fn render_semantic_leaf(
     if !leaf_hunks.is_empty() {
         let is_active = active_hunk_id.is_some_and(|aid| leaf_hunks.iter().any(|h| h.id == aid));
         leaf_node = wrap_block_with_inline_review(
-            ctx.key_prefix,
+            ctx,
             leaf_node,
             leaf_hunks,
             is_active,
             ctx.policy.is_read_only(),
             inline_diff_mode,
-            ctx.avail_width,
             theme,
         );
     }
@@ -273,6 +272,18 @@ pub(in crate::view) fn render_semantic_block(
     if block.index == 0 && ctx.frontmatter_card_shown {
         return el()
             .key(format!("{}{}", ctx.key_prefix, block_key(ctx.id, 0)))
+            .w_full()
+            .h(0.)
+            .no_scroll_anchor();
+    }
+
+    if is_live && ctx.collapsed_sections.is_block_hidden(block.index) {
+        return el()
+            .key(format!(
+                "{}{}",
+                ctx.key_prefix,
+                block_key(ctx.id, block.index)
+            ))
             .w_full()
             .h(0.)
             .no_scroll_anchor();

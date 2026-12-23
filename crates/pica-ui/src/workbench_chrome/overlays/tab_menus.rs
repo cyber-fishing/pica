@@ -17,6 +17,7 @@ pub(in crate::workbench_chrome) fn menu_row_item(
         .key(key)
         .role("menuitem")
         .label(label.clone())
+        .disabled(disabled)
         .w_full()
         .h(28.0)
         .px(10.0)
@@ -33,7 +34,11 @@ pub(in crate::workbench_chrome) fn menu_row_item(
                 .truncate(),
         );
     if !disabled {
-        item = item.focusable(true).hover(theme.hover).on_press(on_press);
+        item = item
+            .focusable(true)
+            .cursor(Cursor::Pointer)
+            .hover(theme.hover)
+            .on_press(on_press);
     }
     item
 }
@@ -346,6 +351,69 @@ pub(super) fn mount_tab_overflow_overlay(
         rows,
         theme,
         wk.on_win(|w| w.sub.tab_overflow_open = None),
+        overlays,
+    );
+}
+
+pub(super) fn mount_single_file_menu_overlay(
+    wk: &WinKey,
+    theme: WorkbenchTheme,
+    overlays: &mut Vec<El>,
+) {
+    use crate::document_location::LocationAction;
+    let mut list = col()
+        .w_full()
+        .padding(6.)
+        .gap(3.)
+        .on_escape(wk.on_win_tx(|w, _| w.file_menu_open = false));
+    for (key, label, action) in [
+        (
+            "location-promote-workspace",
+            "shell.open_folder_as_workspace",
+            LocationAction::PromoteToWorkspace,
+        ),
+        (
+            "location-move-workspace",
+            "shell.move_to_workspace",
+            LocationAction::MoveToWorkspace,
+        ),
+    ] {
+        list = list.child(
+            button_base(key, tr(label), theme)
+                .role("menuitem")
+                .w_full()
+                .px(10.)
+                .h(32.)
+                .items_center()
+                .hover(theme.hover)
+                .radius(6.)
+                .child(text(tr(label)).font(theme.ui).color(theme.ink))
+                .on_press(wk.on_tx(move |s, k, tx| {
+                    s.with_window_mut(k, |w| w.file_menu_open = false);
+                    dispatch_location_action(s, k, action.clone(), tx);
+                })),
+        );
+    }
+    anchored_menu_overlay(
+        AnchoredMenuConfig {
+            backdrop_key: "file-menu-backdrop",
+            card_key: "file-menu",
+            role: "menu",
+            label: tr("shell.single_file_badge"),
+            anchor_key: "location-mode-single-file",
+            align: rune::Align::Start,
+            width: 250.,
+            max_width: None,
+            radius: 10.,
+            scroll_key: "file-menu-list",
+            scrollbar_key: "file-menu-scrollbar",
+            max_height: 160.,
+            absorb_card_press: true,
+        },
+        None,
+        list,
+        theme,
+        wk.on_win(|w| w.file_menu_open = false),
         overlays,
     );
 }

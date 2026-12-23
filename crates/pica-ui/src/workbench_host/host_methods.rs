@@ -199,15 +199,28 @@ impl WorkbenchState {
     /// Ensures the primary GUI window is visible, restores the macOS Dock icon
     /// if hidden in background keep-alive mode, and focuses the main window.
     pub(crate) fn ensure_primary_window_visible(&mut self, tx: &mut Tx) {
+        self.ensure_primary_window_shown(tx, true);
+    }
+
+    /// Shows the primary GUI window, optionally keeping focus on the caller
+    /// (`focus == false` calls non-activating `AppHandle::show()` and skips
+    /// `tx.focus_window`, so CLI `pica open` never steals terminal focus).
+    pub(crate) fn ensure_primary_window_shown(&mut self, tx: &mut Tx, focus: bool) {
         let was_hidden = !self.app.main_window_visible;
         self.app.main_window_visible = true;
-        if !self.app.dock_icon_visible {
+        if focus && !self.app.dock_icon_visible {
             self.set_dock_icon_visible(true);
         }
         if was_hidden && let Some(handle) = self.app.app_handle.borrow().as_ref() {
-            handle.open();
+            if focus {
+                handle.open();
+            } else {
+                handle.show();
+            }
         }
-        tx.focus_window(MAIN_WINDOW_KEY);
+        if focus {
+            tx.focus_window(MAIN_WINDOW_KEY);
+        }
     }
 
     /// Records a host event in the ring buffer and broadcasts it to all live

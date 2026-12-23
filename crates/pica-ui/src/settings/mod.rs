@@ -69,7 +69,6 @@ pub(crate) use self::forms::{
 };
 #[allow(unused_imports)]
 pub(crate) use self::panel::SettingsPanel;
-#[cfg(test)]
 #[allow(unused_imports)]
 pub(crate) use self::session::session_at;
 #[allow(unused_imports)]

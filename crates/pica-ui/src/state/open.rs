@@ -190,9 +190,8 @@ impl WorkbenchState {
     }
 
     /// Opens a workspace over a settings session backed by one explicit file,
-    /// so save-persistence tests verify the durable write without touching the
-    /// platform user configuration.
-    #[cfg(test)]
+    /// so save-persistence tests and `--self-test` verify durable writes without
+    /// touching the platform user configuration.
     pub(crate) fn open_with_settings_for_tests(
         root: impl AsRef<Path>,
         settings: crate::settings::SharedSettings,

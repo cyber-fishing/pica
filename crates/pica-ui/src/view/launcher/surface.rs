@@ -50,6 +50,7 @@ impl LauncherCtx<'_> {
                             }
                         }))
                         .build(self.kit)
+                        .cursor(rune::Cursor::Pointer)
                         .key("welcome-settings-btn"),
                 ),
             )

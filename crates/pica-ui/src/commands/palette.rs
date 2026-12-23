@@ -313,6 +313,11 @@ fn command_row<S: WindowHost>(
         .checked(selected)
         .focusable(enabled)
         .disabled(!enabled)
+        .cursor(if enabled {
+            rune::Cursor::Pointer
+        } else {
+            rune::Cursor::NotAllowed
+        })
         .w_full()
         .min_h(34.0)
         .px(10.0)

@@ -57,23 +57,30 @@ pub(super) fn revisit(
     tx: &mut Tx,
 ) -> Result<(), WorkbenchError> {
     let target = state.workspace.resolve(relative)?;
-    let has_saved_scroll = state
-        .workspace
-        .open_documents()
-        .find(|(_, p)| *p == &target)
-        .and_then(|(id, _)| {
-            let w = state.windows.get(key)?;
-            let slot = w
-                .sub
-                .dock
-                .pane_containing(&PaneTab::Document(id))
-                .unwrap_or(w.sub.dock.active_pane);
-            w.sub
-                .saved_doc_scroll_anchors
-                .contains_key(&(slot, id))
-                .then_some(true)
-        })
-        .unwrap_or(false);
+    let already_active_doc = state
+        .windows
+        .get(key)
+        .and_then(|w| w.active_document_id())
+        .and_then(|id| state.workspace.document_path(id))
+        .is_some_and(|p| p == &target);
+    let has_saved_scroll = !already_active_doc
+        && state
+            .workspace
+            .open_documents()
+            .find(|(_, p)| *p == &target)
+            .and_then(|(id, _)| {
+                let w = state.windows.get(key)?;
+                let slot = w
+                    .sub
+                    .dock
+                    .pane_containing(&PaneTab::Document(id))
+                    .unwrap_or(w.sub.dock.active_pane);
+                w.sub
+                    .saved_doc_scroll_anchors
+                    .contains_key(&(slot, id))
+                    .then_some(true)
+            })
+            .unwrap_or(false);
     state.with_window_mut(key, |w| w.sub.begin_navigation());
     let prefer_async = !target.is_markdown() && !state.isolated && !rune::is_headless();
     open_known_text(
@@ -87,6 +94,14 @@ pub(super) fn revisit(
         tx,
     )?;
     pending_open::after_document_open(state, key, target, tx, move |state, key, tx| {
+        if let Some(doc_id) = state.windows.get(key).and_then(|w| w.active_document_id()) {
+            super::unfold_enclosing_at_offset(
+                state,
+                key,
+                doc_id,
+                pica_buffer::BufferOffset::new(offset),
+            );
+        }
         state.route(key, |w| {
             if let Some(doc) = w.active_document().and_then(|id| w.workspace.document(id)) {
                 let pos = crate::editor_motion::snap_to_grapheme(

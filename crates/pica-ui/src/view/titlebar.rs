@@ -128,14 +128,46 @@ pub(super) fn titlebar(
             } else {
                 tabs
             };
-            row()
+            let mut strip = row()
                 .grow(1.0)
                 .shrink()
                 .min_w(0.0)
-                .gap(2.0)
+                .gap(4.0)
                 .items_center()
-                .child(tabs)
-                .child(mode)
+                .child(tabs);
+            if tab_is_title(window_view, id) {
+                let (bookmark_count, current_line_bookmarked) = window_view
+                    .document_and_pane(id)
+                    .map(|(doc, pane)| {
+                        let bms =
+                            crate::workbench_host::resolved_bookmarks_for_doc(window, id, doc);
+                        let caret_line = doc
+                            .text()
+                            .offset_to_point(pane.selections().primary().head)
+                            .row as usize
+                            + 1;
+                        let marked = bms.iter().any(|b| b.line == caret_line);
+                        (bms.len(), marked)
+                    })
+                    .unwrap_or((0, false));
+                let bm_key = "location-bookmarks-btn".to_owned();
+                let bm_anchor = bm_key.clone();
+                let wk = window_key.clone();
+                strip = strip.child(crate::bookmarks::view::bookmarks_trigger_button(
+                    bm_key,
+                    bookmark_count,
+                    current_line_bookmarked,
+                    theme,
+                    move |s: &mut WorkbenchState, _tx: &mut rune::Tx| {
+                        crate::workbench_host::toggle_bookmarks_popover(
+                            s,
+                            wk.as_str(),
+                            Some(bm_anchor.as_str()),
+                        );
+                    },
+                ));
+            }
+            strip.child(mode)
         } else {
             tabs
         })

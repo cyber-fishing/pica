@@ -40,12 +40,16 @@ pub(in crate::view) fn can_reuse_doc_meta(
     if change.old.len() > 64 || change.new.len() > 64 {
         return false;
     }
-    // Multi-block <details> carries both block indexes and source spans.
-    // An edit before or inside the last disclosure can shift its boundaries.
+    // Multi-block <details> and heading sections carry both block indexes and source spans.
+    // An edit before or inside the last disclosure/section can shift its boundaries.
     if meta
         .html_details_blocks
         .last()
         .is_some_and(|last| change.old.start <= last.end_block_index)
+        || meta
+            .heading_sections
+            .last()
+            .is_some_and(|last| change.old.start <= last.end_block_index)
     {
         return false;
     }

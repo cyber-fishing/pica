@@ -10,8 +10,20 @@ use pica_export::{SiteIssue, SiteIssueKind};
 use rune::{Color, Cursor, El, InputMode, Phase, TextEdit, Tx, col, row, spacer, text, text_input};
 
 use crate::i18n;
-use crate::status_chrome::ToastSeverity;
 use crate::theme::{CalloutFamily, WorkbenchTheme, focus_color, mix_surface};
+
+/// Severity level controlling toast icon, accent tint, and ARIA live politeness.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ToastSeverity {
+    /// Polite informational message (`role="status"`).
+    Info,
+    /// Polite completion feedback (`role="status"`).
+    Success,
+    /// Polite caution (`role="status"`).
+    Warning,
+    /// Assertive failure alert (`role="alert"`).
+    Error,
+}
 
 /// Semantic tonal family shared across badges, chips, banners, and status indicators.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

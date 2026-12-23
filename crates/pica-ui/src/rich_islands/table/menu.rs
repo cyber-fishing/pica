@@ -325,6 +325,7 @@ pub(super) fn append_presentation_menu_items<S: 'static>(
         }
         if enabled {
             r = r
+                .cursor(Cursor::Pointer)
                 .hover(theme.hover)
                 .focus_ring(1.5, 1.0, theme.accent)
                 .on_press(move |s: &mut S, tx: &mut Tx| {
@@ -448,6 +449,7 @@ pub(super) fn menu_action_row<S: 'static>(
         // Paint hover purely via Rune `.hover(...)` without committing `view()` on every
         // menu item crossed by the pointer; keyboard focus keeps structural previews active.
         row_el = row_el
+            .cursor(Cursor::Pointer)
             .on_focus_change(move |s: &mut S, focused: bool, tx: &mut Tx| {
                 on_focus(s, focused.then(|| focus_op.clone()), tx);
             })

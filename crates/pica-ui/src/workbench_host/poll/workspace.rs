@@ -598,7 +598,10 @@ pub(super) fn poll_visible_media_and_math(
             ctx.window.sub.last_math_warmup = Some(warmup_key);
             ctx.window.sub.last_math_prefetch = None;
             let block_count = doc.syntax().top_level_count();
-            if block_count > 0 {
+            let may_have_math = doc.text().chunks().any(|chunk| {
+                chunk.as_bytes().contains(&b'$') || chunk.contains("\\(") || chunk.contains("\\[")
+            });
+            if block_count > 0 && may_have_math {
                 let sys_dark = ctx.window.last_system_dark.get();
                 let math_theme = crate::settings_host::theme_for_settings(applied, sys_dark);
                 let math_sheet = crate::settings_host::stylesheet_for_settings(applied, sys_dark);

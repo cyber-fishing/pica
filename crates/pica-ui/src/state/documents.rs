@@ -174,6 +174,12 @@ impl WindowViewMut<'_> {
             .sub
             .toggled_details_blocks
             .retain(|(d, _)| *d != id);
+        self.window
+            .sub
+            .toggled_heading_sections
+            .retain(|(d, _)| *d != id);
+        self.window.sub.ephemeral_bookmarks.remove(&id);
+        self.window.sub.last_bookmark_id.remove(&id);
         if self
             .window
             .sub

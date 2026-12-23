@@ -3,21 +3,31 @@
 
 #[allow(unused_imports)]
 use super::super::{chrome_tabs::*, document::*, launcher::*, leaves::*, *};
-#[allow(unused_imports)]
-use super::review_media::clamp_diff_preview;
 
 /// Renders an open-editorial in-place multi-agent CoW merge conflict resolver
 /// directly above the affected editor block (no stacked cards, no separate screen).
 pub(in crate::view) fn wrap_block_with_merge_conflicts(
-    key_prefix: &str,
+    ctx: &BlockRenderCtx<'_>,
     block_el: El,
     conflicts: &[&crate::agent_inline_review::InlineConflictSnapshot],
     is_read_only: bool,
     theme: WorkbenchTheme,
 ) -> El {
-    let mut wrap = col().w_full().gap(6.0);
+    let key_prefix = ctx.key_prefix;
+    let env = super::visual_diff_islands::VisualDiffEnv {
+        host: ctx.host,
+        sheet: &ctx.sheet,
+        theme,
+        scale: ctx.scale,
+        avail_width: ctx.avail_width,
+        key_prefix,
+    };
+    let pane_w = (ctx.avail_width - 28.0).max(200.0);
+    let mut wrap = col().w_full().min_w(0.0).gap(6.0);
     for conflict in conflicts {
         let cid = conflict.id;
+        let nav_target = crate::agent_inline_review::ReviewNavTarget::Conflict(cid);
+        let source_mode = ctx.host.app.inline_review.is_source_mode(nav_target);
         let agents: Vec<&str> = conflict
             .variants
             .iter()
@@ -28,25 +38,49 @@ pub(in crate::view) fn wrap_block_with_merge_conflicts(
             crate::i18n::tr("review.conflict_header"),
             agents.join(" / ")
         );
-        let mut actions = row().items_center().flex_wrap().gap(6.0).child(
-            crate::ui_kit::action_chip_tx(
-                format!("{key_prefix}agent-conflict-keep-ours-{cid}"),
-                crate::i18n::tr("review.conflict_keep_ours"),
-                crate::ui_kit::Tone::Subtle,
-                false,
-                is_read_only,
-                theme,
-                move |s: &mut WorkbenchState, _tx| {
-                    let _ = crate::workbench_host::inline_review_resolve_conflict(
-                        s,
-                        cid,
-                        pica_mcp::MergeChoice::KeepOurs,
-                    );
-                },
+        let toggle_label = crate::i18n::tr(if source_mode {
+            "review.view_rendered"
+        } else {
+            "review.view_source"
+        });
+        let mut actions = row()
+            .items_center()
+            .flex_wrap()
+            .gap(6.0)
+            .child(
+                crate::ui_kit::action_chip_tx(
+                    format!("{key_prefix}agent-conflict-view-toggle-{cid}"),
+                    toggle_label,
+                    crate::ui_kit::Tone::Subtle,
+                    source_mode,
+                    false,
+                    theme,
+                    move |s: &mut WorkbenchState, _| {
+                        crate::workbench_host::inline_review_toggle_source_mode(s, nav_target);
+                    },
+                )
+                .h(20.0)
+                .preserve_focus_on_press(true),
             )
-            .h(20.0)
-            .preserve_focus_on_press(true),
-        );
+            .child(
+                crate::ui_kit::action_chip_tx(
+                    format!("{key_prefix}agent-conflict-keep-ours-{cid}"),
+                    crate::i18n::tr("review.conflict_keep_ours"),
+                    crate::ui_kit::Tone::Subtle,
+                    false,
+                    is_read_only,
+                    theme,
+                    move |s: &mut WorkbenchState, _tx| {
+                        let _ = crate::workbench_host::inline_review_resolve_conflict(
+                            s,
+                            cid,
+                            pica_mcp::MergeChoice::KeepOurs,
+                        );
+                    },
+                )
+                .h(20.0)
+                .preserve_focus_on_press(true),
+            );
         for variant in &conflict.variants {
             let bid = variant.branch_id;
             let label = crate::i18n::tr_fmt!(
@@ -94,6 +128,24 @@ pub(in crate::view) fn wrap_block_with_merge_conflicts(
         );
 
         let style = crate::diff_ui::EditorialDiffStyle::inline_review(theme);
+        let ours_body = if source_mode {
+            text(conflict.ours_text.clone())
+                .w_full()
+                .min_w(0.0)
+                .font(theme.ui)
+                .color(theme.ink)
+                .wrap_anywhere()
+        } else {
+            super::visual_diff::render_visual_side_blocks(
+                &env,
+                &format!("{key_prefix}review-conflict-ours-{cid}"),
+                &conflict.ours_text,
+                &conflict.ours_text,
+                super::visual_diff_islands::DiffSide::Neutral,
+                pane_w,
+                style,
+            )
+        };
         let mut panel = col()
             .key(format!("{key_prefix}agent-conflict-card-{cid}"))
             .motion(rune::Spring::NONE)
@@ -123,27 +175,37 @@ pub(in crate::view) fn wrap_block_with_merge_conflicts(
             .child(
                 col()
                     .w_full()
+                    .min_w(0.0)
                     .gap(2.0)
                     .child(
                         text(crate::i18n::tr("review.conflict_ours"))
                             .font(theme.micro)
                             .color(theme.muted),
                     )
-                    .child(
-                        text(clamp_diff_preview(&conflict.ours_text, 480))
-                            .font(theme.ui)
-                            .color(theme.ink)
-                            .wrap_anywhere(),
-                    ),
+                    .child(ours_body),
             );
-        for variant in &conflict.variants {
-            let ours_clamped = clamp_diff_preview(&conflict.ours_text, 480);
-            let var_clamped = clamp_diff_preview(&variant.text, 480);
-            let ops =
-                crate::agent_inline_review::diff_editorial_tokens(&ours_clamped, &var_clamped);
+        for (vi, variant) in conflict.variants.iter().enumerate() {
+            let var_body = if source_mode {
+                let ops = crate::agent_inline_review::diff_editorial_tokens(
+                    &conflict.ours_text,
+                    &variant.text,
+                );
+                super::editorial_diff::editorial_after_only_diff_el(&ops, style)
+            } else {
+                super::visual_diff::render_visual_side_blocks(
+                    &env,
+                    &format!("{key_prefix}review-conflict-var-{cid}-{vi}"),
+                    &variant.text,
+                    &conflict.ours_text,
+                    super::visual_diff_islands::DiffSide::After,
+                    pane_w,
+                    style,
+                )
+            };
             panel = panel.child(
                 col()
                     .w_full()
+                    .min_w(0.0)
                     .gap(2.0)
                     .pt(6.0)
                     .border_sides([1.0, 0.0, 0.0, 0.0], theme.rule.alpha(0.38))
@@ -152,9 +214,7 @@ pub(in crate::view) fn wrap_block_with_merge_conflicts(
                             .font(theme.caption_strong)
                             .color(theme.accent),
                     )
-                    .child(super::editorial_diff::editorial_after_only_diff_el(
-                        &ops, style,
-                    )),
+                    .child(var_body),
             );
         }
         wrap = wrap.child(panel);

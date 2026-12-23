@@ -1,11 +1,20 @@
 //! Native/in-window menu snapshots, workspace path opening, and command/panel dispatchers.
 
+mod bookmarks_fold;
 mod command_effect;
 mod menu_dispatch;
 mod menu_snapshot;
 mod navigation;
 mod panel_actions;
 
+pub(crate) use self::bookmarks_fold::{
+    dispatch_bookmark_ui_action, resolved_bookmarks_for_doc, toggle_bookmarks_popover,
+    unfold_enclosing_at_offset,
+};
+#[cfg(test)]
+pub(crate) use self::bookmarks_fold::{
+    step_bookmark, toggle_current_section_fold, toggle_line_bookmark,
+};
 pub(crate) use self::command_effect::dispatch_command_effect;
 #[cfg(test)]
 pub(crate) use self::command_effect::toggle_agent_read_only;

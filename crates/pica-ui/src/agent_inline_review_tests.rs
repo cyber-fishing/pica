@@ -1257,3 +1257,213 @@ fn stale_staged_proposal_accept_surfaces_warning_toast_instead_of_silent_noop() 
         "failed accept must surface a warning toast instead of silently doing nothing"
     );
 }
+
+#[test]
+fn multi_block_rendered_visual_diff_math_collapse_toggle_per_block_and_layout_audit() {
+    use crate::state::MAIN_WINDOW_KEY;
+    use crate::test_support::TestWorkbench;
+    use crate::workbench_host::handle_cli_command;
+
+    let original_section = concat!(
+        "### 2.2 策略梯度定理及其推导\n\n",
+        "策略参数会同时影响当前动作的选择和后续状态的访问概率。\n\n",
+        "对贝尔曼期望方程 $v_\\pi(s) = \\sum_a \\pi(a\\mid s) q_\\pi(s,a)$ 求导。\n\n",
+        "$$\n\\nabla_\\theta v_\\pi(s) = \\sum_a q_\\pi(s,a) \\nabla_\\theta \\pi(a\\mid s)\n$$\n\n",
+        "| 变量 | 含义 |\n| --- | --- |\n| $s$ | 当前状态 |\n\n",
+        "```mermaid\ngraph LR\n  A --> B\n```\n",
+    );
+    let proposed_section = concat!(
+        "### 2.2 策略梯度定理及其推导\n\n",
+        "策略参数会同时影响当前动作的选择和后续状态的访问概率。\n\n",
+        "对动作价值方程 $q_\\pi(s,a) = r(s,a) + \\gamma \\sum_{s'} P(s'\\mid s,a) v_\\pi(s')$ 求导。\n\n",
+        "$$\n\\nabla_\\theta v_\\pi(s) = \\sum_a q_\\pi(s,a) \\nabla_\\theta \\pi(a\\mid s) + \\sum_a \\pi(a\\mid s) \\nabla_\\theta q_\\pi(s,a)\n$$\n\n",
+        "| 变量 | 含义 |\n| --- | --- |\n| $s$ | 马尔可夫状态 |\n\n",
+        "```mermaid\ngraph LR\n  A --> C\n```\n",
+    );
+
+    let mut rt = TestWorkbench::new()
+        .with_file("pg.md", original_section)
+        .open_markdown("pg.md")
+        .live()
+        .boot((1280.0, 820.0), true);
+    let ws = rt.state.workspace.root().to_path_buf();
+
+    rt.update(|s, tx| {
+        let rev = handle_cli_command(
+            s,
+            MAIN_WINDOW_KEY,
+            Some(ws.as_path()),
+            "doc_read",
+            json!({ "path": "pg.md" }),
+            Some("antigravity"),
+            None,
+            tx,
+        )
+        .unwrap()["revision"]
+            .as_u64()
+            .unwrap();
+        let res = handle_cli_command(
+            s,
+            MAIN_WINDOW_KEY,
+            Some(ws.as_path()),
+            "doc_apply_edits",
+            json!({
+                "path": "pg.md",
+                "expected_revision": rev,
+                "edits": [{
+                    "range": { "start": 0, "end": original_section.len() },
+                    "replacement": proposed_section,
+                }],
+            }),
+            Some("antigravity"),
+            Some("review-required"),
+            tx,
+        )
+        .unwrap();
+        assert_eq!(res["status"], "pending_review");
+    });
+    rt.settle();
+
+    // 1. Default rendered mode mounts RaTeX math (`role == "img"`) INSIDE the proposal
+    //    card itself and NEVER dumps raw `$$` / `\nabla_\theta` source inside the card.
+    let elems = rt.elements();
+    let card_el = elems
+        .iter()
+        .find(|e| {
+            e.key
+                .as_deref()
+                .is_some_and(|k| k.starts_with("agent-proposal-card-"))
+        })
+        .expect("proposal card must mount");
+    let in_card = |e: &rune::ElementInfo| -> bool {
+        e.rect[2] > 0.0
+            && e.rect[3] > 0.0
+            && e.rect[0] >= card_el.rect[0] - 2.0
+            && e.rect[1] >= card_el.rect[1] - 2.0
+            && e.rect[0] + e.rect[2] <= card_el.rect[0] + card_el.rect[2] + 2.0
+            && e.rect[1] + e.rect[3] <= card_el.rect[1] + card_el.rect[3] + 2.0
+    };
+    let card_math_imgs = elems
+        .iter()
+        .filter(|e| in_card(e) && e.role == "img")
+        .count();
+    assert!(
+        card_math_imgs >= 2,
+        "rendered visual diff card must mount Before & After RaTeX math images, got {card_math_imgs}"
+    );
+    let card_texts: Vec<String> = elems
+        .iter()
+        .filter(|e| in_card(e))
+        .filter_map(|e| e.text.clone())
+        .collect();
+    assert!(
+        !card_texts.iter().any(|t| t.contains("\\nabla_\\theta")),
+        "rendered visual diff card must not dump raw LaTeX source in rendered mode, got: {card_texts:?}"
+    );
+
+    // 2. Unchanged heading + intro paragraph auto-collapse behind `agent-proposal-unchanged-*` pill.
+    let unchanged_key = rt
+        .keys_with_prefix("agent-proposal-unchanged-")
+        .into_iter()
+        .next()
+        .expect("unchanged blocks must collapse behind toggle pill");
+    assert!(
+        !card_texts
+            .iter()
+            .any(|t| t == "策略参数会同时影响当前动作的选择和后续状态的访问概率。"),
+        "collapsed unchanged paragraph must not render full prose inside card before expansion"
+    );
+    rt.click(&unchanged_key);
+    rt.settle();
+    let after_expand_texts: Vec<String> =
+        rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(
+        after_expand_texts
+            .iter()
+            .any(|t| t.contains("策略参数会同时影响当前动作的选择")),
+        "clicking unchanged context pill must reveal the unchanged blocks"
+    );
+    // Collapse back for clean audit.
+    rt.click(&unchanged_key);
+    rt.settle();
+
+    // 3. Layout audit passes in Stacked & Split at both wide (1280pt) and narrow (640pt).
+    crate::layout_audit::settle_math_and_layout(&mut rt);
+    crate::layout_audit::audit_runtime(&rt).assert_clean("visual-diff stacked wide");
+    rt.click("agent-inline-mode-split");
+    crate::layout_audit::settle_math_and_layout(&mut rt);
+    crate::layout_audit::audit_runtime(&rt).assert_clean("visual-diff split wide");
+    rt.set_viewport((640.0, 820.0), 1.0);
+    crate::layout_audit::settle_math_and_layout(&mut rt);
+    crate::layout_audit::audit_runtime(&rt).assert_clean("visual-diff split narrow");
+    rt.click("agent-inline-mode-inline");
+    crate::layout_audit::settle_math_and_layout(&mut rt);
+    crate::layout_audit::audit_runtime(&rt).assert_clean("visual-diff stacked narrow");
+    rt.set_viewport((1280.0, 820.0), 1.0);
+    crate::layout_audit::settle_math_and_layout(&mut rt);
+
+    // 4. Per-card `[源码]`/`[渲染]` toggle reveals raw source and switches cleanly back.
+    rt.update(|_, tx| tx.scroll_to_instant("document-scroll", 0.0, 0.0));
+    rt.settle();
+    let toggle_key = rt
+        .keys_with_prefix("agent-proposal-view-toggle-")
+        .into_iter()
+        .next()
+        .expect("view mode toggle chip");
+    rt.click(&toggle_key);
+    rt.settle();
+    let source_texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(
+        source_texts.iter().any(|t| t.contains("\\nabla_\\theta")),
+        "toggling card to source mode must reveal raw Markdown/LaTeX diff"
+    );
+    rt.click(&toggle_key);
+    rt.settle();
+
+    // 5. Per-block `[拒绝此块]` / `[接受此块]` resolves one block while keeping sibling blocks pending.
+    rt.update(|_, tx| tx.scroll_to_instant("document-scroll", 0.0, 0.0));
+    rt.settle();
+    let doc_id = rt.state.active_doc_id(MAIN_WINDOW_KEY).unwrap();
+    let reject_blk_key = rt
+        .keys_with_prefix("agent-proposal-blk-reject-")
+        .into_iter()
+        .next()
+        .expect("per-block reject button");
+    rt.click(&reject_blk_key);
+    rt.settle();
+    assert_eq!(
+        rt.state.workspace.mcp().proposals().count(),
+        1,
+        "rejecting one block in a multi-block proposal must keep remaining changed blocks pending"
+    );
+
+    rt.update(|_, tx| tx.scroll_to_instant("document-scroll", 0.0, 0.0));
+    rt.settle();
+    let accept_blk_key = rt
+        .keys_with_prefix("agent-proposal-blk-accept-")
+        .into_iter()
+        .next()
+        .expect("per-block accept button");
+    rt.click(&accept_blk_key);
+    rt.settle();
+    assert_eq!(
+        rt.state.workspace.mcp().proposals().count(),
+        1,
+        "accepting one block must apply only that block while keeping remaining blocks pending"
+    );
+    let mid_doc = rt
+        .state
+        .workspace
+        .document(doc_id)
+        .unwrap()
+        .text()
+        .to_string();
+    assert!(
+        mid_doc.contains("\\sum_a \\pi(a\\mid s) \\nabla_\\theta q_\\pi(s,a)"),
+        "accepted display-math block must be applied into the live document"
+    );
+    assert!(
+        mid_doc.contains("当前状态"),
+        "undecided sibling table block must remain unchanged in the live document"
+    );
+}

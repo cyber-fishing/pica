@@ -79,6 +79,7 @@ pub(crate) fn workspace_empty_stage_view(
                             wk.on_tx(crate::workbench_host::create_quick_blank_note_in_workspace),
                         )
                         .build(&kit)
+                        .cursor(rune::Cursor::Pointer)
                         .key("empty-stage-new-note"),
                 )
                 .child(
@@ -101,6 +102,7 @@ pub(crate) fn workspace_empty_stage_view(
                         );
                     }))
                     .build(&kit)
+                    .cursor(rune::Cursor::Pointer)
                     .key("empty-stage-quick-open"),
                 ),
         );

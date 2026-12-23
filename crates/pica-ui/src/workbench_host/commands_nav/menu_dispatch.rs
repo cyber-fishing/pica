@@ -129,12 +129,13 @@ pub(crate) fn dispatch_menu_command(
     {
         return;
     }
-    if matches!(command, MenuCommand::Cut | MenuCommand::Paste)
-        && !state.view(Some(window_key)).is_some_and(|v| {
-            crate::commands::availability(&v, Cmd::SelectAll).is_ok()
-                && !v.projection().is_some_and(|p| p.is_read_only())
-        })
-    {
+    if matches!(
+        command,
+        MenuCommand::Cut | MenuCommand::Paste | MenuCommand::PastePlain
+    ) && !state.view(Some(window_key)).is_some_and(|v| {
+        crate::commands::availability(&v, Cmd::SelectAll).is_ok()
+            && !v.projection().is_some_and(|p| p.is_read_only())
+    }) {
         return;
     }
     if let Some(effect) = menu_to_command_effect(&command) {
@@ -221,6 +222,12 @@ pub(crate) fn dispatch_menu_command(
             });
         }
         MenuCommand::Paste => tx.request_paste(),
+        MenuCommand::PastePlain => {
+            state.with_window_mut(window_key, |w| {
+                w.sub.pending_plain_paste = true;
+            });
+            tx.request_paste();
+        }
         MenuCommand::ToggleTheme => {
             state.with_window_mut(window_key, |window| {
                 let next = match window.settings_panel.draft().appearance.theme {
@@ -323,6 +330,14 @@ const ACTION_EFFECT_TABLE: &[(&str, CommandEffect)] = &[
     (actions::REPLACE_DOCUMENT_ID, CommandEffect::Replace),
     (actions::ADD_COMMENT_ID, CommandEffect::AddComment),
     (actions::TOGGLE_COMMENTS_ID, CommandEffect::ToggleComments),
+    (
+        actions::TOGGLE_SECTION_FOLD_ID,
+        CommandEffect::ToggleSectionFold,
+    ),
+    (actions::TOGGLE_BOOKMARK_ID, CommandEffect::ToggleBookmark),
+    (actions::NEXT_BOOKMARK_ID, CommandEffect::NextBookmark),
+    (actions::PREV_BOOKMARK_ID, CommandEffect::PrevBookmark),
+    (actions::LIST_BOOKMARKS_ID, CommandEffect::ListBookmarks),
     (actions::NEW_WINDOW_ID, CommandEffect::NewWindow),
     (actions::WORKSPACE_SEARCH_ID, CommandEffect::WorkspaceSearch),
     (actions::INSERT_MEDIA_ID, CommandEffect::InsertMedia),

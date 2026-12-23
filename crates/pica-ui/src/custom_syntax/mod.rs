@@ -1,0 +1,403 @@
+//! Bridge between `pica-settings` / workspace `.pica-syntax.toml` rules,
+//! `pica-markdown::custom_syntax`, and Rune Live Preview rendering.
+
+mod block_card;
+mod snippet;
+
+pub(crate) use block_card::render_custom_block_card_rich;
+pub(crate) use snippet::{FollowLinkCallback, render_markdown_snippet};
+
+use std::ops::Range;
+use std::path::Path;
+
+use pica_buffer::BufferOffset;
+use pica_editor::{LeafKind, RunStyle};
+use pica_markdown::{
+    CompiledSyntaxRules, CustomSyntaxRuleSet, InlineRuleMatch, WORKSPACE_SYNTAX_FILE,
+};
+use rune::{Color, El, Span, TextStyle, text};
+
+use crate::layout_engine::ResolvedCustomInlineStyle;
+use crate::theme::WorkbenchTheme;
+
+/// Loads workspace-local custom syntax rules from `<root>/.pica-syntax.toml`.
+///
+/// Missing or unreadable files gracefully return an empty rule set so workspaces
+/// without custom syntax incur zero error noise.
+#[must_use]
+pub(crate) fn load_workspace_custom_syntax(root: &Path) -> CustomSyntaxRuleSet {
+    let path = root.join(WORKSPACE_SYNTAX_FILE);
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return CustomSyntaxRuleSet::default();
+    };
+    CustomSyntaxRuleSet::from_toml(&raw).unwrap_or_default()
+}
+
+/// Merges global settings rules with workspace `.pica-syntax.toml` overrides
+/// (workspace overrides global by rule ID), prepends built-in endogenous rules
+/// (`:::fold`, `:::proof`) unless overridden, and filters out any unsafe or
+/// conflicting rules via [`CustomSyntaxRuleSet::active_safe_subset`].
+#[must_use]
+pub(crate) fn effective_custom_syntax(
+    global: &CustomSyntaxRuleSet,
+    workspace: &CustomSyntaxRuleSet,
+) -> CustomSyntaxRuleSet {
+    CustomSyntaxRuleSet::merge(global, workspace)
+        .with_builtin_defaults()
+        .active_safe_subset()
+}
+
+/// Returns `true` when `kind` participates in Live/Reading custom inline syntax
+/// projection (shared by `view/blocks.rs` and `pointer.rs`).
+#[must_use]
+pub(crate) const fn leaf_supports_custom_inline(kind: &LeafKind) -> bool {
+    matches!(
+        kind,
+        LeafKind::Paragraph | LeafKind::Heading { .. } | LeafKind::CalloutTitle { .. }
+    )
+}
+
+/// Returns `true` when a [`crate::document::TextRun`] with `style` may be
+/// scanned for custom inline rules (skipping code, math, links, images, HTML,
+/// revealed syntax delimiters, and footnote refs).
+#[must_use]
+pub(crate) fn run_supports_custom_inline(style: RunStyle) -> bool {
+    let skip = RunStyle::CODE
+        | RunStyle::MATH
+        | RunStyle::LINK
+        | RunStyle::IMAGE
+        | RunStyle::HTML
+        | RunStyle::SYNTAX
+        | RunStyle::FOOTNOTE_REF;
+    !style.intersects(skip)
+}
+
+/// One contiguous source↔rendered segment produced when projecting a run through
+/// custom inline syntax rules.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CustomInlineSegment {
+    /// 1:1 UTF-8 byte segment (`src.len() == ren.len()`): either plain text
+    /// outside a custom inline match or the visible `inner_text` inside one.
+    Mapped {
+        /// Exact UTF-8 source byte range in the document buffer.
+        src: Range<BufferOffset>,
+        /// Exact UTF-8 rendered byte range in the leaf's displayed string.
+        ren: Range<usize>,
+    },
+    /// Synthetic `icon_prefix` injected before a custom inline match's inner
+    /// text; consumes zero source bytes.
+    IconPrefix {
+        /// Full source byte range of the custom inline match (including delimiters).
+        full_src: Range<BufferOffset>,
+        /// Source start offset of the inner payload (after opening delimiter).
+        content_start: BufferOffset,
+        /// Rendered byte range occupied by the icon prefix.
+        ren: Range<usize>,
+    },
+}
+
+/// Explicit bidirectional source↔rendered coordinate map for one projected
+/// [`crate::document::TextRun`] containing custom inline syntax rewrites.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CustomInlineRunMap {
+    /// Full source byte range covered by this run.
+    pub(crate) run_src: Range<BufferOffset>,
+    /// Full rendered byte range emitted for this run inside the leaf string.
+    pub(crate) rendered_range: Range<usize>,
+    /// Ordered, non-overlapping rendered segments covering `rendered_range`.
+    pub(crate) segments: Vec<CustomInlineSegment>,
+}
+
+/// Builds the exact source↔rendered segment map for `run_text` (starting at
+/// `run_start` in the document and `rendered_base` in the leaf's rendered text)
+/// given the non-overlapping `hits` returned by [`CompiledSyntaxRules::scan_inline`].
+#[must_use]
+pub(crate) fn build_custom_inline_run_map(
+    run_start: BufferOffset,
+    run_text: &str,
+    rendered_base: usize,
+    compiled: &CompiledSyntaxRules,
+    hits: &[InlineRuleMatch],
+) -> CustomInlineRunMap {
+    let mut cursor = 0_usize;
+    let mut ren_cursor = rendered_base;
+    let mut segments = Vec::with_capacity(hits.len() * 3 + 1);
+    let base = run_start.get();
+
+    for hit in hits {
+        if hit.full_range.start > cursor {
+            let len = hit.full_range.start - cursor;
+            let src =
+                BufferOffset::new(base + cursor)..BufferOffset::new(base + hit.full_range.start);
+            let ren = ren_cursor..(ren_cursor + len);
+            ren_cursor += len;
+            segments.push(CustomInlineSegment::Mapped { src, ren });
+        }
+        let icon_len = compiled
+            .inline_rule(hit.rule_index)
+            .and_then(|rule| rule.icon_prefix.as_deref())
+            .filter(|prefix| !prefix.is_empty())
+            .map_or(0, str::len);
+        let full_src = BufferOffset::new(base + hit.full_range.start)
+            ..BufferOffset::new(base + hit.full_range.end);
+        let content_start = BufferOffset::new(base + hit.content_range.start);
+        let content_end = BufferOffset::new(base + hit.content_range.end);
+        if icon_len > 0 {
+            let ren = ren_cursor..(ren_cursor + icon_len);
+            ren_cursor += icon_len;
+            segments.push(CustomInlineSegment::IconPrefix {
+                full_src,
+                content_start,
+                ren,
+            });
+        }
+        let inner_len = hit.inner_text.len();
+        if inner_len > 0 {
+            let ren = ren_cursor..(ren_cursor + inner_len);
+            ren_cursor += inner_len;
+            segments.push(CustomInlineSegment::Mapped {
+                src: content_start..content_end,
+                ren,
+            });
+        }
+        cursor = hit.full_range.end;
+    }
+
+    if cursor < run_text.len() {
+        let len = run_text.len() - cursor;
+        let src = BufferOffset::new(base + cursor)..BufferOffset::new(base + run_text.len());
+        let ren = ren_cursor..(ren_cursor + len);
+        ren_cursor += len;
+        segments.push(CustomInlineSegment::Mapped { src, ren });
+    }
+
+    CustomInlineRunMap {
+        run_src: run_start..BufferOffset::new(base + run_text.len()),
+        rendered_range: rendered_base..ren_cursor,
+        segments,
+    }
+}
+
+impl CustomInlineRunMap {
+    /// Maps a source byte range (selection, Find match, Agent decoration,
+    /// diagnostic, or glossary hit) overlapping this run into rendered byte
+    /// coordinates inside `content`.
+    #[must_use]
+    pub(crate) fn map_source_range(
+        &self,
+        query: &Range<BufferOffset>,
+        content: &str,
+    ) -> Option<Range<usize>> {
+        if query.start >= query.end {
+            return None;
+        }
+        let ov_start = query.start.max(self.run_src.start);
+        let ov_end = query.end.min(self.run_src.end);
+        if ov_start >= ov_end {
+            return None;
+        }
+        let mut min_ren: Option<usize> = None;
+        let mut max_ren: Option<usize> = None;
+        for seg in &self.segments {
+            match seg {
+                CustomInlineSegment::Mapped { src, ren } => {
+                    let s_buf = ov_start.max(src.start);
+                    let e_buf = ov_end.min(src.end);
+                    if s_buf < e_buf {
+                        let mut s = ren.start + (s_buf.get() - src.start.get()).min(ren.len());
+                        let mut e = ren.start + (e_buf.get() - src.start.get()).min(ren.len());
+                        while s > ren.start && !content.is_char_boundary(s) {
+                            s -= 1;
+                        }
+                        while e > s && !content.is_char_boundary(e) {
+                            e -= 1;
+                        }
+                        if s < e {
+                            min_ren = Some(min_ren.map_or(s, |cur| cur.min(s)));
+                            max_ren = Some(max_ren.map_or(e, |cur| cur.max(e)));
+                        }
+                    }
+                }
+                CustomInlineSegment::IconPrefix {
+                    full_src,
+                    content_start,
+                    ren,
+                } => {
+                    if ov_start <= full_src.start && ov_end > *content_start {
+                        min_ren = Some(min_ren.map_or(ren.start, |cur| cur.min(ren.start)));
+                        max_ren = Some(max_ren.map_or(ren.end, |cur| cur.max(ren.end)));
+                    }
+                }
+            }
+        }
+        match (min_ren, max_ren) {
+            (Some(s), Some(e)) if s < e && e <= self.rendered_range.end => Some(s..e),
+            _ => None,
+        }
+    }
+
+    /// Maps a single source byte offset within `self.run_src` into a rendered
+    /// byte offset inside `content` (used for caret and inline anchors).
+    #[must_use]
+    pub(crate) fn map_source_offset(&self, offset: BufferOffset, content: &str) -> Option<usize> {
+        if offset < self.run_src.start || offset > self.run_src.end {
+            return None;
+        }
+        for seg in &self.segments {
+            if let CustomInlineSegment::Mapped { src, ren } = seg
+                && offset >= src.start
+                && offset <= src.end
+            {
+                let mut at = ren.start + (offset.get() - src.start.get()).min(ren.len());
+                while at > ren.start && !content.is_char_boundary(at) {
+                    at -= 1;
+                }
+                return Some(at);
+            }
+        }
+        for seg in &self.segments {
+            if let CustomInlineSegment::IconPrefix {
+                full_src,
+                content_start,
+                ren,
+            } = seg
+                && offset >= full_src.start
+                && offset < *content_start
+            {
+                return Some(if offset == full_src.start {
+                    ren.start
+                } else {
+                    ren.end
+                });
+            }
+        }
+        for seg in &self.segments {
+            if let CustomInlineSegment::Mapped { src, ren } = seg
+                && src.start > offset
+            {
+                return Some(ren.start);
+            }
+        }
+        Some(self.rendered_range.end)
+    }
+
+    /// Maps a rendered byte offset inside `self.rendered_range` back to a source
+    /// [`BufferOffset`], or returns `None` when `rendered > self.rendered_range.end`.
+    /// Synthetic `icon_prefix` bytes consume zero source offset.
+    #[must_use]
+    pub(crate) fn map_rendered_offset(&self, rendered: usize) -> Option<BufferOffset> {
+        if rendered > self.rendered_range.end {
+            return None;
+        }
+        for seg in &self.segments {
+            match seg {
+                CustomInlineSegment::Mapped { src, ren } => {
+                    if rendered <= ren.end {
+                        let delta = rendered
+                            .saturating_sub(ren.start)
+                            .min(src.end.get() - src.start.get());
+                        return Some(BufferOffset::new(src.start.get() + delta));
+                    }
+                }
+                CustomInlineSegment::IconPrefix { full_src, ren, .. } => {
+                    if rendered < ren.end {
+                        return Some(full_src.start);
+                    }
+                }
+            }
+        }
+        Some(self.run_src.end)
+    }
+}
+
+/// Renders prose text applying all compiled custom inline rules (color,
+/// background pill, border radius, font scale, icon prefix, bold, italic) while
+/// protecting inline code and math spans automatically.
+#[must_use]
+pub(crate) fn render_custom_inline_text(
+    raw: &str,
+    compiled: &CompiledSyntaxRules,
+    base_font: TextStyle,
+    base_color: Color,
+    theme: WorkbenchTheme,
+) -> El {
+    if raw.is_empty() || compiled.inline_rules().is_empty() {
+        return text(raw.to_owned())
+            .w_full()
+            .min_w(0.0)
+            .font(base_font)
+            .color(base_color)
+            .wrap_anywhere();
+    }
+    let rope = pica_buffer::Rope::from(raw);
+    let tree = pica_markdown::SyntaxTree::parse(&rope, pica_markdown::DialectFlags::pica());
+    let protected = pica_markdown::collect_protected_ranges(&tree, &rope);
+    let matches = compiled.scan_inline(raw, 0, &protected);
+    if matches.is_empty() {
+        return text(raw.to_owned())
+            .w_full()
+            .min_w(0.0)
+            .font(base_font)
+            .color(base_color)
+            .wrap_anywhere();
+    }
+
+    let mut content = String::with_capacity(raw.len() + 16);
+    let mut spans: Vec<Span> = Vec::new();
+    let mut cursor = 0_usize;
+    let host_size = base_font.size;
+    let host_lh = base_font.line_px();
+
+    for m in matches {
+        if m.full_range.start > cursor {
+            content.push_str(&raw[cursor..m.full_range.start]);
+        }
+        let span_start = content.len();
+        if let Some(rule) = compiled.inline_rule(m.rule_index) {
+            let resolved = ResolvedCustomInlineStyle::resolve(rule, theme);
+            if let Some(prefix) = resolved.icon_prefix.as_deref() {
+                content.push_str(prefix);
+            }
+            content.push_str(&m.inner_text);
+            let span_end = content.len();
+            if span_end > span_start {
+                spans.push(build_custom_inline_span(
+                    span_start..span_end,
+                    &resolved,
+                    host_size,
+                    host_lh,
+                ));
+            }
+        } else {
+            content.push_str(&m.inner_text);
+        }
+        cursor = m.full_range.end;
+    }
+    if cursor < raw.len() {
+        content.push_str(&raw[cursor..]);
+    }
+
+    text(content)
+        .w_full()
+        .min_w(0.0)
+        .font(base_font)
+        .color(base_color)
+        .spans(spans)
+        .wrap_anywhere()
+}
+
+/// Builds one styled Rune [`Span`] for a resolved custom inline rule match.
+#[must_use]
+pub(crate) fn build_custom_inline_span(
+    range: std::ops::Range<usize>,
+    resolved: &ResolvedCustomInlineStyle,
+    host_size: f32,
+    host_lh: f32,
+) -> Span {
+    resolved.inline.apply_to_span(
+        Span::new(range.start, range.end),
+        host_size,
+        None,
+        resolved.safe_radius(host_lh),
+    )
+}

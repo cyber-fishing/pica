@@ -62,7 +62,9 @@ impl WindowSubsystems {
         self.tab_context_menu = None;
         self.tab_overflow_open = None;
         self.location_siblings = None;
+        self.bookmarks_popover = None;
         self.code_lang_popover = None;
+        self.slash_menu.close();
         self.quickfix_popover = None;
         self.spell.close_popover();
         self.definition_popover = None;

@@ -69,7 +69,7 @@ pub(super) fn poll_ipc_and_appearance(
                 changed |= ui_mutated;
                 let response = match result {
                     Ok(data) => pica_ipc::Response::CommandResult { data },
-                    Err((code, message)) => pica_ipc::Response::Error { code, message },
+                    Err((code, message)) => pica_ipc::Response::error(code, message),
                 };
                 let _ = reply_tx.send(response);
             }

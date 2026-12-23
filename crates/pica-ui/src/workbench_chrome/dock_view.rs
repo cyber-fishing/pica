@@ -461,6 +461,27 @@ pub(super) fn location_bar_for_path(
         crate::workbench_host::WindowSessionMode::SingleFile { .. } => LocationBarMode::SingleFile,
         crate::workbench_host::WindowSessionMode::QuickNote { .. } => LocationBarMode::QuickNote,
     };
+    let active_doc_id = pane_ref.and_then(|p| match p.active_tab() {
+        Some(crate::dock::PaneTab::Document(id)) => Some(*id),
+        _ => None,
+    });
+    let (show_bookmarks_trigger, bookmark_count, current_line_bookmarked) = if let Some(doc_id) =
+        active_doc_id
+        && let Some(pane_id) = window.pane_id_for_slot(pane_slot, doc_id)
+        && let Some(doc) = state.workspace.document(doc_id)
+        && let Some(pane) = doc.pane(pane_id)
+    {
+        let bms = crate::workbench_host::resolved_bookmarks_for_doc(window, doc_id, doc);
+        let caret_line = doc
+            .text()
+            .offset_to_point(pane.selections().primary().head)
+            .row as usize
+            + 1;
+        let on_line = bms.iter().any(|b| b.line == caret_line);
+        (true, bms.len(), on_line)
+    } else {
+        (false, 0, false)
+    };
     let props = LocationBarProps {
         workspace_name,
         relative_path: relative_path.to_owned(),
@@ -478,6 +499,9 @@ pub(super) fn location_bar_for_path(
         is_preview,
         pane_width,
         mode,
+        show_bookmarks_trigger,
+        bookmark_count,
+        current_line_bookmarked,
     };
     crate::document_location::view_with_projection::<WorkbenchState>(
         &props,

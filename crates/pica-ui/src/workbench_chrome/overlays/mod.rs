@@ -91,62 +91,7 @@ pub(crate) fn mount_overlays(
     use crate::ui_layers::{ActiveModalLayer, ActivePopoverLayer};
 
     if active_popover == Some(ActivePopoverLayer::FileMenu) {
-        use crate::document_location::LocationAction;
-        let mut list = col()
-            .w_full()
-            .padding(6.)
-            .gap(3.)
-            .on_escape(wk.on_win_tx(|w, _| w.file_menu_open = false));
-        for (key, label, action) in [
-            (
-                "location-promote-workspace",
-                "shell.open_folder_as_workspace",
-                LocationAction::PromoteToWorkspace,
-            ),
-            (
-                "location-move-workspace",
-                "shell.move_to_workspace",
-                LocationAction::MoveToWorkspace,
-            ),
-        ] {
-            list = list.child(
-                button_base(key, tr(label), theme)
-                    .role("menuitem")
-                    .w_full()
-                    .px(10.)
-                    .h(32.)
-                    .items_center()
-                    .hover(theme.hover)
-                    .radius(6.)
-                    .child(text(tr(label)).font(theme.ui).color(theme.ink))
-                    .on_press(wk.on_tx(move |s, k, tx| {
-                        s.with_window_mut(k, |w| w.file_menu_open = false);
-                        dispatch_location_action(s, k, action.clone(), tx);
-                    })),
-            );
-        }
-        anchored_menu_overlay(
-            AnchoredMenuConfig {
-                backdrop_key: "file-menu-backdrop",
-                card_key: "file-menu",
-                role: "menu",
-                label: tr("shell.single_file_badge"),
-                anchor_key: "location-mode-single-file",
-                align: rune::Align::Start,
-                width: 250.,
-                max_width: None,
-                radius: 10.,
-                scroll_key: "file-menu-list",
-                scrollbar_key: "file-menu-scrollbar",
-                max_height: 160.,
-                absorb_card_press: true,
-            },
-            None,
-            list,
-            theme,
-            wk.on_win(|w| w.file_menu_open = false),
-            overlays,
-        );
+        mount_single_file_menu_overlay(&wk, theme, overlays);
     }
     // 1. Quick Open (`Mod+P`)
     if active_modal == Some(ActiveModalLayer::QuickOpen)
@@ -596,6 +541,18 @@ pub(crate) fn mount_overlays(
         && let Some(popover) = window.sub.code_lang_popover.as_ref()
     {
         mount_code_lang_popover(popover, &wk, theme, overlays);
+    }
+
+    // 10b3b. Document Location Line Bookmarks Popover
+    if active_popover == Some(ActivePopoverLayer::Bookmarks)
+        && let Some(popover) = window.sub.bookmarks_popover.as_ref()
+    {
+        mount_bookmarks_popover_overlay(window_view, popover, &wk, theme, overlays);
+    }
+
+    // 10b4. Inline `/` Slash Block-Insert Menu (IME-safe caret-anchored popover)
+    if active_popover == Some(ActivePopoverLayer::SlashMenu) {
+        crate::slash_menu::view::mount_slash_menu_popover(window_view, &wk, theme, overlays);
     }
 
     // 10c. Discard Recovery Draft, Unsaved Changes & Plugin Permission Approval (`DecisionCard`)

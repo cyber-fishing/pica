@@ -165,6 +165,10 @@ pub(super) fn render_math_block_leaf(
             crate::document::indexed_leaf_key(block.index, leaf.index)
         ))
         .hover_group()
+        .hover_delays(
+            std::time::Duration::ZERO,
+            std::time::Duration::from_millis(140),
+        )
         .w_full()
         .min_w(0.0)
         .radius(6.0)
@@ -297,6 +301,10 @@ pub(super) fn render_mermaid_leaf(
             crate::document::indexed_leaf_key(block.index, leaf.index)
         ))
         .hover_group()
+        .hover_delays(
+            std::time::Duration::ZERO,
+            std::time::Duration::from_millis(140),
+        )
         .w_full()
         .min_w(0.0)
         .radius(6.0);

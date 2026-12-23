@@ -1946,6 +1946,85 @@ fn planted_bug_pointer_occlusion_detected() {
 }
 
 #[test]
+fn planted_bug_cursor_semantics_violation_detected() {
+    use rune::{Color, Env, Runtime, el, row};
+
+    let mut rt = Runtime::new(
+        (),
+        |_: &(), _| {
+            el().size(400.0, 200.0).child(
+                row()
+                    .key("cursorless-btn")
+                    .role("button")
+                    .label("Broken Cursor")
+                    .focusable(true)
+                    .size(140.0, 32.0)
+                    .fill(Color::srgb(0x3366cc))
+                    // Intentionally missing `.cursor(Cursor::Pointer)`!
+                    .on_press(|_: &mut ()| {}),
+            )
+        },
+        (400.0, 200.0),
+        Env::new(true, 1.0),
+    );
+    rt.frame(0.0);
+    rt.frame(FRAME_DT);
+
+    let elements = rt.elements();
+    let mut report = crate::layout_audit::LayoutAuditReport::default();
+    crate::layout_audit::actionability::audit_pointer_actionability(
+        &rt,
+        &elements,
+        (400.0, 200.0),
+        &mut report,
+    );
+    assert!(
+        report
+            .violations
+            .iter()
+            .any(|v| v.check == "cursor_semantics"),
+        "expected cursor_semantics audit to detect interactive button missing Cursor::Pointer, got {:?}",
+        report.violations
+    );
+}
+
+#[test]
+fn component_gallery_passes_full_audit_across_light_dark_and_dual() {
+    use rune::Cursor;
+
+    let mut rt = TestWorkbench::component_gallery((1240.0, 820.0), true);
+    let audit_current =
+        |rt: &mut rune::Runtime<crate::component_gallery::ComponentGalleryState>, label: &str| {
+            rt.settle_all();
+            rt.frame(FRAME_DT);
+            let elements = rt.elements();
+            let mut report = crate::layout_audit::audit_elements(&elements, (1240.0, 820.0));
+            crate::layout_audit::actionability::audit_pointer_actionability(
+                rt,
+                &elements,
+                (1240.0, 820.0),
+                &mut report,
+            );
+            report.assert_clean(label);
+        };
+
+    audit_current(&mut rt, "component-gallery-dual");
+
+    // Verify interactive buttons resolve Cursor::Pointer and disabled buttons resolve Cursor::NotAllowed.
+    let (px, py) = rt.find("gallery-btn-primary-light").expect("primary btn");
+    assert_eq!(rt.core().resolve_cursor_at(px, py).0, Cursor::Pointer);
+    let (dx, dy) = rt.find("gallery-btn-disabled-light").expect("disabled btn");
+    assert_eq!(rt.core().resolve_cursor_at(dx, dy).0, Cursor::NotAllowed);
+
+    rt.click("gallery-mode-light");
+    audit_current(&mut rt, "component-gallery-light");
+    rt.click("gallery-mode-dark");
+    audit_current(&mut rt, "component-gallery-dark");
+    rt.click("gallery-mode-dual");
+    audit_current(&mut rt, "component-gallery-dual-return");
+}
+
+#[test]
 fn modal_focus_trap_and_exact_focus_return_across_single_and_split_panes() {
     let mut rt = TestWorkbench::new()
         .with_files(&[

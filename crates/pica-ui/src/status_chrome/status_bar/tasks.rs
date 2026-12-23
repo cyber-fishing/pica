@@ -35,6 +35,7 @@ pub(super) fn task_center_trigger<S: 'static>(
                 on_action(s, StatusAction::ToggleTaskCenter, tx)
             })
             .build(kit)
+            .cursor(rune::Cursor::Pointer)
             .key(STATUS_TASKS_KEY)
     } else if unread > 0 || tasks.attention() {
         // State 2: Completed & Unread — inbox icon + attention dot + unread count.
@@ -67,6 +68,7 @@ pub(super) fn task_center_trigger<S: 'static>(
                     on_action(s, StatusAction::ToggleTaskCenter, tx)
                 })
                 .build(kit)
+                .cursor(rune::Cursor::Pointer)
                 .key(STATUS_TASKS_KEY)
         } else {
             IconButton::from_el(glyph_el)
@@ -79,6 +81,7 @@ pub(super) fn task_center_trigger<S: 'static>(
                     on_action(s, StatusAction::ToggleTaskCenter, tx)
                 })
                 .build(kit)
+                .cursor(rune::Cursor::Pointer)
                 .key(STATUS_TASKS_KEY)
         }
     } else {
@@ -97,6 +100,7 @@ pub(super) fn task_center_trigger<S: 'static>(
                 on_action(s, StatusAction::ToggleTaskCenter, tx)
             })
             .build(kit)
+            .cursor(rune::Cursor::Pointer)
             .key(STATUS_TASKS_KEY)
     }
 }

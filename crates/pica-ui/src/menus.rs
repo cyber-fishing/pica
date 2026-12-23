@@ -48,13 +48,10 @@ pub(crate) enum MenuCommand {
     Undo,
     /// Redo active editor.
     Redo,
-    /// Cut selection.
     Cut,
-    /// Copy selection (plain + HTML).
     Copy,
-    /// Paste clipboard content.
     Paste,
-    /// Select all.
+    PastePlain,
     SelectAll,
     /// Toggle bold (`Mod+B`).
     ToggleBold,
@@ -435,6 +432,7 @@ fn build_menu_specs(snapshot: &MenuSnapshot) -> Vec<MenuSpec> {
                 item "native-edit-cut", tr("menu.cut"), S::Mod("X"), editable => C::Cut;
                 item "native-edit-copy", tr("menu.copy"), S::Mod("C"), has_doc => C::Copy;
                 item "native-edit-paste", tr("menu.paste"), S::Mod("V"), editable => C::Paste;
+                item "native-edit-paste-plain", tr("menu.paste_plain"), S::ModShift("V"), editable => C::PastePlain;
                 item "native-edit-select-all", tr("menu.select_all"), S::Mod("A"), has_doc => C::SelectAll;
                 sep;
                 sub "native-edit-format", tr("menu.format") => [

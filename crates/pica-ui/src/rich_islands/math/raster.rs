@@ -150,7 +150,6 @@ pub(super) fn rasterize_math_direct_unguarded(
     let canvas_w = px_w as f32;
     let canvas_h = px_h as f32;
 
-    let system_fonts = shared_system_fonts();
     for item in &list.items {
         match item {
             DisplayItem::GlyphPath {
@@ -164,8 +163,7 @@ pub(super) fn rasterize_math_direct_unguarded(
                 let gx = margin_px + (*x as f32) * em_px;
                 let gy = margin_px + (*y as f32) * em_px;
                 let glyph_em = (*g_scale as f32) * em_px;
-                if let Some(path) =
-                    build_glyph_path(gx, gy, glyph_em, font, *char_code, &font_refs, system_fonts)
+                if let Some(path) = build_glyph_path(gx, gy, glyph_em, font, *char_code, &font_refs)
                 {
                     let paint = ratex_paint(color);
                     pixmap.fill_path(
@@ -449,7 +447,6 @@ pub(super) fn build_glyph_path(
     font_name: &str,
     char_code: u32,
     font_cache: &HashMap<FontId, DirectFontRef<'_>>,
-    system_fonts: &SystemFontResolver,
 ) -> Option<resvg::tiny_skia::Path> {
     let font_id = FontId::parse(font_name).unwrap_or(FontId::MainRegular);
     let font_entry = font_cache
@@ -514,7 +511,7 @@ pub(super) fn build_glyph_path(
             }
             continue;
         }
-        if let Ok(Some(resolved)) = system_fonts.get(fallback_id) {
+        if let Ok(Some(resolved)) = shared_system_fonts().get(fallback_id) {
             let sys_font = DirectFont::System(resolved.font());
             let gid = sys_font.glyph_id(ch);
             if gid.0 != 0

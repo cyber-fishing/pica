@@ -70,6 +70,80 @@ pub(crate) enum PasteOutcome {
     Empty,
 }
 
+/// Resolves a verbatim plain-text paste (`Cmd/Ctrl+Shift+V`), bypassing HTML
+/// conversion, clipboard images, and plain-text LaTeX/TUI normalization.
+#[must_use]
+pub(crate) fn resolve_plain_paste(
+    document: &DocumentSession,
+    pane: &PaneState,
+    content: &ClipboardContent,
+) -> PasteOutcome {
+    let plain = content.text();
+    if !plain.is_empty()
+        && let Some(transaction) = commands::paste_plain_raw(document, pane, plain)
+    {
+        return PasteOutcome::Transaction {
+            transaction,
+            warning: None,
+        };
+    }
+    PasteOutcome::Empty
+}
+
+/// Imports clipboard PNG bytes into managed workspace media, or shows a hint in single-file mode.
+pub(crate) fn handle_pasted_png(
+    state: &mut crate::state::WindowViewMut<'_>,
+    png_bytes: Vec<u8>,
+    tx: &mut Tx,
+) {
+    let (Some(doc_id), Some(doc_path)) = (
+        state.active_document(),
+        state
+            .active_document()
+            .and_then(|id| state.workspace.document_path(id).cloned()),
+    ) else {
+        return;
+    };
+    let Some(pane_id) = state.window.active_pane_id(doc_id) else {
+        return;
+    };
+    if matches!(
+        state.window.sub.session_mode,
+        crate::workbench_host::WindowSessionMode::SingleFile { .. }
+    ) {
+        state.window.sub.toasts.push_info(
+            crate::i18n::tr("shell.single_file_paste_media_hint"),
+            tx.clock(),
+            Some(tx),
+        );
+        return;
+    }
+    let applied = state.window.settings_panel.applied_settings();
+    if applied
+        .plugins
+        .enabled(pica_workbench::plugins::ids::NOTE_MEDIA)
+        && let Some(track) = state.workspace.document_mut(doc_id).and_then(|doc| {
+            let sel = doc.pane(pane_id)?.selections().clone();
+            Some(doc.track(sel))
+        })
+        && let Err(err) = state.window.sub.media_import.import_png_bytes(
+            state.workspace,
+            doc_id,
+            pane_id,
+            doc_path,
+            pica_workspace::MANAGED_MEDIA_DIR,
+            track,
+            png_bytes,
+        )
+    {
+        state
+            .window
+            .sub
+            .toasts
+            .push_error(err.to_string(), tx.clock(), Some(tx));
+    }
+}
+
 /// Resolves paste priority matching GPUI:
 /// 1. Encoded clipboard image (Markdown + `note_media` enabled)
 /// 2. HTML clipboard content in `LiveWysiwyg` mode -> `commands::paste_html`
@@ -200,6 +274,19 @@ mod tests {
                 assert_eq!(transaction.edits[0].replacement, "plain");
             }
             other => panic!("expected plain transaction, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn plain_paste_bypasses_html_and_latex_normalization() {
+        let (doc, pane_id) = session("");
+        let pane = doc.pane(pane_id).expect("pane");
+        let clip = ClipboardContent::new("\\(x_1\\)").with_html("<strong>bold</strong>");
+        match resolve_plain_paste(&doc, pane, &clip) {
+            PasteOutcome::Transaction { transaction, .. } => {
+                assert_eq!(transaction.edits[0].replacement, "\\(x_1\\)");
+            }
+            other => panic!("expected raw plain transaction, got {other:?}"),
         }
     }
 

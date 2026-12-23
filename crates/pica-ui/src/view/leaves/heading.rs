@@ -1,13 +1,23 @@
-//! Keep the heading aligned to the text column. Reveal the level on hover.
+//! Keep the heading aligned to the text column. Reveal the level and section
+//! fold toggle calmly on hover, and collapse folded sections to one title line.
 
 use pica_buffer::BufferOffset;
 use rune::{Cursor, El, col, row, text};
 
 use crate::document::LeafSnapshot;
 use crate::layout_engine::DocumentStyleSheet;
+use crate::section_fold::{
+    HeadingFoldVisual, heading_fold_leading_chevron, heading_fold_trailing_controls,
+};
 use crate::state::WorkbenchState;
 use crate::theme::WorkbenchTheme;
-use crate::view::blocks::resolve_block_offset;
+use crate::view::blocks::{BlockControl, DisplayChange, resolve_block_offset};
+
+/// Optional collapsible heading section descriptor wired from `BlockRenderCtx`.
+pub(in crate::view) struct HeadingFoldSlot<'a> {
+    pub(in crate::view) visual: &'a HeadingFoldVisual,
+    pub(in crate::view) control: BlockControl,
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn frame(
@@ -21,6 +31,7 @@ pub(super) fn frame(
     sheet: &DocumentStyleSheet,
     leaf_revealed: bool,
     window_key: Option<&str>,
+    section_fold: Option<HeadingFoldSlot<'_>>,
 ) -> El {
     let hb = sheet.heading(level);
     let clamped_level = level.clamp(1, 6);
@@ -71,14 +82,101 @@ pub(super) fn frame(
                 tx.focus(s.active_editor_key(&wkey_cb), false);
             });
     }
-    let heading_row = row()
+    let is_collapsed = section_fold.as_ref().is_some_and(|s| s.visual.is_collapsed);
+    let mut heading_row = row()
+        .key(format!(
+            "{key_prefix}heading-row-{block_index}-{}",
+            leaf.index
+        ))
         .w_full()
         .min_w(0.)
         .hover_group()
         .items_start()
-        .gap(6.)
-        .child(col().grow(1.).min_w(0.).child(element))
-        .child(col().pt(top_pad).shrink_by(0.).child(badge_pill));
+        .gap(6.);
+
+    let mut trailing_fold: Option<El> = None;
+    if let Some(slot) = section_fold
+        && let Some(wkey) = window_key
+    {
+        let next_collapsed = !slot.visual.is_collapsed;
+        let body_range = BufferOffset::new(slot.visual.body_byte_range.start)
+            ..BufferOffset::new(slot.visual.body_byte_range.end);
+        let heading_end = leaf.content_range.end;
+        let make_toggle = |control: BlockControl, wkey_cb: String| {
+            let body_r = body_range.clone();
+            move |s: &mut WorkbenchState, tx: &mut rune::Tx| {
+                control.apply(
+                    s,
+                    &wkey_cb,
+                    block_index,
+                    DisplayChange::HeadingSection {
+                        collapsed: next_collapsed,
+                        body_range: body_r.clone(),
+                        heading_end,
+                    },
+                    tx,
+                );
+            }
+        };
+        if slot.visual.is_collapsed {
+            let leading = heading_fold_leading_chevron(
+                format!("{key_prefix}heading-fold-b{block_index}"),
+                theme,
+                make_toggle(slot.control.clone(), wkey.to_owned()),
+            );
+            heading_row = heading_row.child(
+                col()
+                    .key(format!(
+                        "{key_prefix}heading-lead-slot-{block_index}-{}",
+                        leaf.index
+                    ))
+                    .pt(top_pad)
+                    .shrink_by(0.)
+                    .child(leading),
+            );
+        }
+        trailing_fold = Some(heading_fold_trailing_controls(
+            key_prefix,
+            block_index,
+            slot.visual,
+            theme,
+            make_toggle(slot.control, wkey.to_owned()),
+        ));
+    }
+
+    heading_row = heading_row.child(
+        col()
+            .key(format!(
+                "{key_prefix}heading-body-slot-{block_index}-{}",
+                leaf.index
+            ))
+            .grow(1.)
+            .min_w(0.)
+            .child(element),
+    );
+    if let Some(fold_ctrl) = trailing_fold {
+        heading_row = heading_row.child(
+            col()
+                .key(format!(
+                    "{key_prefix}heading-fold-slot-{block_index}-{}",
+                    leaf.index
+                ))
+                .pt(top_pad)
+                .shrink_by(0.)
+                .child(fold_ctrl),
+        );
+    }
+    heading_row = heading_row.child(
+        col()
+            .key(format!(
+                "{key_prefix}heading-badge-slot-{block_index}-{}",
+                leaf.index
+            ))
+            .pt(top_pad)
+            .shrink_by(0.)
+            .child(badge_pill),
+    );
+
     let mut box_el = col()
         .key(format!(
             "{key_prefix}heading-frame-{block_index}-{}",
@@ -91,8 +189,8 @@ pub(super) fn frame(
     }
     if hb.padding_y > 0.0 {
         box_el = box_el.py(hb.padding_y);
-    } else if hb.border_bottom > 0.0 {
-        box_el = box_el.pb(8.0);
+    } else if hb.border_bottom > 0.0 || is_collapsed {
+        box_el = box_el.pb(6.0);
     }
     if let Some(bg) = hb.background {
         box_el = box_el.fill(bg).radius(hb.radius);
@@ -102,6 +200,8 @@ pub(super) fn frame(
             [0.0, 0.0, hb.border_bottom, hb.border_left],
             hb.accent_color,
         );
+    } else if is_collapsed {
+        box_el = box_el.border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.35));
     }
     box_el.child(heading_row)
 }

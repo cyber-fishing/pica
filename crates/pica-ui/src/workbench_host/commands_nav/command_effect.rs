@@ -4,6 +4,9 @@ use pica_settings::McpWriteMode;
 use pica_workbench::state_graph::g5_runtime::G5Event;
 use rune::Tx;
 
+use super::bookmarks_fold::{
+    step_bookmark, toggle_bookmarks_popover, toggle_current_section_fold, toggle_line_bookmark,
+};
 use super::menu_dispatch::dispatch_menu_command;
 use super::navigation::{
     open_code_lang_popover_at_caret, open_folder_browser_mode, open_singleton_surface,
@@ -355,6 +358,11 @@ pub(crate) fn dispatch_command_effect(
         }
         CommandEffect::GitHubOpenManager => open_github_manager(state, window_key),
         CommandEffect::Feishu(cmd) => dispatch_feishu_command(state, window_key, cmd, None, tx),
+        CommandEffect::ToggleSectionFold => toggle_current_section_fold(state, window_key, tx),
+        CommandEffect::ToggleBookmark => toggle_line_bookmark(state, window_key, None, tx),
+        CommandEffect::NextBookmark => step_bookmark(state, window_key, true, tx),
+        CommandEffect::PrevBookmark => step_bookmark(state, window_key, false, tx),
+        CommandEffect::ListBookmarks => toggle_bookmarks_popover(state, window_key, None),
         // Workspace-only commands invoked outside Workspace mode are deliberate no-ops.
         CommandEffect::OpenFolders
         | CommandEffect::OpenProblems

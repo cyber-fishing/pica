@@ -216,7 +216,12 @@ impl WindowSubsystems {
             toggled_custom_blocks: BTreeSet::new(),
             toggled_callouts: BTreeSet::new(),
             toggled_details_blocks: BTreeSet::new(),
+            toggled_heading_sections: BTreeSet::new(),
+            ephemeral_bookmarks: BTreeMap::new(),
+            last_bookmark_id: BTreeMap::new(),
+            bookmarks_popover: None,
             code_lang_popover: None,
+            slash_menu: crate::slash_menu::SlashMenuState::default(),
             table_menu: TableMenuState::new(),
             projection_menu: None,
             mermaid_zoom: MermaidZoomMap::new(),
@@ -294,6 +299,7 @@ impl WindowSubsystems {
             external_plugins,
             plugin_approval_modal: None,
             last_plugin_panel_doc_sig: None,
+            pending_plain_paste: false,
         })
     }
 

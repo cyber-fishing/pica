@@ -384,3 +384,36 @@ pub(super) fn mount_code_lang_popover(
         overlays,
     );
 }
+
+/// Mounts the anchored Document Location Line Bookmarks popover.
+pub(super) fn mount_bookmarks_popover_overlay(
+    window_view: &WindowView<'_>,
+    popover: &crate::bookmarks::BookmarksPopoverState,
+    wk: &WinKey,
+    theme: WorkbenchTheme,
+    overlays: &mut Vec<El>,
+) {
+    let window = window_view.window;
+    let Some(doc_id) = window.active_document_id() else {
+        return;
+    };
+    let Some((doc, pane)) = window_view.document_and_pane(doc_id) else {
+        return;
+    };
+    let bookmarks = crate::workbench_host::resolved_bookmarks_for_doc(window, doc_id, doc);
+    let caret_line = doc
+        .text()
+        .offset_to_point(pane.selections().primary().head)
+        .row as usize
+        + 1;
+    let last_id = window.sub.last_bookmark_id.get(&doc_id).map(String::as_str);
+    crate::bookmarks::view::mount_bookmarks_popover::<WorkbenchState>(
+        &popover.anchor_key,
+        &bookmarks,
+        caret_line,
+        last_id,
+        theme,
+        wk.on_action_tx(crate::workbench_host::dispatch_bookmark_ui_action),
+        overlays,
+    );
+}

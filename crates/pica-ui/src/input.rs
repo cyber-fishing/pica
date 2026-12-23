@@ -35,6 +35,19 @@ pub fn key<S: WindowHost>(state: &mut S, event: &KeyEvent, tx: &mut Tx) -> bool 
         return false;
     }
 
+    if state
+        .route(&key, |w| {
+            let ok = crate::slash_menu::handle_key_before_editor(w, event, tx);
+            if ok {
+                reveal_after_mutation(w, tx);
+            }
+            ok
+        })
+        .unwrap_or(false)
+    {
+        return true;
+    }
+
     // Unmodified Up/Down navigate table cells when a lone caret is inside a Live 2D table,
     // otherwise move by the wrap layout's visual rows via Rune pick reads.
     if matches!(event.key, Key::Up | Key::Down) && !has_shortcut_modifier {
@@ -175,48 +188,11 @@ pub fn paste_content<S: WindowHost>(state: &mut S, content: &ClipboardContent, t
     let key = S::event_key(tx).to_owned();
     state.route(&key, |state| {
         if !state.editor_accepts_input(tx) || state.is_read_only() {
+            state.window.sub.pending_plain_paste = false;
             return;
         }
-        if let Some(png_bytes) = state.paste_clipboard(content)
-            && let Some(doc_id) = state.active_document()
-            && let Some(pane_id) = state.window.active_pane_id(doc_id)
-            && let Some(doc_path) = state.workspace.document_path(doc_id).cloned()
-        {
-            if matches!(
-                state.window.sub.session_mode,
-                crate::workbench_host::WindowSessionMode::SingleFile { .. }
-            ) {
-                state.window.sub.toasts.push_info(
-                    crate::i18n::tr("shell.single_file_paste_media_hint"),
-                    tx.clock(),
-                    Some(tx),
-                );
-                return;
-            }
-            let applied = state.window.settings_panel.applied_settings();
-            if applied
-                .plugins
-                .enabled(pica_workbench::plugins::ids::NOTE_MEDIA)
-                && let Some(track) = state.workspace.document_mut(doc_id).and_then(|doc| {
-                    let sel = doc.pane(pane_id)?.selections().clone();
-                    Some(doc.track(sel))
-                })
-                && let Err(err) = state.window.sub.media_import.import_png_bytes(
-                    state.workspace,
-                    doc_id,
-                    pane_id,
-                    doc_path,
-                    pica_workspace::MANAGED_MEDIA_DIR,
-                    track,
-                    png_bytes,
-                )
-            {
-                state
-                    .window
-                    .sub
-                    .toasts
-                    .push_error(err.to_string(), tx.clock(), Some(tx));
-            }
+        if let Some(png_bytes) = state.paste_clipboard(content) {
+            crate::clipboard::handle_pasted_png(state, png_bytes, tx);
         }
         reveal_after_mutation(state, tx);
     });
@@ -350,6 +326,11 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
                     PrimaryShiftAction::UnorderedList => state.toggle_unordered_list(),
                     PrimaryShiftAction::TaskList => state.toggle_task_list(),
                     PrimaryShiftAction::Blockquote => state.toggle_blockquote(),
+                    PrimaryShiftAction::PastePlain => {
+                        state.window.sub.pending_plain_paste = true;
+                        tx.request_paste();
+                        true
+                    }
                 }
             };
             if handled {
@@ -421,6 +402,7 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
     };
     let handled = if let Some(motion) = motion {
         state.apply_key_motion(motion, event.mods.shift);
+        crate::slash_menu::sync_after_input(state, false);
         reveal_after_edit(state, tx);
         return true;
     } else {
@@ -449,6 +431,7 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
     };
     state.clear_vertical_goal();
     if handled && !matches!(event.key, Key::Escape) {
+        crate::slash_menu::sync_after_input(state, matches!(&event.key, Key::Text(s) if s == "/"));
         if matches!(
             event.key,
             Key::Text(_) | Key::Enter | Key::Backspace | Key::Delete | Key::Tab
@@ -467,6 +450,8 @@ fn handle_editor_escape(state: &mut WindowViewMut<'_>, tx: &mut Tx) -> bool {
         state.window.sub.history_ui.open = false;
     } else if state.window.sub.glossary_browser.open {
         state.window.sub.glossary_browser.close();
+    } else if state.window.sub.slash_menu.is_open() {
+        state.window.sub.slash_menu.close();
     } else if state.window.sub.definition_popover.is_some() {
         state.window.sub.definition_popover = None;
     } else if state.window.sub.spell.close_popover() {
@@ -495,6 +480,7 @@ fn ime_window(state: &mut WindowViewMut<'_>, event: &Ime, tx: &mut Tx) -> bool {
     if matches!(event, Ime::Disabled) {
         state.window.ime_cancelled_waiting_reset = false;
         state.ime_cancel();
+        state.window.sub.slash_menu.close();
         state.window.input_modality.schedule_os_probe(tx.clock());
         return composing;
     }
@@ -544,6 +530,9 @@ fn ime_window(state: &mut WindowViewMut<'_>, event: &Ime, tx: &mut Tx) -> bool {
         }
         Ime::Disabled | Ime::Select(_) => false,
     };
+    if matches!(event, Ime::Preedit(..) | Ime::Commit(_)) {
+        crate::slash_menu::sync_after_input(state, matches!(event, Ime::Commit(t) if t == "/"));
+    }
     if handled && matches!(event, Ime::Commit(_)) {
         reveal_after_mutation(state, tx);
     }
@@ -587,6 +576,7 @@ enum PrimaryShiftAction {
     UnorderedList,
     TaskList,
     Blockquote,
+    PastePlain,
 }
 
 /// Returns `true` when the platform primary shortcut modifier (`Cmd` on macOS/iOS,
@@ -663,6 +653,7 @@ fn match_shift_char(ch: char) -> Option<PrimaryShiftAction> {
         '8' | '*' => Some(A::UnorderedList),
         '9' | '(' => Some(A::TaskList),
         '.' | '>' => Some(A::Blockquote),
+        'v' => Some(A::PastePlain),
         _ => None,
     }
 }
@@ -682,6 +673,7 @@ fn resolve_primary_shift_action(
         P::Digit8 | P::Numpad8 => Some(A::UnorderedList),
         P::Digit9 | P::Numpad9 => Some(A::TaskList),
         P::Period => Some(A::Blockquote),
+        P::KeyV => Some(A::PastePlain),
         _ => None,
     }) {
         return Some(a);

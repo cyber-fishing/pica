@@ -238,6 +238,21 @@ menu:
   toggle_projection:
     en: "Toggle Live / Source"
     zh-CN: "切换实时 / 源码"
+  toggle_section_fold:
+    en: "Toggle Section Fold"
+    zh-CN: "折叠 / 展开当前小节"
+  toggle_bookmark:
+    en: "Toggle Line Bookmark"
+    zh-CN: "切换当前行书签"
+  next_bookmark:
+    en: "Next Bookmark"
+    zh-CN: "下一个书签"
+  prev_bookmark:
+    en: "Previous Bookmark"
+    zh-CN: "上一个书签"
+  list_bookmarks:
+    en: "Bookmarks"
+    zh-CN: "书签列表"
   split_right:
     en: "Split Editor Right"
     zh-CN: "向右分屏"
@@ -302,6 +317,9 @@ menu:
   paste:
     en: "Paste"
     zh-CN: "粘贴"
+  paste_plain:
+    en: "Paste as Plain Text"
+    zh-CN: "粘贴为纯文本"
   select_all:
     en: "Select All"
     zh-CN: "全选"
@@ -530,6 +548,59 @@ editor:
   details_default_summary:
     en: "Details"
     zh-CN: "详情"
+  section_expand:
+    en: "Expand section"
+    zh-CN: "展开小节"
+  section_collapse:
+    en: "Collapse section"
+    zh-CN: "收起小节"
+  section_folded_blocks:
+    en: "%{count} blocks folded"
+    zh-CN: "已折叠 %{count} 段"
+  section_folded_empty:
+    en: "Folded"
+    zh-CN: "已折叠"
+
+bookmarks:
+  title:
+    en: "Bookmarks"
+    zh-CN: "书签"
+  open_list:
+    en: "Line Bookmarks"
+    zh-CN: "行书签"
+  trigger_count:
+    en: "%{count} bookmarks"
+    zh-CN: "%{count} 个书签"
+  add_current_line:
+    en: "+ Line %{line}"
+    zh-CN: "+ 第 %{line} 行"
+  remove_current_line:
+    en: "Remove L%{line}"
+    zh-CN: "移除第 %{line} 行"
+  clear_all:
+    en: "Clear"
+    zh-CN: "清空"
+  empty_title:
+    en: "No bookmarks in this document"
+    zh-CN: "当前文档暂无书签"
+  empty_hint:
+    en: "Press ⌘F2 / Ctrl+F2 on any line to bookmark it, then jump back anytime after reading elsewhere."
+    zh-CN: "在任意行按 ⌘F2 / Ctrl+F2 插入书签，跳转到前文查阅后可一键回到原处。"
+  recent_tag:
+    en: "Recent"
+    zh-CN: "最近"
+  remove:
+    en: "Remove bookmark"
+    zh-CN: "移除书签"
+  line_fallback:
+    en: "Line %{line}"
+    zh-CN: "第 %{line} 行"
+  added_toast:
+    en: "Bookmarked line %{line}"
+    zh-CN: "已在第 %{line} 行添加书签"
+  removed_toast:
+    en: "Removed bookmark on line %{line}"
+    zh-CN: "已移除第 %{line} 行书签"
 
 code:
   language_plain:
@@ -1288,6 +1359,63 @@ review:
   inline_after_label:
     en: "After"
     zh-CN: "修改后"
+  view_source:
+    en: "Source"
+    zh-CN: "源码"
+  view_rendered:
+    en: "Rendered"
+    zh-CN: "渲染"
+  unchanged_collapsed:
+    en: "%{count} unchanged block(s) hidden · %{summary}"
+    zh-CN: "已折叠 %{count} 处未修改内容 · %{summary}"
+  unchanged_collapse_hide:
+    en: "Collapse %{count} unchanged block(s)"
+    zh-CN: "收起 %{count} 处未修改内容"
+  expand_more_blocks:
+    en: "Show %{count} more changed block(s)"
+    zh-CN: "展开其余 %{count} 处块级变更"
+  collapse_more_blocks:
+    en: "Show fewer blocks"
+    zh-CN: "收起多余块级变更"
+  accept_block:
+    en: "Accept block"
+    zh-CN: "接受此块"
+  reject_block:
+    en: "Reject block"
+    zh-CN: "拒绝此块"
+  block_added:
+    en: "Added"
+    zh-CN: "新增"
+  block_deleted:
+    en: "Removed"
+    zh-CN: "已删除"
+  kind_heading:
+    en: "Heading"
+    zh-CN: "标题"
+  kind_prose:
+    en: "Text"
+    zh-CN: "段落"
+  kind_math:
+    en: "Math"
+    zh-CN: "公式"
+  kind_mermaid:
+    en: "Diagram"
+    zh-CN: "图表"
+  kind_table:
+    en: "Table"
+    zh-CN: "表格"
+  kind_code:
+    en: "Code"
+    zh-CN: "代码"
+  kind_list:
+    en: "List"
+    zh-CN: "列表"
+  kind_callout:
+    en: "Callout"
+    zh-CN: "引用"
+  kind_image:
+    en: "Image"
+    zh-CN: "图片"
   cow_branches_badge:
     en: "%{count} CoW branch(es)"
     zh-CN: "%{count} 个 CoW 副本"
@@ -5944,6 +6072,18 @@ callout:
   caution:
     en: "Caution"
     zh-CN: "注意"
+  proof:
+    en: "Proof"
+    zh-CN: "证明"
+  lemma:
+    en: "Lemma"
+    zh-CN: "引理"
+  derivation:
+    en: "Derivation"
+    zh-CN: "推导"
+  fold:
+    en: "Optional Details"
+    zh-CN: "选读详情"
 
 comparison:
   loading:

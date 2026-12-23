@@ -40,6 +40,7 @@ fn titlebar_icon_btn(
         .help(help)
         .on_press(on_press)
         .build(&kit)
+        .cursor(rune::Cursor::Pointer)
         .preserve_focus_on_press(true)
         .key(key)
 }

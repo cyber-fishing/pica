@@ -339,6 +339,9 @@ fn dismiss_overlay_kind(
         OverlayKind::LocationSiblings => {
             w.sub.location_siblings = None;
         }
+        OverlayKind::BookmarksPopover => {
+            w.sub.bookmarks_popover = None;
+        }
         OverlayKind::MoveToWorkspaceModal => {
             w.sub.move_to_workspace_modal = None;
         }
@@ -356,6 +359,9 @@ fn dismiss_overlay_kind(
         }
         OverlayKind::QuickFixPopover => {
             w.sub.quickfix_popover = None;
+        }
+        OverlayKind::SlashMenu => {
+            w.sub.slash_menu.close();
         }
         OverlayKind::NotificationCenter => {
             w.sub.notifications.set_open(false);

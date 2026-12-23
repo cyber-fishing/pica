@@ -78,6 +78,7 @@ impl Request {
         let Some(range) = &self.target.range else {
             return;
         };
+        super::unfold_enclosing_at_offset(state, key, id, range.start);
         state.route(key, |w| {
             if w.window.find.is_open() {
                 w.close_find();

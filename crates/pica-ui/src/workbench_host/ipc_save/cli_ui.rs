@@ -33,6 +33,14 @@ pub(super) fn cli_ui_open(
             "ui_open requires a string `path` argument",
         )
     })?;
+    let focus = args
+        .get("focus")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(true);
+    let bg = opt_bool(args, "bg");
+    let anchor = opt_str(args, "anchor")
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     let path = Path::new(raw_path);
     if path.is_absolute() {
         open_recent_path(state, window_key, path, tx);
@@ -47,8 +55,12 @@ pub(super) fn cli_ui_open(
             "relative path requires an open workspace or --workspace",
         ));
     }
-    state.ensure_primary_window_visible(tx);
-    tx.focus_window(window_key);
+    if !bg {
+        state.ensure_primary_window_shown(tx, focus);
+    }
+    let anchor_resolved = anchor.and_then(|raw_anchor| {
+        resolve_and_highlight_open_anchor(state, window_key, raw_anchor, tx)
+    });
     if let Some(toast_msg) = opt_str(args, "toast").filter(|s| !s.trim().is_empty()) {
         state.toast_success(window_key, toast_msg.trim().to_owned(), tx);
     }
@@ -60,6 +72,90 @@ pub(super) fn cli_ui_open(
         "opened": raw_path,
         "workspace": state.has_workspace.then(|| state.workspace.root().display().to_string()),
         "active_document": active_doc,
+        "focus": focus && !bg,
+        "bg": bg,
+        "anchor": anchor,
+        "anchor_resolved": anchor_resolved,
+    }))
+}
+
+fn resolve_and_highlight_open_anchor(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    raw_anchor: &str,
+    tx: &mut Tx,
+) -> Option<serde_json::Value> {
+    use crate::state::WindowHost as _;
+    use pica_buffer::BufferOffset;
+    use pica_markdown::{BlockIndex, BlockRef, BlockRefResolution};
+
+    let doc_id = state.active_doc_id(window_key)?;
+    let (kind, range) = {
+        let doc = state.workspace.document(doc_id)?;
+        let clean = raw_anchor.trim().trim_start_matches('#');
+        if clean.contains('~') {
+            let formatted = format!("#{clean}");
+            let parsed = BlockRef::parse(&formatted).ok()?;
+            let index = BlockIndex::build(doc.syntax(), doc.text());
+            match index.resolve(&parsed) {
+                BlockRefResolution::Exact(b) => ("block_ref", b.range.clone()),
+                BlockRefResolution::Moved { block, .. } => ("block_ref_moved", block.range.clone()),
+                BlockRefResolution::Stale(_) => return None,
+            }
+        } else if let Some(digits) = clean
+            .strip_prefix('L')
+            .or_else(|| clean.strip_prefix('l'))
+            .filter(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+        {
+            let line_1based = digits.parse::<usize>().ok()?.max(1);
+            let target_row = line_1based - 1;
+            let text_str = doc.text().to_string();
+            let mut cur_start = 0usize;
+            let mut found = None;
+            for (idx, line) in text_str.split_inclusive('\n').enumerate() {
+                let line_end = cur_start + line.trim_end_matches(['\r', '\n']).len();
+                if idx == target_row {
+                    found = Some(
+                        BufferOffset::new(cur_start)..BufferOffset::new(line_end.max(cur_start)),
+                    );
+                    break;
+                }
+                cur_start += line.len();
+            }
+            let r = found.unwrap_or_else(|| doc.text().end()..doc.text().end());
+            ("line", r)
+        } else {
+            let outline = pica_markdown::outline(doc.syntax(), doc.text());
+            let target_slug = clean.to_ascii_lowercase();
+            let entry = outline.iter().find(|h| {
+                h.slug.eq_ignore_ascii_case(&target_slug)
+                    || h.title.trim().eq_ignore_ascii_case(clean)
+            })?;
+            ("heading", entry.range.clone())
+        }
+    };
+
+    let scroll_off = range.start;
+    crate::workbench_host::unfold_enclosing_at_offset(state, window_key, doc_id, scroll_off);
+    state.route(window_key, |w| {
+        w.select_buffer_range(scroll_off..scroll_off, false);
+    });
+    if let Some(doc) = state.workspace.document_mut(doc_id)
+        && let Some(window) = state.windows.get_mut(window_key)
+    {
+        window.sub.agent_decorations.add_ranges_for_doc(
+            Some(doc_id),
+            doc,
+            "pica-open",
+            [range.clone()],
+        );
+    }
+    tx.wake_at(tx.clock() + 5.05);
+    crate::view::scroll_to_caret_center_always(state, window_key, tx);
+    Some(serde_json::json!({
+        "kind": kind,
+        "start": range.start.get(),
+        "end": range.end.get(),
     }))
 }
 

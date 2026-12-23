@@ -331,6 +331,7 @@ impl LauncherCtx<'_> {
                             open_relocate_workspace_dialog(&wk_rel, rel_path.clone(), tx);
                         })
                         .build(self.kit)
+                        .cursor(rune::Cursor::Pointer)
                         .key(format!("welcome-relocate-{ws_idx}")),
                 )
         };

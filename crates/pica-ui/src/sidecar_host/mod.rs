@@ -6,6 +6,8 @@
 //! (strictly disabled outside [`WindowSessionMode::Workspace`]), and Invariant
 //! C-9 (background disk reloads use [`TaskSlot`] with zero sync `Waker` in `poll`).
 
+mod bookmarks;
+
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash as _, Hasher as _};
 use std::ops::Range;
@@ -81,6 +83,8 @@ pub(crate) struct ActiveDocSidecar {
     pub tables_sig: u64,
     pub blocks_sig: u64,
     pub comments_sig: u64,
+    pub bookmarks: Vec<pica_workspace::ResolvedBookmark>,
+    pub bookmarks_sig: u64,
     pub comments_error: Option<String>,
     pub presentation_error: Option<String>,
 }
@@ -123,6 +127,9 @@ impl ActiveDocSidecar {
         self.index.update(doc.syntax(), &doc.text().reader());
         self.resolved.presentation = self.index.resolve(&self.raw_presentation);
         ResolvedCommentThread::relocate_all(&mut self.resolved.comments, doc.text());
+        self.bookmarks =
+            pica_workspace::resolve_bookmarks(&self.raw_presentation.live_bookmarks(), doc.text());
+        self.bookmarks_sig = crate::bookmarks::bookmarks_signature(&self.bookmarks);
         (self.tables_sig, self.blocks_sig, self.comments_sig) =
             hash_sidecar_sigs(&self.resolved.presentation, &self.resolved.comments);
         self.revision = doc.revision();
@@ -476,6 +483,8 @@ impl SidecarHost {
                 tables_sig: 0,
                 blocks_sig: 0,
                 comments_sig: 0,
+                bookmarks: Vec::new(),
+                bookmarks_sig: 0,
                 comments_error: None,
                 presentation_error: None,
             });

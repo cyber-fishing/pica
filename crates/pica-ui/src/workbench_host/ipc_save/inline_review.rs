@@ -289,6 +289,90 @@ pub(crate) fn inline_review_decide_proposal(
     }
 }
 
+/// Accepts or rejects one edit (or one block sub-range) inside a staged proposal.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn inline_review_decide_proposal_edit(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    proposal_id: u64,
+    edit_index: usize,
+    accept: bool,
+    sub_edit: Option<pica_buffer::TextEdit>,
+    rejected_replacement: Option<String>,
+    tx: &mut Tx,
+) -> bool {
+    let target_id = pica_mcp::ProposalId::new(proposal_id);
+    let outcome: Result<bool, String> = if accept {
+        state
+            .workspace
+            .mcp_mut()
+            .accept_proposal_edit(target_id, edit_index, sub_edit)
+            .map(|(_, resolved)| resolved)
+            .map_err(|err| err.to_string())
+    } else {
+        state
+            .workspace
+            .mcp_mut()
+            .reject_proposal_edit(target_id, edit_index, rejected_replacement)
+            .map_err(|err| err.to_string())
+    };
+    match outcome {
+        Ok(fully_resolved) => {
+            if fully_resolved {
+                state
+                    .app
+                    .inline_review
+                    .note_proposal_resolved(Some(proposal_id));
+            } else {
+                state.app.inline_review.note_proposal_resolved(None);
+            }
+            super::save_effects::drain_live_workspace_effects_with_review(
+                state, window_key, tx, !accept,
+            );
+            if state.workspace.mcp().proposals().next().is_none() {
+                let ev = if accept {
+                    G5Event::ApproveProposal
+                } else {
+                    G5Event::RejectProposal
+                };
+                let _ = state.app.step_g5(ev, "user");
+            }
+            true
+        }
+        Err(err) => {
+            let label = crate::i18n::tr(if accept {
+                "review.accept_block"
+            } else {
+                "review.reject_block"
+            });
+            state.toast_warning(window_key, format!("{label}: {err}"), tx);
+            false
+        }
+    }
+}
+
+pub(crate) fn inline_review_toggle_source_mode(
+    state: &mut WorkbenchState,
+    target: crate::agent_inline_review::ReviewNavTarget,
+) {
+    state.app.inline_review.toggle_source_mode(target);
+}
+
+pub(crate) fn inline_review_toggle_unchanged(
+    state: &mut WorkbenchState,
+    target: crate::agent_inline_review::ReviewNavTarget,
+    hunk_idx: usize,
+) {
+    state.app.inline_review.toggle_unchanged(target, hunk_idx);
+}
+
+pub(crate) fn inline_review_toggle_overflow(
+    state: &mut WorkbenchState,
+    target: crate::agent_inline_review::ReviewNavTarget,
+) {
+    state.app.inline_review.toggle_overflow(target);
+}
+
 /// Accepts or rejects every pending structural proposal directly from the unified
 /// in-editor review bar so users never have to hunt across a second review screen.
 pub(crate) fn inline_review_decide_all_proposals(

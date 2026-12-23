@@ -163,8 +163,18 @@ pub(crate) struct WindowSubsystems {
     pub(crate) toggled_callouts: BTreeSet<(DocumentId, usize)>,
     /// Collapsible HTML `<details>` blocks (`(DocumentId, start_block_index)`) whose fold state was toggled by the user.
     pub(crate) toggled_details_blocks: BTreeSet<(DocumentId, usize)>,
+    /// Collapsible heading sections (`(DocumentId, heading_block_index)`) toggled ephemerally (non-workspace / fallback).
+    pub(crate) toggled_heading_sections: BTreeSet<(DocumentId, usize)>,
+    /// Ephemeral per-document line bookmarks used when `.pica-meta` sidecar is disabled (Single-File / Quick Note / isolated runs).
+    pub(crate) ephemeral_bookmarks: BTreeMap<DocumentId, Vec<pica_workspace::BookmarkRecord>>,
+    /// Most recently added or jumped-to bookmark ID per document (for quick jump-back indicator).
+    pub(crate) last_bookmark_id: BTreeMap<DocumentId, String>,
+    /// Active anchored Document Location Bookmarks popover, if any.
+    pub(crate) bookmarks_popover: Option<crate::bookmarks::BookmarksPopoverState>,
     /// Active anchored code-block language picker popover, if any.
     pub(crate) code_lang_popover: Option<CodeLanguagePopover>,
+    /// Inline `/` slash block-insert command palette (IME-safe, caret-anchored).
+    pub(crate) slash_menu: crate::slash_menu::SlashMenuState,
     /// Full vault records powering the Glossary Vault browser & quick actions.
     pub(crate) workspace_glossary_records: Vec<GlossaryRecord>,
     /// Monotonic epoch bumped whenever `workspace_glossary` reloads or mutates.
@@ -315,4 +325,6 @@ pub(crate) struct WindowSubsystems {
     pub(crate) last_clock_secs: f64,
     /// Last `(doc_id, revision)` synced into external panel plugins (zero disk I/O in `view()`).
     pub(crate) last_plugin_panel_doc_sig: Option<(DocumentId, u64)>,
+    /// One-shot flag requesting verbatim plain-text paste (`Mod+Shift+V`) on the next clipboard callback.
+    pub(crate) pending_plain_paste: bool,
 }

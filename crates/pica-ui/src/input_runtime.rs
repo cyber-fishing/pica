@@ -30,6 +30,7 @@ fn boot_input_docs(documents: &[(&str, &str)], active: usize) -> (TestRuntime, V
     let (temp, mut state, ids) = wb.into_state_and_ids();
     assert!(state.activate(ids[active]));
     let mut rt = TestRuntime::boot_ime_app_from(Some(temp), state, (900.0, 650.0), true);
+    rt.use_clipboard(&clipboard::memory());
     // The app runtime must carry a real Rune window key; the fallback in
     // `WindowHost::event_key` is not what these tests exercise.
     assert_eq!(rt.window_key(), Some(MAIN_WINDOW_KEY));
@@ -465,7 +466,12 @@ fn modifier_chords_never_become_document_text() {
     if rt.selection(active) != (0, 0) {
         rt.place_caret(0);
     }
-    for event in [cmd_key('q'), cmd_shift_key('v'), KeyEvent::from(Key::Tab)] {
+    for event in [
+        cmd_key('q'),
+        cmd_shift_key('u'),
+        cmd_shift_key('v'),
+        KeyEvent::from(Key::Tab),
+    ] {
         rt.press(event);
         assert_eq!(rt.active_text(), "same");
         assert_eq!(rt.selection(active), (0, 0));

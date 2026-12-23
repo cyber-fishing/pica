@@ -173,6 +173,43 @@ pub(super) fn append_card_actions<S: 'static>(
     bar
 }
 
+impl MermaidStore {
+    /// Renders a static, fitted Mermaid diagram preview (for inline visual diffs
+    /// and component showcases) without allocating `ZoomPan` state or capturing
+    /// scroll-wheel events.
+    #[must_use]
+    pub(crate) fn render_static_preview(
+        &self,
+        diagram_key: &str,
+        source: &str,
+        theme: WorkbenchTheme,
+        max_width: f32,
+    ) -> El {
+        let viewport_w = sanitize_viewport_width(max_width);
+        let trimmed = source.trim();
+        match self.lookup_or_schedule(source, trimmed, theme) {
+            LookupResult::Ready(diagram) => {
+                let (w, h) = fitted_dimensions(diagram.size, viewport_w);
+                col()
+                    .key(diagram_key.to_owned())
+                    .role("img")
+                    .label(diagram_a11y_label(trimmed))
+                    .w_full()
+                    .min_w(0.0)
+                    .padding(10.0)
+                    .items_center()
+                    .fill(diagram.surface)
+                    .radius(4.0)
+                    .child(diagram.drawing(w, h))
+            }
+            LookupResult::Failed(message) => {
+                error_fallback_card(diagram_key, trimmed, &message, theme)
+            }
+            LookupResult::Pending => loading_placeholder_card(diagram_key, trimmed, theme),
+        }
+    }
+}
+
 pub(super) fn error_fallback_card(
     diagram_key: &str,
     source: &str,

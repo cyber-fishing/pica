@@ -252,6 +252,7 @@ pub(in crate::view) fn virtualized_document(
         policy,
         topology_epoch,
         media_dims_epoch,
+        shared_meta.collapsed_sections.sig,
     );
     let per_row = block_count <= super::heights::PER_ROW_LIMIT;
     let source_font = theme.source;
@@ -283,12 +284,17 @@ pub(in crate::view) fn virtualized_document(
         // incrementally shifted measured heights from `VirtualHeightTable`.
         .virtual_rows_version((id, key_prefix, topology_epoch));
     let rows = if per_row {
+        let shared_for_known = Rc::clone(&shared_meta);
+        let shared_for_est = Rc::clone(&shared_meta);
         let rows = if policy.is_read_only() {
             let wk_known = wk.clone();
             rows.virtual_row_heights_version(est_version)
                 .virtual_row_heights(move |s: &WorkbenchState, index: usize| {
                     if index >= block_count {
                         return None;
+                    }
+                    if shared_for_known.collapsed_sections.is_block_hidden(index) {
+                        return Some(0.0);
                     }
                     let wv = s.view(Some(&wk_known))?;
                     let (doc, _, _) = wv.document_and_pane_in_slot(pane_slot, id)?;
@@ -301,6 +307,9 @@ pub(in crate::view) fn virtualized_document(
             .virtual_row_estimates(move |s: &WorkbenchState, index: usize| {
                 if index >= block_count {
                     return Some(est_sheet.paragraph.font.line_px() + 12.0);
+                }
+                if shared_for_est.collapsed_sections.is_block_hidden(index) {
+                    return Some(0.0);
                 }
                 if let Some(measured) =
                     height_table_est

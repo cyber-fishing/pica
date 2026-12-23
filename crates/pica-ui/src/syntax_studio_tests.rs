@@ -597,7 +597,20 @@ fn save_updates_live_reading_raw_previews_and_export_degradation_parity() {
         &rt.main_win().sub.workspace_custom_syntax,
     );
     assert_eq!(merged_for_export.inline.len(), 1);
-    assert_eq!(merged_for_export.block.len(), 1);
+    // Workspace `fold` overrides the built-in `fold` rule while keeping built-in `proof`.
+    assert_eq!(merged_for_export.block.len(), 2);
+    assert!(
+        merged_for_export
+            .block
+            .iter()
+            .any(|r| r.fence_type == "fold")
+    );
+    assert!(
+        merged_for_export
+            .block
+            .iter()
+            .any(|r| r.fence_type == "proof")
+    );
     let sample_export_src = "Text @@重点标记@@\n\n:::fold Details\nBody\n:::";
     let export_rope = pica_buffer::Rope::from(sample_export_src);
     let export_tree =

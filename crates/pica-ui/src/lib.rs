@@ -11,10 +11,12 @@ mod artifact_panel;
 mod async_slot;
 #[doc(hidden)]
 pub mod bench_support;
+mod bookmarks;
 mod clipboard;
 mod commands;
 mod comments_panel;
 mod comparison;
+mod component_gallery;
 mod custom_syntax;
 mod definitions;
 mod diff_ui;
@@ -23,6 +25,7 @@ mod document;
 mod document_location;
 mod editor_decorations;
 mod editor_motion;
+mod elevation;
 mod export_panel;
 mod feishu_panel;
 mod files_panel;
@@ -82,6 +85,10 @@ mod rich_editor;
 mod rich_editor_tests;
 mod rich_islands;
 mod search_host;
+mod section_fold;
+#[cfg(test)]
+mod section_fold_bookmarks_tests;
+mod self_test;
 mod serve_host;
 mod setting_item;
 mod settings;
@@ -94,6 +101,7 @@ mod sidecar_ui_tests;
 mod single_host_tests;
 mod site_export;
 mod site_visibility;
+mod slash_menu;
 mod spell_host;
 mod spell_popover;
 #[cfg(test)]
@@ -128,10 +136,12 @@ mod workspace_search;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-const USAGE: &str = "Usage: pica-desktop [--serve | --background] [--keep-running] [--ipc-dir DIR] [FOLDER_OR_FILE] [RELATIVE_PATH] [-- TOOLING_ARGS]";
+const USAGE: &str = "Usage: pica-desktop [--serve | --background | --components | --self-test DIR] [--keep-running] [--ipc-dir DIR] [FOLDER_OR_FILE] [RELATIVE_PATH] [-- TOOLING_ARGS]";
 
 struct Launch {
     mode: workbench_host::DesktopHostMode,
+    components: bool,
+    self_test: Option<PathBuf>,
     keep_running: bool,
     ipc_dir: Option<PathBuf>,
     path: Option<PathBuf>,
@@ -160,9 +170,14 @@ pub fn should_prewarm_gpu(args: &[OsString]) -> bool {
         Some(idx) => &args[..idx],
         None => args,
     };
-    !head
-        .iter()
-        .any(|arg| arg == "--help" || arg == "-h" || arg == "--serve" || arg == "--background")
+    !head.iter().any(|arg| {
+        arg == "--help"
+            || arg == "-h"
+            || arg == "--serve"
+            || arg == "--background"
+            || arg == "--self-test"
+            || arg.to_str().is_some_and(|s| s.starts_with("--self-test="))
+    })
 }
 
 /// Configures Rune's process-wide startup GPU memory policy (`MemoryUsage`)
@@ -206,6 +221,13 @@ pub fn run_from(args: impl IntoIterator<Item = OsString>) -> Result<(), String> 
         eprintln!("{USAGE}");
         return Ok(());
     };
+    if launch.components {
+        rune::set_gpu_memory_policy(rune::GpuMemoryPolicy::MemoryUsage);
+        return component_gallery::run_gallery(launch.rune_args);
+    }
+    if let Some(dir) = &launch.self_test {
+        return self_test::run_self_test(dir);
+    }
     enforce_desktop_profile_guard(&launch)?;
 
     if launch.mode == workbench_host::DesktopHostMode::Serve {
@@ -435,6 +457,8 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Option<Launch>
 
     let mut serve = false;
     let mut background = false;
+    let mut components = false;
+    let mut self_test = None;
     let mut keep_running = false;
     let mut ipc_dir = None;
     let mut positional: Vec<OsString> = Vec::new();
@@ -442,6 +466,17 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Option<Launch>
     while let Some(arg) = iter.next() {
         if arg == "--help" || arg == "-h" {
             return Ok(None);
+        }
+        if arg == "--components" {
+            components = true;
+            continue;
+        }
+        if arg == "--self-test" {
+            let value = iter
+                .next()
+                .ok_or_else(|| format!("--self-test requires an empty directory path\n{USAGE}"))?;
+            self_test = Some(PathBuf::from(value));
+            continue;
         }
         if arg == "--serve" {
             serve = true;
@@ -463,6 +498,15 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Option<Launch>
             continue;
         }
         if let Some(s) = arg.to_str() {
+            if let Some(rest) = s.strip_prefix("--self-test=") {
+                if rest.is_empty() {
+                    return Err(format!(
+                        "--self-test requires an empty directory path\n{USAGE}"
+                    ));
+                }
+                self_test = Some(PathBuf::from(rest));
+                continue;
+            }
             if let Some(rest) = s.strip_prefix("--ipc-dir=") {
                 if rest.is_empty() {
                     return Err(format!("--ipc-dir requires a directory path\n{USAGE}"));
@@ -504,6 +548,8 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Option<Launch>
         .transpose()?;
     Ok(Some(Launch {
         mode,
+        components,
+        self_test,
         keep_running,
         ipc_dir,
         path,

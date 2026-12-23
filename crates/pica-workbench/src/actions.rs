@@ -34,6 +34,16 @@ pub const NEW_WINDOW_ID: &str = "workbench.new_window";
 pub const OPEN_SETTINGS_ID: &str = "workbench.open_settings";
 /// Stable identifier of the Live/Source projection command.
 pub const TOGGLE_PROJECTION_ID: &str = "editor.toggle_projection";
+/// Stable identifier for toggling collapse/expand on the current heading section.
+pub const TOGGLE_SECTION_FOLD_ID: &str = "editor.toggle_section_fold";
+/// Stable identifier for toggling a reading bookmark on the current line.
+pub const TOGGLE_BOOKMARK_ID: &str = "editor.toggle_bookmark";
+/// Stable identifier for jumping to the next reading bookmark in the active document.
+pub const NEXT_BOOKMARK_ID: &str = "editor.next_bookmark";
+/// Stable identifier for jumping to the previous reading bookmark in the active document.
+pub const PREV_BOOKMARK_ID: &str = "editor.prev_bookmark";
+/// Stable identifier for opening the active document's bookmarks jump-back popover.
+pub const LIST_BOOKMARKS_ID: &str = "workbench.list_bookmarks";
 /// Stable identifier of the command palette itself.
 pub const SHOW_COMMAND_PALETTE_ID: &str = "workbench.show_command_palette";
 /// Stable identifier of the persistent right Actions sidebar toggle (#542).

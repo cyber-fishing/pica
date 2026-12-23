@@ -99,6 +99,9 @@ pub(crate) fn dispatch_location_action(
         LocationAction::ToggleSiblings { dir, anchor_key } => {
             toggle_location_siblings_popover(state, window_key, &dir, &anchor_key);
         }
+        LocationAction::ToggleBookmarks { anchor_key } => {
+            crate::workbench_host::toggle_bookmarks_popover(state, window_key, Some(&anchor_key));
+        }
         LocationAction::RetrySave => save_active_document_with_feedback(state, window_key, tx),
         LocationAction::CompareConflict => open_disk_comparison_for_active(state, window_key),
         LocationAction::ToggleFileMenu => {

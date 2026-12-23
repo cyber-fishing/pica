@@ -35,6 +35,10 @@ impl WindowState {
             sub.location_siblings.is_some(),
         );
         set.set(
+            OverlayKind::BookmarksPopover,
+            sub.bookmarks_popover.is_some(),
+        );
+        set.set(
             OverlayKind::MoveToWorkspaceModal,
             sub.move_to_workspace_modal.is_some(),
         );
@@ -46,6 +50,7 @@ impl WindowState {
         );
         set.set(OverlayKind::SpellPopover, sub.spell.popover().is_some());
         set.set(OverlayKind::QuickFixPopover, sub.quickfix_popover.is_some());
+        set.set(OverlayKind::SlashMenu, sub.slash_menu.is_open());
         set.set(OverlayKind::NotificationCenter, sub.notifications.is_open());
         set.set(OverlayKind::PublishWizard, sub.publish_wizard.is_open());
         set.set(

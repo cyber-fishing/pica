@@ -6,41 +6,45 @@
 
 #[allow(unused_imports)]
 use super::super::{chrome_tabs::*, document::*, launcher::*, leaves::*, *};
-#[allow(unused_imports)]
-use super::review_media::clamp_diff_preview;
+use super::visual_diff::render_visual_proposal_body;
+use super::visual_diff_islands::VisualDiffEnv;
 
-/// Minimum content width (pt) before `Split` side-by-side falls back to clean stacked `上下对照`.
-const SPLIT_MIN_WIDTH: f32 = 520.0;
-
-/// Wraps an editor block with open-editorial two-section (`上下对照` / `左右对照`)
-/// diff previews for any pending `review-required` text-edit proposals anchored
-/// onto that block.
+/// Wraps an editor block with block-aligned rendered visual diff previews
+/// (`上下对照` / `左右对照`, with per-card `[源码]`/`[渲染]` toggle and
+/// per-block accept/reject) for pending `review-required` text-edit proposals.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::view) fn wrap_block_with_staged_proposals(
-    key_prefix: &str,
-    wk: &WinKey,
+    ctx: &BlockRenderCtx<'_>,
     block_el: El,
     proposals: &[&crate::agent_inline_review::InlineProposalHunkSnapshot],
     active_target: Option<crate::agent_inline_review::ReviewNavTarget>,
     is_read_only: bool,
     mode: crate::agent_inline_review::InlineDiffViewMode,
-    avail_width: f32,
     theme: WorkbenchTheme,
 ) -> El {
+    let key_prefix = ctx.key_prefix;
+    let wk = ctx.wk;
+    let env = VisualDiffEnv {
+        host: ctx.host,
+        sheet: &ctx.sheet,
+        theme,
+        scale: ctx.scale,
+        avail_width: ctx.avail_width,
+        key_prefix,
+    };
     let style = crate::diff_ui::EditorialDiffStyle::inline_review(theme);
     let mut wrap = col().w_full().min_w(0.0).gap(6.0);
     for prop in proposals {
         let pid = prop.proposal_id;
         let edit_idx = prop.edit_index;
-        let is_active = active_target
-            == Some(crate::agent_inline_review::ReviewNavTarget::ProposalEdit {
-                proposal_id: pid,
-                edit_index: edit_idx,
-            });
-        let before_clamped = clamp_diff_preview(&prop.before_text, 1_200);
-        let after_clamped = clamp_diff_preview(&prop.after_text, 1_200);
+        let nav_target = crate::agent_inline_review::ReviewNavTarget::ProposalEdit {
+            proposal_id: pid,
+            edit_index: edit_idx,
+        };
+        let is_active = active_target == Some(nav_target);
+        let source_mode = ctx.host.app.inline_review.is_source_mode(nav_target);
         let ops =
-            crate::agent_inline_review::diff_editorial_tokens(&before_clamped, &after_clamped);
+            crate::agent_inline_review::diff_editorial_tokens(&prop.before_text, &prop.after_text);
         let (mut adds, mut dels) = (0usize, 0usize);
         for op in &ops {
             match op {
@@ -79,6 +83,11 @@ pub(in crate::view) fn wrap_block_with_staged_proposals(
 
         let wk_rej = wk.clone();
         let wk_acc = wk.clone();
+        let toggle_label = crate::i18n::tr(if source_mode {
+            "review.view_rendered"
+        } else {
+            "review.view_source"
+        });
         let header = row()
             .w_full()
             .min_w(0.0)
@@ -94,6 +103,23 @@ pub(in crate::view) fn wrap_block_with_staged_proposals(
                     .flex_wrap()
                     .items_center()
                     .gap(6.0)
+                    .child(
+                        crate::ui_kit::action_chip_tx(
+                            format!("{key_prefix}agent-proposal-view-toggle-{pid}-{edit_idx}"),
+                            toggle_label,
+                            crate::ui_kit::Tone::Subtle,
+                            source_mode,
+                            false,
+                            theme,
+                            move |s: &mut WorkbenchState, _| {
+                                crate::workbench_host::inline_review_toggle_source_mode(
+                                    s, nav_target,
+                                );
+                            },
+                        )
+                        .h(22.0)
+                        .preserve_focus_on_press(true),
+                    )
                     .child(
                         crate::ui_kit::action_chip_tx(
                             format!("{key_prefix}agent-proposal-reject-{pid}-{edit_idx}"),
@@ -152,39 +178,16 @@ pub(in crate::view) fn wrap_block_with_staged_proposals(
                     .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.32))
                     .child(header),
             );
-        let before_label = crate::i18n::tr("review.inline_before_label");
-        let after_label = crate::i18n::tr("review.inline_after_label");
-        match mode {
-            crate::agent_inline_review::InlineDiffViewMode::Inline => {
-                card = card.child(super::editorial_diff::editorial_stacked_diff_el(
-                    &ops,
-                    before_label,
-                    after_label,
-                    style,
-                    theme,
-                ));
-            }
-            crate::agent_inline_review::InlineDiffViewMode::Split => {
-                let diff_body = if avail_width >= SPLIT_MIN_WIDTH {
-                    crate::diff_ui::editorial_split_diff_el(
-                        &ops,
-                        before_label,
-                        after_label,
-                        style,
-                        theme,
-                    )
-                } else {
-                    super::editorial_diff::editorial_stacked_diff_el(
-                        &ops,
-                        before_label,
-                        after_label,
-                        style,
-                        theme,
-                    )
-                };
-                card = card.child(diff_body);
-            }
-            crate::agent_inline_review::InlineDiffViewMode::Clean => {}
+        if mode != crate::agent_inline_review::InlineDiffViewMode::Clean {
+            card = card.child(render_visual_proposal_body(
+                &env,
+                wk,
+                prop,
+                mode,
+                is_read_only,
+                source_mode,
+                style,
+            ));
         }
         wrap = wrap.child(card);
     }

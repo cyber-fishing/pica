@@ -144,6 +144,16 @@ pub enum CommandEffect {
     ToggleComments,
     /// Anchor a new W3C sidecar comment to the current text selection.
     AddComment,
+    /// Toggle collapse/expand on the heading section enclosing the caret.
+    ToggleSectionFold,
+    /// Toggle a per-line reading bookmark on the current caret line.
+    ToggleBookmark,
+    /// Jump to the next reading bookmark in the active document.
+    NextBookmark,
+    /// Jump to the previous reading bookmark in the active document.
+    PrevBookmark,
+    /// Open or close the active document's Line Bookmarks popover.
+    ListBookmarks,
 }
 
 const NO_WS: u8 = 1 << 0;
@@ -270,6 +280,11 @@ registry![
     BrowseCurrentFolderGallery: "workbench.browse_current_gallery", "Browse current folder in gallery", "画廊 当前目录 文件夹卡片 gallery current folder", ("", ""), Some("files.browse_current_gallery"), WS_ONLY | NO_DOC, None, Some(CommandEffect::BrowseCurrentFolderGallery);
     ToggleComments: wb_actions::TOGGLE_COMMENTS_ID, "Toggle comments", "批注 评论 侧栏 comments sidebar", ("", ""), Some("menu.toggle_comments"), NO_DOC, None, Some(CommandEffect::ToggleComments);
     AddComment: wb_actions::ADD_COMMENT_ID, "Add comment", "添加批注 新建批注 评论 add comment annotate", ("⇧⌘M", "Ctrl+Shift+M"), Some("menu.add_comment"), MD_ONLY, None, Some(CommandEffect::AddComment);
+    ToggleSectionFold: wb_actions::TOGGLE_SECTION_FOLD_ID, "Toggle section fold", "折叠小节 展开小节 收起 toggle section fold collapse expand", ("⌥⌘/", "Ctrl+Alt+/"), Some("menu.toggle_section_fold"), MD_ONLY, None, Some(CommandEffect::ToggleSectionFold);
+    ToggleBookmark: wb_actions::TOGGLE_BOOKMARK_ID, "Toggle line bookmark", "书签 插入书签 移除书签 toggle line bookmark", ("⌘F2", "Ctrl+F2"), Some("menu.toggle_bookmark"), 0, None, Some(CommandEffect::ToggleBookmark);
+    NextBookmark: wb_actions::NEXT_BOOKMARK_ID, "Next bookmark", "下一个书签 跳回书签 next bookmark jump back", ("⌥F2", "Alt+F2"), Some("menu.next_bookmark"), 0, None, Some(CommandEffect::NextBookmark);
+    PrevBookmark: wb_actions::PREV_BOOKMARK_ID, "Previous bookmark", "上一个书签 previous bookmark", ("⌥⇧F2", "Alt+Shift+F2"), Some("menu.prev_bookmark"), 0, None, Some(CommandEffect::PrevBookmark);
+    ListBookmarks: wb_actions::LIST_BOOKMARKS_ID, "Bookmarks", "书签列表 查看书签 list bookmarks", ("⌥⌘B", "Ctrl+Alt+B"), Some("menu.list_bookmarks"), 0, None, Some(CommandEffect::ListBookmarks);
     ToggleNotifications: "workbench.notifications", "Notifications", "通知中心 notifications", ("⇧⌘N", "Ctrl+Shift+N"), Some("menu.view_notifications"), NO_DOC, None, Some(CommandEffect::ToggleNotifications);
     OpenFolders: "workbench.folders", "Browse folders", "目录画廊 browse gallery", ("", ""), Some("activity.folders"), WS_ONLY | NO_DOC, None, Some(CommandEffect::OpenFolders);
     OpenProblems: "workbench.problems", "Problems", "问题 诊断 lints problems", ("", ""), Some("problems.title"), WS_ONLY | NO_DOC, Some(plugin_ids::MARKDOWN_CHECKS), Some(CommandEffect::OpenProblems);
