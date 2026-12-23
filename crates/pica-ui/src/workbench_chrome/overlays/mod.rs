@@ -90,6 +90,47 @@ pub(crate) fn mount_overlays(
     let active_popover = crate::ui_layers::resolve_active_popover(state, window, window_key);
     use crate::ui_layers::{ActiveModalLayer, ActivePopoverLayer};
 
+    // 0. Unified Top-Center Micro-Toast (instant confirmations: Save, Format, Export done, Copy...).
+    // Mounted BEFORE interactive popovers/modals so passive confirmations never steal pointer hits
+    // from open dialogs or anchored popovers; also dodges to bottom-center whenever top banners,
+    // Find bar, popovers, or modals occupy the top-center zone.
+    let has_banner = window
+        .active_document_id()
+        .is_some_and(|id| window.sub.autosave.is_conflicted(id))
+        || state.app.inline_review.has_any_pending()
+        || state.workspace.mcp().cow_branch_count() > 0
+        || state.workspace.mcp().proposals().next().is_some();
+    let dodge_top_zone =
+        has_banner || window.find.is_open() || active_popover.is_some() || active_modal.is_some();
+    let toast_top_offset = crate::window::titlebar_band_height(cx.chrome_insets()) + 10.0;
+    let top_pill = window
+        .sub
+        .toasts
+        .top_center_view_with_dismiss::<WorkbenchState>(
+            theme,
+            toast_top_offset,
+            wk.lens(|w| &mut w.sub.toasts),
+            wk.on_action_tx(dispatch_result_action),
+            wk.on_win(|w| {
+                if w.status.as_deref().is_some_and(|s| s.starts_with("Saved ")) {
+                    w.status = None;
+                }
+            }),
+        );
+    if let Some(pill) = top_pill {
+        let bottom = crate::status_chrome::STATUS_BAR_HEIGHT + 12.;
+        // Insert at index 0 so passive toasts also stay below popovers mounted earlier
+        // in the view pass (projection menu, table menu, menubar, notification center).
+        overlays.insert(
+            0,
+            if dodge_top_zone {
+                pill.pin(Some(0.), None, Some(0.), Some(bottom))
+            } else {
+                pill
+            },
+        );
+    }
+
     if active_popover == Some(ActivePopoverLayer::FileMenu) {
         mount_single_file_menu_overlay(&wk, theme, overlays);
     }
@@ -586,39 +627,7 @@ pub(crate) fn mount_overlays(
         mount_tab_overflow_overlay(window_view, &wk, ov_slot, theme, overlays);
     }
 
-    // 11. Unified Top-Center Micro-Toast (instant confirmations: Save, Format, Export done, Copy...)
-    // Leave the top row clickable while conflict or unified review actions are present.
-    let has_banner = window
-        .active_document_id()
-        .is_some_and(|id| window.sub.autosave.is_conflicted(id))
-        || state.app.inline_review.has_any_pending()
-        || state.workspace.mcp().cow_branch_count() > 0
-        || state.workspace.mcp().proposals().next().is_some();
-    let toast_top_offset = crate::window::titlebar_band_height(cx.chrome_insets()) + 10.0;
-    let top_pill = window
-        .sub
-        .toasts
-        .top_center_view_with_dismiss::<WorkbenchState>(
-            theme,
-            toast_top_offset,
-            wk.lens(|w| &mut w.sub.toasts),
-            wk.on_action_tx(dispatch_result_action),
-            wk.on_win(|w| {
-                if w.status.as_deref().is_some_and(|s| s.starts_with("Saved ")) {
-                    w.status = None;
-                }
-            }),
-        );
-    if let Some(pill) = top_pill {
-        let bottom = crate::status_chrome::STATUS_BAR_HEIGHT + 12.;
-        overlays.push(if has_banner {
-            pill.pin(Some(0.), None, Some(0.), Some(bottom))
-        } else {
-            pill
-        });
-    }
-
-    // 12. Unified Bottom-Right ToastRegion: Live Progress Cards + Actionable Warnings/Errors
+    // 11. Unified Bottom-Right ToastRegion: Live Progress Cards + Actionable Warnings/Errors
     //     + residual synchronous window status/notice card.
     overlays.push(crate::status_chrome::bottom_right_status_stack_view::<
         WorkbenchState,

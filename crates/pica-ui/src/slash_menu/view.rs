@@ -1,6 +1,6 @@
 //! Caret-anchored floating view for the inline `/` slash command menu.
 
-use rune::{Align, Color, Cursor, El, Side, col, el, row, text};
+use rune::{Align, Color, Cursor, El, Side, col, row, text};
 
 use super::{SLASH_MENU_KEY, active_query_for, execute_command, filter_commands};
 use crate::state::{WinKey, WindowHost as _, WindowView, WorkbenchRead, WorkbenchState};
@@ -81,8 +81,10 @@ pub(crate) fn mount_slash_menu_popover(
             let row_el = row()
                 .key(format!("slash-item-{:?}", cmd_id))
                 .role("option")
-                .label(title)
+                .label(format!("{title} · {subtitle}"))
                 .checked(active)
+                .focusable(true)
+                .focus_ring(1.5, 1.0, crate::theme::focus_color(theme))
                 .w_full()
                 .h(28.0)
                 .px(8.0)
@@ -108,24 +110,32 @@ pub(crate) fn mount_slash_menu_popover(
                     row()
                         .w(24.0)
                         .h(20.0)
+                        .shrink_by(0.0)
                         .center()
                         .radius(4.0)
                         .fill(theme.sunken)
-                        .child(text(spec.badge).font(theme.mono_xs).color(theme.muted)),
+                        .child(
+                            text(spec.badge)
+                                .font(theme.mono_xs)
+                                .color(theme.muted)
+                                .a11y_hidden(),
+                        ),
                 )
                 .child(
                     text(title)
                         .font(theme.detail)
                         .color(theme.ink)
+                        .grow(1.0)
+                        .min_w(0.0)
                         .truncate()
-                        .shrink(),
+                        .a11y_hidden(),
                 )
-                .child(el().grow(1.0).min_w(0.0))
                 .child(
                     text(subtitle)
                         .font(theme.micro)
                         .color(theme.muted.alpha(0.75))
-                        .truncate(),
+                        .shrink_by(0.0)
+                        .a11y_hidden(),
                 );
             list = list.child(row_el);
         }
