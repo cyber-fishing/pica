@@ -187,8 +187,12 @@ enum UiAuditOp {
     OpenLocalHistory,
     OpenTabOverflow,
     OpenLocationSiblings,
+    OpenBookmarksPopover,
+    OpenSlashMenu,
     OpenProjectionMenu,
     OpenNotifications,
+    // Endogenous heading section folding
+    ToggleSectionFold,
     // Split panes, atomic Live objects, and Z-axis floating rich-block editors
     ToggleSplitPane,
     EnterMermaidBlock,
@@ -242,8 +246,11 @@ impl UiAuditOp {
         Self::OpenLocalHistory,
         Self::OpenTabOverflow,
         Self::OpenLocationSiblings,
+        Self::OpenBookmarksPopover,
+        Self::OpenSlashMenu,
         Self::OpenProjectionMenu,
         Self::OpenNotifications,
+        Self::ToggleSectionFold,
         Self::ToggleSplitPane,
         Self::EnterMermaidBlock,
         Self::EnterMathBlock,
@@ -348,9 +355,7 @@ impl FullUiHarness {
     }
 
     fn set_viewport(&mut self, w: f32, h: f32) {
-        self.rt.set_viewport((w, h), 1.0);
-        self.rt.settle();
-        self.rt.frame(FRAME_DT);
+        self.rt.resize_settled((w, h), 1.0);
         self.seen_viewports.insert((w as u32, h as u32));
     }
 
@@ -430,6 +435,28 @@ impl FullUiHarness {
             .elements()
             .into_iter()
             .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+    }
+
+    fn active_pane_elements(&self) -> Vec<ElementInfo> {
+        let scroll_key = self.rt.main_win().active_scroll_key();
+        let all = self.rt.elements();
+        let Some(root_path) = all
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(scroll_key.as_str()))
+            .map(|e| e.path.clone())
+        else {
+            return Vec::new();
+        };
+        let prefix = format!("{root_path}/");
+        all.into_iter()
+            .filter(|e| !e.exiting && (e.path == root_path || e.path.starts_with(&prefix)))
+            .collect()
+    }
+
+    fn active_pane_has_text(&self, needle: &str) -> bool {
+        self.active_pane_elements()
+            .iter()
+            .any(|e| e.text.as_deref().is_some_and(|t| t.contains(needle)))
     }
 
     fn scroll_into_view_and_click(&mut self, key: &str) {
@@ -691,6 +718,62 @@ impl FullUiHarness {
                     });
                 }
             }
+            UiAuditOp::OpenBookmarksPopover => {
+                self.ensure_on_guide_live();
+                let anchor = if self.find_live_key("location-bookmarks-btn").is_some() {
+                    "location-bookmarks-btn"
+                } else {
+                    crate::view::EDITOR_KEY
+                };
+                self.rt.update(|s, _| {
+                    crate::workbench_host::toggle_bookmarks_popover(
+                        s,
+                        MAIN_WINDOW_KEY,
+                        Some(anchor),
+                    );
+                });
+            }
+            UiAuditOp::OpenSlashMenu => {
+                self.ensure_on_guide_live();
+                self.rt.update(|s, _| {
+                    let Some(id) = s
+                        .windows
+                        .get(MAIN_WINDOW_KEY)
+                        .and_then(|w| w.active_document_id())
+                    else {
+                        return;
+                    };
+                    let text = s
+                        .workspace
+                        .document(id)
+                        .map(|d| d.text().to_string())
+                        .unwrap_or_default();
+                    let end = text.len();
+                    let _ = s.route(MAIN_WINDOW_KEY, |w| {
+                        if text.ends_with("\n/") {
+                            let start = pica_buffer::BufferOffset::new(end - 1);
+                            let stop = pica_buffer::BufferOffset::new(end);
+                            w.select_buffer_range(start..stop, false);
+                            let _ = w.insert_text("");
+                        } else if text.ends_with('\n') {
+                            let off = pica_buffer::BufferOffset::new(end);
+                            w.select_buffer_range(off..off, false);
+                        } else {
+                            let off = pica_buffer::BufferOffset::new(end);
+                            w.select_buffer_range(off..off, false);
+                            let _ = w.insert_text("\n");
+                        }
+                    });
+                });
+                self.rt.focus_editor();
+                self.rt.ime_frame(rune::Ime::Commit("/".to_owned()));
+            }
+            UiAuditOp::ToggleSectionFold => {
+                self.ensure_on_guide_live();
+                self.rt.update(|s, tx| {
+                    crate::workbench_host::toggle_current_section_fold(s, MAIN_WINDOW_KEY, tx);
+                });
+            }
             UiAuditOp::OpenProjectionMenu => {
                 self.return_to_guide();
                 self.rt.update(|s, _| {
@@ -796,21 +879,35 @@ impl FullUiHarness {
             UiAuditOp::ClickStandaloneImage => {
                 self.return_to_guide();
                 self.rt.set_projection(ProjectionPolicy::LiveWysiwyg);
+                self.rt.update(|s, _| {
+                    if let Some(id) = s
+                        .windows
+                        .get(MAIN_WINDOW_KEY)
+                        .and_then(|w| w.active_document_id())
+                        && let Some(pos) = s
+                            .workspace
+                            .document(id)
+                            .and_then(|d| d.text().to_string().find("![Architecture Diagram]"))
+                    {
+                        crate::workbench_host::unfold_enclosing_at_offset(
+                            s,
+                            MAIN_WINDOW_KEY,
+                            id,
+                            pica_buffer::BufferOffset::new(pos),
+                        );
+                    }
+                });
                 settle_math_and_layout(&mut self.rt);
                 let img_key = self
-                    .rt
-                    .elements()
+                    .active_pane_elements()
                     .into_iter()
-                    .filter(|e| !e.exiting)
                     .filter_map(|e| e.key)
                     .find(|k| k.ends_with("-image"));
                 if let Some(k) = img_key {
                     self.scroll_into_view_and_click(&k);
                     settle_math_and_layout(&mut self.rt);
                     assert!(
-                        !self
-                            .rt
-                            .has_text("![Architecture Diagram](images/diagram.png)"),
+                        !self.active_pane_has_text("![Architecture Diagram](images/diagram.png)"),
                         "clicking standalone image in Live mode must never reveal raw Markdown"
                     );
                 }
@@ -818,12 +915,28 @@ impl FullUiHarness {
             UiAuditOp::ClickEmbeddedImage => {
                 self.return_to_guide();
                 self.rt.set_projection(ProjectionPolicy::LiveWysiwyg);
+                self.rt.update(|s, _| {
+                    if let Some(id) = s
+                        .windows
+                        .get(MAIN_WINDOW_KEY)
+                        .and_then(|w| w.active_document_id())
+                        && let Some(pos) = s
+                            .workspace
+                            .document(id)
+                            .and_then(|d| d.text().to_string().find("![Inline Diagram]"))
+                    {
+                        crate::workbench_host::unfold_enclosing_at_offset(
+                            s,
+                            MAIN_WINDOW_KEY,
+                            id,
+                            pica_buffer::BufferOffset::new(pos),
+                        );
+                    }
+                });
                 settle_math_and_layout(&mut self.rt);
                 let img_key = self
-                    .rt
-                    .elements()
+                    .active_pane_elements()
                     .into_iter()
-                    .filter(|e| !e.exiting)
                     .filter_map(|e| e.key)
                     .filter(|k| k.ends_with("-image"))
                     .nth(1);
@@ -831,7 +944,7 @@ impl FullUiHarness {
                     self.scroll_into_view_and_click(&k);
                     settle_math_and_layout(&mut self.rt);
                     assert!(
-                        !self.rt.has_text("![Inline Diagram](images/diagram.png)"),
+                        !self.active_pane_has_text("![Inline Diagram](images/diagram.png)"),
                         "clicking paragraph-embedded image in Live mode must never reveal raw Markdown"
                     );
                 }
@@ -1059,6 +1172,10 @@ fn full_ui_action_matrix_across_breakpoints_themes_and_locales() {
         UiAuditOp::PressEscape,
         UiAuditOp::OpenLocationSiblings,
         UiAuditOp::PressEscape,
+        UiAuditOp::OpenBookmarksPopover,
+        UiAuditOp::PressEscape,
+        UiAuditOp::ToggleSectionFold,
+        UiAuditOp::ToggleSectionFold,
         UiAuditOp::OpenProjectionMenu,
         UiAuditOp::PressEscape,
         UiAuditOp::OpenSettings,
@@ -2206,4 +2323,297 @@ fn modal_focus_trap_and_exact_focus_return_across_single_and_split_panes() {
             "dismissing CommandPalette must restore focus to 'comments-composer-input'"
         );
     }
+}
+
+#[test]
+fn cross_platform_profiles_and_concurrent_toast_overlay_collision_matrix() {
+    use crate::test_support::PlatformProfile;
+    use crate::ui_layers::{ActiveModalLayer, ActivePopoverLayer};
+    use pica_workbench::state_graph::g2_runtime::OverlayKind;
+
+    // 1. Compile-time exhaustive OverlayKind coverage guard (no wildcard `_` arm):
+    //    adding a new OverlayKind without registering it in `ui_layers` + audit matrix
+    //    fails compilation immediately instead of slipping into CI unguarded.
+    for kind in OverlayKind::ALL_BY_Z_DESC {
+        match kind {
+            OverlayKind::TabOverflow => assert!(
+                ActivePopoverLayer::TabOverflow.matches_root_element("tab-overflow-menu", "menu")
+            ),
+            OverlayKind::TabContextMenu => assert!(
+                ActivePopoverLayer::TabContextMenu.matches_root_element("tab-context-menu", "menu")
+            ),
+            OverlayKind::CodeLangPopover => assert!(
+                ActivePopoverLayer::CodeLang.matches_root_element("code-lang-popover", "dialog")
+            ),
+            OverlayKind::LocationSiblings => assert!(
+                ActivePopoverLayer::LocationSiblings
+                    .matches_root_element("location-sibling-popover", "dialog")
+            ),
+            OverlayKind::BookmarksPopover => assert!(
+                ActivePopoverLayer::Bookmarks
+                    .matches_root_element(crate::bookmarks::BOOKMARKS_POPOVER_KEY, "dialog")
+            ),
+            OverlayKind::DefinitionPopover => assert!(
+                ActivePopoverLayer::Definition.matches_root_element("definition-popover", "dialog")
+            ),
+            OverlayKind::SpellPopover => assert!(
+                ActivePopoverLayer::Spell
+                    .matches_root_element("spell-quickfix-popover-card", "dialog")
+            ),
+            OverlayKind::QuickFixPopover => assert!(
+                ActivePopoverLayer::QuickFix
+                    .matches_root_element("quickfix-popover-card", "dialog")
+            ),
+            OverlayKind::SlashMenu => assert!(
+                ActivePopoverLayer::SlashMenu
+                    .matches_root_element(crate::slash_menu::SLASH_MENU_KEY, "listbox")
+            ),
+            OverlayKind::NotificationCenter => assert!(
+                ActivePopoverLayer::NotificationCenter
+                    .matches_root_element(crate::status_chrome::NOTICE_POPOVER_KEY, "dialog")
+            ),
+            OverlayKind::FileMenu => {
+                assert!(ActivePopoverLayer::FileMenu.matches_root_element("file-menu", "menu"))
+            }
+            OverlayKind::PluginApprovalModal => {
+                assert!(
+                    !ActiveModalLayer::PluginApproval
+                        .root_element_keys()
+                        .is_empty()
+                )
+            }
+            OverlayKind::UnsavedPrompt => {
+                assert!(
+                    !ActiveModalLayer::UnsavedPrompt
+                        .root_element_keys()
+                        .is_empty()
+                )
+            }
+            OverlayKind::DiscardRecoveryConfirm => assert!(
+                !ActiveModalLayer::DiscardRecovery
+                    .root_element_keys()
+                    .is_empty()
+            ),
+            OverlayKind::MoveToWorkspaceModal => assert!(
+                !ActiveModalLayer::MoveToWorkspace
+                    .root_element_keys()
+                    .is_empty()
+            ),
+            OverlayKind::HistoryModal => {
+                assert!(
+                    !ActiveModalLayer::LocalHistory
+                        .root_element_keys()
+                        .is_empty()
+                )
+            }
+            OverlayKind::GlossaryBrowser => assert!(
+                !ActiveModalLayer::GlossaryBrowser
+                    .root_element_keys()
+                    .is_empty()
+            ),
+            OverlayKind::PublishWizard => {
+                assert!(
+                    !ActiveModalLayer::PublishWizard
+                        .root_element_keys()
+                        .is_empty()
+                )
+            }
+            OverlayKind::PublishRemoveConfirm => assert!(
+                !ActiveModalLayer::PublishRemoveConfirm
+                    .root_element_keys()
+                    .is_empty()
+            ),
+            OverlayKind::GitHubDialog => {
+                assert!(
+                    !ActiveModalLayer::GitHubDialog
+                        .root_element_keys()
+                        .is_empty()
+                )
+            }
+            OverlayKind::FeishuModal => {
+                assert!(!ActiveModalLayer::FeishuModal.root_element_keys().is_empty())
+            }
+            OverlayKind::ComparisonDialog => {
+                assert!(!ActiveModalLayer::Comparison.root_element_keys().is_empty())
+            }
+            OverlayKind::SiteExport => {
+                assert!(!ActiveModalLayer::SiteExport.root_element_keys().is_empty())
+            }
+            OverlayKind::SiteVisibility => {
+                assert!(
+                    !ActiveModalLayer::SiteVisibility
+                        .root_element_keys()
+                        .is_empty()
+                )
+            }
+            OverlayKind::FilesDialog => {
+                assert!(!ActiveModalLayer::FilesDialog.root_element_keys().is_empty())
+            }
+            OverlayKind::SyntaxStudioGuard => assert!(
+                !ActiveModalLayer::SyntaxStudioGuard
+                    .root_element_keys()
+                    .is_empty()
+            ),
+            OverlayKind::RichBlockEditor => assert!(
+                !ActiveModalLayer::RichBlockEditor
+                    .root_element_keys()
+                    .is_empty()
+            ),
+            OverlayKind::ExportDrawer => {
+                assert!(
+                    !ActiveModalLayer::ExportDrawer
+                        .root_element_keys()
+                        .is_empty()
+                )
+            }
+            OverlayKind::QuickOpen => {
+                assert!(!ActiveModalLayer::QuickOpen.root_element_keys().is_empty())
+            }
+            OverlayKind::CommandPalette => {
+                assert!(
+                    !ActiveModalLayer::CommandPalette
+                        .root_element_keys()
+                        .is_empty()
+                )
+            }
+            OverlayKind::FindBar
+            | OverlayKind::SettingsOverlay
+            | OverlayKind::SyntaxStudioOverlay => {}
+        }
+    }
+
+    // 2. Concurrent Dual-Queue Toast × All Overlays × All 4 Platform Profiles
+    //    (emulating macOS 78pt traffic-light inset, fullscreen 28pt top bar, and 2x Retina
+    //    directly on Linux/Windows in milliseconds).
+    let overlay_ops = [
+        UiAuditOp::OpenBookmarksPopover,
+        UiAuditOp::OpenLocationSiblings,
+        UiAuditOp::OpenTabOverflow,
+        UiAuditOp::OpenNotifications,
+        UiAuditOp::OpenProjectionMenu,
+        UiAuditOp::OpenSlashMenu,
+        UiAuditOp::ToggleFindBar,
+        UiAuditOp::OpenCommandPalette,
+        UiAuditOp::OpenQuickOpen,
+        UiAuditOp::OpenExportDrawer,
+        UiAuditOp::OpenGlossaryBrowser,
+        UiAuditOp::OpenLocalHistory,
+        UiAuditOp::OpenRichEditorMath,
+    ];
+
+    for profile in PlatformProfile::ALL {
+        let mut h = FullUiHarness::boot(
+            (1280.0, 820.0),
+            profile == PlatformProfile::MacWindowed,
+            true,
+        );
+        h.rt.apply_platform_profile(profile);
+
+        for op in overlay_ops {
+            h.apply_op(UiAuditOp::PeelAllOverlays);
+            // Seed BOTH a top-center confirmation toast AND a bottom-right alert toast before
+            // opening each overlay to verify Z-order, top-zone dodge, and zero pointer occlusion.
+            h.rt.with_tx(|s, tx| {
+                let w = s.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
+                let now = tx.clock();
+                w.sub.toasts.push(
+                    None,
+                    crate::status_chrome::ToastItem {
+                        severity: crate::status_chrome::ToastSeverity::Info,
+                        title: "已在第 18 行添加书签".to_owned(),
+                        description: None,
+                        action: None,
+                        duration_secs: Some(6.0),
+                    },
+                    now,
+                    Some(tx),
+                );
+                w.sub.toasts.push(
+                    None,
+                    crate::status_chrome::ToastItem {
+                        severity: crate::status_chrome::ToastSeverity::Warning,
+                        title: "同步延迟提醒".to_owned(),
+                        description: Some("稍后自动重试".to_owned()),
+                        action: None,
+                        duration_secs: Some(6.0),
+                    },
+                    now,
+                    Some(tx),
+                );
+            });
+            h.rt.settle();
+            assert!(
+                h.rt.has_key(crate::status_chrome::TOP_CENTER_TOAST_KEY),
+                "top-center toast must be live before opening {op:?} on {}",
+                profile.label()
+            );
+
+            h.apply_op(op);
+            let label = format!("toast-matrix/{}/{op:?}", profile.label());
+            if let Err(err) = h.verify_invariants(&label) {
+                panic!("{err}");
+            }
+            assert_escape_peels_to_base(&mut h.rt, 6, &label);
+        }
+    }
+}
+
+#[test]
+fn planted_bug_toast_above_popover_caught_by_z_order_oracle() {
+    let mut h = FullUiHarness::boot((1280.0, 820.0), false, true);
+    h.rt.apply_platform_profile(crate::test_support::PlatformProfile::MacWindowed);
+    h.rt.with_tx(|s, tx| {
+        let w = s.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
+        w.sub.toasts.push(
+            None,
+            crate::status_chrome::ToastItem {
+                severity: crate::status_chrome::ToastSeverity::Info,
+                title: "已在第 8 行添加书签".to_owned(),
+                description: None,
+                action: None,
+                duration_secs: Some(6.0),
+            },
+            tx.clock(),
+            Some(tx),
+        );
+    });
+    h.apply_op(UiAuditOp::OpenBookmarksPopover);
+
+    // Baseline must be 100% clean.
+    let baseline = audit_runtime(&h.rt);
+    baseline.assert_clean("planted-bug-toast-z-order-baseline");
+
+    // Deliberately invert Z-order by moving top-center toast AFTER bookmarks-popover in elements.
+    let mut mutated = h.rt.elements();
+    let toast_indices: Vec<usize> = mutated
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, el)| {
+            matches!(
+                el.key.as_deref(),
+                Some(crate::status_chrome::TOP_CENTER_TOAST_KEY | "top-center-toast-anchor")
+            )
+            .then_some(idx)
+        })
+        .collect();
+    assert!(
+        !toast_indices.is_empty(),
+        "expected live top-center toast element"
+    );
+    let mut extracted = Vec::new();
+    for idx in toast_indices.into_iter().rev() {
+        extracted.push(mutated.remove(idx));
+    }
+    extracted.reverse();
+    mutated.extend(extracted);
+
+    let report = audit_elements(&mutated, h.rt.window_viewport());
+    assert!(
+        report
+            .violations
+            .iter()
+            .any(|v| v.check == "toast_z_order_inversion"),
+        "H2b Z-order oracle must catch passive toast mounted above bookmarks-popover, got: {:?}",
+        report.violations
+    );
 }

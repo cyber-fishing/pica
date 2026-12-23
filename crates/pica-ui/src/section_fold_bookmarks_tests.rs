@@ -297,6 +297,18 @@ fn ws10_bookmarks_persist_relocate_jump_back_unfold_and_pass_layout_audit() {
             .is_active(OverlayKind::BookmarksPopover)
     );
     audit_runtime(&rt).assert_clean("ws10-bookmarks-popover-open");
+    // Emulate macOS 78pt traffic-light titlebar inset AND narrow viewport while the bookmark
+    // confirmation toast is still live, reproducing macOS CI geometry locally on every OS.
+    assert!(
+        rt.has_key(crate::status_chrome::TOP_CENTER_TOAST_KEY),
+        "bookmark confirmation toast must still be live during occlusion regression check"
+    );
+    rt.apply_platform_profile(crate::test_support::PlatformProfile::MacWindowed);
+    audit_runtime(&rt).assert_clean("ws10-bookmarks-popover-mac-windowed-with-toast");
+    rt.resize_settled((680.0, 720.0), 1.0);
+    audit_runtime(&rt).assert_clean("ws10-bookmarks-popover-narrow-with-toast");
+    rt.apply_platform_profile(crate::test_support::PlatformProfile::LinuxCsd);
+    rt.resize_settled((1280.0, 820.0), 1.0);
 
     // 4. Clicking the bookmark row jumps back to the relocated line, records back history,
     //    and automatically unfolds the enclosing collapsed `### 证明 <!-- fold -->` section!

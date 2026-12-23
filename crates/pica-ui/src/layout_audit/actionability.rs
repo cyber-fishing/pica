@@ -99,6 +99,20 @@ fn find_topmost_modal_card<'a>(live: &[&'a ElementInfo]) -> Option<&'a ElementIn
     })
 }
 
+fn find_topmost_popover_card<'a>(live: &[&'a ElementInfo]) -> Option<&'a ElementInfo> {
+    live.iter().rev().copied().find(|el| {
+        let k = key_of(el);
+        let base = k.strip_suffix("-content").unwrap_or(k);
+        let r = AuditRect::from_raw(el.visible);
+        if r.w < 32.0 || r.h < 24.0 {
+            return false;
+        }
+        crate::ui_layers::ActivePopoverLayer::ALL
+            .iter()
+            .any(|layer| layer.matches_root_element(base, el.role))
+    })
+}
+
 fn is_backdrop_key(k: &str) -> bool {
     MODAL_BACKDROP_KEYS.contains(&k)
         || k.ends_with("-backdrop")
@@ -239,6 +253,45 @@ pub(crate) fn audit_pointer_actionability<S: 'static>(
             }
         }
         return;
+    }
+
+    // 1c. Anchored popover unocclusion: interactive controls inside an active popover
+    //     (including non-`dialog` popovers such as SlashMenu, LocationSiblings, TabOverflow,
+    //     or CodeLang) must resolve cleanly to that popover rather than being occluded by
+    //     passive toasts or stray sibling overlays.
+    if let Some(popover) = find_topmost_popover_card(&live) {
+        let popover_controls: Vec<&ElementInfo> = live
+            .iter()
+            .copied()
+            .filter(|el| {
+                el.path != popover.path
+                    && is_descendant_or_self(&el.path, &popover.path)
+                    && is_interactive_control(el)
+                    && !key_of(el).is_empty()
+            })
+            .collect();
+        for ctrl in popover_controls.into_iter().take(24) {
+            let Some((cx, cy)) = visible_center(ctrl, viewport, 10.0) else {
+                continue;
+            };
+            match rt.element_at_with(cx, cy, interactive_pick) {
+                Some(hit) if is_descendant_or_self(hit.path(), &popover.path) => {}
+                Some(hit)
+                    if !ctrl.focusable && is_descendant_or_self(&popover.path, hit.path()) => {}
+                Some(hit) => {
+                    report.push(
+                        "pointer_occlusion",
+                        format!(
+                            "popover control '{}' inside '{}' at ({cx:.1}, {cy:.1}) was occluded by '{}'",
+                            key_of(ctrl),
+                            key_of(popover),
+                            hit.key().unwrap_or(hit.path()),
+                        ),
+                    );
+                }
+                None => {}
+            }
+        }
     }
 
     // 2. Resting state: check visible interactive buttons in primary chrome rails

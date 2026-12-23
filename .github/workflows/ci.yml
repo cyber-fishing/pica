@@ -100,7 +100,14 @@ jobs:
         env:
           MACOSX_DEPLOYMENT_TARGET: "12.0"
         run: cargo check --locked --workspace --target "${{ matrix.cross_target }}"
-      - name: Run platform-sensitive & UI tests
+      - name: Run platform-sensitive & full UI tests (Windows)
+        if: runner.os != 'macOS'
         run: |
-          cargo test --locked -p pica-ipc -p pica-settings -p pica-workspace -p pica-sync -p pica-publish -p pica-git -p pica-cli
+          cargo test --locked -p pica-ipc -p pica-settings -p pica-workspace -p pica-sync -p pica-publish -p pica-git -p pica-cli -p pica-desktop
           cargo test --locked -p pica-ui --lib
+      - name: Run platform-sensitive & native UI smoke tests (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          cargo test --locked -p pica-ipc -p pica-settings -p pica-workspace -p pica-sync -p pica-publish -p pica-git -p pica-cli -p pica-desktop
+          cargo test --locked -p pica-ui --lib cross_platform_profiles_and_concurrent_toast_overlay_collision_matrix
+          cargo test --locked -p pica-ui --lib titlebar_clears_macos_traffic_lights

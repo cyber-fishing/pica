@@ -62,6 +62,126 @@ pub(crate) enum ActivePopoverLayer {
     FileMenu,
 }
 
+impl ActiveModalLayer {
+    /// Every blocking modal layer variant in priority order (single source of truth for audits).
+    #[cfg(test)]
+    pub(crate) const ALL: [Self; 19] = [
+        Self::PluginApproval,
+        Self::UnsavedPrompt,
+        Self::DiscardRecovery,
+        Self::SiteVisibility,
+        Self::MoveToWorkspace,
+        Self::LocalHistory,
+        Self::GlossaryBrowser,
+        Self::PublishWizard,
+        Self::PublishRemoveConfirm,
+        Self::GitHubDialog,
+        Self::FeishuModal,
+        Self::Comparison,
+        Self::SiteExport,
+        Self::FilesDialog,
+        Self::SyntaxStudioGuard,
+        Self::RichBlockEditor,
+        Self::ExportDrawer,
+        Self::QuickOpen,
+        Self::CommandPalette,
+    ];
+
+    /// Exhaustive mapping from each blocking modal layer to its rendered Rune root element key(s).
+    /// Adding a new variant without declaring its root key fails compilation immediately.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) const fn root_element_keys(self) -> &'static [&'static str] {
+        match self {
+            Self::PluginApproval => &["plugin-approval-overlay"],
+            Self::UnsavedPrompt => &["unsaved-prompt-dialog"],
+            Self::DiscardRecovery => &["recovery-discard-dialog"],
+            Self::SiteVisibility => &["site-visibility-dialog"],
+            Self::MoveToWorkspace => &["move-to-workspace-modal"],
+            Self::LocalHistory => &["local-history-overlay"],
+            Self::GlossaryBrowser => &["glossary-browser-overlay"],
+            Self::PublishWizard => &["publish-wizard-dialog"],
+            Self::PublishRemoveConfirm => &["publish-remove-dialog"],
+            Self::GitHubDialog => &[
+                "github-sign-in-dialog",
+                "github-create-repo-dialog",
+                "github-docs-site-dialog",
+                "github-manager-dialog",
+            ],
+            Self::FeishuModal => &["feishu-modal"],
+            Self::Comparison => &["comparison-dialog"],
+            Self::SiteExport => &["site-export-dialog"],
+            Self::FilesDialog => &[
+                "files-create-dialog",
+                "files-rename-dialog",
+                "files-incomplete-rename-dialog",
+                "files-move-dialog",
+                "files-delete-dialog",
+            ],
+            Self::SyntaxStudioGuard => &["syntax-studio-unsaved-guard"],
+            Self::RichBlockEditor => &["rich-editor-dialog"],
+            Self::ExportDrawer => &["export-panel"],
+            Self::QuickOpen => &["quick-open"],
+            Self::CommandPalette => &["command-palette"],
+        }
+    }
+}
+
+impl ActivePopoverLayer {
+    /// Every anchored floating popover/menu layer variant in priority order.
+    #[cfg(test)]
+    pub(crate) const ALL: [Self; 14] = [
+        Self::TabOverflow,
+        Self::TabContextMenu,
+        Self::CodeLang,
+        Self::LocationSiblings,
+        Self::Bookmarks,
+        Self::Definition,
+        Self::Spell,
+        Self::QuickFix,
+        Self::SlashMenu,
+        Self::NotificationCenter,
+        Self::ProjectionMenu,
+        Self::TableMenu,
+        Self::MenubarMenu,
+        Self::FileMenu,
+    ];
+
+    /// Exhaustive root-element matcher for each popover layer (no wildcard arm so new
+    /// popovers cannot drift out of `layout_audit::hierarchy` or `actionability`).
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn matches_root_element(self, base_key: &str, role: &str) -> bool {
+        match self {
+            Self::TabOverflow => base_key == "tab-overflow-menu",
+            Self::TabContextMenu => base_key == "tab-context-menu",
+            Self::CodeLang => base_key == "code-lang-popover",
+            Self::LocationSiblings => base_key == "location-sibling-popover",
+            Self::Bookmarks => base_key == "bookmarks-popover",
+            Self::Definition => base_key == "definition-popover",
+            Self::Spell => base_key == "spell-quickfix-popover-card",
+            Self::QuickFix => base_key == "quickfix-popover-card",
+            Self::SlashMenu => base_key == "slash-menu-popover",
+            Self::NotificationCenter => base_key == "notice-center-popover",
+            Self::ProjectionMenu => {
+                role == "menu"
+                    && (base_key == "projection-menu" || base_key.ends_with("-projection-menu"))
+            }
+            Self::TableMenu => {
+                role == "menu" && base_key.ends_with("-actions") && base_key.contains("rich-table-")
+            }
+            Self::MenubarMenu => {
+                role == "menu"
+                    && matches!(
+                        base_key,
+                        "menu-file" | "menu-edit" | "menu-view" | "menu-go" | "menu-help"
+                    )
+            }
+            Self::FileMenu => base_key == "file-menu",
+        }
+    }
+}
+
 /// Resolves the single active blocking modal layer for `window_key`, if any.
 #[must_use]
 pub(crate) fn resolve_active_modal(

@@ -27,51 +27,15 @@ use std::collections::{BTreeMap, HashMap};
 use rune::{ElementInfo, Key};
 
 use super::{AuditRect, GEO_TOL, LayoutAuditReport, is_descendant_of, key_of, rect_fmt};
-use crate::status_chrome::{NOTICE_POPOVER_KEY, STATUS_BAR_KEY};
+use crate::status_chrome::{STATUS_BAR_KEY, TOP_CENTER_TOAST_KEY};
 use crate::test_support::TestRuntime;
+use crate::ui_layers::{ActiveModalLayer, ActivePopoverLayer};
 
 const EXCLUSIVE_SINGLETON_STAGES: &[&str] =
     &["welcome-screen", "settings-panel", "syntax-studio-root"];
 
-const MODAL_ROOT_KEYS: &[&str] = &[
-    "plugin-approval-overlay",
-    "unsaved-prompt-dialog",
-    "recovery-discard-dialog",
-    "site-visibility-dialog",
-    "move-to-workspace-modal",
-    "local-history-overlay",
-    "glossary-browser-overlay",
-    "publish-wizard-dialog",
-    "publish-remove-dialog",
-    "github-sign-in-dialog",
-    "github-create-repo-dialog",
-    "github-docs-site-dialog",
-    "github-manager-dialog",
-    "feishu-modal",
-    "comparison-dialog",
-    "site-export-dialog",
-    "files-create-dialog",
-    "files-rename-dialog",
-    "files-incomplete-rename-dialog",
-    "files-move-dialog",
-    "files-delete-dialog",
-    "syntax-studio-unsaved-guard",
-    "rich-editor-dialog",
-    "export-panel",
-    "quick-open",
-    "command-palette",
-];
-
-const POPOVER_ROOT_KEYS: &[&str] = &[
-    "tab-overflow-menu",
-    "tab-context-menu",
-    "code-lang-popover",
-    "location-sibling-popover",
-    "definition-popover",
-    "spell-quickfix-popover-card",
-    "quickfix-popover-card",
-    NOTICE_POPOVER_KEY,
-    "file-menu",
+/// Inline panel-scoped submenus that live outside `ActivePopoverLayer`.
+const PANEL_SUBMENU_KEYS: &[&str] = &[
     "github-account-menu",
     "files-context-menu",
     "files-workspace-menu",
@@ -249,32 +213,34 @@ fn audit_h1_primary_stage(live: &[&ElementInfo], report: &mut LayoutAuditReport)
     }
 }
 
+fn is_known_modal_root_key(k: &str) -> bool {
+    ActiveModalLayer::ALL
+        .iter()
+        .any(|layer| layer.root_element_keys().contains(&k))
+}
+
 fn is_popover_root(el: &ElementInfo) -> bool {
     let k = key_of(el);
     let base = k.strip_suffix("-content").unwrap_or(k);
-    if POPOVER_ROOT_KEYS.contains(&base) {
+    if PANEL_SUBMENU_KEYS.contains(&base) {
         return true;
     }
-    if el.role == "menu" && (base == "projection-menu" || base.ends_with("-projection-menu")) {
-        return true;
-    }
-    if el.role == "menu" && base.ends_with("-actions") && base.contains("rich-table-") {
-        return true;
-    }
-    false
+    ActivePopoverLayer::ALL
+        .iter()
+        .any(|layer| layer.matches_root_element(base, el.role))
 }
 
 fn modal_root_base(k: &str) -> Option<&str> {
-    if MODAL_ROOT_KEYS.contains(&k) {
+    if is_known_modal_root_key(k) {
         return Some(k);
     }
     if let Some(base) = k.strip_suffix("-dialog")
-        && MODAL_ROOT_KEYS.contains(&base)
+        && is_known_modal_root_key(base)
     {
         return Some(base);
     }
     if let Some(base) = k.strip_suffix("-content")
-        && MODAL_ROOT_KEYS.contains(&base)
+        && is_known_modal_root_key(base)
     {
         return Some(base);
     }
@@ -357,6 +323,27 @@ fn audit_h2_overlay_exclusivity(
                 "floating popover(s) {p_names:?} mounted while blocking modal(s) {m_names:?} are active"
             ),
         );
+    }
+
+    // H2b: Passive top-center confirmation toasts must NEVER mount at a higher Z-order
+    // than any active modal or anchored popover (catches Z-order inversions even when
+    // current viewport widths don't happen to overlap horizontally).
+    if let Some(toast_idx) = live
+        .iter()
+        .position(|e| matches!(key_of(e), TOP_CENTER_TOAST_KEY | "top-center-toast-anchor"))
+    {
+        for (k, el) in modals.iter().chain(popovers.iter()) {
+            if let Some(overlay_idx) = live.iter().position(|e| std::ptr::eq(*e, *el))
+                && toast_idx > overlay_idx
+            {
+                report.push(
+                    "toast_z_order_inversion",
+                    format!(
+                        "passive top-center toast (z-index {toast_idx}) is mounted above active overlay '{k}' (z-index {overlay_idx})"
+                    ),
+                );
+            }
+        }
     }
 
     for (k, el) in modals.iter().chain(popovers.iter()) {

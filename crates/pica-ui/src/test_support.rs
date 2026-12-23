@@ -507,6 +507,66 @@ fn apply_workbench_settings(
 // TestRuntime wrapper (`Deref`/`DerefMut` to `Runtime<WorkbenchState>`)
 // ---------------------------------------------------------------------------
 
+/// Cross-platform window chrome & DPI profiles emulated inside Linux/Windows/macOS
+/// headless Rune tests so macOS traffic-light insets, fullscreen top bars, and 2x
+/// Retina scaling are verified locally in milliseconds instead of waiting for OS CI.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum PlatformProfile {
+    /// Linux / Windows CSD (`leading = 0`, `top = 0`, `scale = 1.0`).
+    LinuxCsd,
+    /// macOS windowed traffic lights (`leading = 78pt`, `height = TITLEBAR_HEIGHT`, `scale = 1.0`).
+    MacWindowed,
+    /// macOS native fullscreen with revealed menu bar (`top = 28pt`, `height = TITLEBAR_HEIGHT`, `scale = 1.0`).
+    MacFullscreenRevealed,
+    /// macOS Retina 2x (`leading = 78pt`, `height = TITLEBAR_HEIGHT`, `scale = 2.0`).
+    MacRetina2x,
+}
+
+impl PlatformProfile {
+    pub(crate) const ALL: [Self; 4] = [
+        Self::LinuxCsd,
+        Self::MacWindowed,
+        Self::MacFullscreenRevealed,
+        Self::MacRetina2x,
+    ];
+
+    #[must_use]
+    pub(crate) fn chrome_insets(self) -> rune::ChromeInsets {
+        let mut insets = rune::ChromeInsets::default();
+        match self {
+            Self::LinuxCsd => insets,
+            Self::MacWindowed | Self::MacRetina2x => {
+                insets.height = crate::window::TITLEBAR_HEIGHT;
+                insets.leading = 78.0;
+                insets
+            }
+            Self::MacFullscreenRevealed => {
+                insets.height = crate::window::TITLEBAR_HEIGHT;
+                insets.top = 28.0;
+                insets
+            }
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn scale(self) -> f32 {
+        match self {
+            Self::MacRetina2x => 2.0,
+            Self::LinuxCsd | Self::MacWindowed | Self::MacFullscreenRevealed => 1.0,
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::LinuxCsd => "linux-csd",
+            Self::MacWindowed => "mac-windowed",
+            Self::MacFullscreenRevealed => "mac-fullscreen",
+            Self::MacRetina2x => "mac-retina-2x",
+        }
+    }
+}
+
 pub(crate) struct TestRuntime {
     _temp: Option<TempDir>,
     rt: Box<Runtime<WorkbenchState>>,
@@ -701,6 +761,31 @@ impl TestRuntime {
     pub(crate) fn settle(&mut self) {
         self.rt.settle_all();
         self.rt.frame(FRAME_DT);
+    }
+
+    /// Resizes the headless viewport and runs two full settle+frame passes so
+    /// `on_layout -> update_viewport` writes back `sub.viewport_width` on pass 1
+    /// and responsive breakpoints/margins re-layout cleanly on pass 2.
+    pub(crate) fn resize_settled(&mut self, size: (f32, f32), scale: f32) {
+        self.rt.set_viewport(size, scale);
+        self.rt.settle_all();
+        self.rt.frame(FRAME_DT);
+        self.rt.settle_all();
+        self.rt.frame(FRAME_DT);
+        let synced = self.main_win().sub.viewport_width;
+        assert!(
+            (synced - size.0).abs() <= 1.0,
+            "resize_settled failed to sync sub.viewport_width ({synced}) to target width {}",
+            size.0
+        );
+    }
+
+    /// Applies a cross-platform chrome inset + DPI scale profile and settles both
+    /// titlebar geometry and responsive layout in one call.
+    pub(crate) fn apply_platform_profile(&mut self, profile: PlatformProfile) {
+        let size = self.rt.window_viewport();
+        self.rt.set_chrome_insets(profile.chrome_insets());
+        self.resize_settled(size, profile.scale());
     }
 
     pub(crate) fn click_frame(&mut self, key: &str) {
