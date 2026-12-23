@@ -4,8 +4,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use pica_buffer::{BufferOffset, Rope, TextSource as _};
 use serde::{Deserialize, Serialize};
 
+use crate::sidecar::comments::{AnchorMatch, TextQuoteSelector, relocate_selector};
 use crate::sidecar::fingerprint::{DocumentFingerprints, FoldFingerprint, TableFingerprint};
 use crate::sidecar::hlc::LwwEntry;
 
@@ -107,6 +109,169 @@ impl BlockPresentation {
     }
 }
 
+/// Display-only per-line reading bookmark stored in `.pica-meta` sidecars
+/// without modifying a single byte of the `.md` document.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BookmarkRecord {
+    /// Stable bookmark identifier (`bm-<hex>`).
+    pub id: String,
+    /// 1-based line number when last anchored.
+    pub line: usize,
+    /// Short human-readable snippet or heading preview for the line.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label: String,
+    /// Optional W3C `TextQuoteSelector` enabling drift relocation across edits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selector: Option<TextQuoteSelector>,
+    /// Creation/update timestamp in Unix epoch milliseconds.
+    #[serde(default)]
+    pub created_at_ms: u64,
+}
+
+/// Live relocated bookmark anchored to its current 1-based line and UTF-8 byte
+/// offset inside the active buffer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedBookmark {
+    /// Underlying persisted or ephemeral bookmark record.
+    pub record: BookmarkRecord,
+    /// Current 1-based line number after drift relocation.
+    pub line: usize,
+    /// UTF-8 byte offset of the start of `line` (or matched quote start).
+    pub byte_offset: usize,
+}
+
+/// Captures a drift-resilient [`BookmarkRecord`] for 1-based `line` in `source`.
+#[must_use]
+pub fn build_line_bookmark_record(
+    id: String,
+    line: usize,
+    source: &Rope,
+    created_at_ms: u64,
+) -> BookmarkRecord {
+    let total_lines = source.line_count().max(1);
+    let clamped_line = line.clamp(1, total_lines);
+    let row_idx = clamped_line - 1;
+    let line_range = u32::try_from(row_idx)
+        .ok()
+        .and_then(|r| source.line_range(r))
+        .unwrap_or(BufferOffset::ZERO..BufferOffset::ZERO);
+    let raw_line = source.slice(line_range.clone()).into_owned();
+    let trimmed = raw_line.trim();
+    let cleaned = trimmed
+        .trim_start_matches(['#', '>', '-', '*', '+', ' '])
+        .trim();
+    let label = if !cleaned.is_empty() {
+        truncate_bookmark_label(cleaned, 56)
+    } else if !trimmed.is_empty() {
+        truncate_bookmark_label(trimmed, 56)
+    } else {
+        nearest_preceding_heading(source, row_idx)
+            .map(|h| truncate_bookmark_label(&h, 56))
+            .unwrap_or_default()
+    };
+    let selector = (!trimmed.is_empty())
+        .then(|| {
+            let lead = raw_line.len() - raw_line.trim_start().len();
+            let trail = raw_line.len() - raw_line.trim_end().len();
+            let sel_start = BufferOffset::new(line_range.start.get().saturating_add(lead));
+            let sel_end = BufferOffset::new(
+                line_range
+                    .end
+                    .get()
+                    .saturating_sub(trail)
+                    .max(sel_start.get()),
+            );
+            TextQuoteSelector::from_rope(source, sel_start..sel_end, None)
+        })
+        .flatten();
+    BookmarkRecord {
+        id,
+        line: clamped_line,
+        label,
+        selector,
+        created_at_ms,
+    }
+}
+
+/// Resolves and drift-relocates all `records` against `source`, returning them
+/// sorted by `(line, id)`.
+#[must_use]
+pub fn resolve_bookmarks(records: &[BookmarkRecord], source: &Rope) -> Vec<ResolvedBookmark> {
+    if records.is_empty() {
+        return Vec::new();
+    }
+    let total_lines = source.line_count().max(1);
+    let text_str = records
+        .iter()
+        .any(|r| r.selector.is_some())
+        .then(|| source.to_string());
+    let mut out: Vec<ResolvedBookmark> = Vec::with_capacity(records.len());
+    for rec in records {
+        let relocated = rec
+            .selector
+            .as_ref()
+            .zip(text_str.as_deref())
+            .and_then(|(sel, full)| match relocate_selector(full, sel) {
+                AnchorMatch::Exact { range } | AnchorMatch::Fuzzy { range, .. } => {
+                    let off = BufferOffset::new(range.start.min(source.len()));
+                    let line = source.offset_to_point(off).row as usize + 1;
+                    let line_start = u32::try_from(line - 1)
+                        .ok()
+                        .and_then(|r| source.line_range(r))
+                        .map_or(off.get(), |r| r.start.get());
+                    Some((line, line_start))
+                }
+                AnchorMatch::Orphaned => None,
+            });
+        let (line, byte_offset) = relocated.unwrap_or_else(|| {
+            let clamped = rec.line.clamp(1, total_lines);
+            let off = u32::try_from(clamped - 1)
+                .ok()
+                .and_then(|r| source.line_range(r))
+                .map_or(0, |r| r.start.get());
+            (clamped, off)
+        });
+        out.push(ResolvedBookmark {
+            record: rec.clone(),
+            line,
+            byte_offset,
+        });
+    }
+    out.sort_by(|a, b| {
+        a.line
+            .cmp(&b.line)
+            .then_with(|| a.record.id.cmp(&b.record.id))
+    });
+    out
+}
+
+fn truncate_bookmark_label(input: &str, max_chars: usize) -> String {
+    let mut chars = input.chars();
+    let taken: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{taken}…")
+    } else {
+        taken
+    }
+}
+
+fn nearest_preceding_heading(source: &Rope, row_idx: usize) -> Option<String> {
+    for r in (0..row_idx).rev().take(200) {
+        let Some(range) = u32::try_from(r).ok().and_then(|row| source.line_range(row)) else {
+            continue;
+        };
+        let line = source.slice(range);
+        let trimmed = line.trim_start();
+        if trimmed.starts_with('#') {
+            let title = trimmed.trim_start_matches('#').trim();
+            if !title.is_empty() {
+                return Some(title.to_owned());
+            }
+        }
+    }
+    None
+}
+
 /// Per-document HLC/LWW presentation overlays stored inside a `.pica-meta` shard.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DocumentPresentationRecord {
@@ -116,13 +281,16 @@ pub struct DocumentPresentationRecord {
     /// Block overlays keyed by deterministic [`FoldFingerprint::fold_key`].
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub blocks: BTreeMap<String, LwwEntry<BlockPresentation>>,
+    /// Per-line reading bookmarks keyed by [`BookmarkRecord::id`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub bookmarks: BTreeMap<String, LwwEntry<BookmarkRecord>>,
 }
 
 impl DocumentPresentationRecord {
     /// Returns `true` when neither live nor tombstoned entries are stored.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.tables.is_empty() && self.blocks.is_empty()
+        self.tables.is_empty() && self.blocks.is_empty() && self.bookmarks.is_empty()
     }
 
     /// Deterministically merges `other` into `self` using per-key HLC LWW rules.
@@ -135,6 +303,12 @@ impl DocumentPresentationRecord {
         }
         for (key, entry) in other.blocks {
             self.blocks
+                .entry(key)
+                .and_modify(|existing| existing.merge_in_place(entry.clone()))
+                .or_insert(entry);
+        }
+        for (key, entry) in other.bookmarks {
+            self.bookmarks
                 .entry(key)
                 .and_modify(|existing| existing.merge_in_place(entry.clone()))
                 .or_insert(entry);
@@ -158,6 +332,19 @@ impl DocumentPresentationRecord {
     #[must_use]
     pub fn live_block(&self, fold_key: &str) -> Option<&BlockPresentation> {
         self.blocks.get(fold_key).and_then(LwwEntry::as_live)
+    }
+
+    /// Returns all live [`BookmarkRecord`]s sorted by `(line, id)`.
+    #[must_use]
+    pub fn live_bookmarks(&self) -> Vec<BookmarkRecord> {
+        let mut out: Vec<BookmarkRecord> = self
+            .bookmarks
+            .values()
+            .filter_map(LwwEntry::as_live)
+            .cloned()
+            .collect();
+        out.sort_by(|a, b| a.line.cmp(&b.line).then_with(|| a.id.cmp(&b.id)));
+        out
     }
 }
 

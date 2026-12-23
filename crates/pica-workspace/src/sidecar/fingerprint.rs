@@ -6,12 +6,12 @@ use std::ops::Range;
 
 use pica_buffer::TextSource;
 use pica_markdown::cst::{
-    child_of_kind, code_block_text, fenced_code_language, normalize_newlines, table_delimiters,
-    text_without_prefixes,
+    child_of_kind, code_block_text, fenced_code_language, first_token, normalize_newlines,
+    table_delimiters, text_without_prefixes,
 };
 use pica_markdown::{
     CompiledSyntaxRules, CustomBlockRule, CustomSyntaxRuleSet, DialectFlags, RedNode, SyntaxKind,
-    SyntaxTree,
+    SyntaxTree, TokenKind,
 };
 use serde::{Deserialize, Serialize};
 
@@ -60,6 +60,8 @@ pub enum FoldBlockKind {
     IndentedCode,
     /// Callout block (`> [!NOTE] ...`).
     Callout,
+    /// Collapsible ATX or Setext heading section (`#`..`######`).
+    HeadingSection,
     /// Custom fold block (`:::fold ... :::`).
     CustomFold,
     /// Custom card block (`:::card ... :::`).
@@ -76,6 +78,7 @@ impl FoldBlockKind {
             Self::FencedCode => "fenced_code",
             Self::IndentedCode => "indented_code",
             Self::Callout => "callout",
+            Self::HeadingSection => "heading_section",
             Self::CustomFold => "custom_fold",
             Self::CustomCard => "custom_card",
             Self::CustomBlock => "custom_block",
@@ -218,6 +221,7 @@ fn default_fold_custom_rules() -> CompiledSyntaxRules {
         inline: Vec::new(),
         block: vec![
             CustomBlockRule::preset_fold(),
+            CustomBlockRule::builtin_proof(),
             CustomBlockRule::preset_card(),
         ],
     };
@@ -293,6 +297,30 @@ fn walk_cst_blocks(
                 );
                 continue;
             }
+            SyntaxKind::Heading => {
+                let level = child_of_kind(&node, SyntaxKind::HeadingMarker)
+                    .and_then(|marker| first_token(&marker))
+                    .map_or(1_u8, |token| match token.kind() {
+                        TokenKind::HashRun => {
+                            u8::try_from(token.range().end.get() - token.range().start.get())
+                                .map_or(6, |h| h.min(6))
+                        }
+                        TokenKind::EqualsRun => 1,
+                        _ => 2,
+                    });
+                let raw_title = child_of_kind(&node, SyntaxKind::InlineContent)
+                    .map(|c| text_without_prefixes(source, &c))
+                    .unwrap_or_default();
+                let cleaned = strip_html_comments(&raw_title);
+                let normalized = normalize_cell_text(&cleaned);
+                let level_tag = format!("h{level}");
+                let base_hash = fold_hash(FoldBlockKind::HeadingSection, &level_tag, &normalized);
+                visit(
+                    Block::Fold(FoldBlockKind::HeadingSection, base_hash),
+                    byte_range,
+                );
+                continue;
+            }
             SyntaxKind::Callout => {
                 let raw = normalize_newlines(&text_without_prefixes(source, &node));
                 let trimmed = raw.trim_end_matches('\n');
@@ -341,6 +369,23 @@ fn fingerprint_table_node(
 
 fn normalize_cell_text(raw: &str) -> String {
     raw.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn strip_html_comments(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(start) = rest.find("<!--") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 4..];
+        if let Some(end) = after.find("-->") {
+            rest = &after[end + 3..];
+        } else {
+            rest = "";
+            break;
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 fn fold_hash(kind: FoldBlockKind, qualifier: &str, normalized_body: &str) -> String {

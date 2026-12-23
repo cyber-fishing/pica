@@ -259,10 +259,7 @@ fn addressable_roots(
         .filter(|(_, (kind, _))| {
             !matches!(
                 kind,
-                SyntaxKind::Paragraph
-                    | SyntaxKind::BlankLines
-                    | SyntaxKind::Heading
-                    | SyntaxKind::ThematicBreak
+                SyntaxKind::Paragraph | SyntaxKind::BlankLines | SyntaxKind::ThematicBreak
             )
         })
         .filter_map(move |(offset, _)| tree.top_level_block(blocks.start + offset))

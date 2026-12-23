@@ -48,9 +48,10 @@ pub use hlc::{
     sha1_digest, sha1_hex, shard_file_name, shard_index,
 };
 pub use presentation::{
-    BlockPresentation, CellMerge, DocumentPresentationRecord, META_SHARD_VERSION, MetaShardFile,
-    PruneStalePresentationReport, ResolvedBlockPresentation, ResolvedDocumentPresentation,
-    ResolvedTablePresentation, TablePresentation, resolve_presentation,
+    BlockPresentation, BookmarkRecord, CellMerge, DocumentPresentationRecord, META_SHARD_VERSION,
+    MetaShardFile, PruneStalePresentationReport, ResolvedBlockPresentation, ResolvedBookmark,
+    ResolvedDocumentPresentation, ResolvedTablePresentation, TablePresentation,
+    build_line_bookmark_record, resolve_bookmarks, resolve_presentation,
 };
 pub use store::{ResolvedDocumentSidecar, SidecarStore};
 pub use store_comments::{NewCommentInput, NewReplyInput};

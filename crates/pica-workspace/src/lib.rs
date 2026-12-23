@@ -117,17 +117,19 @@ pub use session::{
     WorkspaceSession,
 };
 pub use sidecar::{
-    AnchorMatch, BlockPresentation, COMMENTS_FILE_VERSION, CellMerge, CommentReply, CommentStatus,
-    CommentThread, DocumentCommentsFile, DocumentFingerprints, DocumentPresentationRecord,
-    FoldBlockKind, FoldFingerprint, HlcClock, HlcStamp, LwwEntry, LwwValue, META_SHARD_VERSION,
-    MetaShardFile, NewCommentInput, NewReplyInput, PresentationIndex, PruneStalePresentationReport,
-    ResolvedBlockPresentation, ResolvedCommentThread, ResolvedDocumentPresentation,
-    ResolvedDocumentSidecar, ResolvedTablePresentation, SELECTOR_CONTEXT_CHARS, SHARD_COUNT,
-    SIDECAR_COMMENTS_DIR, SIDECAR_META_DIR, SidecarError, SidecarStore, SidecarWorkspaceMode,
-    TableFingerprint, TablePresentation, TextQuoteSelector, compute_document_fingerprints,
-    compute_document_fingerprints_from_tree, compute_document_fingerprints_with_rules,
-    document_comments_hash, fnv1a_64, fnv1a_64_hex, is_sidecar_rel, relocate_selector,
-    resolve_presentation, sha1_digest, sha1_hex, shard_file_name, shard_index,
+    AnchorMatch, BlockPresentation, BookmarkRecord, COMMENTS_FILE_VERSION, CellMerge, CommentReply,
+    CommentStatus, CommentThread, DocumentCommentsFile, DocumentFingerprints,
+    DocumentPresentationRecord, FoldBlockKind, FoldFingerprint, HlcClock, HlcStamp, LwwEntry,
+    LwwValue, META_SHARD_VERSION, MetaShardFile, NewCommentInput, NewReplyInput, PresentationIndex,
+    PruneStalePresentationReport, ResolvedBlockPresentation, ResolvedBookmark,
+    ResolvedCommentThread, ResolvedDocumentPresentation, ResolvedDocumentSidecar,
+    ResolvedTablePresentation, SELECTOR_CONTEXT_CHARS, SHARD_COUNT, SIDECAR_COMMENTS_DIR,
+    SIDECAR_META_DIR, SidecarError, SidecarStore, SidecarWorkspaceMode, TableFingerprint,
+    TablePresentation, TextQuoteSelector, build_line_bookmark_record,
+    compute_document_fingerprints, compute_document_fingerprints_from_tree,
+    compute_document_fingerprints_with_rules, document_comments_hash, fnv1a_64, fnv1a_64_hex,
+    is_sidecar_rel, relocate_selector, resolve_bookmarks, resolve_presentation, sha1_digest,
+    sha1_hex, shard_file_name, shard_index,
 };
 pub use site_config::{SITE_CONFIG_FILE, SiteConfigSnapshot};
 pub use site_visibility::{

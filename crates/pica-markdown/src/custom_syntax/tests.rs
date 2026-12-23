@@ -436,3 +436,69 @@ fn fragmented_fences_keep_crlf_body_and_directives_after_unclosed_blocks() {
     assert_eq!(blocks[0].body, "前言\n\n文段 A\n\n文段 B");
     assert_eq!(blocks[1].title, "仍应显示");
 }
+
+#[test]
+fn builtin_endogenous_fold_and_proof_work_zero_config_and_allow_user_override() {
+    let md = "\
+:::proof 策略梯度定理证明
+对贝尔曼方程求导即可得到目标梯度。
+:::
+
+:::fold 选读细节
+这里是补充说明。
+:::
+";
+    let rope = pica_buffer::Rope::from(md);
+    let tree = SyntaxTree::parse(&rope, DialectFlags::pica());
+
+    // Zero-config built-in rules match both `:::proof` and `:::fold` and collapse by default.
+    let defaults = CustomSyntaxRuleSet::default()
+        .with_builtin_defaults()
+        .active_safe_subset();
+    let compiled = CompiledSyntaxRules::compile(&defaults);
+    let blocks = compiled.scan_blocks(&tree, &rope);
+    assert_eq!(blocks.len(), 2);
+    assert_eq!(blocks[0].effective_rule.fence_type, "proof");
+    assert_eq!(blocks[0].effective_rule.default_collapsed, Some(true));
+    assert_eq!(blocks[1].effective_rule.fence_type, "fold");
+    assert_eq!(blocks[1].effective_rule.default_collapsed, Some(true));
+
+    // HTML export degrades cleanly to native `<details><summary>...</summary>`.
+    let html_md = degrade_markdown_for_export(&tree, &rope, &defaults, ExportDegradeTarget::Html);
+    assert!(html_md.contains("<details>"));
+    assert!(html_md.contains("<summary>策略梯度定理证明</summary>"));
+    assert!(html_md.contains("<summary>选读细节</summary>"));
+
+    // Markdown & PDF exports degrade cleanly to portable standard blockquotes without raw HTML.
+    let portable_md =
+        degrade_markdown_for_export(&tree, &rope, &defaults, ExportDegradeTarget::Markdown);
+    assert!(!portable_md.contains("<details>"));
+    assert!(portable_md.contains("> **策略梯度定理证明**"));
+    assert!(portable_md.contains("> **选读细节**"));
+
+    // A user rule targeting `proof` overrides the built-in default with zero conflict errors.
+    let user_rules = CustomSyntaxRuleSet {
+        inline: Vec::new(),
+        block: vec![CustomBlockRule {
+            id: "my-proof".to_owned(),
+            name: "Custom Proof".to_owned(),
+            fence_type: "proof".to_owned(),
+            default_collapsed: Some(false),
+            ..CustomBlockRule::builtin_proof()
+        }],
+    };
+    let merged = user_rules.with_builtin_defaults();
+    let check = check_syntax_rules(&merged);
+    assert!(
+        check.is_safe(),
+        "user override must not conflict with built-in proof: {:?}",
+        check.conflicts
+    );
+    let custom_proof = merged
+        .block
+        .iter()
+        .find(|r| r.fence_type == "proof")
+        .expect("proof rule");
+    assert_eq!(custom_proof.id, "my-proof");
+    assert_eq!(custom_proof.default_collapsed, Some(false));
+}

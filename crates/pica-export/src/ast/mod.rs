@@ -260,10 +260,11 @@ pub fn to_pandoc_with_custom_syntax(
     custom_syntax: &CustomSyntaxRuleSet,
     target: ExportDegradeTarget,
 ) -> PandocDocument {
-    if !custom_syntax.has_enabled_rules() {
+    let effective = custom_syntax.with_builtin_defaults().active_safe_subset();
+    if !effective.has_enabled_rules() {
         return to_pandoc(tree, source, options);
     }
-    let degraded = degrade_markdown_for_export(tree, source, custom_syntax, target);
+    let degraded = degrade_markdown_for_export(tree, source, &effective, target);
     let degraded_rope = pica_buffer::Rope::from(degraded.as_str());
     let degraded_tree = SyntaxTree::parse(&degraded_rope, tree.dialect());
     to_pandoc(&degraded_tree, &degraded_rope, options)

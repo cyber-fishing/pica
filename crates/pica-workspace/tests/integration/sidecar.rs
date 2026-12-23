@@ -86,10 +86,11 @@ fn sidecar_writes_never_mutate_markdown_sha256_bytes() {
     let mut store = SidecarStore::open(root, "dev-mac").expect("open store");
     let fps = compute_document_fingerprints(original);
     assert_eq!(fps.tables.len(), 1);
-    assert_eq!(fps.folds.len(), 3);
-    assert_eq!(fps.folds[0].kind, FoldBlockKind::FencedCode);
-    assert_eq!(fps.folds[1].kind, FoldBlockKind::Callout);
-    assert_eq!(fps.folds[2].kind, FoldBlockKind::CustomFold);
+    assert_eq!(fps.folds.len(), 4);
+    assert_eq!(fps.folds[0].kind, FoldBlockKind::HeadingSection);
+    assert_eq!(fps.folds[1].kind, FoldBlockKind::FencedCode);
+    assert_eq!(fps.folds[2].kind, FoldBlockKind::Callout);
+    assert_eq!(fps.folds[3].kind, FoldBlockKind::CustomFold);
 
     let merge = CellMerge {
         row: 1,
@@ -132,7 +133,7 @@ fn sidecar_writes_never_mutate_markdown_sha256_bytes() {
         .resolve_document_sidecar(doc_rel, original)
         .expect("resolve");
     assert_eq!(resolved.presentation.tables.len(), 1);
-    assert_eq!(resolved.presentation.blocks.len(), 3);
+    assert_eq!(resolved.presentation.blocks.len(), 4);
     assert!(!resolved.presentation.has_stale_keys());
     assert_eq!(resolved.comments.len(), 1);
     assert_eq!(resolved.comments[0].thread.status, CommentStatus::Resolved);
@@ -171,7 +172,13 @@ fn external_edits_relocate_comments_and_safely_fallback_altered_tables() {
     let fp1 = compute_document_fingerprints(v1);
     let table0_key = fp1.tables[0].table_key.clone();
     let table1_key = fp1.tables[1].table_key.clone();
-    let code_key = fp1.folds[0].fold_key.clone();
+    let code_key = fp1
+        .folds
+        .iter()
+        .find(|f| f.kind == FoldBlockKind::FencedCode)
+        .expect("fenced code fold")
+        .fold_key
+        .clone();
 
     let m = CellMerge {
         row: 1,

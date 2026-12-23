@@ -127,16 +127,33 @@ pub(crate) fn degrade_target_for_format(format: ExportFormat) -> ExportDegradeTa
     }
 }
 
-/// Degrades active custom syntax rules into a fresh `(Rope, SyntaxTree)` when
-/// any rules are enabled, returning `None` otherwise so callers avoid cloning.
+/// Degrades active custom syntax rules (plus built-in endogenous `:::fold` /
+/// `:::proof` rules when fenced custom directives appear in `source`) into a
+/// fresh `(Rope, SyntaxTree)`, returning `None` when nothing changed so callers
+/// avoid cloning on ordinary Markdown documents.
 pub(crate) fn degrade_if_enabled(
     tree: &SyntaxTree,
     source: &(impl TextSource + ?Sized),
     custom_syntax: Option<&CustomSyntaxRuleSet>,
     target: ExportDegradeTarget,
 ) -> Option<(pica_buffer::Rope, SyntaxTree)> {
-    let rules = custom_syntax.filter(|r| r.has_enabled_rules())?;
-    let degraded = degrade_markdown_for_export(tree, source, rules, target);
+    let has_user_rules = custom_syntax.is_some_and(CustomSyntaxRuleSet::has_enabled_rules);
+    let raw = source.slice(tree.root().range());
+    if !has_user_rules && !raw.contains(":::") {
+        return None;
+    }
+    let effective = custom_syntax
+        .cloned()
+        .unwrap_or_default()
+        .with_builtin_defaults()
+        .active_safe_subset();
+    if !effective.has_enabled_rules() {
+        return None;
+    }
+    let degraded = degrade_markdown_for_export(tree, source, &effective, target);
+    if degraded == raw.as_ref() {
+        return None;
+    }
     let rope = pica_buffer::Rope::from(degraded.as_str());
     let parsed = SyntaxTree::parse(&rope, tree.dialect());
     Some((rope, parsed))

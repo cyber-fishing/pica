@@ -525,4 +525,50 @@ mod tests {
             "fallback media_base_url used: {exported_cdn}"
         );
     }
+
+    #[test]
+    fn zero_config_builtin_proof_and_fold_degrade_in_markdown_bundle_and_html() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ws = tmp.path().join("ws");
+        std::fs::create_dir_all(&ws).expect("mkdir");
+        let md = "# Note\n\n:::proof 策略梯度推导\n利用对数求导技巧。\n:::\n\n:::fold 选读\n补充说明。\n:::\n";
+        let rope = Rope::from(md);
+        let tree = SyntaxTree::parse(&rope, pica_markdown::DialectFlags::pica());
+
+        // Markdown bundle export with `custom_syntax: None` still degrades built-in `:::proof` / `:::fold`.
+        let out = tmp.path().join("out-md");
+        export_markdown_bundle(&MarkdownBundleRequest {
+            tree: &tree,
+            source: &rope,
+            revision: Revision::default(),
+            document_dir: &ws,
+            resource_root: &ws,
+            output_dir: &out,
+            file_name: "note.md",
+            assets_dir: "assets",
+            split_by_kind: false,
+            media_base_url: None,
+            public_url_profile: None,
+            custom_syntax: None,
+        })
+        .expect("export bundle");
+        let exported = std::fs::read_to_string(out.join("note.md")).expect("read exported");
+        assert!(!exported.contains(":::proof"), "degraded: {exported}");
+        assert!(
+            exported.contains("> **策略梯度推导**"),
+            "degraded: {exported}"
+        );
+        assert!(exported.contains("> **选读**"), "degraded: {exported}");
+
+        // HTML degradation emits native `<details><summary>` even when `custom_syntax` is `None`.
+        let (html_rope, _) =
+            degrade_if_enabled(&tree, &rope, None, pica_markdown::ExportDegradeTarget::Html)
+                .expect("degraded for html");
+        let html_src = html_rope.to_string();
+        assert!(html_src.contains("<details>"), "html details: {html_src}");
+        assert!(
+            html_src.contains("<summary>策略梯度推导</summary>"),
+            "html summary: {html_src}"
+        );
+    }
 }

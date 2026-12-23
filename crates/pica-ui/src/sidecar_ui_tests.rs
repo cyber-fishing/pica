@@ -86,7 +86,13 @@ fn type_into_focused(rt: &mut TestRuntime, text: &str) {
 fn seed_rich_sidecar(root: &Path, doc_rel: &str, text: &str) -> (String, String) {
     let fps = compute_document_fingerprints(text);
     let table_key = fps.tables[0].table_key.clone();
-    let code_key = fps.folds[0].fold_key.clone();
+    let code_key = fps
+        .folds
+        .iter()
+        .find(|f| f.kind == pica_workspace::FoldBlockKind::FencedCode)
+        .expect("fenced code fold")
+        .fold_key
+        .clone();
 
     let mut store = SidecarStore::open(root, "pica-cli").unwrap();
     store

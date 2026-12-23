@@ -7,8 +7,8 @@ use crate::sidecar::SidecarError;
 use crate::sidecar::fingerprint::PresentationIndex;
 use crate::sidecar::hlc::{HlcStamp, LwwEntry, shard_file_name, write_sidecar_atomic};
 use crate::sidecar::presentation::{
-    BlockPresentation, DocumentPresentationRecord, MetaShardFile, PruneStalePresentationReport,
-    TablePresentation,
+    BlockPresentation, BookmarkRecord, DocumentPresentationRecord, MetaShardFile,
+    PruneStalePresentationReport, TablePresentation,
 };
 use crate::sidecar::store::SidecarStore;
 
@@ -168,6 +168,89 @@ impl SidecarStore {
                 .insert(fold_key.to_owned(), LwwEntry::tombstone(stamp.clone()));
         })?;
         Ok(stamp)
+    }
+
+    /// Persists a per-line reading [`BookmarkRecord`] in this device's shard
+    /// using a causally advancing HLC stamp without touching `.md` bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns path validation, serialization, or atomic I/O errors.
+    pub fn set_bookmark(
+        &mut self,
+        doc_rel_path: &str,
+        bookmark: BookmarkRecord,
+    ) -> Result<HlcStamp, SidecarError> {
+        let norm = self.normalize_doc_path(doc_rel_path)?;
+        let merged = self.get_document_presentation(&norm)?;
+        if let Some(existing) = merged.bookmarks.get(&bookmark.id) {
+            self.clock.observe_now(&existing.stamp);
+        }
+        let stamp = self.clock.tick_now();
+        let id = bookmark.id.clone();
+        self.update_own_meta_shard(&norm, |record| {
+            record
+                .bookmarks
+                .insert(id, LwwEntry::live(bookmark, stamp.clone()));
+        })?;
+        Ok(stamp)
+    }
+
+    /// Tombstones `(doc_rel_path, bookmark_id)` in this device's shard.
+    ///
+    /// # Errors
+    ///
+    /// Returns path validation, serialization, or atomic I/O errors.
+    pub fn delete_bookmark(
+        &mut self,
+        doc_rel_path: &str,
+        bookmark_id: &str,
+    ) -> Result<HlcStamp, SidecarError> {
+        let norm = self.normalize_doc_path(doc_rel_path)?;
+        let merged = self.get_document_presentation(&norm)?;
+        if let Some(existing) = merged.bookmarks.get(bookmark_id) {
+            self.clock.observe_now(&existing.stamp);
+        }
+        let stamp = self.clock.tick_now();
+        self.update_own_meta_shard(&norm, |record| {
+            record
+                .bookmarks
+                .insert(bookmark_id.to_owned(), LwwEntry::tombstone(stamp.clone()));
+        })?;
+        Ok(stamp)
+    }
+
+    /// Tombstones all live bookmarks for `doc_rel_path`, returning the count removed.
+    ///
+    /// # Errors
+    ///
+    /// Returns path validation, serialization, or atomic I/O errors.
+    pub fn clear_bookmarks(&mut self, doc_rel_path: &str) -> Result<usize, SidecarError> {
+        let norm = self.normalize_doc_path(doc_rel_path)?;
+        let merged = self.get_document_presentation(&norm)?;
+        let live_ids: Vec<String> = merged
+            .bookmarks
+            .iter()
+            .filter_map(|(id, entry)| entry.as_live().map(|_| id.clone()))
+            .collect();
+        if live_ids.is_empty() {
+            return Ok(0);
+        }
+        for id in &live_ids {
+            if let Some(existing) = merged.bookmarks.get(id) {
+                self.clock.observe_now(&existing.stamp);
+            }
+        }
+        let stamp = self.clock.tick_now();
+        let count = live_ids.len();
+        self.update_own_meta_shard(&norm, |record| {
+            for id in live_ids {
+                record
+                    .bookmarks
+                    .insert(id, LwwEntry::tombstone(stamp.clone()));
+            }
+        })?;
+        Ok(count)
     }
 
     /// Tombstones any live presentation keys for `doc_rel_path` that no longer

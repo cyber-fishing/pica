@@ -8,6 +8,7 @@
 //! ID), validate through [`check_syntax_rules`], and execute in strictly linear
 //! time over `pica-markdown`'s lossless CST without ever modifying `Rope`.
 
+mod builtin;
 mod check;
 mod compile;
 mod export_degrade;
