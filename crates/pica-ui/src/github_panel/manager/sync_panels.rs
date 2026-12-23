@@ -168,7 +168,7 @@ where
         }
         list = list.child(line);
     }
-    card = card.child(list);
+    card = card.child(rune_kit::ScrollBar::scroll_bar(list, &kit));
     card
 }
 
@@ -278,7 +278,7 @@ where
         }
         list = list.child(line);
     }
-    root.child(list)
+    root.child(rune_kit::ScrollBar::scroll_bar(list, &kit))
 }
 
 fn merge_preview_card<S: 'static, F>(
@@ -426,7 +426,7 @@ where
                 ),
         );
     }
-    root.child(list)
+    root.child(rune_kit::ScrollBar::scroll_bar(list, &theme.kit()))
 }
 
 /// Previews a protected overwrite and asks before running it.
@@ -530,7 +530,7 @@ where
                     .color(theme.muted),
             );
         }
-        root = root.child(list);
+        root = root.child(rune_kit::ScrollBar::scroll_bar(list, &kit));
     }
     if !to_local {
         let prompt = i18n::tr_fmt!(

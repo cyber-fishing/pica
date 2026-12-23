@@ -355,7 +355,7 @@ pub(crate) fn navigation_rail<S: 'static>(
             move |host| sec_lens(host).set_active_section(section),
         ));
     }
-    rail
+    rune_kit::ScrollBar::scroll_bar(rail, &theme.kit())
 }
 
 fn nav_item<S: 'static>(

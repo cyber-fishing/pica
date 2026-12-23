@@ -10,10 +10,11 @@
 //!   (`FlexDirection::Column` + `FlexJustify::Center`), and at scroll origin (`0`)
 //!   no visual content may start above the viewport's top edge (permanently
 //!   unreachable content).
-//! - **S3 (`overflowing_scroll_missing_scrollbar`)**: every vertical scroll
-//!   viewport (`>= 72×72pt`, excluding horizontal-only strips) whose content
-//!   actually overflows vertically (`> viewport.h + 12pt`) must mount a Rune Kit
-//!   scrollbar (`"scroll-bar"` or `role == "scrollbar"`) in its scroll area.
+//! - **S3 (`overflowing_scroll_missing_scrollbar`)**: every non-textbox vertical
+//!   scroll viewport (`>= 72×72pt`, excluding horizontal-only strips) must mount
+//!   a Rune Kit scrollbar (`"scroll-bar"` or `role == "scrollbar"`) in its scroll
+//!   area unconditionally — regardless of whether current test text/font metrics
+//!   happen to overflow vertically on Linux vs Windows/macOS.
 //! - **S4 (`dialog_out_of_viewport` / `dialog_descendant_bleed` /
 //!   `dialog_pane_overlap` / `dialog_pane_descendant_bleed`)**: every mounted
 //!   dialog must stay inside the viewport, contain all visible descendants, and
@@ -288,23 +289,30 @@ fn audit_scroll_viewports(
             }
         }
 
-        // S3: Overflowing vertical scroll viewports (>= 72x72pt) must mount a scrollbar.
+        // S3: Every Pica-authored non-textbox vertical scroll viewport (>= 72x72pt)
+        // must mount a scrollbar unconditionally so missing scrollbars cannot hide
+        // behind OS font metrics. Upstream `rune_kit::Dialog` builds its own `*-dialog/body`
+        // scroll wrapper without a `ScrollBar` API, so only flag that wrapper if it overflows.
+        let is_upstream_dialog_body =
+            sk == "body" && parent_path(&sv.path).is_some_and(|p| p.ends_with("-dialog"));
         if sv.scroll_axes[1]
             && sr.w >= 72.0
             && sr.h >= 72.0
+            && !matches!(sv.role, "textbox" | "searchbox")
             && !is_horizontal_strip_scroll(sv)
-            && let Some(content_span) = measure_vertical_content_span(sv, all, by_path)
-            && content_span > sr.h + OVERFLOW_SCROLLBAR_THRESHOLD
             && !has_attached_vertical_scrollbar(sv, all)
         {
-            report.push(
-                "overflowing_scroll_missing_scrollbar",
-                format!(
-                    "vertical scroll viewport '{}' (path='{}', h={:.1}pt) overflows with {:.1}pt \
-                     of content but mounts no scrollbar in its scroll area",
-                    sk, sv.path, sr.h, content_span,
-                ),
-            );
+            let content_span = measure_vertical_content_span(sv, all, by_path).unwrap_or(0.0);
+            if !is_upstream_dialog_body || content_span > sr.h + OVERFLOW_SCROLLBAR_THRESHOLD {
+                report.push(
+                    "overflowing_scroll_missing_scrollbar",
+                    format!(
+                        "vertical scroll viewport '{}' (path='{}', h={:.1}pt, content={:.1}pt) \
+                         mounts no scrollbar in its scroll area",
+                        sk, sv.path, sr.h, content_span,
+                    ),
+                );
+            }
         }
     }
 }

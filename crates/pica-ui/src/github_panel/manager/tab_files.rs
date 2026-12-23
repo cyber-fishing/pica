@@ -203,7 +203,7 @@ where
             .color(theme.muted)
             .wrap_anywhere()
     };
-    pane.child(list)
+    pane.child(rune_kit::ScrollBar::scroll_bar(list, &theme.kit()))
         .children(
             (hidden > 0).then(|| note(i18n::tr_fmt!("github_manager.files_more", count => hidden))),
         )

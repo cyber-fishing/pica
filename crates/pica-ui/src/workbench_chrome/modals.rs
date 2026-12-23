@@ -519,7 +519,7 @@ pub(super) fn move_to_workspace_modal_view(
                     .wrap_anywhere(),
             );
         }
-        card = card.child(issues_col);
+        card = card.child(rune_kit::ScrollBar::scroll_bar(issues_col, &kit));
     }
 
     card = card.child(

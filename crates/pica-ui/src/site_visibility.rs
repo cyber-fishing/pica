@@ -442,7 +442,7 @@ pub(crate) fn view<S: 'static>(
         .w_full()
         .gap(12.0)
         .child(summary_row)
-        .child(virtual_list);
+        .child(rune_kit::ScrollBar::scroll_bar(virtual_list, &kit));
 
     if let Some(error) = dialog.error() {
         body = body.child(notice_banner(

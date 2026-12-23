@@ -258,6 +258,7 @@ pub(crate) fn view_with_width<S: 'static>(
 }
 
 fn build_preview_pane(panel: &QuickOpen, theme: WorkbenchTheme) -> El {
+    let kit = theme.kit();
     let mut pane = col()
         .key("quick-open-preview")
         .w(280.0)
@@ -271,77 +272,75 @@ fn build_preview_pane(panel: &QuickOpen, theme: WorkbenchTheme) -> El {
             stick_bottom: false,
         });
 
-    let Some(selected) = panel.rows.get(panel.selected) else {
-        return pane.child(
+    if let Some(selected) = panel.rows.get(panel.selected) {
+        let heading_title = selected
+            .title
+            .as_deref()
+            .filter(|t| !t.is_empty())
+            .unwrap_or(&selected.name);
+        pane = pane
+            .child(
+                text(heading_title)
+                    .font(theme.heading_sm)
+                    .color(theme.ink)
+                    .wrap_anywhere(),
+            )
+            .child(
+                text(&selected.path)
+                    .font(theme.caption)
+                    .color(theme.muted)
+                    .wrap_anywhere(),
+            );
+
+        if selected.is_pdf {
+            pane = pane.child(
+                text(tr("quick_open.preview_pdf"))
+                    .font(theme.detail)
+                    .color(theme.accent)
+                    .wrap_anywhere(),
+            );
+        } else if let Some(meta) = panel.meta.get(&selected.path) {
+            if !meta.headings.is_empty() {
+                let mut h_col = col().w_full().min_w(0.0).gap(2.0);
+                let matched = selected.matched_heading.as_deref();
+                let first = matched
+                    .and_then(|heading| meta.headings.iter().position(|h| h == heading))
+                    .unwrap_or(0)
+                    .saturating_sub(2)
+                    .min(meta.headings.len().saturating_sub(5));
+                for h in meta.headings.iter().skip(first).take(5) {
+                    let active = matched == Some(h.as_str());
+                    h_col = h_col.child(
+                        text(h)
+                            .font(theme.caption)
+                            .color(if active { theme.accent } else { theme.muted })
+                            .truncate(),
+                    );
+                }
+                pane = pane
+                    .child(el().w_full().h(1.0).fill(theme.rule.alpha(0.45)))
+                    .child(h_col);
+            }
+            if !meta.preview.is_empty() {
+                pane = pane
+                    .child(el().w_full().h(1.0).fill(theme.rule.alpha(0.45)))
+                    .child(
+                        text(&meta.preview)
+                            .font(theme.detail)
+                            .color(theme.ink.alpha(0.84))
+                            .wrap_anywhere(),
+                    );
+            }
+        }
+    } else {
+        pane = pane.child(
             text(tr("quick_open.preview_empty"))
                 .font(theme.detail)
                 .color(theme.muted)
                 .wrap_anywhere(),
         );
-    };
-
-    let heading_title = selected
-        .title
-        .as_deref()
-        .filter(|t| !t.is_empty())
-        .unwrap_or(&selected.name);
-    pane = pane
-        .child(
-            text(heading_title)
-                .font(theme.heading_sm)
-                .color(theme.ink)
-                .wrap_anywhere(),
-        )
-        .child(
-            text(&selected.path)
-                .font(theme.caption)
-                .color(theme.muted)
-                .wrap_anywhere(),
-        );
-
-    if selected.is_pdf {
-        return pane.child(
-            text(tr("quick_open.preview_pdf"))
-                .font(theme.detail)
-                .color(theme.accent)
-                .wrap_anywhere(),
-        );
     }
-
-    if let Some(meta) = panel.meta.get(&selected.path) {
-        if !meta.headings.is_empty() {
-            let mut h_col = col().w_full().min_w(0.0).gap(2.0);
-            let matched = selected.matched_heading.as_deref();
-            let first = matched
-                .and_then(|heading| meta.headings.iter().position(|h| h == heading))
-                .unwrap_or(0)
-                .saturating_sub(2)
-                .min(meta.headings.len().saturating_sub(5));
-            for h in meta.headings.iter().skip(first).take(5) {
-                let active = matched == Some(h.as_str());
-                h_col = h_col.child(
-                    text(h)
-                        .font(theme.caption)
-                        .color(if active { theme.accent } else { theme.muted })
-                        .truncate(),
-                );
-            }
-            pane = pane
-                .child(el().w_full().h(1.0).fill(theme.rule.alpha(0.45)))
-                .child(h_col);
-        }
-        if !meta.preview.is_empty() {
-            pane = pane
-                .child(el().w_full().h(1.0).fill(theme.rule.alpha(0.45)))
-                .child(
-                    text(&meta.preview)
-                        .font(theme.detail)
-                        .color(theme.ink.alpha(0.84))
-                        .wrap_anywhere(),
-                );
-        }
-    }
-    pane
+    rune_kit::ScrollBar::scroll_bar(pane, &kit)
 }
 
 fn highlighted_name(

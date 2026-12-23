@@ -407,7 +407,7 @@ fn build_import_preview_dialog<S: 'static>(
                 .wrap_anywhere(),
         );
     }
-    body = body.child(
+    body = body.child(rune_kit::ScrollBar::scroll_bar(
         sunken_card(mcx.theme)
             .max_h(220.0)
             .scroll(ScrollSpec::default())
@@ -417,7 +417,8 @@ fn build_import_preview_dialog<S: 'static>(
                     .color(mcx.theme.ink)
                     .wrap_anywhere(),
             ),
-    );
+        &mcx.kit,
+    ));
     let footer = row()
         .gap(8.0)
         .child(mcx.cancel_btn("feishu-import-preview-cancel"))

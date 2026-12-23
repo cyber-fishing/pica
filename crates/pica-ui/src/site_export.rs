@@ -1022,7 +1022,7 @@ fn render_confirm_dialog<S: 'static>(
     mount_dialog(
         kit,
         layer,
-        body,
+        rune_kit::ScrollBar::scroll_bar(body, kit),
         footer,
         i18n::tr("site_visibility.cancel"),
         move |state: &mut S| lens(state).cancel_and_queue(),

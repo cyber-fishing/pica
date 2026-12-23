@@ -164,14 +164,17 @@ pub(crate) fn workspace_empty_stage_view(
             .child(list);
     }
 
-    col()
-        .key("empty-state")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .items_start()
-        .px(48.0)
-        .py(48.0)
-        .scroll(ScrollSpec::default())
-        .child(stage)
+    rune_kit::ScrollBar::scroll_bar(
+        col()
+            .key("empty-state")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .items_start()
+            .px(48.0)
+            .py(48.0)
+            .scroll(ScrollSpec::default())
+            .child(stage),
+        &theme.kit(),
+    )
 }

@@ -320,7 +320,7 @@ where
     for file in &status.files {
         list = list.child(file_row(host, file, status.is_merging, theme, access));
     }
-    pane.child(list)
+    pane.child(rune_kit::ScrollBar::scroll_bar(list, &theme.kit()))
 }
 
 fn file_row<S: 'static, F>(
@@ -399,6 +399,7 @@ where
 }
 
 fn diff_view(host: &GitHubHostState, theme: WorkbenchTheme) -> El {
+    let kit = theme.kit();
     let mgr = &host.manager;
     let pane = crate::ui_kit::sunken_card(theme)
         .key("gh-mgr-diff")
@@ -414,7 +415,10 @@ fn diff_view(host: &GitHubHostState, theme: WorkbenchTheme) -> El {
             .wrap_anywhere()
     };
     let Some(diff) = mgr.diff_preview.as_deref() else {
-        return pane.child(note(i18n::tr("github_manager.loading")));
+        return rune_kit::ScrollBar::scroll_bar(
+            pane.child(note(i18n::tr("github_manager.loading"))),
+            &kit,
+        );
     };
     let deleted = mgr.selected_change().is_some_and(|file| {
         !file.conflicted && file.staged.or(file.unstaged) == Some(FileChangeKind::Deleted)
@@ -426,7 +430,10 @@ fn diff_view(host: &GitHubHostState, theme: WorkbenchTheme) -> El {
     // `git diff` headers only repeat the file name shown in the list.
     let body = diff.find("\n@@").map_or(diff, |at| &diff[at + 1..]);
     if body.trim().is_empty() {
-        return pane.child(note(i18n::tr("github_manager.sync_diff_empty")));
+        return rune_kit::ScrollBar::scroll_bar(
+            pane.child(note(i18n::tr("github_manager.sync_diff_empty"))),
+            &kit,
+        );
     }
     let mut lines = col().w_full().min_w(0.0);
     for line in body.lines().take(MAX_DIFF_LINES) {
@@ -449,7 +456,7 @@ fn diff_view(host: &GitHubHostState, theme: WorkbenchTheme) -> El {
             i18n::tr_fmt!("github_manager.sync_diff_more", count => hidden),
         ));
     }
-    pane.child(lines)
+    rune_kit::ScrollBar::scroll_bar(pane.child(lines), &kit)
 }
 
 fn change_label(file: &FileChange) -> String {

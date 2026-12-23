@@ -333,7 +333,7 @@ impl PublishSidebarState {
                     list =
                         list.child(self.target_card_view(index, row_item, theme, access.clone()));
                 }
-                list
+                rune_kit::ScrollBar::scroll_bar(list, &theme.kit())
             }
         };
 

@@ -92,7 +92,7 @@ where
             .min_w(0.0)
             .items_start()
             .gap(12.0)
-            .child(list)
+            .child(rune_kit::ScrollBar::scroll_bar(list, &theme.kit()))
             .children(detail),
     )
 }
@@ -535,5 +535,5 @@ where
         }
         files = files.child(line);
     }
-    detail.child(files)
+    detail.child(rune_kit::ScrollBar::scroll_bar(files, &kit))
 }

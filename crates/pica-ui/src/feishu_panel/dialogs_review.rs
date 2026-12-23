@@ -261,7 +261,10 @@ pub(super) fn build_review_dialog<S: 'static>(
                 details = details.child(upload_summary_el(&push.upload, mcx.theme));
             }
             if has_diff {
-                details = details.max_h(160.0).scroll(ScrollSpec::default());
+                details = rune_kit::ScrollBar::scroll_bar(
+                    details.max_h(160.0).scroll(ScrollSpec::default()),
+                    &mcx.kit,
+                );
             }
             body = body.child(details);
             if !push.losses.is_empty() {

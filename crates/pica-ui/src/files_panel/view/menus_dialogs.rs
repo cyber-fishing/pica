@@ -533,7 +533,7 @@ pub(in crate::files_panel) fn build_active_dialog<S: 'static, E: EditHook<S>, A:
                     tr("files.choose_move_folder"),
                     |p, _| p.update_move_filter(),
                 ))
-                .child(list);
+                .child(rune_kit::ScrollBar::scroll_bar(list, &theme.kit()));
 
             if let Some(err) = state.error.as_deref() {
                 body = body.child(dialog_error_text(err, theme));
