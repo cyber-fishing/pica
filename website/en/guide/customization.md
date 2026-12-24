@@ -25,15 +25,15 @@ Font size, line height, letter spacing, paragraph spacing, heading scale, code-b
 
 Open **Settings → Custom Syntax → Open Syntax Studio** to switch seamlessly between the visual inspector and raw TOML source:
 
-- **Built-in syntax tuning** (global `settings.toml`): Adjust scale, line height, weight, padding, and restrained colors for 17 built-in Markdown elements (H1–H6, body, blockquote, callout, code block, table, math, bold, highlight, etc.) with live preview against real sample prose.
-- **Custom inline & block rules**: Declare custom inline markers or fenced blocks (such as collapsible `:::fold`, multi-column `:::columns`, or semantic callout containers) globally or per workspace in `.pica-syntax.toml`, backed by a built-in conflict checker that flags Markdown ambiguity or greedy regex patterns.
+- **Built-in syntax tuning** (global `settings.toml`): Adjust scale, line height, weight, padding, and restrained colors for built-in Markdown elements (H1–H6, body, blockquote, callout, code block, table, math, bold, highlight, etc.) plus built-in `:::fold` / `:::proof` rules with one-click reset and live preview against real sample prose.
+- **Custom rules, `.pica-lang.toml` compiler & `TypesetDocument` IR**: Declare custom inline markers or fenced blocks in `.pica-syntax.toml` / `.pica-lang.toml`, backed by a 6-check static compiler, controlled `override_core` escape hatch, conflict checker, and lossless `TypesetDocument` IR lowering cleanly to Pandoc JSON AST and Typst.
 - **CLI integration**: Inspect, export, and hot-reload style definitions via `pica style`.
 
 ---
 
-## 16 Official Built-in Plugins
+## 17 Official Built-in Plugins
 
-Open **Settings → Plugins** to toggle built-in capabilities on or off at runtime, grouped clearly by workflow:
+Open **Settings → Plugins** to toggle built-in capabilities on or off at runtime and inspect unified health reports via `plugin_doctor` (CLI: `pica plugins doctor --json`), grouped clearly by workflow:
 
 - `backup_sync` (local deduplicated backup & sync), `github` (account), and `github_manager` (GitHub Manager) are enabled by default; all other capabilities—math preview, Mermaid, syntax highlighting, table tools, document export, static site publishing, PDF reader, media preview, Markdown lint, formatter, AI review center, Feishu/Lark sync, etc.—can be toggled in one click.
 - Disabling any plugin immediately stops its background work and releases its caches and media players.
@@ -51,6 +51,6 @@ External extensions are split into two layers, both generated from a single sour
 
 Security and stability invariants:
 - **Single-transaction atomic undo**: Document writes made through `__pica` primitives run inside a single transaction—failures roll back completely, and accepted changes undo cleanly with one `⌘Z` / `Ctrl+Z`.
-- **SHA-256 capability approval**: High-privilege capabilities (network, filesystem directories, commands, secrets) require explicit approval via `DecisionCard` + a `450ms` `SettleGuard` cooldown bound to the plugin's SHA-256 hash; modifying plugin code invalidates prior approval.
+- **3-way SHA-256 capability approval**: High-privilege capabilities (network, filesystem directories, commands, secrets, `diagnostics.register`) require explicit approval via `DecisionCard` + a `450ms` `SettleGuard` cooldown bound to the plugin's SHA-256 hash, offering **Deny / Allow once / Always allow**; modifying plugin code invalidates prior approval.
 - **Zero-plaintext secret proxy**: Secrets are injected via <code v-pre>{{secret:name}}</code> placeholders so scripts can never read raw tokens.
 - **3-Strike circuit breaker**: Exceeding per-call budgets or failing/timing out three times automatically suspends the plugin with clear diagnostics in Settings, where you can inspect metrics and re-enable it.

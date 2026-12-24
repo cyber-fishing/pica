@@ -22,12 +22,12 @@ hero:
 features:
   - title: 你的笔记，始终是普通 .md 文件
     details: 直接打开任意本地目录或单文件，不导入私有库。底层由不可变 Copy-on-Write Rope 与无损增量 Green/Red CST 驱动，保存时保留原始换行符、BOM 与未修改字节。
-  - title: 原生 GPU 渲染与克制排版
-    details: 基于 Rust 与 Rune 直接绘制，零浏览器内核。严格遵循「五条 UI 禁令」——开放式排版、单强调色、高对比层次、键入零大面积闪烁。
+  - title: 原生 GPU 渲染与零抖动排版
+    details: 基于 Rust 与 Rune 统一纯排版引擎直接绘制，零浏览器内核。Live 与 Reading 垂直节奏 1:1 对齐，左侧源行号轨严格 0px 横向抖动，内置可配置输入法/大写锁定指示器与 T1–T4 瞬态帧防残影护栏。
   - title: 富文本编辑不挤压正文
     details: 完整 CommonMark 652/652、GFM、2D 表格、RaTeX 公式与原生矢量 Mermaid。编辑公式和图表时自动智能分屏（右/下可一键切换与拖拽宽度），深处点击不回跳页首。
   - title: AI Agent 接入，但人类拥有终审权
-    details: pica CLI 通过本地 IPC 直连实时桌面端或回退无头 CST 引擎。读取带 revision 防盲写，支持 --dry-run、多 Agent 写时复制与默认行内 Keep / Undo 审阅。
+    details: pica CLI 通过本地 IPC 直连实时桌面端或回退无头 CST 引擎。内置版本绑定 Skill、pica verify 校验门禁、自适应审阅（文中修订 / 对照 / 终稿预览）、多 Agent 自动三方 CoW 合并与可视化 Co-Pilot（pica ui targets / spotlight / act）。
 ---
 
 <div class="pica-install-strip">
@@ -57,7 +57,7 @@ Pica 把这两件事合在同一套引擎上解决：
 | **存储模型** | 普通本地 `.md` + 零侵入 `.pica-*` 侧边元数据 | 可随时用 Git、grep 或其他编辑器协作，原文不被注入私有语法 |
 | **解析与渲染** | Rust + Rune 原生 GPU + 单一增量无损 CST | 零 WebView 内存开销；源码/实时预览/只读、搜索、导出共用同一棵语法树 |
 | **界面设计** | 五条 UI 禁令 + 代码级视觉/人体工学 CI 护栏 | 拒绝卡片套娃与 AI 装饰味，字号/边距/分屏比例由自动化测试兜底 |
-| **AI 协作** | `pica` CLI-First 控制面 + 行内审阅 | 任何终端 Agent 读取内置 Skill 即可安全接入，修改默认留在内存等你拍板 |
+| **AI 协作** | `pica` CLI-First 控制面 + 自适应审阅 + Co-Pilot | 任何终端 Agent 经 `pica skill`、`pica verify` 与单行自适应审阅安全协同，接受前不落盘 |
 
 ## 从哪里开始阅读
 

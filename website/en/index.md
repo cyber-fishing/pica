@@ -22,12 +22,12 @@ hero:
 features:
   - title: Plain .md files remain the single source of truth
     details: Open any local folder or standalone file directly without importing into a proprietary vault. Backed by an immutable Copy-on-Write Rope and a lossless incremental Green/Red CST that preserves line endings, BOMs, and untouched bytes.
-  - title: Native GPU rendering & disciplined typography
-    details: Drawn directly on GPU via Rust and Rune with zero browser overhead. Enforces five code-checked UI design prohibitions — open layout, one accent hue, high contrast, and zero typing flash.
+  - title: Native GPU rendering & zero-jitter typography
+    details: Drawn directly on GPU via Rust, Rune, and a unified pure typesetting engine with zero browser overhead. 1:1 Live/Reading vertical rhythm, zero-jitter left-margin source line rail, configurable IME/Caps Lock indicator, and T1–T4 anti-ghosting guards.
   - title: Rich blocks that never crush your prose
     details: Full CommonMark 652/652, GFM, 2D tables, RaTeX math, and native vector Mermaid. Editing formulas or diagrams opens a smart side/bottom live split with 1-click toggle, drag resize, and rock-solid deep scroll stability.
   - title: Built for AI agents, confirmed by humans
-    details: The pica CLI connects to the live desktop over local IPC or falls back to the same headless CST engine. Revision guards, --dry-run previews, multi-agent Copy-on-Write, and inline Keep / Undo review keep you in control.
+    details: The pica CLI pairs version-pinned Skills and pica verify write gates with adaptive inline review (Editorial / Compare / Clean preview), automatic multi-agent 3-way CoW merging, and visual Co-Pilot guidance (pica ui targets / spotlight / act).
 ---
 
 <div class="pica-install-strip">
@@ -57,7 +57,7 @@ Pica solves both problems on a single native engine:
 | **Storage model** | Plain local `.md` + non-intrusive `.pica-*` sidecar folders | Works seamlessly with Git, grep, and any external editor without polluting note prose |
 | **Parsing & rendering** | Rust + Rune native GPU + one lossless incremental CST | Zero WebView overhead; Source/Live/Reading, search, export, and CLI share one tree |
 | **UI discipline** | Five UI Design Prohibitions + CI visual/ergonomics guardrails | No card stacking or decorative clutter; column width, split balance, and anti-flash are code-enforced |
-| **AI collaboration** | `pica` CLI-first control plane + inline review | Any terminal agent reads the built-in Skill; edits stay in live memory until you accept |
+| **AI collaboration** | `pica` CLI-first control plane + adaptive review + Co-Pilot | Any terminal agent pairs `pica skill` and `pica verify` with single-line adaptive review; nothing hits disk until accepted |
 
 ## Where to Start
 

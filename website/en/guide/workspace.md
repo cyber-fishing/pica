@@ -11,7 +11,8 @@ Pica brings multi-note navigation, non-intrusive reviews, glossaries, and native
 - **File Tree**: Tree expand and drill-down navigation, pinned favorites, drag-and-drop moves, CRUD operations, and `.gitignore` / `.picaignore` visibility toggles.
 - **Folder Gallery & List**: Open the Gallery view from the sidebar or location bar to browse excerpt cards or compact tabular rows with shared sorting.
 - **Tabs & up to 4 Split Panes**: Drag to reorder tabs, jump with number keys, navigate Back/Forward, and reopen closed tabs. Split panes track independent view modes, carets, and scroll offsets while sharing the live buffer and undo history for the same note.
-- **Quick Open & Outline**: `⌘P / Ctrl+P` matches paths, filenames, and document headings (scanning the first 4 KiB / up to 12 headings per note) for direct section jumps; the right Outline rail tracks the active note live.
+- **Unified Quick Open & Full-Text Search**: `⌘P / Ctrl+P` combines `All / Files & Headings / Full Text` tabs to match paths, headings, and line-numbered body snippets with direct jump-to-line; the titlebar Command Palette uses a dedicated `>_` glyph; the Empty Workspace Stage and Command Palette both open the interactive `Pica-Starter-Guide.md`.
+- **Refactored Task Center Tab**: Dedicated Tasks tab with `All / Agent / Export / Sync & Scan / Attention` filters, quiet grouping, and 1-primary-action collapsed rows; concurrent background tasks collapse into one bottom-right aggregate pill.
 
 ---
 

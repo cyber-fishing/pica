@@ -2,7 +2,7 @@
 
 本页如实说明 Pica 当前「已经能用、做了一半、正在规划」的全部功能。桌面端「设置 → 关于 → 打开能力状态页」链接指向本文件在 `main` 分支上的最新版本。
 
-> **本次核对** 2026-12-13。编辑、导航、批注与媒体行为核对至 `main` 的 `9669ee9`。其余条目沿用 2026-12-11 的 `a2e5b4e` 基线。
+> **本次核对** 2026-12-25（`v1.1.0`）。核对至 `main` 的 `9fff7787`（含 PR `#600`–`#607` 及 `#609`）。
 > 旧 GPUI 历史版本已归档于分支 `archive/main-gpui`（标签 `archive-gpui-main`）。
 
 ### 状态含义
@@ -41,7 +41,8 @@
 | 批注与引用 | 已实装 | 工作区内按 `⇧⌘M / Ctrl+Shift+M` 添加批注，右侧「批注」按创建时间从新到旧展示，每页 20 条。点击引文回到原文。正文改动后结合前后文重新定位，无法确定位置时保留讨论。回复草稿在筛选、外部状态变化和读取失败时受保护。批注独立保存在 `.pica-comments/` |
 | 脚注与独立词库小仓库（`.pica-glossary/`） | 已实装 | 支持 `[^id]`、`*[术语]: 释义` 与行内 `[[term:术语\|显示文本]]` 显式引用，支持工作区 `.pica-glossary/`（兼容 `.pica-glossary.md`）+ 可选全局词库、Aho-Corasick 2,000+ 词条毫秒级匹配、卡片内一键收录/标为已掌握/打开完整笔记、词库浏览检索面板、`pica glossary` CLI 及 Markdown/HTML/PDF 三种导出模式（`plain` / `footnotes` / `appendix`） |
 | 本地历史与外部修改 | 已实装 | 打开、保存时去重保留本机快照，可查看全文、行内或左右对比，逐段或整篇还原后可撤销。发现磁盘版本变化时可比较、另存副本、重载或保留本地修改。执行前再次核实版本，避免覆盖更新的内容 |
-| 用户自定义语法规则、冲突检查器与自定义排版块 | 规划中 | 详见 [#423](https://github.com/cyber-fishing/pica/issues/423) |
+| 可配置的输入法与大写锁定指示器（#582） | 部分实装 | 设置 → 编辑器支持显示模式（`关闭 / 切换时 / 始终`）与位置（`光标旁 / 角落`），失焦即时隐藏，`切换时` 模式约 2.5 秒自动收起；macOS/Windows OS 输入源零延迟推送待上游 `anomalyco/rune#11131` |
+| 用户自定义语法规则、冲突检查器与自定义排版块（#423） | 已实装 | 支持 `.pica-syntax.toml`、`.pica-lang.toml` 六项静态检查编译器、受控 `override_core` 覆写与 Syntax Studio 内置 `:::fold` / `:::proof` 自定义及一键恢复默认 |
 
 ---
 
@@ -75,14 +76,15 @@
 
 | 能力 | 状态 | 说明 |
 | --- | --- | --- |
-| 三层粒度通知体系与紧凑带执行方任务中心 | 已实装 | 屏幕中上方单槽胶囊承接瞬时完成提示；右下角仅展示长耗时进度卡与错误/警告；紧凑任务中心单行标注 `核心 / 格式化 / 导出 / 发布 / 备份 / 媒体库 / 飞书 / Agent` 来源，阅后关闭自动清理 |
+| 三层粒度通知体系与任务中心 Tab 重构（#596） | 已实装 | 屏幕中上方单槽胶囊承接瞬时完成提示；右下角仅展示长耗时进度卡与错误/警告，超过 1 项并发后台任务折叠为聚合胶囊（`live-tasks-aggregate-pill`）；独立任务中心 Tab 支持快捷筛选（`All / Agent / Export / Sync & Scan / Attention`）、安静分组与单主操作折叠行，标注执行方来源并阅后自动清理；配套 `pica plugins doctor --json` 与设置页插件健康体检 |
+| 统一 Agent 审阅 UX、多 Agent 自动 CoW 合并与零残影渲染（#585 / #599） | 已实装 | 单行顶部审阅栏 + 变更清单下拉，按 `变更比例 × 块类型` 自适应 Diff（`Editorial / Compare / Clean preview`），支持 `Alt+↑/↓/↵/⌫` 流式键盘审阅、人工直接编辑接管单个 hunk、只读模式审阅与 `AutoApply` / `InlineReview` 多 Agent 三方 CoW 自动合并；单调 `stable_id`、`CoalescedIpcQueue`、LRU Diff 缓存、非阻塞 `SaveFlow` 与 `reconcile_with_disk` 异步保存竞态守卫（#609）消除残影与卡顿 |
 | 字数与「设置 → 数据统计」 | 已实装 | 状态栏显示当前笔记字数与预计阅读时间，选中时显示选区和全文字数。统计页区分当前文档、近期使用和工作区存储。当前文档含未保存的编辑，工作区字数以磁盘文件为准，未能统计的条目单独提示。使用记录只保存在本机 |
 | 17 个官方内置插件与运行时热启停 | 已实装 | 在「设置 → 官方插件」按场景分组管理，启停立即生效并回收对应缓存/播放器；`backup_sync`、`github` 与 `github_manager` 默认开启，其余 14 项默认关闭 |
 | 将选区交给 Agent | 已实装 | 右侧「操作」可预览选区、补充指令并复制。长选区按需显示，复制前校验当前文档、版本与选区，实际复制完整内容。粘贴给哪个 Agent 由用户决定。需要直接读取实时上下文的 Agent 可参考 [Pica Skill](../skills/pica/SKILL.md) |
 | `pica` CLI 控制面、校验门禁、UI 镜像与 Agent 可视化引导 | 已实装 | 顶层命令覆盖 `status / open / ui / style / doc / proposal / call / check / format / verify / search / export / export-site / publish-site / backup / media / clean / state-graph / plugins / op / skill`；支持 `pica check --live/--stdin/--block-ref/--rule/--severity/--fix/--fix-dry-run --json`、`pica format --live/--block-ref/--level 1\|2`、`pica verify` 统一门禁与 `pica doc apply --format-touched --verify` 写时守卫；后端 `pica-workbench::ui_mirror` 维护 8 大区域规范控件镜像、自动生成零漂移 [`docs/ui-action-matrix.zh-CN.md`](ui-action-matrix.zh-CN.md)、在 `layout_audit` 固化 `H7/H8/H9`（含 Fitts's Law 可达性评分）与 L6 双路线对照模拟，并通过去标识化 `TransitionTrace` 输出 80/20 路径遥测；新增 Agent 可视化引导协议 `pica ui targets --json`、`pica ui spotlight`、`pica ui act --visual --mode guide\|step\|confirm`（支持 `Esc` 随时中断并严守 `agent_read_only` 护栏）；配套单一版本强绑定 [`skills/pica/SKILL.md`](../skills/pica/SKILL.md) |
-| 独立 `pica daemon` 与 Windows IPC | 规划中 | 详见 [#420](https://github.com/cyber-fishing/pica/issues/420) |
-| 第三方沙箱插件生态与插件性能监控 | 已实装 | 单一真相源 `plugin-contract.json` + Codegen 防漂移；支持 Layer 0 声明式 `pica-pack.toml`/`action.toml`、纯 Rust `rune-psychoscript` 休眠态外部插件运行时（冷启动 0 VM / 非响应式 `64 KiB` 休眠队列 / 空闲自动回收）、3 原语事务桥（`__pica`/`__print`/`__guide`，单步 `Mod+Z` 原子撤销 + 异常全量回滚）、`@rune/ui` 零 VDOM 原生面板与 `saveHotState`/`loadHotState` 热重载、`DecisionCard` + `450 ms` `SettleGuard` 高危权限 SHA-256 哈希审批、`{{secret:name}}` 零明文泄露密钥代理、硬资源限流与 3-Strike 熔断，以及预留纯 Rust `wasmi` `PluginBackend` 挂载点与 2 个真实外部示例插件（`examples/plugins/`），详见 [#422](https://github.com/cyber-fishing/pica/issues/422)、[#502](https://github.com/cyber-fishing/pica/issues/502) |
-| Markdown Artifact 发布与自定义 AI 提示词注入 | 规划中 | 详见 [#425](https://github.com/cyber-fishing/pica/issues/425) |
+| 独立 `pica daemon` 与 Windows IPC（#420） | 部分实装 | `pica daemon`（含 HTTP v1 / SSE）、`pica watch` 与统一 `--dry-run` / `--json` 已实装；Windows 原生命名管道 IPC 传输待补齐 |
+| 第三方沙箱插件生态与插件性能监控 | 已实装 | 单一真相源 `plugin-contract.json` + Codegen 防漂移；支持 Layer 0 声明式 `pica-pack.toml`/`action.toml`、纯 Rust `rune-psychoscript` 休眠态外部插件运行时（冷启动 0 VM / 非响应式 `64 KiB` 休眠队列 / 空闲自动回收）、3 原语事务桥（`__pica`/`__print`/`__guide`，单步 `Mod+Z` 原子撤销 + 异常全量回滚）、`@rune/ui` 零 VDOM 原生面板与 `saveHotState`/`loadHotState` 热重载、`DecisionCard` + `450 ms` `SettleGuard` 高危权限三态审批（拒绝 / 允许一次 / 始终允许）与 SHA-256 哈希绑定、`{{secret:name}}` 零明文泄露密钥代理、硬资源限流与 3-Strike 熔断，以及预留纯 Rust `wasmi` `PluginBackend` 挂载点与 2 个真实外部示例插件（`examples/plugins/`），详见 [#422](https://github.com/cyber-fishing/pica/issues/422)、[#502](https://github.com/cyber-fishing/pica/issues/502) |
+| Markdown Artifact 发布与自定义 AI 提示词模板（#425） | 已实装 | 已支持 `pica artifact publish`（策略校验、dry-run、修订历史与 Diff）及设置页自定义 AI 提示词模板与 `pica prompt` CLI |
 
 ---
 
@@ -92,5 +94,5 @@
 | --- | --- | --- |
 | [桌面发布与版本更新](desktop-release.zh-CN.md) | 已实装 | 双架构 macOS DMG、Windows MSI / ZIP、Linux DEB / tar.gz。GitHub Releases 稳定版检查、可选启动检查、按安装类型下载、后台完成提示、SHA-256 校验和确认后打开系统安装包。由用户完成安装，macOS 使用临时签名，未配置 Apple 公证或 Windows 签名 |
 | 12 场景自动化 GPU 视觉与性能门禁（`pica-visual-check.py`） | 已实装 | 每次迭代自动检验深浅色极性、macOS 交通灯零重叠、零空闲重绘、零无键兄弟位移与长文档布局节点上限，覆盖分屏、统计页、批注、语法工作台和 400 行表格查找 |
-| 性能与内存专项（对标 `quiet-md`、CST ≤ 4 B/char、真机内存治理） | 规划中 | 详见 [#419](https://github.com/cyber-fishing/pica/issues/419) 与 [内存基线记录](memory-baseline.zh-CN.md) |
+| 性能与内存专项（对标 `quiet-md`、CST ≤ 4 B/char、真机内存治理） | 部分实装 | #592 已根治 ~1.5 GiB `pica-sync` 快照常驻内存膨胀（10,000 文件 × 15 快照下启动快照堆占用 `0 B`，隔离桌面冷启动 Footprint `24.7 MiB`），接入 Rune `ImageCache` GPU 预算与三层基准套件（[perf-memory-benchmark.zh-CN.md](perf-memory-benchmark.zh-CN.md)）；CST ≤ 4 B/char 与上游字体占用基线继续跟踪于 [#419](https://github.com/cyber-fishing/pica/issues/419) 与 [内存基线记录](memory-baseline.zh-CN.md) |
 | 释放 Rune 深度特性（`Tracked`/`region`、PDF 选字、80 语言高亮等） | 规划中 | 详见 [#421](https://github.com/cyber-fishing/pica/issues/421) |

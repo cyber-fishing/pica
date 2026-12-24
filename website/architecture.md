@@ -25,12 +25,14 @@ Pica 在工程上坚持**严格单向分层、纯无状态核心（Sans-IO）、
 1. **静态架构与 `#583` 设计禁令棘轮**（< 50ms，编译前执行）：
    - `scripts/check-architecture-purity.py`：守卫 4 个纯 Sans-IO 状态机与单写者边界；
    - `scripts/check-file-budget.py`：单文件行数上限与死代码棘轮；
-   - `scripts/check-ui-invariants.py`：强制 `0/0` 禁止裸 `"document-scroll"`、不完整 `on_drag`、丢弃 `spawn`、`.backdrop_blur(`、`SystemMaterial::Popover` 与 `glyphs::SPARKLE`。
-2. **几何与人体工学审计**（`crates/pica-ui/src/layout_audit/`）：
+   - `scripts/check-ui-invariants.py`：强制 `0/0` 禁止裸 `"document-scroll"`、不完整 `on_drag`、丢弃 `spawn`、`.backdrop_blur(`、`SystemMaterial::Popover`、`glyphs::SPARKLE`、`raw-block-index-canvas-key`、`sync-math-in-blocks`、`snapshot-cache-clear-in-ipc`、`unchecked-replace-from-disk` 与 `hover-shadows-group-opacity`；
+   - `scripts/check_skill_version.py`：强校验 `Cargo.toml`、`SKILL.md`、实时 `pica skill --json`、双语官网文档与 macOS `Info.plist` 版本号完全一致。
+2. **几何、人体工学与规范控件镜像审计**（`crates/pica-ui/src/layout_audit/`）：
    - 在真实 headless `rune::Runtime` 布局帧上检查全元素 NaN/零尺寸/越界/重叠/裁剪；
-   - **E1–E4 人体工学断言**：阅读列防挤压与页边距浪费、富文本预览配比与防死黑、活跃代码块防水平静默裁切、`#583` 无框徽章与全调色板不透明深色调校验。
-3. **帧级防闪烁与深滚稳定回归**：
-   - 验证在 Table / Mermaid / Math / Rust 代码块上方键入、中文 IME 组合、结构双回车拆行时零关键节点卸载、零异常 Spring 位移、零白闪回退；
+   - **E1–E5 与 H7–H9 人体工学断言**：阅读列防挤压与页边距浪费、富文本预览配比与防死黑、活跃代码块防水平静默裁切、重复/对称控件清理、Fitts's Law 可达性评分，以及基于 `pica-workbench::ui_mirror` 的零漂移控件矩阵（`docs/ui-action-matrix.zh-CN.md`）与 L6 双路线差分模拟器。
+3. **帧级防残影、对抗式 Sniper 与深滚稳定回归**：
+   - **T1–T4 瞬态帧审计**：在 16.6ms 中间帧验证零退出残影、零异常位移与严格不相交的 `agent_ranges`；
+   - 内置确定性 **Layout Margin Sniper** 与 **Syntax & Input Sniper** 自动搜索边界极值并缩减最小反例；
    - 验证在标准文档与超 64 块虚拟化长文档深处点击公式/Mermaid、切换右/下停靠、拖拽宽度及关闭预览时均不回跳页首。
 4. **上游 Rune Canary 与深度状态机 Fuzz**：
    - 定时追踪上游 `anomalyco/rune` 更新，三平台（Linux / macOS / Windows）全绿才自动同步；失败时先验基线再自动 `git bisect` 定位上游引入提交；

@@ -25,12 +25,14 @@ The hardest desktop regressions to catch are visual: crushed columns, overlappin
 1. **Static Architecture & `#583` Design-Ban Ratchets** (< 50ms, pre-compile):
    - `scripts/check-architecture-purity.py`: enforces 4 pure Sans-IO state machines and single-writer boundaries.
    - `scripts/check-file-budget.py`: per-file line budgets and dead-code ratchets.
-   - `scripts/check-ui-invariants.py`: enforces `0/0` bans on bare `"document-scroll"`, incomplete `on_drag`, dropped `spawn` handles, `.backdrop_blur(`, `SystemMaterial::Popover`, and `glyphs::SPARKLE`.
-2. **Geometry & Ergonomics Audit** (`crates/pica-ui/src/layout_audit/`):
+   - `scripts/check-ui-invariants.py`: enforces `0/0` bans on bare `"document-scroll"`, incomplete `on_drag`, dropped `spawn` handles, `.backdrop_blur(`, `SystemMaterial::Popover`, `glyphs::SPARKLE`, `raw-block-index-canvas-key`, `sync-math-in-blocks`, `snapshot-cache-clear-in-ipc`, `unchecked-replace-from-disk`, and `hover-shadows-group-opacity`.
+   - `scripts/check_skill_version.py`: enforces exact version parity across `Cargo.toml`, `SKILL.md`, live `pica skill --json`, bilingual docs, and macOS `Info.plist`.
+2. **Geometry, Ergonomics & Canonical UI Mirror Audits** (`crates/pica-ui/src/layout_audit/`):
    - Executes real headless `rune::Runtime` layout frames and verifies zero NaN, zero-sized collapse, out-of-bounds overflow, overlap, or silent clipping across every element.
-   - **E1–E4 ergonomics assertions**: reading-column squeeze & margin-waste checks, rich-block preview proportion & pitch-black guard, active code-block horizontal clipping guard, and `#583` frameless-badge + opaque-dark-surface checks across all 6 palettes.
-3. **Frame-Level Flicker & Deep-Scroll Regressions**:
-   - Verifies zero key-node unmounts, zero spring-animation jumps, and zero white flashes when typing above Table / Mermaid / Math / Rust code blocks, composing Chinese IME text, or splitting lines with Enter.
+   - **E1–E5 & H7–H9 ergonomics assertions**: reading-column squeeze & margin-waste checks, rich-block preview proportion & pitch-black guard, duplicate/asymmetric control hygiene, Fitts's Law reachability scoring, zero-drift `ui_mirror` matrix (`docs/ui-action-matrix.zh-CN.md`), and the L6 dual-route differential simulator.
+3. **Transient Anti-Ghosting, Adversarial Snipers & Deep-Scroll Regressions**:
+   - **T1–T4 transient frame audit**: asserts zero exiting ghosts, zero jumping blocks, and strictly disjoint `agent_ranges` at 16.6ms intermediate frames.
+   - Deterministic **Layout Margin Sniper** and **Syntax & Input Sniper** probe extreme margin and grammar combinations with delta-shrinking.
    - Verifies zero jump-to-top regressions in both standard and >64-block virtualized documents when clicking Math/Mermaid blocks, toggling right/bottom preview dock, dragging split widths, or closing previews.
 4. **Upstream Rune Canary & Stateful Fuzzing**:
    - Continuously tracks upstream `anomalyco/rune` commits; auto-syncs only when Linux, macOS, and Windows all pass, and automatically verifies baselines before running `git bisect` on regressions.

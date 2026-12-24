@@ -15,7 +15,7 @@ Pica 不是让 AI 去「模拟鼠标点击」，而是把整套无损 CST 引擎
 pica skill
 
 # 强校验已安装 CLI 版本与缓存 Skill 是否一致（不一致立即非零退出）
-pica skill --expect-version 1.0.11 --json
+pica skill --expect-version 1.1.0 --json
 
 # 查询实时支持的语义命令与 Schema
 pica op capabilities --json
@@ -60,7 +60,7 @@ pica doc read notes/04-mc.md --multimodal --live --workspace "$WS" --json
 每次写入必须携带刚读取的真实 `revision`，防止在人类刚改完内容后发生盲写覆盖：
 
 ```bash
-# 第一步：零副作用预演（--dry-run）
+# 第一步：零副作用预演（--dry-run），或用 pica doc apply --format-touched --verify 走写时校验门禁
 pica doc edit-section notes/04-mc.md \
   --revision 42 \
   --section summary \
@@ -71,12 +71,18 @@ pica doc edit-section notes/04-mc.md \
 更新后的章节摘要内容。
 EOF
 
-# 第二步：核对 diff hunks 后去掉 --dry-run 执行
+# 统一校验门禁（Markdown + Lint + LaTeX + Mermaid + 本地链接 + 自定义语法 + 格式）
+pica verify notes/04-mc.md --live --workspace "$WS" --json
+
+# 写入并自动格式化改动块、阻断新引入错误（VERIFY_FAILED 时零写入、不入审阅队列）
+pica doc apply notes/04-mc.md --edits-json '[{"block_ref":"#3~k7f2","replacement":"Revised."}]' --format-touched --verify --json
 ```
 
 ---
 
-## 三、四种写入策略与多 Agent 并发安全
+## 三、统一审阅体验、四种写入策略与多 Agent 并发安全
+
+桌面端已将审阅入口收敛为**单行顶部审阅栏 + 锚定变更清单下拉**（`Editorial | Compare | Clean preview`）：轻度修改就地文中修订，大段重写默认展示干净新稿并支持一键对照，仅聚焦项显示无边框操作行；支持 `Alt+↑/↓` 跨文件切换、`Alt+↵` 采纳、`Alt+⌫` 放弃、`Esc` 退出焦点、人工直接编辑自动接管单个 hunk，以及只读模式下的审阅决策。
 
 你可以在桌面端或配置中为工作区设定写入权限等级：
 
@@ -89,11 +95,12 @@ EOF
 
 ### 多 Agent Copy-on-Write（写时复制）
 
-当多个 Agent 并发修改同一工作区甚至同一文档时，`pica op cow` 为每个写入方隔离独立分支副本并在合入阶段执行三方合并与冲突检测，记录每个 Agent 的 `client` 身份与任务来源，避免彼此静默覆盖。
+当多个 Agent 并发修改同一工作区甚至同一文档时，`pica op cow` 为每个写入方隔离独立分支副本并在合入阶段执行三方合并与冲突检测（`InlineReview` 与 `AutoApply` 模式下均支持跨 Agent 自动三方 CoW 合并），记录每个 Agent 的 `client` 身份与任务来源，避免彼此静默覆盖。
 
 ---
 
-## 四、纯 Markdown Artifact 与零侵入批注
+## 四、可视化 Co-Pilot、纯 Markdown Artifact 与零侵入批注
 
+- **Agent 可视化 Co-Pilot**：`pica ui targets --json` 列出可交互规范控件，`pica ui spotlight` 与 `pica ui act --visual --mode guide|step|confirm` 在桌面端高亮引导用户或代操作，全程受 `agent_read_only` 安全锁与 `Esc` 中断保护。
 - **Artifact 版本发布**：Agent 生成的长报告或评审稿可以发布为受版本追踪的 Markdown Artifact，在右侧/独立 Artifact 面板对比历史修订并按需恢复。
 - **Agent 批注**：Agent 可以调用 `pica comment` 在指定引文上发起评论或回复，不修改正文半个字节，人类随时可以在右侧「批注」面板点引文回跳原文。
