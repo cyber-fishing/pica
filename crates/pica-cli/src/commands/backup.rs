@@ -338,10 +338,13 @@ pub fn run(args: &BackupArgs, output: &mut dyn Write) -> Result<Outcome, CliErro
         BackupAction::List => {
             let (cfg, secrets, backend) = open_configured(workspace)?;
             let engine = SyncEngine::open_readonly(workspace, &cfg, backend.as_ref(), &secrets)?;
-            let snaps = engine.list_snapshots()?;
             match format {
-                OutputFormat::Json => write_json_pretty(output, &snaps)?,
+                OutputFormat::Json => {
+                    let snaps = engine.list_snapshots()?;
+                    write_json_pretty(output, &snaps)?;
+                }
                 OutputFormat::Text => {
+                    let snaps = engine.list_snapshot_summaries()?;
                     if snaps.is_empty() {
                         writeln!(output, "No snapshots yet.")
                             .map_err(|e| CliError::io("write snapshot list", e))?;
@@ -351,9 +354,9 @@ pub fn run(args: &BackupArgs, output: &mut dyn Write) -> Result<Outcome, CliErro
                                 output,
                                 "{}  files={}  notes={}  media={}  bytes={}  {}",
                                 s.id,
-                                s.entries.len(),
-                                s.markdown_count(),
-                                s.media_count(),
+                                s.total_files,
+                                s.markdown_count,
+                                s.media_count,
                                 s.total_bytes,
                                 s.note,
                             )

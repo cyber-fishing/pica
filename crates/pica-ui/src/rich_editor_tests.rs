@@ -207,6 +207,57 @@ fn top_icon_action_bars_mount_copy_and_edit_across_all_four_block_types() {
 }
 
 #[test]
+fn hovering_rich_block_or_edit_button_reveals_all_sibling_toolbar_icons() {
+    let mut rt = boot_four_blocks((1240.0, 860.0), true);
+
+    for stem in ["mermaid", "math"] {
+        let edit_key = rt
+            .find_key_prefix(&format!("rich-obj-edit-{stem}-"))
+            .unwrap();
+        let copy_key = rt
+            .find_key_prefix(&format!("rich-obj-copy-{stem}-"))
+            .unwrap();
+        let export_key = rt
+            .find_key_prefix(&format!("rich-obj-export-{stem}-"))
+            .unwrap();
+
+        // At rest (caret outside the block), sibling toolbar icons stay hidden.
+        for key in [&edit_key, &copy_key, &export_key] {
+            assert!(
+                rt.element(key).opacity < 0.05,
+                "{stem} icon `{key}` should be hidden at rest, got opacity={}",
+                rt.element(key).opacity
+            );
+        }
+
+        // Hovering the Edit button itself (which registers `.hover(...)`) must NOT
+        // shadow the card's `hover_group` and hide sibling Copy / Export buttons.
+        let r = rt.element_rect(&edit_key);
+        rt.pointer_move(r[0] + r[2] * 0.5, r[1] + r[3] * 0.5);
+        settle_rich(&mut rt);
+
+        for key in [&edit_key, &copy_key, &export_key] {
+            assert!(
+                rt.element(key).opacity > 0.9,
+                "{stem} sibling icon `{key}` stayed hidden when hovering `{edit_key}` (opacity={})",
+                rt.element(key).opacity
+            );
+        }
+
+        // Moving the pointer off the card fades all sibling icons back out.
+        rt.pointer_move(4.0, 850.0);
+        settle_rich(&mut rt);
+        for key in [&edit_key, &copy_key, &export_key] {
+            assert!(
+                rt.element(key).opacity < 0.1,
+                "{stem} icon `{key}` should fade out after unhover, got opacity={}",
+                rt.element(key).opacity
+            );
+        }
+    }
+}
+
+#[test]
 fn z_axis_floating_draft_editor_debounces_preview_commits_only_on_apply_and_undoes_atomically() {
     let mut rt = boot_four_blocks((1240.0, 820.0), true);
     let doc_id = rt.active_doc();

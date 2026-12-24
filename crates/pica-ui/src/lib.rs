@@ -187,6 +187,12 @@ pub fn should_prewarm_gpu(args: &[OsString]) -> bool {
 /// prewarming is a no-op on platforms without adapter-agnostic prewarm.
 pub fn prepare_desktop_startup() {
     rune::set_gpu_memory_policy(rune::GpuMemoryPolicy::MemoryUsage);
+    if !rune::is_headless() {
+        rune::ImageCache::set_gpu_budget(Some(rune::GpuBudget {
+            resident: 96 * 1024 * 1024,
+            volatile: 32 * 1024 * 1024,
+        }));
+    }
     rune::prewarm_gpu();
 }
 

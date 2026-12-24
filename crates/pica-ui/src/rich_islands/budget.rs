@@ -26,10 +26,11 @@ pub(crate) enum CacheKind {
     Mermaid,
     /// Rasterized PDF pages across open `PdfPageCache` instances.
     Pdf,
+    /// Syntax highlight spans retained in `HighlightStore`.
+    Highlight,
 }
 
 /// Point-in-time breakdown of resident bytes accounted under a [`RichIslandMemoryBudget`].
-#[cfg(test)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct BudgetSnapshot {
     /// Configured process-wide ceiling in bytes.
@@ -44,11 +45,12 @@ pub(crate) struct BudgetSnapshot {
     pub mermaid_bytes: usize,
     /// Resident bytes attributed to rasterized PDF pages.
     pub pdf_bytes: usize,
+    /// Resident bytes attributed to syntax highlight spans.
+    pub highlight_bytes: usize,
 }
 
 struct AccountSlot {
     id: u64,
-    #[cfg(test)]
     kind: CacheKind,
     bytes: usize,
 }
@@ -90,20 +92,13 @@ impl RichIslandMemoryBudget {
     /// Registers a new cache account belonging to `kind` with zero initial bytes.
     #[must_use]
     pub(crate) fn register(&self, kind: CacheKind) -> BudgetAccount {
-        #[cfg(not(test))]
-        let _ = kind;
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
         let mut accounts = self
             .inner
             .accounts
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        accounts.push(AccountSlot {
-            id,
-            #[cfg(test)]
-            kind,
-            bytes: 0,
-        });
+        accounts.push(AccountSlot { id, kind, bytes: 0 });
         BudgetAccount {
             budget: self.clone(),
             id,
@@ -129,7 +124,6 @@ impl RichIslandMemoryBudget {
     }
 
     /// Returns a consistent per-subsystem snapshot of resident bytes.
-    #[cfg(test)]
     #[must_use]
     pub(crate) fn snapshot(&self) -> BudgetSnapshot {
         let accounts = self
@@ -150,6 +144,9 @@ impl RichIslandMemoryBudget {
                     snap.mermaid_bytes = snap.mermaid_bytes.saturating_add(slot.bytes);
                 }
                 CacheKind::Pdf => snap.pdf_bytes = snap.pdf_bytes.saturating_add(slot.bytes),
+                CacheKind::Highlight => {
+                    snap.highlight_bytes = snap.highlight_bytes.saturating_add(slot.bytes);
+                }
             }
         }
         snap
@@ -247,26 +244,30 @@ mod tests {
         let math = budget.register(CacheKind::Math);
         let mermaid = budget.register(CacheKind::Mermaid);
         let pdf = budget.register(CacheKind::Pdf);
+        let highlight = budget.register(CacheKind::Highlight);
 
         media.set_bytes(45);
         math.set_bytes(25);
         mermaid.set_bytes(10);
         pdf.set_bytes(35);
+        highlight.set_bytes(5);
 
         let snap = budget.snapshot();
         assert_eq!(snap.limit_bytes, 100);
-        assert_eq!(snap.total_bytes, 115);
+        assert_eq!(snap.total_bytes, 120);
         assert_eq!(snap.media_bytes, 45);
         assert_eq!(snap.math_bytes, 25);
         assert_eq!(snap.mermaid_bytes, 10);
         assert_eq!(snap.pdf_bytes, 35);
-        assert_eq!(budget.over_budget_bytes(), 15);
+        assert_eq!(snap.highlight_bytes, 5);
+        assert_eq!(budget.over_budget_bytes(), 20);
 
-        // Other caches hold 70 bytes (25 + 10 + 35), so media's effective cap shrinks to 30.
-        assert_eq!(media.effective_limit(64), 30);
+        // Other caches hold 75 bytes (25 + 10 + 35 + 5), so media's effective cap shrinks to 25.
+        assert_eq!(media.effective_limit(64), 25);
 
         // Closing the PDF tab drops its account and immediately frees 35 bytes.
         drop(pdf);
+        drop(highlight);
         assert_eq!(budget.total_bytes(), 80);
         assert_eq!(budget.over_budget_bytes(), 0);
         assert_eq!(media.effective_limit(64), 64);

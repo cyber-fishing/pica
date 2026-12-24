@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use pica_sync::{
     BackendConfig, BackupReport, DEFAULT_AUTO_BACKUP_INTERVAL_MINS, GcReport,
-    KeyringSyncCredentials, MemorySyncCredentials, RestoreReport, SnapshotManifest,
+    KeyringSyncCredentials, MemorySyncCredentials, RestoreReport, SnapshotSummary,
     SyncCredentialStore, SyncRepoConfig, SyncReport,
 };
 use rune::{TextEdit, Waker};
@@ -14,7 +14,7 @@ use crate::i18n::text as tr_text;
 use crate::ui_kit::format_bytes;
 
 use super::ops::{
-    default_local_config_for, load_snapshots_blocking, run_quiet_auto_backup_blocking,
+    default_local_config_for, load_snapshot_summaries_blocking, run_quiet_auto_backup_blocking,
 };
 
 /// Selected backend tab in the setup / edit form.
@@ -60,17 +60,21 @@ pub(crate) enum SyncHostAction {
 }
 
 pub(super) enum SyncWorkerResult {
+    ConfigLoaded {
+        config: Option<SyncRepoConfig>,
+        error: Option<String>,
+    },
     Loaded {
         config: Option<SyncRepoConfig>,
-        snapshots: Vec<SnapshotManifest>,
+        snapshots: Vec<SnapshotSummary>,
         error: Option<String>,
     },
     Tested(Result<usize, String>),
-    BackedUp(Result<(BackupReport, Vec<SnapshotManifest>), String>),
-    AutoBackedUp(Option<(BackupReport, Vec<SnapshotManifest>)>),
-    Synced(Result<(SyncReport, Vec<SnapshotManifest>), String>),
+    BackedUp(Result<(BackupReport, Vec<SnapshotSummary>), String>),
+    AutoBackedUp(Option<(BackupReport, Option<Vec<SnapshotSummary>>)>),
+    Synced(Result<(SyncReport, Vec<SnapshotSummary>), String>),
     Restored(Result<RestoreReport, String>),
-    GarbageCollected(Result<(GcReport, Vec<SnapshotManifest>), String>),
+    GarbageCollected(Result<(GcReport, Vec<SnapshotSummary>), String>),
 }
 
 /// Per-window state for the native Rune Backup & Sync settings card.
@@ -79,9 +83,10 @@ pub(crate) struct SyncPanelState {
     pub(super) isolated: bool,
     pub(super) credentials: Arc<dyn SyncCredentialStore>,
     pub(super) visible: bool,
-    pub(super) loaded_once: bool,
+    pub(super) config_loaded: bool,
+    pub(super) snapshots_loaded: bool,
     pub(super) config: Option<SyncRepoConfig>,
-    pub(super) snapshots: Vec<SnapshotManifest>,
+    pub(super) snapshots: Vec<SnapshotSummary>,
     pub(super) last_backup: Option<BackupReport>,
     pub(super) last_sync: Option<SyncReport>,
     pub(super) last_gc: Option<GcReport>,
@@ -146,7 +151,8 @@ impl SyncPanelState {
             isolated,
             credentials,
             visible: false,
-            loaded_once: false,
+            config_loaded: false,
+            snapshots_loaded: false,
             config: Some(default_cfg),
             snapshots: Vec::new(),
             last_backup: None,
@@ -202,7 +208,7 @@ impl SyncPanelState {
     pub(crate) fn set_visible(&mut self, visible: bool) {
         let newly_visible = visible && !self.visible;
         self.visible = visible;
-        if newly_visible && !self.loaded_once && self.busy.is_none() {
+        if newly_visible && !self.snapshots_loaded && self.busy.is_none() {
             self.refresh();
         }
     }
@@ -213,6 +219,37 @@ impl SyncPanelState {
         self.busy.is_some()
     }
 
+    /// Returns the number of cached snapshot summaries currently retained in RAM.
+    #[must_use]
+    pub(crate) fn cached_snapshot_count(&self) -> usize {
+        self.snapshots.len()
+    }
+
+    /// Returns the estimated heap bytes retained by cached snapshot summaries.
+    #[must_use]
+    pub(crate) fn cached_snapshot_bytes(&self) -> usize {
+        let vec_buf = self
+            .snapshots
+            .capacity()
+            .saturating_mul(std::mem::size_of::<SnapshotSummary>());
+        let string_heap = self.snapshots.iter().fold(0_usize, |acc, s| {
+            acc.saturating_add(s.id.capacity())
+                .saturating_add(s.device.capacity())
+                .saturating_add(s.note.capacity())
+                .saturating_add(s.parent_id.as_ref().map_or(0, String::capacity))
+        });
+        vec_buf.saturating_add(string_heap)
+    }
+
+    /// Releases cached snapshot summaries when the Backup settings card is closed and idle.
+    pub(crate) fn trim_idle_capacity(&mut self) {
+        if !self.visible && self.busy.is_none() && self.snapshots.capacity() > 0 {
+            self.snapshots.clear();
+            self.snapshots.shrink_to_fit();
+            self.snapshots_loaded = false;
+        }
+    }
+
     /// Returns the currently loaded repository configuration, if any.
     #[cfg(test)]
     #[must_use]
@@ -220,10 +257,10 @@ impl SyncPanelState {
         self.config.as_ref()
     }
 
-    /// Returns cached remote snapshots (newest first).
+    /// Returns cached remote snapshot summaries (newest first).
     #[cfg(test)]
     #[must_use]
-    pub(crate) fn snapshots(&self) -> &[SnapshotManifest] {
+    pub(crate) fn snapshots(&self) -> &[SnapshotSummary] {
         &self.snapshots
     }
 
@@ -253,8 +290,8 @@ impl SyncPanelState {
         if !allow_background || self.busy.is_some() {
             return;
         }
-        if !self.loaded_once {
-            self.refresh();
+        if !self.config_loaded {
+            self.load_config_only();
             return;
         }
         let Some(cfg) = self.config.clone() else {
@@ -272,8 +309,10 @@ impl SyncPanelState {
         self.last_auto_backup_at = Some(now);
         let root = self.workspace_root.clone();
         let creds = Arc::clone(&self.credentials);
+        let refresh_summaries = self.visible || self.snapshots_loaded;
         self.spawn_worker(SyncOpKind::Backup, "pica-sync-auto-backup", move || {
-            let outcome = run_quiet_auto_backup_blocking(&root, &cfg, creds.as_ref());
+            let outcome =
+                run_quiet_auto_backup_blocking(&root, &cfg, creds.as_ref(), refresh_summaries);
             SyncWorkerResult::AutoBackedUp(outcome)
         });
     }
@@ -281,7 +320,7 @@ impl SyncPanelState {
     /// Next scheduled quiet auto-backup deadline for `tx.wake_at(...)` (#551).
     #[must_use]
     pub(crate) fn next_auto_backup_deadline(&self, allow_background: bool) -> Option<Instant> {
-        if !allow_background || self.busy.is_some() || !self.loaded_once {
+        if !allow_background || self.busy.is_some() || !self.config_loaded {
             return None;
         }
         let cfg = self.config.as_ref()?;
@@ -292,6 +331,29 @@ impl SyncPanelState {
         Some(self.last_auto_backup_at? + interval)
     }
 
+    /// Reads only `.pica-sync.toml` off the main thread without opening the backup backend
+    /// or deserializing any snapshot manifests.
+    pub(crate) fn load_config_only(&mut self) {
+        if self.busy.is_some() {
+            return;
+        }
+        self.config_loaded = true;
+        let root = self.workspace_root.clone();
+        let default_cfg = self.default_local_config();
+        self.spawn_worker(SyncOpKind::Refresh, "pica-sync-config", move || {
+            match SyncRepoConfig::load_from_workspace(&root) {
+                Ok(loaded) => SyncWorkerResult::ConfigLoaded {
+                    config: Some(loaded.unwrap_or(default_cfg)),
+                    error: None,
+                },
+                Err(err) => SyncWorkerResult::ConfigLoaded {
+                    config: Some(default_cfg),
+                    error: Some(err.to_string()),
+                },
+            }
+        });
+    }
+
     /// Cancels tracking of the current operation from the Task Center.
     pub(crate) fn cancel_running(&mut self) {
         self.busy = None;
@@ -299,13 +361,14 @@ impl SyncPanelState {
     }
 
     /// Re-reads `.pica-sync.toml` (or falls back to the default local Documents
-    /// backup directory) and loads snapshots off the main thread without creating
-    /// folders on disk until the user triggers a backup.
+    /// backup directory) and loads lightweight snapshot summaries off the main thread
+    /// without creating folders on disk until the user triggers a backup.
     pub(crate) fn refresh(&mut self) {
         if self.busy.is_some() {
             return;
         }
-        self.loaded_once = true;
+        self.config_loaded = true;
+        self.snapshots_loaded = true;
         let root = self.workspace_root.clone();
         let default_cfg = self.default_local_config();
         let creds = Arc::clone(&self.credentials);
@@ -313,7 +376,7 @@ impl SyncPanelState {
             match SyncRepoConfig::load_from_workspace(&root) {
                 Ok(loaded) => {
                     let cfg = loaded.unwrap_or(default_cfg);
-                    match load_snapshots_blocking(&root, &cfg, creds.as_ref()) {
+                    match load_snapshot_summaries_blocking(&root, &cfg, creds.as_ref()) {
                         Ok(snaps) => SyncWorkerResult::Loaded {
                             config: Some(cfg),
                             snapshots: snaps,
@@ -352,6 +415,19 @@ impl SyncPanelState {
 
     fn apply_worker_result(&mut self, result: SyncWorkerResult) {
         match result {
+            SyncWorkerResult::ConfigLoaded { config, error } => {
+                if let Some(cfg) = &config {
+                    self.populate_form_from_config(cfg);
+                    self.editing_config = false;
+                } else {
+                    self.editing_config = true;
+                }
+                self.config = config;
+                self.notice = error.map(|e| (true, e));
+                if self.visible && !self.snapshots_loaded {
+                    self.refresh();
+                }
+            }
             SyncWorkerResult::Loaded {
                 config,
                 snapshots,
@@ -365,6 +441,7 @@ impl SyncPanelState {
                 }
                 self.config = config;
                 self.snapshots = snapshots;
+                self.snapshots_loaded = true;
                 self.notice = error.map(|e| (true, e));
             }
             SyncWorkerResult::Tested(Ok(count)) => {
@@ -401,6 +478,7 @@ impl SyncPanelState {
                 );
                 self.last_backup = Some(report);
                 self.snapshots = snapshots;
+                self.snapshots_loaded = true;
                 self.last_auto_backup_at = Some(Instant::now());
                 self.notice = Some((false, msg.clone()));
                 self.pending_actions.push(SyncHostAction::Toast {
@@ -408,9 +486,12 @@ impl SyncPanelState {
                     message: msg,
                 });
             }
-            SyncWorkerResult::AutoBackedUp(Some((report, snapshots))) => {
+            SyncWorkerResult::AutoBackedUp(Some((report, maybe_snapshots))) => {
                 self.last_backup = Some(report);
-                self.snapshots = snapshots;
+                if let Some(snapshots) = maybe_snapshots {
+                    self.snapshots = snapshots;
+                    self.snapshots_loaded = true;
+                }
                 self.last_auto_backup_at = Some(Instant::now());
             }
             SyncWorkerResult::AutoBackedUp(None) => {
@@ -440,6 +521,7 @@ impl SyncPanelState {
                 );
                 self.last_sync = Some(report);
                 self.snapshots = snapshots;
+                self.snapshots_loaded = true;
                 self.notice = Some((false, msg.clone()));
                 if pulled > 0 || deleted > 0 {
                     self.pending_actions.push(SyncHostAction::ReconcileOpenDocs);
@@ -490,6 +572,7 @@ impl SyncPanelState {
                 );
                 self.last_gc = Some(report);
                 self.snapshots = snapshots;
+                self.snapshots_loaded = true;
                 self.notice = Some((false, msg.clone()));
                 self.pending_actions.push(SyncHostAction::Toast {
                     is_error: false,

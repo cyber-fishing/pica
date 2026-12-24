@@ -17,7 +17,6 @@ pub(crate) mod mermaid;
 pub(crate) mod svg_raster;
 pub(crate) mod table;
 
-#[cfg(test)]
 #[allow(unused_imports)]
 pub(crate) use budget::BudgetSnapshot;
 #[allow(unused_imports)]
@@ -130,7 +129,7 @@ impl RichIslandHub {
         Self {
             math: MathStore::with_budget(&budget),
             mermaid: MermaidStore::with_budget(&budget),
-            highlight: HighlightStore::new(),
+            highlight: HighlightStore::with_budget(&budget),
             media: MediaIslandStore::with_budget(&budget),
             budget,
         }
@@ -148,7 +147,7 @@ impl RichIslandHub {
         Self {
             math,
             mermaid: MermaidStore::with_budget(&budget),
-            highlight: HighlightStore::new(),
+            highlight: HighlightStore::with_budget(&budget),
             media: MediaIslandStore::new_silent_with_budget_for_test(&budget),
             budget,
         }
@@ -214,6 +213,13 @@ impl RichIslandHub {
             let current = self.math.resident_bytes();
             let target = current.saturating_sub(remaining_excess);
             let evicted = self.math.trim_to_bytes(target);
+            evicted_total = evicted_total.saturating_add(evicted);
+            remaining_excess = self.budget.over_budget_bytes();
+        }
+        if remaining_excess > 0 {
+            let current = self.highlight.resident_bytes();
+            let target = current.saturating_sub(remaining_excess);
+            let evicted = self.highlight.trim_to_bytes(target);
             evicted_total = evicted_total.saturating_add(evicted);
             remaining_excess = self.budget.over_budget_bytes();
         }
@@ -309,6 +315,7 @@ impl RichIslandHub {
         self.math.trim_idle_capacity();
         self.mermaid.trim_idle_capacity();
         self.highlight.trim_idle_capacity();
+        self.media.trim_idle_capacity();
     }
 }
 

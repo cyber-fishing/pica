@@ -332,6 +332,32 @@ fn cli_ui_status_value(state: &WorkbenchState, window_key: &str) -> serde_json::
         .values()
         .map(|w| w.sub.local_history.cached_body_bytes())
         .sum();
+    let sync_panel_snapshots_count: usize = state
+        .windows
+        .values()
+        .map(|w| w.sub.sync_panel.cached_snapshot_count())
+        .sum();
+    let sync_panel_snapshots_bytes: usize = state
+        .windows
+        .values()
+        .map(|w| w.sub.sync_panel.cached_snapshot_bytes())
+        .sum();
+    let open_documents_bytes: usize = state
+        .workspace
+        .open_documents()
+        .filter_map(|(id, _)| state.workspace.document(id))
+        .map(|doc| {
+            doc.text()
+                .len()
+                .saturating_add(doc.syntax().green_memory_bytes())
+        })
+        .sum();
+    let budget_snap = state.app.islands.budget.snapshot();
+    let gpu_stats = rune::ImageCache::gpu_stats();
+    let procwatch_gauges: std::collections::BTreeMap<String, i64> = procwatch::gauges()
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v))
+        .collect();
     let http_port = state
         .app
         .single_instance
@@ -372,7 +398,26 @@ fn cli_ui_status_value(state: &WorkbenchState, window_key: &str) -> serde_json::
             "physical_footprint_bytes": usage.footprint,
             "peak_physical_footprint_bytes": usage.footprint_peak,
             "history_ui_body_bytes": history_bytes,
-            "rich_island_cache_bytes": state.app.islands.budget.total_bytes(),
+            "rich_island_cache_bytes": budget_snap.total_bytes,
+            "rich_island_limit_bytes": budget_snap.limit_bytes,
+            "rich_island_breakdown": {
+                "media_bytes": budget_snap.media_bytes,
+                "math_bytes": budget_snap.math_bytes,
+                "mermaid_bytes": budget_snap.mermaid_bytes,
+                "pdf_bytes": budget_snap.pdf_bytes,
+                "highlight_bytes": budget_snap.highlight_bytes,
+            },
+            "sync_panel_snapshots_count": sync_panel_snapshots_count,
+            "sync_panel_snapshots_bytes": sync_panel_snapshots_bytes,
+            "open_documents_bytes": open_documents_bytes,
+            "rune_image_gpu": {
+                "resident_bytes": gpu_stats.resident_bytes,
+                "volatile_bytes": gpu_stats.volatile_bytes,
+                "tail_bytes": gpu_stats.tail_bytes,
+                "textures": gpu_stats.textures,
+                "unmanaged_bytes": gpu_stats.unmanaged_bytes,
+            },
+            "procwatch_gauges": procwatch_gauges,
         },
         "active_surface": active_surface,
         "active_document": active_doc_path,

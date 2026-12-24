@@ -542,4 +542,14 @@ impl MediaIslandStore {
                     )
             })
     }
+
+    /// Releases idle queue capacity during Rune window rest without evicting
+    /// active rendered images or probed header dimensions.
+    pub(crate) fn trim_idle_capacity(&self) {
+        let mut inner = lock(&self.shared.inner);
+        let target = inner.queued_fetches.len().max(8);
+        if inner.queued_fetches.capacity() > target.saturating_mul(2) {
+            inner.queued_fetches.shrink_to(target);
+        }
+    }
 }

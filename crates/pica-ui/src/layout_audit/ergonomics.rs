@@ -32,7 +32,7 @@ pub(super) fn audit_ui_ergonomics(
     audit_rich_editor_ergonomics(all, live, vp_rect, report);
     audit_active_code_block_ergonomics(live, by_path, report);
     audit_design_system_invariants(live, report);
-    audit_live_rich_object_contracts(live, by_path, report);
+    audit_live_rich_object_contracts(all, live, by_path, report);
 }
 
 /// E1. Document reading/editing columns must never be choked by cosmetic side margins.
@@ -451,15 +451,18 @@ fn audit_design_system_invariants(live: &[&ElementInfo], report: &mut LayoutAudi
 
 /// E5. Live rich-object interaction contracts:
 ///     - Every mounted image object toolbar (`rich-obj-bar-*image-*`) must expose
-///       `[Copy Image]`, `[Copy Source]`, and `[Export]` actions together.
+///       `[Copy Image]`, `[Copy Source]`, and `[Export]` actions together. Hover-revealed
+///       buttons sit at `opacity == 0.0` at rest (`group_opacity(0.0, 1.0)`), so mounted
+///       actions are checked over `all` (`!e.exiting`) rather than `live`.
 ///     - When a rendered image (`*-image`) lives inside a Live rich object card,
 ///       no sibling text inside that same card may leak raw `![...](...)` syntax.
 fn audit_live_rich_object_contracts(
+    all: &[ElementInfo],
     live: &[&ElementInfo],
     by_path: &HashMap<&str, &ElementInfo>,
     report: &mut LayoutAuditReport,
 ) {
-    for &bar in live {
+    for bar in all.iter().filter(|e| !e.exiting) {
         let bk = key_of(bar);
         let Some(stem) = bk.strip_prefix("rich-obj-bar-") else {
             continue;
@@ -471,8 +474,8 @@ fn audit_live_rich_object_contracts(
         let expected_copy_src = format!("rich-obj-copy-{stem}");
         let expected_export = format!("rich-obj-export-{stem}");
         let has_key = |needle: &str| {
-            live.iter()
-                .any(|e| is_descendant_of(&e.path, &bar.path) && key_of(e) == needle)
+            all.iter()
+                .any(|e| !e.exiting && is_descendant_of(&e.path, &bar.path) && key_of(e) == needle)
         };
         for (action_name, needle) in [
             ("copy-image", expected_copy_img.as_str()),
