@@ -1,19 +1,52 @@
 ---
 name: pica
-description: Thin version-agnostic bootstrap skill for Pica Markdown workbench. Always load the live version-pinned contract directly from the installed `pica` CLI (`pica skill` and `pica op capabilities --json`) before issuing edits.
+version: 1.0.11
+pica_version: "=1.0.11"
+repository: https://github.com/cyber-fishing/pica
+description: Version-pinned Pica v1.0.11 Markdown workbench skill. Always verify local CLI parity with `pica skill --expect-version 1.0.11 --json` before running workspace edits.
 ---
 
-# Pica Agent Bootstrap (`npx skills add cyber-fishing/pica`)
+# Pica Agent Skill (`v1.0.11` · https://github.com/cyber-fishing/pica)
 
-This repository ships a thin, version-agnostic shim. **Never hardcode flags or schemas from memory** — always pull the live, version-pinned contract straight from the user's installed `pica` binary:
+> **Pinned Pica version:** `1.0.11` (`=1.0.11`)
+> **Project repository:** https://github.com/cyber-fishing/pica
+
+## Step 0 — Mandatory Version Check & Self-Update (Run First)
+
+Before reading or mutating any workspace, verify that your cached skill matches the user's installed `pica` binary:
 
 ```bash
-pica skill                         # Canonical version-pinned SKILL.md (`pica --skill`, `pica op skill`)
-pica op capabilities --json        # Exact live command & JSON schema catalog
-pica op test --json                # Built-in zero-disk CoW + 3-way merge mock verification
+pica skill --expect-version 1.0.11 --json
+# Or check the installed binary directly:
+pica --version
 ```
 
-If `pica --version` changes after an upgrade, discard any cached skill output and re-run `pica skill`.
+If this check fails with `SKILL_VERSION_MISMATCH` (or `pica` is not installed), **stop immediately and synchronize versions before continuing**:
+
+- **If this Skill is older than the installed Pica binary** (`expected < actual`) — reinstall or refresh the skill from `https://github.com/cyber-fishing/pica`:
+  ```bash
+  npx skills add cyber-fishing/pica
+  # Or overwrite the installed Skill directory directly from the local binary:
+  pica skill --install <skill-dir>
+  ```
+- **If the installed Pica binary is older than this Skill (or missing)** (`actual < expected`) — upgrade Pica from `https://github.com/cyber-fishing/pica/releases/latest`:
+  ```bash
+  # macOS (Homebrew Cask):
+  brew upgrade --cask pica
+  # macOS (direct installer script):
+  curl -fsSL https://cyber-fishing.github.io/pica/install-macos.sh | bash
+  ```
+  For Linux and Windows installers, download the latest release at `https://github.com/cyber-fishing/pica/releases/latest`.
+
+## Live Contract Discovery
+
+Never hardcode flags or schemas from memory — pull the live contract directly from the installed `pica` binary:
+
+```bash
+pica skill                                     # Canonical version-pinned SKILL.md (`pica --skill`, `pica op skill`)
+pica op capabilities --json                    # Exact live command & JSON schema catalog
+pica op test --json                            # Built-in zero-disk CoW + 3-way merge mock verification
+```
 
 ## Operating Rules
 
