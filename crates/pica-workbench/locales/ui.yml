@@ -25,9 +25,6 @@ desk:
   return_actions:
     en: "Back to actions"
     zh-CN: "返回操作"
-  tasks:
-    en: "Tasks"
-    zh-CN: "任务中心"
   table:
     en: "Table"
     zh-CN: "表格"
@@ -43,9 +40,6 @@ desk:
   actions:
     en: "Actions"
     zh-CN: "操作"
-  close:
-    en: "Close actions"
-    zh-CN: "收起操作"
   search:
     en: "Search actions…"
     zh-CN: "搜索操作…"
@@ -70,9 +64,6 @@ desk:
   review:
     en: "Review changes"
     zh-CN: "审阅修改"
-  artifacts:
-    en: "Artifact history"
-    zh-CN: "产物历史"
   focus:
     en: "Focus writing"
     zh-CN: "专注写作"
@@ -85,18 +76,6 @@ desk:
   permission:
     en: "Agent access"
     zh-CN: "Agent 权限"
-  locked:
-    en: "Read only"
-    zh-CN: "只读"
-  inline:
-    en: "Inline review"
-    zh-CN: "行内审阅"
-  required:
-    en: "Approval required"
-    zh-CN: "需确认"
-  auto:
-    en: "Auto-apply"
-    zh-CN: "自动应用"
   clear:
     en: "Back to suggested actions"
     zh-CN: "返回常用操作"
@@ -997,9 +976,6 @@ search:
   end_comparison:
     en: "End comparison"
     zh-CN: "结束并读"
-  originals:
-    en: "Original files"
-    zh-CN: "原始文件"
   more_hits:
     en: "Show more matches (%{count})"
     zh-CN: "展开其余 %{count} 处"
@@ -1314,15 +1290,6 @@ review:
   reject_all:
     en: "Reject all"
     zh-CN: "全部拒绝"
-  inline_summary_one_file:
-    en: "%{client} edited this document · %{count} changes"
-    zh-CN: "%{client} 编辑了此文档 · %{count} 处改动"
-  inline_summary_multi_file:
-    en: "%{client} edited %{files} files · %{count} changes"
-    zh-CN: "%{client} 编辑了 %{files} 篇文档 · %{count} 处改动"
-  inline_this_file:
-    en: "This file: %{count}"
-    zh-CN: "本篇 %{count} 处"
   inline_prev:
     en: "Previous change"
     zh-CN: "上一处改动"
@@ -1335,21 +1302,12 @@ review:
   inline_undo:
     en: "Discard"
     zh-CN: "放弃"
-  inline_keep_file:
-    en: "Accept file"
-    zh-CN: "采纳本篇"
   inline_keep_all:
     en: "Accept all"
     zh-CN: "全部采纳"
   inline_revert_all:
     en: "Discard all"
     zh-CN: "全部放弃"
-  inline_open_overview:
-    en: "Overview"
-    zh-CN: "总览"
-  inline_edits_badge:
-    en: "%{client} · %{count} edits"
-    zh-CN: "%{client} · %{count} 处编辑"
   inline_mode_inline:
     en: "Editorial"
     zh-CN: "文中修订"
@@ -1467,15 +1425,6 @@ review:
   kind_image:
     en: "Image"
     zh-CN: "图片"
-  cow_branches_badge:
-    en: "%{count} CoW branch(es)"
-    zh-CN: "%{count} 个 CoW 副本"
-  cow_merge_all:
-    en: "Merge"
-    zh-CN: "合并审阅"
-  cow_discard_all:
-    en: "Discard"
-    zh-CN: "丢弃副本"
   conflicts_badge:
     en: "%{count} conflict(s)"
     zh-CN: "%{count} 处冲突"
@@ -1494,9 +1443,6 @@ review:
   conflict_keep_both:
     en: "Keep both"
     zh-CN: "同时保留"
-  proposals_inline_badge:
-    en: "%{count} staged action(s)"
-    zh-CN: "%{count} 项待确认变更"
   empty:
     en: "No Agent changes are waiting for review."
     zh-CN: "没有等待审阅的 Agent 更改。"
@@ -4945,9 +4891,6 @@ tasks:
   actor_agent:
     en: "Agent"
     zh-CN: "Agent"
-  running_background_more:
-    en: "+%{count} more running"
-    zh-CN: "另有 %{count} 项任务进行中"
   aggregate_active:
     en: "%{count} active"
     zh-CN: "%{count} 项进行中"
@@ -5053,9 +4996,6 @@ tasks:
   cancel:
     en: "Cancel task"
     zh-CN: "取消任务"
-  close:
-    en: "Close"
-    zh-CN: "关闭"
   retry:
     en: "Retry"
     zh-CN: "重试"
@@ -6917,9 +6857,6 @@ plugins_runtime:
   approval_hash_changed:
     en: "Script content changed since prior approval! Prior high-risk grants were invalidated and must be re-verified."
     zh-CN: "检测到插件脚本内容在历史授权后发生变化！此前的高危权限已自动失效，必须重新确认。"
-  verified_facts_heading:
-    en: "Host-Verified Facts"
-    zh-CN: "宿主核验事实"
   verified_badge:
     en: "Verified by Pica"
     zh-CN: "Pica 已核验"
@@ -6962,12 +6899,6 @@ plugins_runtime:
   deny_btn:
     en: "Deny"
     zh-CN: "拒绝"
-  approve_btn:
-    en: "Approve"
-    zh-CN: "批准"
-  approve_settling:
-    en: "Approve (%{ms} ms)"
-    zh-CN: "批准 (%{ms} ms)"
   panel_tab:
     en: "Plugins"
     zh-CN: "插件"
@@ -7100,9 +7031,6 @@ plugins_runtime:
   plugins_external_description:
     en: "Dormant-first external scripts and panels from plugins/ or .pica-plugins/ with capability trust verification."
     zh-CN: "从 plugins/ 或工作区 .pica-plugins/ 静态发现的休眠优先外部插件，受内容哈希信任门控保护。"
-  plugins_external_empty:
-    en: "No external plugins discovered in plugins/ or .pica-plugins/."
-    zh-CN: "未在 plugins/ 或 .pica-plugins/ 中发现外部插件。"
   doctor_summary_ok:
     en: "Plugin health: %{healthy} healthy · %{disabled} disabled"
     zh-CN: "插件体检：%{healthy} 项正常 · %{disabled} 项已停用"
