@@ -373,7 +373,8 @@ fn launcher_settings_view(
 ) -> El {
     let menubar = menubar_section(state, wk, theme, overlays);
     let backup = crate::workbench_chrome::build_backup_settings_card(window_view, wk, theme);
-    let settings_body = crate::settings_host::panel_view_with_backup(window_view, cx, wk, backup);
+    let settings_body =
+        crate::settings_host::panel_view_with_backup(window_view, cx, wk, backup, true);
     let root_el = col()
         .key("workbench")
         .label("Pica settings")

@@ -428,32 +428,14 @@ pub(super) fn panel(
     } else {
         tr("desk.document")
     };
-    let header = row()
-        .w_full()
-        .items_center()
-        .gap(6.)
-        .h(36.)
-        .pl(3.)
-        .child(
-            text(title)
-                .font(t.heading_sm)
-                .color(t.ink)
-                .grow(1.)
-                .min_w(0.)
-                .truncate(),
-        )
-        .child(
-            button_base("desk-close", tr("desk.close"), t)
-                .size(26., 26.)
-                .center()
-                .radius(5.)
-                .hover(t.hover)
-                .on_press(wk.on_win_tx(|w, tx| {
-                    w.outline_inspector_open = false;
-                    tx.focus(w.active_editor_key(), false);
-                }))
-                .child(icon(&glyphs::CLOSE, 13.).color(t.muted)),
-        );
+    let header = row().w_full().items_center().gap(6.).h(36.).pl(3.).child(
+        text(title)
+            .font(t.heading_sm)
+            .color(t.ink)
+            .grow(1.)
+            .min_w(0.)
+            .truncate(),
+    );
     let panel = col()
         .key("actions-panel")
         .w_full()

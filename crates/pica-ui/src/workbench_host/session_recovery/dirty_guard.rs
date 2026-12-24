@@ -167,7 +167,11 @@ pub(crate) fn resolve_unsaved_prompt(
         return;
     };
     match choice {
-        UnsavedPromptChoice::Cancel => {}
+        UnsavedPromptChoice::Cancel => {
+            state.with_window_mut(window_key, |w| {
+                crate::window::shortcuts::restore_surface_focus(w, tx);
+            });
+        }
         UnsavedPromptChoice::Save => {
             let _ = state
                 .app

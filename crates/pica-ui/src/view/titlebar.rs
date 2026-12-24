@@ -201,16 +201,17 @@ pub(super) fn titlebar(
             if window_view.window.sub.session_mode.is_workspace() {
                 tr_row = tr_row.child(crate::window::new_window_button(theme));
             }
-            tr_row
-                .child(crate::window::comments_inspector_button(
+            if !inspector_open {
+                tr_row = tr_row.child(crate::window::comments_inspector_button(
                     comments_open,
                     open_comments_count,
                     theme,
-                ))
-                .child(crate::window::outline_inspector_button(
-                    inspector_open,
-                    theme,
-                ))
+                ));
+            }
+            tr_row.child(crate::window::outline_inspector_button(
+                inspector_open,
+                theme,
+            ))
         })
         .build(&kit)
 }

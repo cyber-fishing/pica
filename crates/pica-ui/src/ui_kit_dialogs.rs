@@ -104,6 +104,7 @@ pub(crate) fn mount_dialog_tx<S: 'static>(
         .open(true)
         .width(width)
         .body_padded(true)
+        .close_button(false)
         .child(body)
         .footer(footer)
         .on_close_tx(on_close);

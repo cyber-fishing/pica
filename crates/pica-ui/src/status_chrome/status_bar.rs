@@ -15,7 +15,7 @@ use rune_kit::{
 use super::notifications::{
     NotificationCenterHost, notice_severity_style, notification_center_popover_view,
 };
-use super::task_center::{TaskCenterHost, task_activity_summary};
+use super::task_center::{TaskCenterHost, TaskFilter, task_activity_summary};
 use super::{
     BADGE_COUNT_CAP, ICON_BOT, ICON_INBOX, ICON_PENCIL, ICON_REFRESH, ResultAction,
     STATUS_AGENT_LOCK_KEY, STATUS_BAR_HEIGHT, STATUS_BAR_KEY, STATUS_COMPACT_WIDTH,
@@ -173,6 +173,8 @@ impl Default for StatusBarProps {
 pub(crate) enum StatusAction {
     /// Save the active document immediately (clicking Unsaved / Failed save badge).
     SaveActiveDocument,
+    /// Open disk-conflict comparison dialog (clicking Conflict save badge).
+    CompareConflict,
     /// Toggle left sidebar visibility (`Mod+Shift+B`).
     ToggleSidebar,
     /// Open or focus the Workspace Problems page.
@@ -211,6 +213,8 @@ pub(crate) enum StatusAction {
     ClearCompletedTasks,
     /// Expand or collapse error/warning details for a task row.
     ToggleTaskDetails(TaskId),
+    /// Switch the active Task Center quick-filter category.
+    SetTaskFilter(TaskFilter),
     /// Execute a completed task's or toast's [`ResultAction`].
     RunResultAction(ResultAction),
 }
@@ -258,6 +262,11 @@ pub(crate) fn status_bar_view<S: 'static>(
     let writing = props.compact_writing;
     if let Some(save_kind) = props.document_save {
         let cb_save = on_action.clone();
+        let click_action = if save_kind == SaveIndicatorKind::Conflict {
+            StatusAction::CompareConflict
+        } else {
+            StatusAction::SaveActiveDocument
+        };
         bar = bar.child(save_status_view(
             "status-document-label".to_owned(),
             save_kind,
@@ -265,7 +274,7 @@ pub(crate) fn status_bar_view<S: 'static>(
             compact,
             theme,
             Some(move |s: &mut S, tx: &mut Tx| {
-                cb_save(s, StatusAction::SaveActiveDocument, tx);
+                cb_save(s, click_action.clone(), tx);
             }),
         ));
     }

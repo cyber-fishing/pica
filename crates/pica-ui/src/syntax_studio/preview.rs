@@ -444,6 +444,7 @@ fn custom_syntax_preview_card<S: 'static>(
         let select_id = rule_id.clone();
 
         let card = render_custom_block_card_rich::<S>(
+            "syntax-studio-",
             format!("syntax-studio-custom-block-{idx}"),
             matched,
             &compiled,

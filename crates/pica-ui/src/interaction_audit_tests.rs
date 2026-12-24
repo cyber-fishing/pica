@@ -936,7 +936,8 @@ fn wave2_548_settings_and_overlays_never_leak_keys_to_background_doc() {
     rt.press_key(Key::Backspace);
     rt.press_key(Key::Enter);
     rt.press_key(Key::Text(" ".to_owned()));
-    rt.click_frame("settings-close");
+    assert!(!rt.has_key("settings-close"));
+    rt.click_frame("close-surface-tab-page:settings");
     assert!(!rt.main_win().settings_panel.is_open());
 
     assert_docs_unchanged(&rt, &before, "settings modal typing & escape");

@@ -19,13 +19,14 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use pica_workbench::plugin_doctor::{CapabilityRisk, describe_permission, request_risk_level};
 use pica_workbench::plugin_security::{
     ApprovalReason, ManifestPermissionRequest, PluginApprovalRecord, PluginApprovalStore,
     PluginSecurityError, TrustDecision,
 };
 use rune::{El, Key, KeyEvent, Tx, col, el, row, spacer, text};
 
-use crate::i18n::{tr, tr_fmt};
+use crate::i18n::{current_locale, tr, tr_fmt};
 use crate::theme::WorkbenchTheme;
 use crate::ui_kit::{Tone, action_chip_tx, notice_banner, status_badge, sunken_card};
 
@@ -38,7 +39,9 @@ pub(crate) const APPROVAL_VERIFIED_KEY: &str = "plugin-approval-verified-facts";
 pub(crate) const APPROVAL_SELF_DESC_KEY: &str = "plugin-approval-self-desc";
 pub(crate) const APPROVAL_HASH_BANNER_KEY: &str = "plugin-approval-hash-changed-banner";
 pub(crate) const APPROVAL_APPROVE_BTN_KEY: &str = "plugin-approval-approve-btn";
+pub(crate) const APPROVAL_ALLOW_ONCE_BTN_KEY: &str = "plugin-approval-allow-once-btn";
 pub(crate) const APPROVAL_DENY_BTN_KEY: &str = "plugin-approval-deny-btn";
+pub(crate) const APPROVAL_TECH_TOGGLE_KEY: &str = "plugin-approval-tech-toggle";
 
 /// Keyboard action produced by inspecting a key press while [`PluginApprovalModalState`] is open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -158,6 +161,8 @@ pub(crate) struct PluginApprovalModalState {
     pub(crate) settle: SettleGuard,
     /// Optional pending command ID to resume once approved.
     pub(crate) pending_command: Option<String>,
+    /// Whether raw SHA-256 hashes, bundle path, and permission tokens are expanded.
+    pub(crate) show_technical_details: bool,
 }
 
 impl PluginApprovalModalState {
@@ -203,7 +208,13 @@ impl PluginApprovalModalState {
             approved_content_hash,
             settle: SettleGuard::new(now_clock),
             pending_command,
+            show_technical_details: reason == ApprovalReason::ContentHashChanged,
         })
+    }
+
+    /// Toggles disclosure of raw SHA-256 hashes, bundle path, and permission IDs.
+    pub(crate) fn toggle_technical_details(&mut self) {
+        self.show_technical_details = !self.show_technical_details;
     }
 
     /// Advances the [`SettleGuard`] clock during `poll()` and schedules a
@@ -236,16 +247,10 @@ impl PluginApprovalModalState {
         }
     }
 
-    /// Attempts to persist approval into `store`.
+    /// Grants a session-only approval in memory (not persisted to disk).
     ///
-    /// Returns `Ok(false)` without mutating `store` if [`SettleGuard`] is still
-    /// active, guaranteeing premature clicks or `Enter` keys can never grant
-    /// high-risk permissions.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`PluginSecurityError`] if validation or atomic persistence fails.
-    pub(crate) fn try_approve(
+    /// Returns `Ok(false)` while [`SettleGuard`] is still active.
+    pub(crate) fn try_approve_once(
         &self,
         store: &mut PluginApprovalStore,
     ) -> Result<bool, PluginSecurityError> {
@@ -262,22 +267,53 @@ impl PluginApprovalModalState {
             now_secs,
         );
         store.record_approval(record)?;
+        Ok(true)
+    }
+
+    /// Attempts to persist permanent approval into `store`.
+    ///
+    /// Returns `Ok(false)` without mutating `store` if [`SettleGuard`] is still
+    /// active, guaranteeing premature clicks or `Enter` keys can never grant
+    /// high-risk permissions.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PluginSecurityError`] if validation or atomic persistence fails.
+    pub(crate) fn try_approve(
+        &self,
+        store: &mut PluginApprovalStore,
+    ) -> Result<bool, PluginSecurityError> {
+        if !self.try_approve_once(store)? {
+            return Ok(false);
+        }
         store.save()?;
         Ok(true)
     }
 }
 
-/// Renders the `DecisionCard` permission approval modal using opaque `ui_kit`
-/// surfaces (strictly zero `.backdrop_blur(...)`).
+/// Renders the tightened `#583` `DecisionCard` permission approval modal:
+/// highlights **Who** is requesting, **What capabilities** (in plain language),
+/// **Impact scope & risk tier**, collapsible technical proof, and 3 explicit
+/// decisions (**Deny / Allow once / Always allow**).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn decision_card_modal<S: 'static>(
     modal: &PluginApprovalModalState,
     theme: WorkbenchTheme,
+    on_allow_once: impl Fn(&mut S, &mut Tx) + Clone + 'static,
     on_approve: impl Fn(&mut S, &mut Tx) + Clone + 'static,
     on_deny: impl Fn(&mut S, &mut Tx) + Clone + 'static,
+    on_toggle_tech: impl Fn(&mut S, &mut Tx) + Clone + 'static,
 ) -> El {
     let remaining_ms = modal.settle.remaining_ms();
     let settled = remaining_ms == 0;
     let hash_changed = modal.reason == ApprovalReason::ContentHashChanged;
+    let risk = request_risk_level(&modal.request);
+    let risk_tone = match risk {
+        CapabilityRisk::High => Tone::Danger,
+        CapabilityRisk::Medium => Tone::Warning,
+        CapabilityRisk::Low => Tone::Subtle,
+    };
+    let locale = current_locale();
 
     let mut verified_box = col()
         .key(APPROVAL_VERIFIED_KEY)
@@ -289,7 +325,7 @@ pub(crate) fn decision_card_modal<S: 'static>(
         .fill(theme.paper)
         .border_sides(
             [0.0, 0.0, 0.0, 2.0],
-            if hash_changed {
+            if hash_changed || risk == CapabilityRisk::High {
                 theme.error.alpha(0.75)
             } else {
                 theme.accent.alpha(0.65)
@@ -300,94 +336,148 @@ pub(crate) fn decision_card_modal<S: 'static>(
                 .w_full()
                 .min_w(0.0)
                 .items_center()
-                .gap(8.0)
+                .gap(6.0)
                 .child(
-                    text(tr("plugins_runtime.verified_facts_heading"))
+                    text(tr("plugins_runtime.capabilities_heading"))
                         .font(theme.label_sm)
                         .color(theme.ink)
                         .truncate()
                         .shrink(),
                 )
                 .child(spacer())
+                .child(status_badge(tr(risk.label_key()), risk_tone, theme))
                 .child(status_badge(
                     tr("plugins_runtime.verified_badge"),
-                    if hash_changed {
-                        Tone::Danger
-                    } else {
-                        Tone::Accent
-                    },
+                    Tone::Subtle,
                     theme,
                 )),
-        )
-        .child(fact_item(
-            tr("plugins_runtime.plugin_id_label"),
-            modal.plugin_id.clone(),
-            true,
-            theme,
-        ))
-        .child(fact_item(
-            tr("plugins_runtime.plugin_root_label"),
-            modal.plugin_root.display().to_string(),
-            true,
-            theme,
-        ))
-        .child(fact_item(
-            tr("plugins_runtime.content_hash_label"),
-            modal.current_content_hash.clone(),
-            true,
-            theme,
-        ));
+        );
 
-    if let Some(prev) = &modal.approved_content_hash
-        && hash_changed
-    {
-        verified_box = verified_box.child(fact_item(
-            tr("plugins_runtime.previous_hash_label"),
-            prev.clone(),
-            true,
-            theme,
-        ));
+    let perms_to_show = if modal.missing_permissions.is_empty() {
+        &modal.request.permissions
+    } else {
+        &modal.missing_permissions
+    };
+    for perm_id in perms_to_show {
+        let cap = describe_permission(perm_id, locale);
+        let bullet_color = match cap.risk {
+            CapabilityRisk::High => theme.error,
+            CapabilityRisk::Medium => theme.warning,
+            CapabilityRisk::Low => theme.muted,
+        };
+        verified_box = verified_box.child(
+            row()
+                .w_full()
+                .min_w(0.0)
+                .items_start()
+                .gap(6.0)
+                .child(
+                    text("•")
+                        .font(theme.detail)
+                        .color(bullet_color)
+                        .shrink_by(0.0),
+                )
+                .child(
+                    text(cap.summary)
+                        .font(theme.detail)
+                        .color(theme.ink)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .wrap_anywhere(),
+                ),
+        );
     }
 
-    if !modal.missing_permissions.is_empty() {
-        verified_box = verified_box.child(fact_item(
-            tr("plugins_runtime.requested_permissions_label"),
-            modal.missing_permissions.join(", "),
-            true,
-            theme,
-        ));
+    let scope_rows: [(&'static str, &[String]); 4] = [
+        (
+            "plugins_runtime.requested_domains_label",
+            &modal.missing_domains,
+        ),
+        ("plugins_runtime.requested_dirs_label", &modal.missing_dirs),
+        (
+            "plugins_runtime.requested_commands_label",
+            &modal.missing_commands,
+        ),
+        (
+            "plugins_runtime.requested_secrets_label",
+            &modal.missing_secrets,
+        ),
+    ];
+    if scope_rows.iter().any(|(_, items)| !items.is_empty()) {
+        let mut scope_col = col().w_full().min_w(0.0).pt(4.0).gap(4.0).child(
+            text(tr("plugins_runtime.scope_heading"))
+                .font(theme.caption_strong)
+                .color(theme.muted),
+        );
+        for (label_key, items) in scope_rows {
+            if !items.is_empty() {
+                scope_col =
+                    scope_col.child(fact_item(tr(label_key), items.join(", "), true, theme));
+            }
+        }
+        verified_box = verified_box.child(scope_col);
     }
-    if !modal.missing_domains.is_empty() {
-        verified_box = verified_box.child(fact_item(
-            tr("plugins_runtime.requested_domains_label"),
-            modal.missing_domains.join(", "),
-            true,
-            theme,
-        ));
-    }
-    if !modal.missing_dirs.is_empty() {
-        verified_box = verified_box.child(fact_item(
-            tr("plugins_runtime.requested_dirs_label"),
-            modal.missing_dirs.join(", "),
-            true,
-            theme,
-        ));
-    }
-    if !modal.missing_commands.is_empty() {
-        verified_box = verified_box.child(fact_item(
-            tr("plugins_runtime.requested_commands_label"),
-            modal.missing_commands.join(", "),
-            true,
-            theme,
-        ));
-    }
-    if !modal.missing_secrets.is_empty() {
-        verified_box = verified_box.child(fact_item(
-            tr("plugins_runtime.requested_secrets_label"),
-            modal.missing_secrets.join(", "),
-            true,
-            theme,
-        ));
+
+    let tech_label = tr(if modal.show_technical_details {
+        "plugins_runtime.hide_tech_details"
+    } else {
+        "plugins_runtime.show_tech_details"
+    });
+    verified_box = verified_box.child(row().w_full().pt(2.0).child(action_chip_tx(
+        APPROVAL_TECH_TOGGLE_KEY,
+        tech_label,
+        Tone::Subtle,
+        false,
+        false,
+        theme,
+        move |s, tx| on_toggle_tech(s, tx),
+    )));
+
+    if modal.show_technical_details {
+        let mut tech = col()
+            .key("plugin-approval-tech-details")
+            .w_full()
+            .min_w(0.0)
+            .pt(4.0)
+            .gap(5.0)
+            .border_sides([1.0, 0.0, 0.0, 0.0], theme.rule.alpha(0.5))
+            .child(fact_item(
+                tr("plugins_runtime.plugin_id_label"),
+                modal.plugin_id.clone(),
+                true,
+                theme,
+            ))
+            .child(fact_item(
+                tr("plugins_runtime.plugin_root_label"),
+                modal.plugin_root.display().to_string(),
+                true,
+                theme,
+            ))
+            .child(fact_item(
+                tr("plugins_runtime.content_hash_label"),
+                modal.current_content_hash.clone(),
+                true,
+                theme,
+            ));
+        if let Some(prev) = &modal.approved_content_hash
+            && hash_changed
+        {
+            tech = tech.child(fact_item(
+                tr("plugins_runtime.previous_hash_label"),
+                prev.clone(),
+                true,
+                theme,
+            ));
+        }
+        if !perms_to_show.is_empty() {
+            tech = tech.child(fact_item(
+                tr("plugins_runtime.requested_permissions_label"),
+                perms_to_show.join(", "),
+                true,
+                theme,
+            ));
+        }
+        verified_box = verified_box.child(tech);
     }
 
     let self_desc_text = if modal.plugin_description.trim().is_empty() {
@@ -418,14 +508,6 @@ pub(crate) fn decision_card_modal<S: 'static>(
                 )),
         )
         .child(
-            text(modal.plugin_name.clone())
-                .font(theme.caption_strong)
-                .color(theme.ink)
-                .w_full()
-                .min_w(0.0)
-                .wrap_anywhere(),
-        )
-        .child(
             text(self_desc_text)
                 .font(theme.detail)
                 .color(theme.muted)
@@ -451,23 +533,32 @@ pub(crate) fn decision_card_modal<S: 'static>(
     }
     body = body.child(verified_box).child(self_desc_box);
 
-    let approve_label = if settled {
-        tr("plugins_runtime.approve_btn")
+    let once_label = if settled {
+        tr("plugins_runtime.allow_once_btn")
     } else {
         tr_fmt!(
-            "plugins_runtime.approve_settling",
+            "plugins_runtime.allow_once_settling",
             ms => remaining_ms;
-            "Approve"
+            "Allow once"
         )
     };
-    let approve_cb = on_approve.clone();
+    let approve_label = if settled {
+        tr("plugins_runtime.always_allow_btn")
+    } else {
+        tr_fmt!(
+            "plugins_runtime.always_allow_settling",
+            ms => remaining_ms;
+            "Always allow"
+        )
+    };
+    let once_cb = on_allow_once;
+    let approve_cb = on_approve;
     let deny_cb = on_deny.clone();
     let footer = row()
         .w_full()
         .min_w(0.0)
         .items_center()
         .gap(8.0)
-        .child(spacer())
         .child(action_chip_tx(
             APPROVAL_DENY_BTN_KEY,
             tr("plugins_runtime.deny_btn"),
@@ -476,6 +567,16 @@ pub(crate) fn decision_card_modal<S: 'static>(
             false,
             theme,
             move |s, tx| deny_cb(s, tx),
+        ))
+        .child(spacer())
+        .child(action_chip_tx(
+            APPROVAL_ALLOW_ONCE_BTN_KEY,
+            once_label,
+            Tone::Neutral,
+            false,
+            !settled,
+            theme,
+            move |s, tx| once_cb(s, tx),
         ))
         .child(action_chip_tx(
             APPROVAL_APPROVE_BTN_KEY,
@@ -496,12 +597,25 @@ pub(crate) fn decision_card_modal<S: 'static>(
         .min_w(0.0)
         .gap(3.0)
         .child(
-            text(tr("plugins_runtime.approval_title"))
-                .font(theme.heading_sm)
-                .color(theme.ink)
+            row()
                 .w_full()
                 .min_w(0.0)
-                .wrap_anywhere(),
+                .items_center()
+                .gap(8.0)
+                .child(
+                    text(tr("plugins_runtime.approval_title"))
+                        .font(theme.heading_sm)
+                        .color(theme.ink)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .wrap_anywhere(),
+                )
+                .child(
+                    text(format!("{} · {}", modal.plugin_name, modal.plugin_id))
+                        .font(theme.mono_xs)
+                        .color(theme.muted)
+                        .shrink(),
+                ),
         )
         .child(
             text(tr("plugins_runtime.approval_subtitle"))

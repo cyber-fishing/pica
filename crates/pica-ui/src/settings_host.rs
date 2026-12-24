@@ -175,6 +175,7 @@ pub(crate) fn panel_view_with_backup(
     cx: &mut Cx<WorkbenchState>,
     key: &str,
     backup_card: Option<El>,
+    show_close_button: bool,
 ) -> El {
     let window_key = key.to_owned();
     let close_key = key.to_owned();
@@ -205,6 +206,7 @@ pub(crate) fn panel_view_with_backup(
             &state.window.settings_panel,
             cx,
             backup_card,
+            show_close_button,
             move |state, tx| close_settings(state, &close_key, tx),
             move |state| {
                 state

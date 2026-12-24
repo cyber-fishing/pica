@@ -19,6 +19,7 @@ use super::{FollowLinkCallback, render_custom_inline_text, render_markdown_snipp
 /// `Cmd/Ctrl+Click` link navigation callbacks.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_custom_block_card_rich<S: 'static>(
+    key_prefix: &str,
     key: String,
     matched: &CustomBlockMatch,
     compiled: &CompiledSyntaxRules,
@@ -108,7 +109,7 @@ pub(crate) fn render_custom_block_card_rich<S: 'static>(
 
         let mut header_left = if box_style.collapsible {
             button_base(
-                format!("custom-syntax-card-toggle-{block_idx}"),
+                format!("{key_prefix}custom-syntax-card-toggle-{block_idx}"),
                 title_str.clone(),
                 theme,
             )
@@ -141,7 +142,7 @@ pub(crate) fn render_custom_block_card_rich<S: 'static>(
             )));
 
         let mut header_row = row()
-            .key(format!("custom-syntax-card-header-{block_idx}"))
+            .key(format!("{key_prefix}custom-syntax-card-header-{block_idx}"))
             .w_full()
             .min_w(0.0)
             .items_center()
@@ -152,7 +153,7 @@ pub(crate) fn render_custom_block_card_rich<S: 'static>(
             let edit_label = crate::i18n::tr("custom_syntax.edit_block_source");
             header_row = header_row.child(
                 button_base(
-                    format!("custom-syntax-card-edit-{block_idx}"),
+                    format!("{key_prefix}custom-syntax-card-edit-{block_idx}"),
                     edit_label.clone(),
                     theme,
                 )
@@ -172,14 +173,16 @@ pub(crate) fn render_custom_block_card_rich<S: 'static>(
     if !is_collapsed && !matched.body.trim().is_empty() {
         if use_columns {
             let mut cols_row = row()
-                .key(format!("custom-syntax-card-cols-{block_idx}"))
+                .key(format!("{key_prefix}custom-syntax-card-cols-{block_idx}"))
                 .w_full()
                 .min_w(0.0)
                 .items_start()
                 .gap(16.0);
             for (col_idx, slice) in matched.column_slices.iter().enumerate() {
                 let mut col_el = col()
-                    .key(format!("custom-syntax-card-col-{block_idx}-{col_idx}"))
+                    .key(format!(
+                        "{key_prefix}custom-syntax-card-col-{block_idx}-{col_idx}"
+                    ))
                     .grow(1.0)
                     .min_w(0.0)
                     .py(2.0);

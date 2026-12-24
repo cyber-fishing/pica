@@ -774,8 +774,9 @@ fn task_center_page_dismiss_and_clear_buttons_work_in_headless_runtime() {
     assert!(rt.find(&format!("task-dismiss-{}", t1.id.0)).is_none());
     assert!(rt.find(&format!("task-dismiss-{}", t2.id.0)).is_some());
 
-    // Close tab via Close button -> remaining reviewed task auto-cleans.
-    rt.click("task-center-close");
+    // Task Center Tab has zero in-page close button (D1); Escape / tab bar closes it.
+    assert!(rt.find("task-center-close").is_none());
+    rt.key(rune::KeyEvent::from(rune::Key::Escape));
     settle(&mut rt);
     assert!(!rt.state.tasks.is_open());
     assert!(rt.state.tasks.history().is_empty());

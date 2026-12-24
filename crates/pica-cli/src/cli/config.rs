@@ -66,6 +66,12 @@ pub enum PluginsAction {
         #[arg(value_name = "ID")]
         id: String,
     },
+    /// Inspect manifest integrity, runtime availability, permissions, contributions, and circuit-breaker health.
+    Doctor {
+        /// Optional workspace directory to also scan `.pica-packs/` and `.pica-plugins/`.
+        #[arg(long, value_name = "DIR")]
+        workspace: Option<PathBuf>,
+    },
 }
 
 /// Arguments of `pica style`.

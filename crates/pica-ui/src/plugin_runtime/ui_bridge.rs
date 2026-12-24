@@ -485,13 +485,16 @@ pub(crate) fn render_panel_error_card<S: 'static>(
 }
 
 /// Wraps an external plugin's native `@rune/ui` `El` subtree inside Pica's
-/// Plugin Panel header with live status badge and quick Reload / Disable actions.
+/// Plugin Panel header with live status badge and optional Reload / Disable
+/// actions (`show_header_actions = false` when an embedded error card already
+/// provides Reload / Disable, preventing D22 duplicate action buttons).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_plugin_panel_frame<S: 'static>(
     plugin_id: &str,
     panel_title: &str,
     version: &str,
     is_awake: bool,
+    show_header_actions: bool,
     body: El,
     theme: WorkbenchTheme,
     on_reload: impl Fn(&mut S, &mut Tx) + 'static,
@@ -534,30 +537,32 @@ pub(crate) fn render_plugin_panel_frame<S: 'static>(
         )
         .child(status_badge(badge_text, badge_tone, theme));
 
-    let actions = row()
-        .w_full()
-        .min_w(0.0)
-        .items_center()
-        .gap(6.0)
-        .child(action_chip_tx(
-            format!("{PLUGIN_PANEL_RELOAD_BTN_KEY}-hdr-{plugin_id}"),
-            tr("plugins_runtime.panel_reload"),
-            Tone::Neutral,
-            false,
-            false,
-            theme,
-            on_reload,
-        ))
-        .child(spacer())
-        .child(action_chip_tx(
-            format!("{PLUGIN_PANEL_DISABLE_BTN_KEY}-hdr-{plugin_id}"),
-            tr("plugins_runtime.panel_disable"),
-            Tone::Subtle,
-            false,
-            false,
-            theme,
-            on_disable,
-        ));
+    let actions = show_header_actions.then(|| {
+        row()
+            .w_full()
+            .min_w(0.0)
+            .items_center()
+            .gap(6.0)
+            .child(action_chip_tx(
+                format!("{PLUGIN_PANEL_RELOAD_BTN_KEY}-hdr-{plugin_id}"),
+                tr("plugins_runtime.panel_reload"),
+                Tone::Neutral,
+                false,
+                false,
+                theme,
+                on_reload,
+            ))
+            .child(spacer())
+            .child(action_chip_tx(
+                format!("{PLUGIN_PANEL_DISABLE_BTN_KEY}-hdr-{plugin_id}"),
+                tr("plugins_runtime.panel_disable"),
+                Tone::Subtle,
+                false,
+                false,
+                theme,
+                on_disable,
+            ))
+    });
 
     col()
         .key(PLUGIN_PANEL_ROOT_KEY)
@@ -567,7 +572,7 @@ pub(crate) fn render_plugin_panel_frame<S: 'static>(
         .py(8.0)
         .gap(8.0)
         .child(header)
-        .child(actions)
+        .children(actions)
         .child(el().w_full().h(1.0).fill(theme.rule.alpha(0.6)))
         .child(body)
 }

@@ -15,7 +15,13 @@ fn writing_defaults_and_keyboard_return_paths() {
     let mut rt = note(1380.);
     let id = rt.active_doc();
     let before = rt.doc_text(id);
-    for key in ["navigation-column", "activity-bar", "workbench-menubar"] {
+    for key in [
+        "navigation-column",
+        "activity-bar",
+        "workbench-menubar",
+        "desk-tasks",
+        "desk-close",
+    ] {
         assert!(!rt.has_key(key), "{key}");
     }
     for key in [
@@ -23,7 +29,7 @@ fn writing_defaults_and_keyboard_return_paths() {
         "desk-comment",
         "desk-outline",
         "inspector-tab-bar",
-        "desk-tasks",
+        "status-tasks",
         "projection-control",
         "document-title",
     ] {
@@ -61,7 +67,7 @@ fn writing_defaults_and_keyboard_return_paths() {
     }));
     rt.click_settle("inspector-tab-actions");
     assert!(rt.main_win().search_host.outline().path().is_none());
-    rt.click_settle("desk-close");
+    rt.click_settle(INSPECTOR_TOGGLE_KEY);
     assert!(!rt.has_key("actions-panel"));
     // Mod+Shift+P opens the transient Command Palette without reopening the sidebar (#542).
     rt.press(cmd_shift_key('p'));
@@ -146,7 +152,7 @@ fn split_tools_follow_the_pane_clicked_including_the_inactive_view_menu() {
             .focused
     );
     rt.click_settle("inspector-tab-actions");
-    rt.click_settle("desk-close");
+    rt.click_settle(INSPECTOR_TOGGLE_KEY);
     assert!(!rt.has_key("actions-panel"));
     rt.press(cmd_shift_key('p'));
     assert!(rt.element(commands::QUERY_KEY).focused);
@@ -218,8 +224,11 @@ fn task_page_has_one_entry_and_keeps_disclosure_state_across_tabs() {
     tasks.finish(token, Completion::Succeeded, "done", vec![], []);
     let toggle = format!("task-details-toggle-{}", token.id.0);
     let actor = format!("task-actor-{}", token.id.0);
-    rt.click_settle("desk-tasks");
+    assert!(!rt.has_key("desk-tasks"));
+    assert!(rt.has_key("status-tasks"));
+    rt.click_settle("status-tasks");
     assert!(rt.has_key("task-center-page"));
+    assert!(!rt.has_key("task-center-close"));
     rt.click_settle(&toggle);
     assert!(rt.has_key(&actor));
     rt.click_settle(&format!("tab-{id:?}"));
@@ -228,8 +237,8 @@ fn task_page_has_one_entry_and_keeps_disclosure_state_across_tabs() {
     rt.click_settle("surface-tab-page:tasks");
     assert!(rt.has_key(&actor));
     rt.click_settle("close-surface-tab-page:tasks");
-    assert!(rt.has_key("desk-tasks") && !rt.has_key("status-tasks"));
-    rt.click_settle("desk-close");
+    assert!(!rt.has_key("desk-tasks") && rt.has_key("status-tasks"));
+    rt.click_settle(INSPECTOR_TOGGLE_KEY);
     assert!(rt.has_key("status-tasks"));
     rt.click_settle("status-tasks");
     assert!(rt.has_key("task-center-empty"));
@@ -304,7 +313,7 @@ fn issue_542_command_palette_vs_actions_panel_and_exact_focus_restoration() {
 
     // 2. Comments composer -> Find -> Esc returns focus directly to comment composer,
     //    and typing lands in the comment draft rather than the document body.
-    rt.click_settle("desk-close");
+    rt.click_settle(INSPECTOR_TOGGLE_KEY);
     rt.select_range(9..14);
     rt.press(cmd_shift_key('m'));
     rt.settle();

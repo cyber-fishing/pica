@@ -21,6 +21,7 @@
 mod forms;
 mod panel;
 mod panel_actions;
+mod panel_plugins;
 mod session;
 mod updates;
 mod view;

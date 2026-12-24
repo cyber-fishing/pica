@@ -38,6 +38,7 @@ pub(super) fn mount_discard_recovery_dialog(
     Dialog::new("recovery-discard-dialog", tr("recovery.discard_title"))
         .open(true)
         .width(440.0)
+        .close_button(false)
         .child(
             text(body)
                 .font(theme.ui)
@@ -155,12 +156,10 @@ pub(super) fn mount_unsaved_prompt_dialog(
     )
     .open(true)
     .width(460.0)
+    .close_button(false)
     .child(body)
     .footer(footer)
-    .on_close_tx(wk.on_win_tx(|w, tx| {
-        w.sub.unsaved_prompt = None;
-        crate::window::shortcuts::restore_surface_focus(w, tx);
-    }))
+    .on_close_tx(wk.on_tx(|s, k, tx| resolve_unsaved_prompt(s, k, UnsavedPromptChoice::Cancel, tx)))
     .build(&kit, overlays);
 }
 
@@ -441,39 +440,48 @@ pub(super) fn mount_plugin_approval_modal(
     theme: WorkbenchTheme,
     overlays: &mut Vec<El>,
 ) {
+    let k_once = wk.clone();
     let k_ok = wk.clone();
     let k_deny = wk.clone();
+    let k_tech = wk.clone();
+    let run_approval = |s: &mut WorkbenchState, key: &WinKey, persist: bool, tx: &mut Tx| {
+        let outcome = s.with_window_mut(key, |w| {
+            let active = w.sub.plugin_approval_modal.as_ref()?;
+            let res = if persist {
+                active.try_approve(w.sub.external_plugins.approvals_mut())
+            } else {
+                active.try_approve_once(w.sub.external_plugins.approvals_mut())
+            };
+            match res {
+                Ok(true) => {
+                    let plugin_id = active.plugin_id.clone();
+                    let pending = active.pending_command.clone();
+                    w.sub.plugin_approval_modal = None;
+                    w.sub
+                        .external_plugins
+                        .record_approval_decision(&plugin_id, true);
+                    crate::window::shortcuts::restore_surface_focus(w, tx);
+                    Some(Ok((plugin_id, pending)))
+                }
+                Ok(false) => None, // SettleGuard still active
+                Err(err) => Some(Err(err.to_string())),
+            }
+        });
+        match outcome.flatten() {
+            Some(Ok((plugin_id, Some(cmd_id)))) => {
+                s.invoke_external_plugin_command(key, &plugin_id, &cmd_id, tx);
+            }
+            Some(Ok((_, None))) | None => {}
+            Some(Err(msg)) => s.toast_error(key, msg, tx),
+        }
+    };
     overlays.push(crate::plugin_approval_ui::decision_card_modal::<
         WorkbenchState,
     >(
         modal,
         theme,
-        move |s, tx| {
-            let outcome = s.with_window_mut(&k_ok, |w| {
-                let active = w.sub.plugin_approval_modal.as_ref()?;
-                match active.try_approve(w.sub.external_plugins.approvals_mut()) {
-                    Ok(true) => {
-                        let plugin_id = active.plugin_id.clone();
-                        let pending = active.pending_command.clone();
-                        w.sub.plugin_approval_modal = None;
-                        w.sub
-                            .external_plugins
-                            .record_approval_decision(&plugin_id, true);
-                        crate::window::shortcuts::restore_surface_focus(w, tx);
-                        Some(Ok((plugin_id, pending)))
-                    }
-                    Ok(false) => None, // SettleGuard still active
-                    Err(err) => Some(Err(err.to_string())),
-                }
-            });
-            match outcome.flatten() {
-                Some(Ok((plugin_id, Some(cmd_id)))) => {
-                    s.invoke_external_plugin_command(&k_ok, &plugin_id, &cmd_id, tx);
-                }
-                Some(Ok((_, None))) | None => {}
-                Some(Err(msg)) => s.toast_error(&k_ok, msg, tx),
-            }
-        },
+        move |s, tx| run_approval(s, &k_once, false, tx),
+        move |s, tx| run_approval(s, &k_ok, true, tx),
         move |s, tx| {
             s.with_window_mut(&k_deny, |w| {
                 if let Some(modal) = w.sub.plugin_approval_modal.take() {
@@ -482,6 +490,13 @@ pub(super) fn mount_plugin_approval_modal(
                         .record_approval_decision(&modal.plugin_id, false);
                 }
                 crate::window::shortcuts::restore_surface_focus(w, tx);
+            });
+        },
+        move |s, _tx| {
+            s.with_window_mut(&k_tech, |w| {
+                if let Some(modal) = w.sub.plugin_approval_modal.as_mut() {
+                    modal.toggle_technical_details();
+                }
             });
         },
     ));

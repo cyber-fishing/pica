@@ -756,13 +756,12 @@ pub(crate) fn status_bar_section(
     let props = StatusBarProps {
         viewport_width: window.sub.viewport_width,
         actions_visible: crate::view::object_inspector_visible(window),
-        tasks_reachable: outline_inspector_visible(window)
-            || window
-                .sub
-                .dock
-                .panes
-                .values()
-                .any(|p| p.contains(&crate::dock::PaneTab::Tasks)),
+        tasks_reachable: window
+            .sub
+            .dock
+            .panes
+            .values()
+            .any(|p| p.contains(&crate::dock::PaneTab::Tasks)),
         document_save: save_kind,
         saved_elapsed,
         compact_writing: active.is_some_and(|id| crate::view::tab_is_title(window_view, id)),

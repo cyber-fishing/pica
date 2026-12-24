@@ -315,7 +315,7 @@ pub(super) fn render_dock_pane(
     let body = match active_tab {
         Some(crate::dock::PaneTab::Settings) => {
             let backup_card = build_backup_settings_card(window_view, wk, theme);
-            crate::settings_host::panel_view_with_backup(window_view, cx, wk, backup_card)
+            crate::settings_host::panel_view_with_backup(window_view, cx, wk, backup_card, false)
         }
         Some(crate::dock::PaneTab::SyntaxStudio) => {
             let avail_width = estimated_pane_width(window, Some(slot));
