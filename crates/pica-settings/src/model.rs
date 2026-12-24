@@ -2,6 +2,9 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+pub use crate::typography::{
+    FONT_FAMILY_MAX_BYTES, HeadingBadgeMode, LiveLineNumbersMode, TypographySettings,
+};
 use crate::{
     AccentPalette, AiPromptsSettings, CustomSyntaxSettings, GlossarySettings, SettingsError,
     SyntaxStylesSettings,
@@ -64,14 +67,6 @@ const PLUGIN_MIGRATIONS: &[(u32, &[&str])] = &[
         &["note_media", "github", "agent_review", "workspace_tools"],
     ),
 ];
-
-const fn default_page_margin() -> f32 {
-    PAGE_MARGIN_DEFAULT
-}
-
-const fn default_max_line_width() -> f32 {
-    MAX_LINE_WIDTH_DEFAULT
-}
 
 const fn current_version() -> u32 {
     SETTINGS_VERSION
@@ -742,109 +737,6 @@ pub enum ThemeSetting {
     /// Follow the operating system's current light or dark appearance.
     #[serde(rename = "system")]
     System,
-}
-
-/// Maximum byte length of a configured font family name or fallback list.
-pub const FONT_FAMILY_MAX_BYTES: usize = 160;
-
-/// Typography settings shared by every editor pane.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct TypographySettings {
-    /// Body font size in logical pixels (10–32).
-    pub font_size: f32,
-    /// Line height as a multiple of font size (1.2–2.2).
-    pub line_height: f32,
-    /// Space after top-level paragraphs/blocks in logical pixels (0–32).
-    pub paragraph_spacing: f32,
-    /// Space between nonblank leaves of one block in logical pixels (0–32).
-    pub leaf_spacing: f32,
-    /// Extra advance after each grapheme except the last, in logical pixels
-    /// (0–4). This changes shaping, wrapping and hit-testing together.
-    pub letter_spacing: f32,
-    /// Horizontal inner margin between the editor pane border and text column (12–180).
-    #[serde(default = "default_page_margin")]
-    pub page_margin: f32,
-    /// Maximum reading column width in logical pixels (480–2400).
-    #[serde(default = "default_max_line_width")]
-    pub max_line_width: f32,
-    /// Optional preferred proportional body font family or CSS-style fallback list.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub font_family: Option<String>,
-    /// Optional preferred monospace font family or CSS-style fallback list.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub mono_font_family: Option<String>,
-}
-
-impl Default for TypographySettings {
-    fn default() -> Self {
-        Self {
-            font_size: FONT_SIZE_DEFAULT,
-            line_height: 1.6,
-            paragraph_spacing: 6.0,
-            leaf_spacing: 3.0,
-            letter_spacing: 0.0,
-            page_margin: PAGE_MARGIN_DEFAULT,
-            max_line_width: MAX_LINE_WIDTH_DEFAULT,
-            font_family: None,
-            mono_font_family: None,
-        }
-    }
-}
-
-fn validate_font_family(field: &'static str, family: &Option<String>) -> Result<(), SettingsError> {
-    let Some(raw) = family.as_deref() else {
-        return Ok(());
-    };
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err(SettingsError::InvalidValue {
-            field,
-            reason: "font family must not be blank when set",
-        });
-    }
-    if trimmed.len() > FONT_FAMILY_MAX_BYTES {
-        return Err(SettingsError::InvalidValue {
-            field,
-            reason: "font family must be at most 160 bytes",
-        });
-    }
-    if trimmed.chars().any(char::is_control) {
-        return Err(SettingsError::InvalidValue {
-            field,
-            reason: "font family must not contain control characters",
-        });
-    }
-    Ok(())
-}
-
-impl SettingsSectionModel for TypographySettings {
-    const KEY: &'static str = "typography";
-
-    fn validate(&self) -> Result<(), SettingsError> {
-        #[rustfmt::skip]
-        let ranges = [
-            ("typography.font_size", self.font_size, FONT_SIZE_MIN, FONT_SIZE_MAX),
-            ("typography.line_height", self.line_height, LINE_HEIGHT_MIN, LINE_HEIGHT_MAX),
-            ("typography.paragraph_spacing", self.paragraph_spacing, PARAGRAPH_SPACING_MIN, PARAGRAPH_SPACING_MAX),
-            ("typography.leaf_spacing", self.leaf_spacing, LEAF_SPACING_MIN, LEAF_SPACING_MAX),
-            ("typography.letter_spacing", self.letter_spacing, LETTER_SPACING_MIN, LETTER_SPACING_MAX),
-            ("typography.page_margin", self.page_margin, PAGE_MARGIN_MIN, PAGE_MARGIN_MAX),
-            ("typography.max_line_width", self.max_line_width, MAX_LINE_WIDTH_MIN, MAX_LINE_WIDTH_MAX),
-        ];
-        for (field, value, min, max) in ranges {
-            if !value.is_finite() || value < min || value > max {
-                return Err(SettingsError::OutOfRange {
-                    field,
-                    value,
-                    min,
-                    max,
-                });
-            }
-        }
-        validate_font_family("typography.font_family", &self.font_family)?;
-        validate_font_family("typography.mono_font_family", &self.mono_font_family)
-    }
 }
 
 #[cfg(test)]

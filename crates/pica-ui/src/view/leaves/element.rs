@@ -98,6 +98,8 @@ pub(in crate::view) fn leaf_element(
     source_bookmarked_lines: &[usize],
     user_sans_family: Option<&str>,
     heading_fold: Option<heading::HeadingFoldSlot<'_>>,
+    heading_badge_mode: pica_settings::HeadingBadgeMode,
+    rail_visible: bool,
 ) -> El {
     let LeafDisplay {
         text: content,
@@ -474,6 +476,8 @@ pub(in crate::view) fn leaf_element(
             leaf_revealed,
             window_key,
             heading_fold,
+            heading_badge_mode,
+            rail_visible,
         )
     } else if is_live
         && !in_quote

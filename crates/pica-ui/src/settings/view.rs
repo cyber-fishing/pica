@@ -222,6 +222,11 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
                 .child(crate::style_customizer::syntax_studio_typography_link_card(
                     theme,
                     Rc::clone(&lens),
+                ))
+                .child(super::typography_rail::margin_rail_controls(
+                    panel,
+                    theme,
+                    Rc::clone(&lens),
                 ));
             body = body.child(wide_typography_card);
         }

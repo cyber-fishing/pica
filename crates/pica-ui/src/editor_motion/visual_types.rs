@@ -391,6 +391,8 @@ pub(super) fn visual_layout_fingerprint(state: &impl WorkbenchRead) -> u64 {
         t.letter_spacing.to_bits().hash(&mut hasher);
         t.page_margin.to_bits().hash(&mut hasher);
         t.max_line_width.to_bits().hash(&mut hasher);
+        t.live_line_numbers.hash(&mut hasher);
+        t.heading_badge.hash(&mut hasher);
         t.font_family.hash(&mut hasher);
         t.mono_font_family.hash(&mut hasher);
     });

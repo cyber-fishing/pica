@@ -3,7 +3,7 @@
 #[allow(unused_imports)]
 use super::super::{blocks::*, chrome_tabs::*, launcher::*, leaves::*, *};
 #[allow(unused_imports)]
-use super::{canvas::*, chrome::*, popovers::*, virtualized::*};
+use super::{canvas::*, chrome::*, margin_rail::*, popovers::*, virtualized::*};
 
 /// Shared block-level memoization engine used by both [`virtualized_document`]
 /// and [`semantic_document`], ensuring 100% identical bypass rules and cache
@@ -256,7 +256,6 @@ pub(super) fn memoized_block_row(
     let source_start_row =
         (!is_live).then(|| document.text().offset_to_point(block_range.start).row);
     let heading_fold_sig = shared.collapsed_sections.heading_memo_sig(block_index);
-    let is_foldable_heading = heading_fold_sig.is_some();
     let block_bookmark_sig = if shared.resolved_bookmarks.is_empty() {
         None
     } else {
@@ -284,7 +283,6 @@ pub(super) fn memoized_block_row(
             (is_table
                 || is_code_block
                 || has_nested_code
-                || is_foldable_heading
                 || matches!(kind, Some(pica_markdown::SyntaxKind::Callout)))
             .then(|| document.revision().get()),
         ),
@@ -304,6 +302,10 @@ pub(super) fn memoized_block_row(
             is_callout_toggled,
             heading_fold_sig,
             block_bookmark_sig,
+            matches!(kind, Some(pica_markdown::SyntaxKind::Heading)).then_some((
+                shared.typography.heading_badge,
+                shared.page_rail.rail_visible,
+            )),
         ),
         (
             shared.theme_epoch,
@@ -417,7 +419,9 @@ pub(in crate::view) fn semantic_document(
             is_focused_pane && !snapshot.policy.is_read_only(),
             theme,
         );
-        blocks = blocks.child(
+        blocks = blocks.child(pad_for_margin_rail(
+            format!("{key_prefix}rail-pad-frontmatter"),
+            shared.page_rail,
             col()
                 .key(format!("{key_prefix}document-frontmatter-card"))
                 .motion(rune::Spring::NONE)
@@ -426,7 +430,8 @@ pub(in crate::view) fn semantic_document(
                 .w_full()
                 .pb(shared.typography.paragraph_spacing.max(0.0))
                 .child(card),
-        );
+            true,
+        ));
     }
 
     state
@@ -505,6 +510,19 @@ pub(in crate::view) fn semantic_document(
                 }
             },
         );
+        let block_el = wrap_block_with_margin_rail(
+            &wk,
+            key_prefix,
+            document,
+            block.index,
+            stable_id,
+            &block.range,
+            snapshot.policy,
+            &shared,
+            theme,
+            caret_in_block,
+            block_el,
+        );
         prev_buf_end = block_upper;
         blocks = blocks.child(block_el);
     }
@@ -518,14 +536,19 @@ pub(in crate::view) fn semantic_document(
         let trailing_preedit = (!caret_rendered).then_some(ctx.preedit).flatten();
         let source_line_number =
             (!is_live).then(|| document.text().offset_to_point(doc_end).row as usize + 1);
-        blocks = blocks.child(trailing_caret_element(
-            key_prefix,
-            trailing_preedit,
-            trailing_caret,
-            snapshot.policy,
-            theme,
-            &ctx.sheet,
-            source_line_number,
+        blocks = blocks.child(pad_for_margin_rail(
+            format!("{key_prefix}rail-pad-trailing"),
+            shared.page_rail,
+            trailing_caret_element(
+                key_prefix,
+                trailing_preedit,
+                trailing_caret,
+                snapshot.policy,
+                theme,
+                &ctx.sheet,
+                source_line_number,
+            ),
+            true,
         ));
     }
     blocks

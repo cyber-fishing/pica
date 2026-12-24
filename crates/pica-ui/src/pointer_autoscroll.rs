@@ -396,14 +396,16 @@ pub(crate) fn is_overlay_above_drag(key: &str) -> bool {
 /// overlay sitting above a document leaf that owns its own pointer clicks (#550).
 #[must_use]
 pub(crate) fn is_opaque_above_leaf(key: &str) -> bool {
-    const PREFIXES: &str = "inline-math- heading-level- source-line-gutter- code-line-gutter- \
+    const PREFIXES: &str = "inline-math- heading-level- heading-badge-slot- heading-fold- \
+        heading-fold-slot- heading-folded-pill- block-bookmark- live-line-rail- \
+        source-line-gutter- code-line-gutter- \
         math-eq-num- math-export-png- footnote-ref- glossary-term- glossary-card- glossary-toggle- \
         glossary-edit- definition-popover code-copy-btn- code-lang-btn- code-lang-popover \
         html-details- math-live-preview- agent-hunk- agent-inline- agent-proposal- \
         agent-conflict- agent-cow- agent-staged- rich-obj- task-checkbox- rich-table- \
         table- diag-squiggle- spell-quickfix- media- rich-media- frontmatter- find- toast- \
         image-resize- callout- style-studio- mermaid- custom-syntax- oversized-notice- \
-        command-palette quick-open";
+        outline-inspector inspector-content actions-panel command-palette quick-open";
     let (_, base) = split_pane_prefix(key);
     PREFIXES
         .split_ascii_whitespace()

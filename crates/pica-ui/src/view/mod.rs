@@ -490,36 +490,6 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
     rune_kit::root(workbench, overlays).on_paste_content(input::paste_content::<WorkbenchState>)
 }
 
-/// Computes `(horiz_pad, outer_max_w, avail_width)` for a document pane of width `pane_w`
-/// from the user's configured [`pica_settings::TypographySettings`] (`page_margin` and `max_line_width`).
-#[must_use]
-pub(crate) fn compute_page_column_geometry(
-    pane_w: f32,
-    typography: &pica_settings::TypographySettings,
-) -> (f32, f32, f32) {
-    let desired_margin = typography.page_margin.clamp(
-        pica_settings::PAGE_MARGIN_MIN,
-        pica_settings::PAGE_MARGIN_MAX,
-    );
-    let max_content_w = typography.max_line_width.clamp(
-        pica_settings::MAX_LINE_WIDTH_MIN,
-        pica_settings::MAX_LINE_WIDTH_MAX,
-    );
-    let font_size = typography
-        .font_size
-        .clamp(pica_settings::FONT_SIZE_MIN, pica_settings::FONT_SIZE_MAX);
-    // Cosmetic side margins must never starve the reading/editing column below a
-    // font-scaled comfortable measure (~34em, clamped to 520..=680pt and capped
-    // by `max_content_w`). On split or narrowed panes margins collapse smoothly
-    // down to 16pt instead of eating half the pane and chopping code/prose.
-    let comfortable_content = (font_size * 34.0).clamp(520.0, 680.0).min(max_content_w);
-    let max_pad_for_content = ((pane_w - comfortable_content) * 0.5).max(16.0);
-    let horiz_pad = desired_margin.min(max_pad_for_content);
-    let outer_max_w = max_content_w + horiz_pad * 2.0;
-    let avail_width = (pane_w - horiz_pad * 2.0).min(max_content_w).max(160.0);
-    (horiz_pad, outer_max_w, avail_width)
-}
-
 /// A transient visual leaf. Its text is immediately consumed by Rune's text
 /// element; it is never stored as the editor's text truth.
 struct LeafDisplay {

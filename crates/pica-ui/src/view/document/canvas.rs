@@ -386,8 +386,15 @@ fn document_view_inner(
 
     let editor_pane_w = crate::workbench_chrome::estimated_pane_width(state.window, pane_slot);
     let typography = crate::settings_host::applied_typography(state);
-    let (horiz_pad, outer_max_w, _avail_content_w) =
-        compute_page_column_geometry(editor_pane_w, &typography);
+    let page_rail = if state.window.syntax_studio.is_open() {
+        crate::layout_engine::ResolvedPageRail::solve(
+            editor_pane_w,
+            &typography,
+            ProjectionPolicy::RawSource,
+        )
+    } else {
+        crate::layout_engine::ResolvedPageRail::solve(editor_pane_w, &typography, projection)
+    };
 
     if studio_preview {
         return col()
@@ -536,16 +543,17 @@ fn document_view_inner(
     if is_focused_pane {
         editor = editor.autofocus();
     }
-    // Body reading width and page side margins are controlled exclusively from
-    // Settings -> Typography (`typography.page_margin` / `typography.max_line_width`, #538).
+    // Body reading width, side margins, and left source line rail are solved once
+    // by `ResolvedPageRail` with zero secondary clamping (#538, #594).
     let reading_col = col()
         .key(format!("{key_prefix}document-reading-column"))
         .motion(rune::Spring::NONE)
         .instant_changes()
         .w_full()
         .min_w(0.0)
-        .max_w(outer_max_w)
-        .px(horiz_pad)
+        .max_w(page_rail.outer_max_w)
+        .pl(page_rail.left_outer_pad)
+        .pr(page_rail.right_outer_pad)
         .pt(32.0)
         // Generous typewriter bottom breathing room so writing at the end
         // of a document glides naturally instead of pinning against the bezel.

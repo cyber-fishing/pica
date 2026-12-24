@@ -1,4 +1,5 @@
 use super::*;
+use pica_markdown::{CustomBlockRule, CustomInlineRule};
 
 #[test]
 fn line_height_never_overlaps_even_under_extreme_inline_and_heading_scales() {
@@ -320,5 +321,87 @@ fn calm_default_syntax_palette_preserves_contrast_hierarchy_and_neutral_prose() 
                 "callout {family:?} (dark={dark}) contrast {ratio:.2} < 4.5"
             );
         }
+    }
+}
+
+#[test]
+fn page_rail_enforces_zero_jitter_and_narrow_backoff_across_modes() {
+    use pica_editor::ProjectionPolicy;
+    use pica_settings::LiveLineNumbersMode;
+
+    for viewport_w in [460.0_f32, 540.0, 640.0, 900.0, 1280.0, 1800.0] {
+        for page_margin in [16.0_f32, 44.0, 96.0, 140.0] {
+            for max_line_width in [480.0_f32, 688.0, 1080.0] {
+                let mut t_off = TypographySettings {
+                    page_margin,
+                    max_line_width,
+                    live_line_numbers: LiveLineNumbersMode::Off,
+                    ..TypographySettings::default()
+                };
+                let r_off =
+                    ResolvedPageRail::solve(viewport_w, &t_off, ProjectionPolicy::LiveWysiwyg);
+                t_off.live_line_numbers = LiveLineNumbersMode::FocusHover;
+                let r_focus =
+                    ResolvedPageRail::solve(viewport_w, &t_off, ProjectionPolicy::LiveWysiwyg);
+                t_off.live_line_numbers = LiveLineNumbersMode::SubtleAlways;
+                let r_always =
+                    ResolvedPageRail::solve(viewport_w, &t_off, ProjectionPolicy::LiveWysiwyg);
+
+                assert!(
+                    (r_always.content_x - r_off.content_x).abs() < 0.01
+                        && (r_focus.content_x - r_off.content_x).abs() < 0.01,
+                    "zero-jitter violated at vw={viewport_w}, pm={page_margin}, mlw={max_line_width}: off={} always={}",
+                    r_off.content_x,
+                    r_always.content_x
+                );
+                assert!(
+                    (r_always.content_w - r_off.content_w).abs() < 0.01,
+                    "content width shifted when toggling rail: off={} always={}",
+                    r_off.content_w,
+                    r_always.content_w
+                );
+                if r_always.rail_visible {
+                    assert!(r_always.content_w >= 420.0);
+                    assert!(r_always.left_outer_pad >= 8.0);
+                }
+            }
+        }
+    }
+
+    // RawSource already has its full per-line source gutter so Live rail stays off.
+    let t_always = TypographySettings {
+        live_line_numbers: LiveLineNumbersMode::SubtleAlways,
+        ..TypographySettings::default()
+    };
+    let raw = ResolvedPageRail::solve(1280.0, &t_always, ProjectionPolicy::RawSource);
+    assert!(!raw.rail_visible);
+    assert_eq!(raw.rail_total(), 0.0);
+}
+
+#[test]
+fn layout_margin_sniper_finds_zero_negative_safety_margins_and_anchor_stays_in_first_line() {
+    let report = super::sniper::run_layout_margin_sniper(0x594_2026_u64, 6, 12, 5);
+    assert!(report.evaluated >= 200, "sniper must explore broadly");
+    assert!(
+        report.global_min_margin >= 0.0,
+        "Layout Margin Sniper discovered negative safety margin {:.3} on {:?}",
+        report.global_min_margin,
+        report.top_tightest.first()
+    );
+
+    // Explicitly verify `anchor_top_offset` sits strictly inside `collapsed_mt + padding_y + line_px`.
+    let sheet = DocumentStyleSheet::default_for_theme(WorkbenchTheme::new(false));
+    for lvl in 1..=4 {
+        let hb = sheet.heading(lvl);
+        let mt = hb.collapsed_margin_top(false, sheet.paragraph.margin_bottom);
+        let y = hb.anchor_top_offset(16.0, mt);
+        assert!(
+            y >= mt + hb.padding_y,
+            "anchor must not float in top margin"
+        );
+        assert!(
+            y + 16.0 <= mt + hb.padding_y + hb.font.line_px() + 0.01,
+            "anchor must stay within first heading line"
+        );
     }
 }

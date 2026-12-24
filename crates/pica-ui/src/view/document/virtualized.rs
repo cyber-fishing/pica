@@ -3,7 +3,7 @@
 #[allow(unused_imports)]
 use super::super::{blocks::*, chrome_tabs::*, launcher::*, leaves::*, *};
 #[allow(unused_imports)]
-use super::{canvas::*, chrome::*, popovers::*, semantic::*};
+use super::{canvas::*, chrome::*, margin_rail::*, popovers::*, semantic::*};
 
 /// Virtualized projection via `El::virtual_rows` for large documents (> 64 top-level blocks).
 /// Uses the exact same `render_semantic_block` pipeline as `semantic_document` so large
@@ -160,7 +160,9 @@ pub(in crate::view) fn virtualized_document(
             is_focused_pane && !policy.is_read_only(),
             theme,
         );
-        stack = stack.child(
+        stack = stack.child(pad_for_margin_rail(
+            format!("{key_prefix}rail-pad-frontmatter"),
+            shared_meta.page_rail,
             col()
                 .key(format!("{key_prefix}document-frontmatter-card"))
                 .motion(rune::Spring::NONE)
@@ -169,7 +171,8 @@ pub(in crate::view) fn virtualized_document(
                 .w_full()
                 .pb(shared_meta.typography.paragraph_spacing.max(0.0))
                 .child(card),
-        );
+            true,
+        ));
     }
 
     let caret_buffer = pane
@@ -457,24 +460,29 @@ pub(in crate::view) fn virtualized_document(
                     let active_pid = wv
                         .document_and_pane_in_slot(pane_slot, id)
                         .map(|(_, _, pid)| pid);
-                    return col()
-                        .w_full()
-                        .motion(rune::Spring::NONE)
-                        .instant_changes()
-                        .no_scroll_anchor()
-                        .child(trailing_caret_element(
-                            &pfx_build,
-                            if is_focused_pane && caret_on_trailing {
-                                active_pid.and_then(|pid| wv.composition_display_for(id, pid))
-                            } else {
-                                None
-                            },
-                            caret,
-                            policy,
-                            theme,
-                            &shared_for_build.sheet,
-                            source_line_number,
-                        ));
+                    return pad_for_margin_rail(
+                        format!("{pfx_build}rail-pad-trailing"),
+                        shared_for_build.page_rail,
+                        col()
+                            .w_full()
+                            .motion(rune::Spring::NONE)
+                            .instant_changes()
+                            .no_scroll_anchor()
+                            .child(trailing_caret_element(
+                                &pfx_build,
+                                if is_focused_pane && caret_on_trailing {
+                                    active_pid.and_then(|pid| wv.composition_display_for(id, pid))
+                                } else {
+                                    None
+                                },
+                                caret,
+                                policy,
+                                theme,
+                                &shared_for_build.sheet,
+                                source_line_number,
+                            )),
+                        true,
+                    );
                 }
                 let Some((doc, pane, pid)) = wv.document_and_pane_in_slot(pane_slot, id) else {
                     return col().w_full();
@@ -590,7 +598,7 @@ pub(in crate::view) fn virtualized_document(
                 };
 
                 let stable_id = wv.window.virtual_height_table.borrow().stable_id(id, index);
-                memoized_block_row(
+                let memo_el = memoized_block_row(
                     s,
                     wv.window,
                     doc,
@@ -605,6 +613,19 @@ pub(in crate::view) fn virtualized_document(
                     caret_in_block,
                     || format!("{pfx_build}mblk-{}-s{stable_id}", document_key(id)),
                     |_| build_row(),
+                );
+                wrap_block_with_margin_rail(
+                    &wk_build,
+                    &pfx_build,
+                    doc,
+                    index,
+                    stable_id,
+                    &top_range,
+                    policy,
+                    &shared_for_build,
+                    theme,
+                    caret_in_block,
+                    memo_el,
                 )
             },
         ),

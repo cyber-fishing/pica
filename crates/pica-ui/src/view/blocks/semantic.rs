@@ -95,8 +95,8 @@ pub(super) fn render_semantic_leaf(
             .py(hr.padding_y.max(4.0))
             .child(
                 el().w_full()
-                    .h(hr.border_bottom.max(1.0))
-                    .fill(hr.accent_color),
+                    .h(ctx.sheet.lines.thematic_break_thickness)
+                    .fill(ctx.sheet.lines.thematic_break_color),
             );
         return LeafRenderOutcome::Rendered(wrap_leaf(hr_el));
     }
