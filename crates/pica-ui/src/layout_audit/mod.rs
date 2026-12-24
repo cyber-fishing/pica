@@ -33,6 +33,7 @@ mod checks;
 mod control_hygiene;
 mod ergonomics;
 pub(crate) mod hierarchy;
+mod issue_594_tests;
 mod issue_596_tests;
 mod scenarios_document;
 mod scenarios_workbench;

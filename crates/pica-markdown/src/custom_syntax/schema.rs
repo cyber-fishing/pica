@@ -2,11 +2,12 @@
 //! files, global `settings.toml` (`pica-settings`), Live Preview, and export.
 
 use std::collections::HashSet;
-use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
 
 use super::check::check_syntax_rules;
+use super::manifest::{BorderLineStyle, EditSemantics};
+pub use super::match_types::{BlockAttributeOverrides, CustomBlockMatch, InlineRuleMatch};
 
 /// Standard workspace-root filename for project-local custom syntax rules.
 pub const WORKSPACE_SYNTAX_FILE: &str = ".pica-syntax.toml";
@@ -222,6 +223,15 @@ pub struct CustomInlineRule {
     /// Strategy used when exporting to Markdown/HTML/PDF.
     #[serde(default)]
     pub export: InlineExportStrategy,
+    /// Explicit Layer 1 controlled override escape hatch (`#594 §3`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub override_core: bool,
+    /// Target grammar ID in `COVERED_GRAMMAR_MANIFEST` when `override_core = true`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub override_target: Option<String>,
+    /// Live WYSIWYG cursor/editing semantics contract (`#594 §7 #3`).
+    #[serde(default)]
+    pub edit_semantics: EditSemantics,
 }
 
 impl Default for CustomInlineRule {
@@ -241,6 +251,9 @@ impl Default for CustomInlineRule {
             bold: Some(true),
             italic: None,
             export: InlineExportStrategy::Bold,
+            override_core: false,
+            override_target: None,
+            edit_semantics: EditSemantics::InlineEditableSpan,
         }
     }
 }
@@ -319,6 +332,30 @@ pub struct CustomBlockRule {
     /// Strategy used when exporting to Markdown/HTML/PDF.
     #[serde(default)]
     pub export: BlockExportStrategy,
+    /// Optional per-side border widths `[top, right, bottom, left]` (`#594 Phase 3`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub border_sides: Option<[f32; 4]>,
+    /// Declarative border stroke style (`solid`, `dashed`, `dotted`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub border_style: Option<BorderLineStyle>,
+    /// Optional forward auto-numbering counter name (e.g. `"theorem"`, `"lemma"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counter: Option<String>,
+    /// Optional heading level (`1..=6`) that resets `counter` and prefixes numbers (e.g. `2.1`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counter_reset_on: Option<u8>,
+    /// Optional read-only trailing QED symbol (e.g. `"□"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qed_symbol: Option<String>,
+    /// Explicit Layer 1 controlled override escape hatch (`#594 §3`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub override_core: bool,
+    /// Target grammar ID in `COVERED_GRAMMAR_MANIFEST` when `override_core = true`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub override_target: Option<String>,
+    /// Live WYSIWYG cursor/editing semantics contract (`#594 §7 #3`).
+    #[serde(default)]
+    pub edit_semantics: EditSemantics,
 }
 
 impl Default for CustomBlockRule {
@@ -350,6 +387,14 @@ impl CustomBlockRule {
             max_width: None,
             columns: Some(1),
             export: BlockExportStrategy::TitledSection,
+            border_sides: None,
+            border_style: None,
+            counter: None,
+            counter_reset_on: None,
+            qed_symbol: None,
+            override_core: false,
+            override_target: None,
+            edit_semantics: EditSemantics::InlineEditableSpan,
         }
     }
 
@@ -480,13 +525,10 @@ impl CustomSyntaxRuleSet {
         if !exists(seed) {
             return seed.to_owned();
         }
-        for idx in 2..=9999_u32 {
-            let cand = format!("{seed}-{idx}");
-            if !exists(&cand) {
-                return cand;
-            }
-        }
-        format!("{seed}-x")
+        (2..=9999_u32)
+            .map(|idx| format!("{seed}-{idx}"))
+            .find(|cand| !exists(cand))
+            .unwrap_or_else(|| format!("{seed}-x"))
     }
 
     /// Merges a global rule set with a workspace `.pica-syntax.toml` rule set.
@@ -567,95 +609,4 @@ fn merge_rules_by_id<T: Clone>(
         }
     }
     out
-}
-
-/// Optional per-instance block attribute overrides parsed from `{key=value ...}`
-/// on a custom block's opening fence line.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct BlockAttributeOverrides {
-    /// Overridden background color.
-    pub background: Option<String>,
-    /// Overridden border color.
-    pub border_color: Option<String>,
-    /// Overridden border radius.
-    pub border_radius: Option<f32>,
-    /// Overridden left accent bar color.
-    pub accent_bar_color: Option<String>,
-    /// Overridden top bar flag.
-    pub top_bar: Option<bool>,
-    /// Overridden vertical margin.
-    pub margin_y: Option<f32>,
-    /// Overridden horizontal padding.
-    pub padding_x: Option<f32>,
-    /// Overridden vertical padding.
-    pub padding_y: Option<f32>,
-    /// Overridden collapsible flag.
-    pub collapsible: Option<bool>,
-    /// Overridden default collapsed flag.
-    pub default_collapsed: Option<bool>,
-    /// Overridden max width.
-    pub max_width: Option<f32>,
-    /// Overridden columns count.
-    pub columns: Option<u8>,
-}
-
-impl BlockAttributeOverrides {
-    /// Applies these per-block overrides on top of a [`CustomBlockRule`], returning
-    /// the effective rule attributes for this block instance.
-    #[must_use]
-    pub fn apply_to(&self, rule: &CustomBlockRule) -> CustomBlockRule {
-        let mut out = rule.clone();
-        macro_rules! override_opt {
-            (clone: $($field:ident),+) => {
-                $(if self.$field.is_some() { out.$field.clone_from(&self.$field); })+
-            };
-            (copy: $($field:ident),+) => {
-                $(if self.$field.is_some() { out.$field = self.$field; })+
-            };
-        }
-        override_opt!(clone: background, border_color, accent_bar_color);
-        override_opt!(copy:
-            border_radius, top_bar, margin_y, padding_x, padding_y,
-            collapsible, default_collapsed, max_width, columns
-        );
-        out
-    }
-}
-
-/// One matched custom inline syntax span inside a text slice.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct InlineRuleMatch {
-    /// Index into the compiled inline rule list.
-    pub rule_index: usize,
-    /// Stable ID of the matching rule.
-    pub rule_id: String,
-    /// UTF-8 byte range of the full match (including delimiters) relative to the scanned slice.
-    pub full_range: Range<usize>,
-    /// UTF-8 byte range of the inner payload relative to the scanned slice.
-    pub content_range: Range<usize>,
-    /// Extracted inner display text (without custom delimiters).
-    pub inner_text: String,
-}
-
-/// One matched custom block construct spanning one or more top-level CST blocks.
-#[derive(Clone, Debug, PartialEq)]
-pub struct CustomBlockMatch {
-    /// Index into the compiled block rule list.
-    pub rule_index: usize,
-    /// Stable ID of the matching block rule.
-    pub rule_id: String,
-    /// Effective rule with any inline `{key=value}` overrides applied.
-    pub effective_rule: CustomBlockRule,
-    /// Inclusive starting top-level CST block index.
-    pub start_block_index: usize,
-    /// Inclusive ending top-level CST block index.
-    pub end_block_index: usize,
-    /// Full document byte range covered by this custom block.
-    pub byte_range: Range<usize>,
-    /// Optional block title parsed from the opening fence line.
-    pub title: String,
-    /// Clean body Markdown (excluding opening/closing fence lines).
-    pub body: String,
-    /// Column slices when `columns > 1` (single-element vec when single-column).
-    pub column_slices: Vec<String>,
 }

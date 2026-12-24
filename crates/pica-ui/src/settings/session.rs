@@ -327,6 +327,8 @@ impl super::panel::SettingsPanel {
             mcp.write_mode,
             typography.font_family,
             typography.mono_font_family,
+            typography.live_line_numbers,
+            typography.heading_badge,
         );
         for field in super::forms::TypographyField::ALL {
             let value = field.value(&edited.typography);

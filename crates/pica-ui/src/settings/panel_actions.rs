@@ -2,9 +2,9 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use pica_settings::{
-    AccentPalette, AiPromptsSettings, AutoSaveMode, FileOpenGesture, FileOpenLocation, Language,
-    LaunchBehavior, MarkdownViewMode, PromptTemplate, Settings, SettingsNotice, SpellCheckLevel,
-    ThemeSetting,
+    AccentPalette, AiPromptsSettings, AutoSaveMode, FileOpenGesture, FileOpenLocation,
+    HeadingBadgeMode, Language, LaunchBehavior, LiveLineNumbersMode, MarkdownViewMode,
+    PromptTemplate, Settings, SettingsNotice, SpellCheckLevel, ThemeSetting,
 };
 use pica_workbench::actions::rebindable_actions;
 use pica_workbench::plugin_host::PluginSummary;
@@ -185,6 +185,18 @@ impl SettingsPanel {
     ) -> bool {
         mutate(&mut Rc::make_mut(&mut self.draft).typography);
         self.typography_form.sync(&self.draft.typography);
+        self.preview_draft()
+    }
+
+    /// Selects the left-margin source line numbers mode and previews immediately (#594).
+    pub(crate) fn set_live_line_numbers(&mut self, mode: LiveLineNumbersMode) -> bool {
+        Rc::make_mut(&mut self.draft).typography.live_line_numbers = mode;
+        self.preview_draft()
+    }
+
+    /// Selects the heading level badge placement policy and previews immediately (#594).
+    pub(crate) fn set_heading_badge(&mut self, mode: HeadingBadgeMode) -> bool {
+        Rc::make_mut(&mut self.draft).typography.heading_badge = mode;
         self.preview_draft()
     }
 

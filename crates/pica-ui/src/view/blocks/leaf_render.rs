@@ -202,6 +202,8 @@ pub(super) fn render_default_leaf(
         &source_bookmarked_lines,
         ctx.typography.font_family.as_deref(),
         heading_fold,
+        ctx.typography.heading_badge,
+        ctx.page_rail.rail_visible,
     );
     if ctx.math_enabled
         && is_live
@@ -409,8 +411,11 @@ pub(super) fn finalize_block_wrapper(
         block_element = col()
             .w_full()
             .min_w(0.0)
-            .pl(14.0)
-            .border_sides([0.0, 0.0, 0.0, 2.0], theme.rule.alpha(0.6))
+            .pl(ctx.sheet.lines.details_indent)
+            .border_sides(
+                [0.0, 0.0, 0.0, ctx.sheet.lines.details_rail_thickness],
+                ctx.sheet.lines.details_rail_color,
+            )
             .child(block_element);
     }
     if is_live && !ctx.resolved_bookmarks.is_empty() {

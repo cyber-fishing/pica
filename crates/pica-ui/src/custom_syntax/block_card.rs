@@ -69,8 +69,18 @@ pub(crate) fn render_custom_block_card_rich<S: 'static>(
             card = card.border_sides([0.0, 0.0, 0.0, 2.0], bar_color);
         }
     } else if !use_columns {
+        let stroke_alpha = match box_style.border_style {
+            pica_markdown::BorderLineStyle::Solid => 1.0,
+            pica_markdown::BorderLineStyle::Dashed => 0.72,
+            pica_markdown::BorderLineStyle::Dotted => 0.56,
+        };
         if let Some(border_color) = box_style.border_color {
-            card = card.border(1.0, border_color);
+            let color = border_color.alpha(border_color.a * stroke_alpha);
+            if box_style.border_sides.iter().any(|&w| w > 0.0) {
+                card = card.border_sides(box_style.border_sides, color);
+            } else {
+                card = card.border(1.0, color);
+            }
         }
         if let Some(bar_color) = box_style.accent_bar_color {
             card = card.border_sides([0.0, 0.0, 0.0, 2.0], bar_color);

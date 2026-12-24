@@ -34,6 +34,7 @@ MAX_RAW_BLOCK_INDEX_CANVAS_KEY = 0
 MAX_SYNC_MATH_IN_BLOCKS = 0
 MAX_SNAPSHOT_CACHE_CLEAR_IN_IPC = 0
 MAX_UNCHECKED_REPLACE_FROM_DISK = 0
+MAX_HOVER_SHADOWS_GROUP_OPACITY = 0
 
 TEST_ONLY_DIRS = frozenset({"tests", "benches", "examples", "layout_audit"})
 TEST_ONLY_FILES = frozenset(
@@ -66,6 +67,8 @@ SYNC_MATH_IN_BLOCKS_RE = re.compile(
 )
 SNAPSHOT_CACHE_CLEAR_RE = re.compile(r"snapshot_cache\s*\.\s*borrow_mut\s*\(\s*\)\s*\.\s*clear\s*\(")
 REPLACE_FROM_DISK_RE = re.compile(r"\.\s*replace_from_disk\s*\(")
+HOVER_CALL_RE = re.compile(r"\.\s*hover\s*\(")
+CHILD_CALL_RE = re.compile(r"\.\s*child(?:ren)?\s*\(")
 
 
 @dataclass(frozen=True)
@@ -246,6 +249,33 @@ def scan_source(rel_path: str, raw_text: str) -> list[Finding]:
                 )
             )
 
+    # #594 §7 #4 static guard: `.hover(...)` on an element shadows `.group_opacity(...)`
+    # on any nested `.child(...)` / `.children(...)`; attach `.group_opacity(...)` directly
+    # to the hovered node instead.
+    for m in CHILD_CALL_RE.finditer(code_only):
+        open_paren = code_only.find("(", m.start())
+        child_body = extract_balanced_call(code_only, open_paren)
+        if ".group_opacity(" not in child_body:
+            continue
+        # Check whether the same statement chain (from last `;` to next `;`) calls `.hover(`
+        # outside the child call body.
+        stmt_start = code_only.rfind(";", 0, m.start()) + 1
+        stmt_end = code_only.find(";", open_paren + len(child_body))
+        if stmt_end == -1:
+            stmt_end = len(code_only)
+        outer_prefix = code_only[stmt_start : m.start()]
+        outer_suffix = code_only[open_paren + len(child_body) : stmt_end]
+        if HOVER_CALL_RE.search(outer_prefix) or HOVER_CALL_RE.search(outer_suffix):
+            ln = line_number_at(code_only, m.start())
+            findings.append(
+                Finding(
+                    rule="hover-shadows-group-opacity",
+                    rel_path=rel_path,
+                    line=ln,
+                    snippet=lines[ln - 1].strip() if ln <= len(lines) else "",
+                )
+            )
+
     return findings
 
 
@@ -275,6 +305,7 @@ def check_repo(
     max_sync_math_in_blocks: int = MAX_SYNC_MATH_IN_BLOCKS,
     max_snapshot_cache_clear_in_ipc: int = MAX_SNAPSHOT_CACHE_CLEAR_IN_IPC,
     max_unchecked_replace_from_disk: int = MAX_UNCHECKED_REPLACE_FROM_DISK,
+    max_hover_shadows_group_opacity: int = MAX_HOVER_SHADOWS_GROUP_OPACITY,
 ) -> tuple[bool, list[str]]:
     findings = scan_ui_crate(repo_root)
     by_rule: dict[str, list[Finding]] = {
@@ -288,6 +319,7 @@ def check_repo(
         "sync-math-in-blocks": [],
         "snapshot-cache-clear-in-ipc": [],
         "unchecked-replace-from-disk": [],
+        "hover-shadows-group-opacity": [],
     }
     for f in findings:
         by_rule[f.rule].append(f)
@@ -343,6 +375,11 @@ def check_repo(
             "#599",
             "Pair every `.replace_from_disk(...)` path with `invalidate_tracked_dependents` (or `notify_windows_doc_reloaded`) so TrackId-derived state never turns into zombies.",
         ),
+        "hover-shadows-group-opacity": (
+            max_hover_shadows_group_opacity,
+            "#594",
+            "Attach `.group_opacity(...)` directly to the node carrying `.hover(...)` instead of a nested `.child(...)` so hover never shadows group-opacity reveal.",
+        ),
     }
 
     ok = True
@@ -375,7 +412,8 @@ def check_repo(
             f"raw-block-index-canvas-key={len(by_rule['raw-block-index-canvas-key'])}/{max_raw_block_index_canvas_key}, "
             f"sync-math-in-blocks={len(by_rule['sync-math-in-blocks'])}/{max_sync_math_in_blocks}, "
             f"snapshot-cache-clear-in-ipc={len(by_rule['snapshot-cache-clear-in-ipc'])}/{max_snapshot_cache_clear_in_ipc}, "
-            f"unchecked-replace-from-disk={len(by_rule['unchecked-replace-from-disk'])}/{max_unchecked_replace_from_disk})"
+            f"unchecked-replace-from-disk={len(by_rule['unchecked-replace-from-disk'])}/{max_unchecked_replace_from_disk}, "
+            f"hover-shadows-group-opacity={len(by_rule['hover-shadows-group-opacity'])}/{max_hover_shadows_group_opacity})"
         )
     return ok, messages
 

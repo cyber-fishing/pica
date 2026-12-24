@@ -36,6 +36,8 @@ pub enum ConflictKind {
     InvalidPattern,
     /// Estimated matching time per 100,000 characters exceeds the interactive safety budget.
     PerformanceBudgetExceeded,
+    /// Explicit user-approved override of a Layer 1 construct (`override_core = true`, `#594 §3`).
+    ControlledCoreOverride,
 }
 
 /// Severity of a syntax check diagnostic.
@@ -461,16 +463,39 @@ fn check_inline_against_corpus(
                 } else {
                     syntax_id
                 };
-                let reason =
-                    format!("规则 {label} 会和{zh_name}冲突 (conflicts with built-in {en_name})");
-                chk.push(
-                    &rule.id,
-                    ConflictKind::BuiltinMarkdownConflict,
-                    sample,
-                    hit.full_range,
-                    reason,
-                )
-                .builtin_syntax = Some(canonical.to_owned());
+                let controlled = rule.override_core
+                    && rule
+                        .override_target
+                        .as_deref()
+                        .is_some_and(|t| t.eq_ignore_ascii_case(canonical))
+                    && super::manifest::lookup_covered_grammar(canonical)
+                        .is_some_and(|e| e.allow_controlled_override);
+                if controlled {
+                    let reason = format!(
+                        "规则 {label} 显式受控覆写核心语法 {zh_name} (controlled core override of {en_name})"
+                    );
+                    let entry = chk.push(
+                        &rule.id,
+                        ConflictKind::ControlledCoreOverride,
+                        sample,
+                        hit.full_range,
+                        reason,
+                    );
+                    entry.severity = ConflictSeverity::Warning;
+                    entry.builtin_syntax = Some(canonical.to_owned());
+                } else {
+                    let reason = format!(
+                        "规则 {label} 会和{zh_name}冲突 (conflicts with built-in {en_name})"
+                    );
+                    chk.push(
+                        &rule.id,
+                        ConflictKind::BuiltinMarkdownConflict,
+                        sample,
+                        hit.full_range,
+                        reason,
+                    )
+                    .builtin_syntax = Some(canonical.to_owned());
+                }
                 break;
             }
         }

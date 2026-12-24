@@ -31,6 +31,7 @@ impl CustomBlockRule {
             max_width: None,
             columns: None,
             export: BlockExportStrategy::HtmlDetails,
+            ..Self::preset_card()
         }
     }
 

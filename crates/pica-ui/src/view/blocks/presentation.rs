@@ -72,11 +72,15 @@ impl BlockControl {
         change: DisplayChange,
         tx: &mut Tx,
     ) {
+        let is_heading_fold = matches!(change, DisplayChange::HeadingSection { .. });
         if host.active_doc_id(window) != Some(self.id)
-            || !host
-                .workspace
-                .document(self.id)
-                .is_some_and(|doc| doc.revision() == self.revision)
+            || !host.workspace.document(self.id).is_some_and(|doc| {
+                if is_heading_fold {
+                    doc.syntax().top_level_kind(block) == Some(pica_markdown::SyntaxKind::Heading)
+                } else {
+                    doc.revision() == self.revision
+                }
+            })
         {
             return;
         }
@@ -88,22 +92,38 @@ impl BlockControl {
             ref body_range,
             heading_end,
         } = change
-            && !body_range.is_empty()
         {
-            let body_r = body_range.clone();
-            let _ = host.route(window, |w| {
-                let inside = w.document_and_pane(self.id).is_some_and(|(_, pane)| {
-                    let sel = pane.selections().primary();
-                    let range = sel.range();
-                    (sel.head >= body_r.start && sel.head < body_r.end)
-                        || (!range.is_empty()
-                            && range.start < body_r.end
-                            && range.end > body_r.start)
+            let (live_body, live_heading_end) = host
+                .workspace
+                .document(self.id)
+                .and_then(|doc| {
+                    crate::section_fold::scan_heading_sections(doc.syntax(), doc.text())
+                        .into_iter()
+                        .find(|s| s.heading_block_index == block)
+                        .map(|s| {
+                            (
+                                BufferOffset::new(s.body_byte_range.start)
+                                    ..BufferOffset::new(s.body_byte_range.end),
+                                BufferOffset::new(s.heading_byte_range.end),
+                            )
+                        })
+                })
+                .unwrap_or_else(|| (body_range.clone(), heading_end));
+            if !live_body.is_empty() {
+                let _ = host.route(window, |w| {
+                    let inside = w.document_and_pane(self.id).is_some_and(|(_, pane)| {
+                        let sel = pane.selections().primary();
+                        let range = sel.range();
+                        (sel.head >= live_body.start && sel.head < live_body.end)
+                            || (!range.is_empty()
+                                && range.start < live_body.end
+                                && range.end > live_body.start)
+                    });
+                    if inside {
+                        w.select_buffer_range(live_heading_end..live_heading_end, false);
+                    }
                 });
-                if inside {
-                    w.select_buffer_range(heading_end..heading_end, false);
-                }
-            });
+            }
         }
         if let Some(key) = self.fold_key.as_deref()
             && host.is_workspace_session(window)

@@ -2,6 +2,7 @@
 //! fold toggle calmly on hover, and collapse folded sections to one title line.
 
 use pica_buffer::BufferOffset;
+use pica_settings::HeadingBadgeMode;
 use rune::{Cursor, El, col, row, text};
 
 use crate::document::LeafSnapshot;
@@ -32,56 +33,63 @@ pub(super) fn frame(
     leaf_revealed: bool,
     window_key: Option<&str>,
     section_fold: Option<HeadingFoldSlot<'_>>,
+    heading_badge_mode: HeadingBadgeMode,
+    rail_visible: bool,
 ) -> El {
     let hb = sheet.heading(level);
     let clamped_level = level.clamp(1, 6);
     let level_label = format!("H{clamped_level}");
     let badge_h = 16.0_f32;
-    let top_pad = ((hb.font.line_px() - badge_h) * 0.5).max(0.0);
+    let top_pad = hb.anchor_top_offset(badge_h, 0.0) - hb.padding_y;
     let (_badge_fill, _badge_border, badge_ink) =
         theme.heading_badge_colors(clamped_level, leaf_revealed);
-    let mut badge_pill = row()
-        .key(format!(
-            "{key_prefix}heading-level-{block_index}-{}",
-            leaf.index
-        ))
-        .role("note")
-        .label(format!("Heading level {clamped_level}"))
-        .w(24.0)
-        .h(badge_h)
-        .center()
-        .child(
-            row()
-                .size(24., badge_h)
-                .center()
-                .group_opacity(0., 1.)
-                .child(
-                    text(level_label)
-                        .font(theme.mono_xs)
-                        .color(badge_ink)
-                        .a11y_hidden(),
-                ),
-        );
-    if let Some(wkey) = window_key {
-        let wkey_cb = wkey.to_owned();
-        let rel_off = leaf
-            .content_range
-            .start
-            .get()
-            .saturating_sub(block_start.get());
-        badge_pill = badge_pill
-            .cursor(Cursor::Pointer)
-            .hover(theme.hover)
-            .on_press(move |s: &mut WorkbenchState, tx: &mut rune::Tx| {
-                use crate::state::WindowHost as _;
-                let _ = s.route(&wkey_cb, |w| {
-                    if let Some(at) = resolve_block_offset(w, block_index, rel_off) {
-                        w.select_buffer_range(at..at, false);
-                    }
-                });
-                tx.focus(s.active_editor_key(&wkey_cb), false);
-            });
-    }
+    let show_trailing_badge = match heading_badge_mode {
+        HeadingBadgeMode::Trailing => true,
+        HeadingBadgeMode::MergedMargin => !rail_visible,
+        HeadingBadgeMode::Hidden => false,
+    };
+    let badge_pill = show_trailing_badge.then(|| {
+        // Attach `.group_opacity(0., 1.)` directly on `badge_pill` (the same
+        // node as `.hover(theme.hover)`) so `.hover(...)` never shadows group
+        // opacity reveal (#594 Phase 1 / §7 #4).
+        let mut pill = row()
+            .key(format!(
+                "{key_prefix}heading-level-{block_index}-{}",
+                leaf.index
+            ))
+            .role("note")
+            .label(format!("Heading level {clamped_level}"))
+            .w(24.0)
+            .h(badge_h)
+            .center()
+            .group_opacity(0., 1.)
+            .child(
+                text(level_label)
+                    .font(theme.mono_xs)
+                    .color(badge_ink)
+                    .a11y_hidden(),
+            );
+        if let Some(wkey) = window_key {
+            let wkey_cb = wkey.to_owned();
+            let rel_off = leaf
+                .content_range
+                .start
+                .get()
+                .saturating_sub(block_start.get());
+            pill = pill.cursor(Cursor::Pointer).hover(theme.hover).on_press(
+                move |s: &mut WorkbenchState, tx: &mut rune::Tx| {
+                    use crate::state::WindowHost as _;
+                    let _ = s.route(&wkey_cb, |w| {
+                        if let Some(at) = resolve_block_offset(w, block_index, rel_off) {
+                            w.select_buffer_range(at..at, false);
+                        }
+                    });
+                    tx.focus(s.active_editor_key(&wkey_cb), false);
+                },
+            );
+        }
+        pill
+    });
     let is_collapsed = section_fold.as_ref().is_some_and(|s| s.visual.is_collapsed);
     let mut heading_row = row()
         .key(format!(
@@ -166,16 +174,18 @@ pub(super) fn frame(
                 .child(fold_ctrl),
         );
     }
-    heading_row = heading_row.child(
-        col()
-            .key(format!(
-                "{key_prefix}heading-badge-slot-{block_index}-{}",
-                leaf.index
-            ))
-            .pt(top_pad)
-            .shrink_by(0.)
-            .child(badge_pill),
-    );
+    if let Some(badge_pill) = badge_pill {
+        heading_row = heading_row.child(
+            col()
+                .key(format!(
+                    "{key_prefix}heading-badge-slot-{block_index}-{}",
+                    leaf.index
+                ))
+                .pt(top_pad)
+                .shrink_by(0.)
+                .child(badge_pill),
+        );
+    }
 
     let mut box_el = col()
         .key(format!(
@@ -203,7 +213,10 @@ pub(super) fn frame(
             hb.accent_color,
         );
     } else if is_collapsed {
-        box_el = box_el.border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.35));
+        box_el = box_el.border_sides(
+            [0.0, 0.0, sheet.lines.heading_fold_rule_thickness, 0.0],
+            sheet.lines.heading_fold_rule_color,
+        );
     }
     box_el.child(heading_row)
 }

@@ -27,6 +27,7 @@ mod inline_cache;
 mod inline_extensions;
 mod inline_lossless;
 mod inline_structure;
+mod issue_594_typeset_sniper;
 mod link_target;
 mod lint;
 mod markdown_matrix;

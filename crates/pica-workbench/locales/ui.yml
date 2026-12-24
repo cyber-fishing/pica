@@ -434,6 +434,9 @@ editor:
   copied_code:
     en: "Copied"
     zh-CN: "已复制"
+  line_ref_copied:
+    en: "Copied line reference %{ref}"
+    zh-CN: "已复制行锚点 %{ref}"
   oversized_block_notice:
     en: "Fast raw mode for oversized single block (%{kb} KiB) — lossless Rope intact"
     zh-CN: "超长单块快速模式（%{kb} KiB）— 原文 Rope 完整保留"
@@ -2437,6 +2440,36 @@ settings:
   max_line_width:
     en: "Max reading width"
     zh-CN: "正文最大宽度"
+  live_line_numbers:
+    en: "Left-margin source line numbers"
+    zh-CN: "实时预览左侧源行号"
+  live_line_numbers_description:
+    en: "Show read-only 1-based Markdown line numbers in the left page margin without shifting text."
+    zh-CN: "在左侧页边距轻显只读 Markdown 源起始行号，切换模式正文零水平抖动。"
+  live_line_numbers_off:
+    en: "Off"
+    zh-CN: "关闭"
+  live_line_numbers_focus_hover:
+    en: "Quiet follow"
+    zh-CN: "静谧跟随"
+  live_line_numbers_subtle_always:
+    en: "Subtle always"
+    zh-CN: "极淡常驻"
+  heading_badge:
+    en: "Heading level badge"
+    zh-CN: "标题级别徽章"
+  heading_badge_description:
+    en: "Choose where H1–H6 level hints appear on headings."
+    zh-CN: "选择 H1–H6 标题级别提示的显示位置。"
+  heading_badge_trailing:
+    en: "Trailing"
+    zh-CN: "标题右侧"
+  heading_badge_merged_margin:
+    en: "Merge into margin"
+    zh-CN: "合入左侧边白"
+  heading_badge_hidden:
+    en: "Hidden"
+    zh-CN: "隐藏"
   image_resize_hint:
     en: "Select the image to adjust its width, or drag the right edge"
     zh-CN: "选中图片后在右栏调整宽度，也可拖动右侧边缘"

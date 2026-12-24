@@ -9,7 +9,7 @@ use pica_editor::{FindHighlights, ProjectionPolicy};
 use pica_workbench::plugins::ids as plugin_ids;
 use pica_workspace::DocumentId;
 
-use crate::layout_engine::DocumentStyleSheet;
+use crate::layout_engine::{DocumentStyleSheet, ResolvedPageRail};
 use crate::rich_islands::frontmatter::FrontmatterCard;
 use crate::section_fold::{ActiveSectionFolds, scan_heading_sections};
 use crate::state::{WinKey, WindowView, WorkbenchRead as _, WorkbenchState};
@@ -19,7 +19,7 @@ use super::chrome_tabs::fast_hash_bytes;
 use super::document::available_frontmatter;
 use super::inline_html::{HtmlDetailsBlock, scan_html_details_blocks};
 use super::leaves::collect_math_block_numbers;
-use super::{CaretDisplay, compute_glossary_signature, compute_page_column_geometry};
+use super::{CaretDisplay, compute_glossary_signature};
 
 /// Precomputed per-frame rendering context shared between `semantic_document`
 /// and `virtualized_document` so large (> 64 block) documents keep 100% of
@@ -68,6 +68,7 @@ pub(super) struct BlockRenderCtx<'a> {
     pub(super) highlight_enabled: bool,
     pub(super) table_ops_enabled: bool,
     pub(super) avail_width: f32,
+    pub(super) page_rail: ResolvedPageRail,
     pub(super) key_prefix: &'a str,
 }
 
@@ -104,6 +105,7 @@ pub(super) struct SharedDocMeta {
     pub(super) highlight_enabled: bool,
     pub(super) table_ops_enabled: bool,
     pub(super) avail_width: f32,
+    pub(super) page_rail: ResolvedPageRail,
     pub(super) theme_epoch: u64,
     pub(super) math_epoch: u64,
     pub(super) mermaid_epoch: u64,
@@ -390,10 +392,15 @@ impl SharedDocMeta {
         }
         let pane_w = crate::workbench_chrome::estimated_pane_width(state.window, pane_slot);
         let editor_pane_w = pane_w.max(280.0);
+        let page_rail = if state.window.syntax_studio.is_open() {
+            ResolvedPageRail::solve(editor_pane_w, &typography, ProjectionPolicy::RawSource)
+        } else {
+            ResolvedPageRail::solve(editor_pane_w, &typography, policy)
+        };
         let avail_width = if state.window.syntax_studio.is_open() {
             crate::syntax_studio::preview_width(pane_w, state.window.syntax_studio.focused_style)
         } else {
-            compute_page_column_geometry(editor_pane_w, &typography).2
+            page_rail.content_w
         };
         let highlight_enabled = crate::plugins::syntax_highlighting_active(plugins);
         if highlight_enabled {
@@ -502,6 +509,7 @@ impl SharedDocMeta {
                 && !crate::workbench_chrome::actions::focused(state.window)
                 && plugins.enabled(plugin_ids::TABLE_OPERATIONS),
             avail_width,
+            page_rail,
             theme_epoch: state.window.sub.theme_epoch,
             math_epoch: host.app.islands.math.ready_epoch(),
             mermaid_epoch: host.app.islands.mermaid.ready_epoch(),
@@ -620,6 +628,7 @@ impl<'a> BlockRenderCtx<'a> {
             highlight_enabled: shared.highlight_enabled,
             table_ops_enabled: shared.table_ops_enabled,
             avail_width: shared.avail_width,
+            page_rail: shared.page_rail,
             key_prefix,
         }
     }
