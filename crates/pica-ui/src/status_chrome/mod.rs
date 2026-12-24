@@ -9,6 +9,7 @@
 mod notifications;
 mod status_bar;
 mod task_center;
+mod task_center_rows;
 mod task_center_view;
 mod toasts;
 
@@ -20,7 +21,7 @@ use rune_kit::{
 };
 
 use crate::i18n::{tr, tr_fmt};
-use crate::theme::{WorkbenchTheme, frosted_surface};
+use crate::theme::WorkbenchTheme;
 use crate::ui_kit::button_base;
 
 #[allow(unused_imports)]
@@ -32,7 +33,7 @@ pub(crate) use status_bar::{
 };
 #[allow(unused_imports)]
 pub(crate) use task_center::{
-    TaskCenterHost, TaskEntry, TaskProgress, TaskRegistry, task_actor_label,
+    TaskCenterHost, TaskEntry, TaskFilter, TaskProgress, TaskRegistry, task_actor_label,
 };
 #[allow(unused_imports)]
 pub(crate) use task_center_view::task_center_view;
@@ -67,6 +68,8 @@ pub(crate) const STATUS_TASKS_KEY: &str = "status-tasks";
 pub(crate) const STATUS_TASKS_ATTENTION_KEY: &str = "status-tasks-attention";
 /// Element key of the Task Center page.
 pub(crate) const TASK_PAGE_KEY: &str = "task-center-page";
+/// Element key of the aggregated bottom-right active tasks capsule (`active.len() > 1`).
+pub(crate) const LIVE_TASKS_AGGREGATE_PILL_KEY: &str = "live-tasks-aggregate-pill";
 /// Element key of the floating Notification Center popover dialog.
 pub(crate) const NOTICE_POPOVER_KEY: &str = "notice-center-popover";
 
@@ -277,7 +280,7 @@ pub(crate) fn save_status_view<S: 'static>(
         SaveIndicatorKind::Unsaved => tr("save_state.save_now_tip"),
         SaveIndicatorKind::Saving => tr("save_state.saving"),
         SaveIndicatorKind::Failed => tr("save_state.retry_save"),
-        SaveIndicatorKind::Conflict => tr("save_state.conflict"),
+        SaveIndicatorKind::Conflict => tr("save_state.compare_versions"),
     };
     let text_color = match kind {
         SaveIndicatorKind::Saved => theme.muted,
@@ -485,40 +488,32 @@ pub(crate) fn bottom_right_status_stack_view<S: 'static>(
         .pin(None, None, Some(16.0), Some(STATUS_BAR_HEIGHT + 12.0))
         .gap(7.0);
 
-    // 1. Active long-running tasks with live progress bars (only while Task Center is closed).
+    // 1. Active long-running tasks (only while Task Center tab is closed):
+    //    - Exactly 1 active task -> single live progress card.
+    //    - > 1 concurrent active tasks -> collapse to ONE compact aggregate pill
+    //      clicking into the Task Center tab (never stack multiple 316px cards).
     if !tasks.is_open() {
         let active_long: Vec<&TaskEntry> = tasks
             .active()
             .iter()
             .filter(|t| t.kind.is_long_running())
             .collect();
-        const MAX_LIVE_CARDS: usize = 2;
-        for task in active_long.iter().take(MAX_LIVE_CARDS) {
-            region = region.toast(task_center_view::live_task_progress_card_view(
-                task,
-                theme,
-                on_status_action.clone(),
-            ));
-        }
-        if active_long.len() > MAX_LIVE_CARDS {
-            let extra = active_long.len() - MAX_LIVE_CARDS;
-            let open_cb = on_status_action;
-            let more_label = tr_fmt!("tasks.running_background_more", count => extra);
-            let chip = frosted_surface(
-                button_base("live-task-more", more_label.clone(), theme)
-                    .px(10.0)
-                    .py(5.0)
-                    .gap(6.0)
-                    .items_center()
-                    .on_press(move |s: &mut S, tx: &mut Tx| {
-                        open_cb(s, StatusAction::ToggleTaskCenter, tx);
-                    })
-                    .child(el().size(6.0, 6.0).radius(3.0).fill(theme.accent))
-                    .child(text(more_label).font(theme.caption).color(theme.muted)),
-                theme,
-                8.0,
-            );
-            region = region.toast(chip);
+        match active_long.as_slice() {
+            [] => {}
+            [single] => {
+                region = region.toast(task_center_view::live_task_progress_card_view(
+                    single,
+                    theme,
+                    on_status_action,
+                ));
+            }
+            many => {
+                region = region.toast(task_center_view::live_tasks_aggregate_pill_view(
+                    many,
+                    theme,
+                    on_status_action,
+                ));
+            }
         }
     }
 

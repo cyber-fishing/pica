@@ -345,6 +345,7 @@ fn build_working_dialog<S: 'static>(
         .fit()
         .width(440.0)
         .body_padded(true)
+        .close_button(false)
         .click_outside(false)
         .on_close(cancel_job.clone())
         .child(body)

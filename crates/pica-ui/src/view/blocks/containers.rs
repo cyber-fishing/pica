@@ -202,6 +202,7 @@ pub(super) fn try_render_custom_block(
         .math_enabled
         .then_some((&ctx.host.app.islands.math, ctx.scale));
     let card = crate::custom_syntax::render_custom_block_card_rich::<WorkbenchState>(
+        ctx.key_prefix,
         format!(
             "{}custom-syntax-card-{}",
             ctx.key_prefix, custom_match.start_block_index

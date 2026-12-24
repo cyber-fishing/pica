@@ -724,7 +724,8 @@ fn settings_commands_and_escape_stay_in_the_active_tab() {
     assert!(rt.main_win().settings_panel.is_recording_shortcut());
     rt.click_settle("settings-nav-files");
     assert!(!rt.main_win().settings_panel.is_recording_shortcut());
-    rt.click_settle("settings-close");
+    assert!(!rt.has_key("settings-close"));
+    rt.click_settle("close-surface-tab-page:settings");
     assert!(rt.element(EDITOR_KEY).focused);
     assert_eq!(
         rt.main_win().sub.dock.active_tab(),

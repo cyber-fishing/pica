@@ -434,33 +434,21 @@ pub(super) fn run_status_section<S: 'static>(
             name,
             revision,
             stage,
-        } => Some(
-            card_box("export-progress", theme.sunken, None, theme)
-                .child(Progress::new(None).label(stage_message(*stage)).build(kit))
-                .child(
-                    row()
-                        .w_full()
-                        .items_center()
-                        .justify_between()
-                        .gap(8.0)
-                        .child(
-                            text(format!("{name} · r{}", revision.get()))
-                                .font(theme.detail)
-                                .color(theme.muted)
-                                .truncate()
-                                .grow(1.0)
-                                .shrink(),
-                        )
-                        .child(
-                            Button::new(i18n::tr("files.cancel"))
-                                .variant(ButtonVariant::Ghost)
-                                .control_size(ControlSize::Small)
-                                .on_press(move |state: &mut S| lens(state).cancel_export())
-                                .build(kit)
-                                .key(EXPORT_CANCEL_BUTTON_KEY),
-                        ),
-                ),
-        ),
+        } => {
+            let _ = lens;
+            Some(
+                card_box("export-progress", theme.sunken, None, theme)
+                    .child(Progress::new(None).label(stage_message(*stage)).build(kit))
+                    .child(
+                        text(format!("{name} · r{}", revision.get()))
+                            .font(theme.detail)
+                            .color(theme.muted)
+                            .truncate()
+                            .w_full()
+                            .min_w(0.0),
+                    ),
+            )
+        }
         ExportRun::Succeeded(report) => {
             let reveal_path = report.output.clone();
             Some(
@@ -520,7 +508,7 @@ pub(super) fn footer_section<S: 'static>(
                 .control_size(ControlSize::Regular)
                 .on_press(move |state: &mut S| lens(state).cancel_export())
                 .build(kit)
-                .key("export-footer-cancel"),
+                .key(EXPORT_CANCEL_BUTTON_KEY),
         );
     }
     let start = Rc::clone(&actions.start);

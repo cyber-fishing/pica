@@ -1,11 +1,6 @@
 //! Static-site visibility manager (`site_publishing` plugin) for `pica-ui`.
-//!
-//! Wraps [`pica_workbench::site_visibility::ManageTree`] inside a frosted
-//! [`rune_kit::Dialog`] with a virtualized [`rune::El::virtual_rows`] tree of
-//! indented folders and Markdown files, tri-state checkboxes
-//! ([`Check::Shown`], [`Check::Hidden`], [`Check::Mixed`]), locked frontmatter
-//! and hidden-ancestor badges with tooltips, hidden document counter, and
-//! atomic optimistic-concurrency `.pica-site.toml` persistence.
+//! Wraps [`pica_workbench::site_visibility::ManageTree`] inside a [`rune_kit::Dialog`]
+//! with a virtualized tree, tri-state checkboxes, lock badges, and atomic `.pica-site.toml` saves.
 
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -495,6 +490,7 @@ pub(crate) fn view<S: 'static>(
     .width(DIALOG_WIDTH)
     .fit()
     .body_padded(true)
+    .close_button(false)
     .close_label(i18n::tr("site_visibility.cancel"))
     .on_close(cancel_handler)
     .child(body)

@@ -186,6 +186,9 @@ fn enforce_cli_profile_guard(command: &Command) -> Result<(), CliError> {
             guard_optional_config_dir(args.settings.config_dir.as_deref())?;
             if let PluginsAction::List {
                 workspace: Some(ws),
+            }
+            | PluginsAction::Doctor {
+                workspace: Some(ws),
             } = &args.action
             {
                 guard_target(ws)?;

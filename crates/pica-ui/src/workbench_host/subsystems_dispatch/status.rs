@@ -3,6 +3,7 @@
 use pica_workbench::tasks::TaskKind;
 use rune::Tx;
 
+use super::media_and_startup::open_disk_comparison_for_active;
 use super::panels::dispatch_feishu_command;
 use crate::commands::CommandEffect;
 use crate::dock::PaneTab;
@@ -27,6 +28,9 @@ pub(crate) fn dispatch_status_action(
     match action {
         StatusAction::SaveActiveDocument => {
             crate::workbench_host::save_active_document_with_feedback(state, window_key, tx);
+        }
+        StatusAction::CompareConflict => {
+            open_disk_comparison_for_active(state, window_key);
         }
         StatusAction::ToggleSidebar => {
             dispatch_command_effect(state, window_key, CommandEffect::ToggleSidebar, tx);
@@ -175,6 +179,9 @@ pub(crate) fn dispatch_status_action(
         }
         StatusAction::ToggleTaskDetails(task_id) => {
             state.with_window_mut(window_key, |w| w.sub.tasks.toggle_expanded(task_id));
+        }
+        StatusAction::SetTaskFilter(filter) => {
+            state.with_window_mut(window_key, |w| w.sub.tasks.set_filter(filter));
         }
         StatusAction::RunResultAction(result_action) => {
             dispatch_result_action(state, window_key, result_action, tx);

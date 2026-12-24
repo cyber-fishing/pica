@@ -80,6 +80,8 @@ impl GitHubHostState {
             .fit()
             .body_padded(true)
             .body_scrollable(true)
+            .close_button(false)
+            .close_disabled(mgr.busy)
             .on_close(move |s: &mut S| access(s).manager.dismiss())
             .child(body)
             .footer(footer)

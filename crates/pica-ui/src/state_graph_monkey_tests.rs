@@ -603,8 +603,8 @@ impl LiveMonkeyEnv {
                 });
             }
             MonkeyOp::OpenTasksSurface => {
-                if self.rt.find("desk-tasks").is_some() {
-                    self.rt.click_settle("desk-tasks");
+                if self.rt.find("status-tasks").is_some() {
+                    self.rt.click_settle("status-tasks");
                 }
             }
             MonkeyOp::ToggleSettings => {

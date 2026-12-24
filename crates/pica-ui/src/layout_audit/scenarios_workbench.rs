@@ -748,8 +748,9 @@ fn universal_box_text_containment_blocks_overflow_across_toasts_popovers_dialogs
     });
     rt.settle();
     assert!(rt.has_key("task-center-page"));
+    assert!(!rt.has_key("task-center-close"));
     audit_runtime(&rt).assert_clean("task-center-page-long-path");
-    rt.click_settle("task-center-close");
+    rt.click_settle("close-surface-tab-page:tasks");
 
     // 4. Notification Center popover with long summary, path, and detail.
     rt.with_tx(|s, _| {
@@ -1249,15 +1250,21 @@ fn audit_notification_granularity_top_center_bottom_right_and_compact_task_cente
     let (media_id, export_id, agent_id, fmt_id, core_id) = ids.unwrap();
     rt.settle();
     audit_runtime(&rt).assert_clean("bottom-right-live-long-tasks-dark");
-    let live_rect = rt.element_rect(&format!("live-task-card-{}", media_id.0));
-    assert!(live_rect[1] > 500.0 && live_rect[0] > 800.0);
+    // Concurrent > 1 active long-running tasks collapse into ONE compact aggregate pill!
+    assert!(!rt.has_key_prefix("live-task-card-"));
+    assert!(rt.has_key(crate::status_chrome::LIVE_TASKS_AGGREGATE_PILL_KEY));
+    let pill_rect = rt.element_rect(crate::status_chrome::LIVE_TASKS_AGGREGATE_PILL_KEY);
+    assert!(pill_rect[1] > 500.0 && pill_rect[0] > 800.0);
 
-    // 3. Use the actual document shortcut, including when unread tasks exist.
-    assert!(!rt.has_key("status-tasks"));
-    rt.click_settle("desk-tasks");
+    // 3. Status bar holds the sole canonical Tasks entry (no desk-tasks pseudo-tab in inspector).
+    assert!(!rt.has_key("desk-tasks"));
+    assert!(rt.has_key("status-tasks"));
+    rt.click_settle(crate::status_chrome::LIVE_TASKS_AGGREGATE_PILL_KEY);
     assert!(rt.has_key("task-center-page"));
+    assert!(!rt.has_key("task-center-close"));
     audit_runtime(&rt).assert_clean("compact-actor-task-center-dark");
     assert!(!rt.has_key_prefix("live-task-card-"));
+    assert!(!rt.has_key(crate::status_chrome::LIVE_TASKS_AGGREGATE_PILL_KEY));
     for id in [media_id, export_id, agent_id, fmt_id, core_id] {
         assert!(rt.has_key(&format!("task-phase-{}", id.0)));
         assert!(!rt.has_key(&format!("task-actor-{}", id.0)));
@@ -1268,7 +1275,7 @@ fn audit_notification_granularity_top_center_bottom_right_and_compact_task_cente
     assert!(rt.has_key(&format!("task-actor-{}", agent_id.0)));
     rt.click_settle(&format!("task-details-toggle-{}", agent_id.0));
     assert!(!rt.has_key(&format!("task-actor-{}", agent_id.0)));
-    rt.click_settle("task-center-close");
+    rt.click_settle("close-surface-tab-page:tasks");
     assert!(!rt.has_key("task-center-page"));
 
     // 4. Bottom-right error alert stays at bottom-right.

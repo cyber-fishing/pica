@@ -10,6 +10,7 @@ mod about_prompts;
 mod core_sections;
 mod export_keybindings;
 mod plugins;
+mod plugins_doctor_ui;
 
 use std::rc::Rc;
 

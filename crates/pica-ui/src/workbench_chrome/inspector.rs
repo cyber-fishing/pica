@@ -53,18 +53,9 @@ pub(crate) fn outline_inspector_view(
         .map_or(0, crate::sidecar_host::ActiveDocSidecar::open_comment_count);
     let show_plugins_tab =
         window.sub.external_plugins.has_panel_plugins() || active_tab == Tab::PluginPanel;
-    let tasks = &window.sub.tasks;
-    let pending = tasks.active().len() + tasks.unread_count();
-    let page_open = window
-        .sub
-        .dock
-        .panes
-        .values()
-        .any(|p| p.contains(&crate::dock::PaneTab::Tasks));
     let english = crate::i18n::current_locale() == crate::i18n::ENGLISH;
-    let entries = 3 + usize::from(show_plugins_tab) + usize::from(!page_open);
-    // Avoid a single stranded task button under a three-column row. On
-    // narrow rails dedicate two equal cells to each pair of destinations.
+    let entries = 3 + usize::from(show_plugins_tab);
+    // On narrow rails dedicate two equal cells to each pair of tabs when 4 tabs show.
     let paired = entries == 4 && width < if english { 266. } else { 220. };
     let compact = width < 310.;
     let padding = if width < 204. {
@@ -162,40 +153,6 @@ pub(crate) fn outline_inspector_view(
                 tr("plugins_runtime.panel_tab"),
                 Tab::PluginPanel,
             )
-        }))
-        .children((!page_open).then(|| {
-            let label = tr("desk.tasks");
-            let title = tr("tasks.title");
-            let accessible = if pending > 0 {
-                format!("{title} ({pending})")
-            } else {
-                title.clone()
-            };
-            cell(button_base("desk-tasks", accessible, theme))
-                .help(title)
-                .hover(theme.hover)
-                .on_press(wk.on_tx(|s, k, tx| {
-                    dispatch_status_action(
-                        s,
-                        k,
-                        crate::status_chrome::StatusAction::ToggleTaskCenter,
-                        tx,
-                    )
-                }))
-                .child(text(label).font(theme.ui).color(theme.ink).a11y_hidden())
-                .children((pending > 0).then(|| {
-                    text(if pending > 99 {
-                        "99+".to_owned()
-                    } else {
-                        pending.to_string()
-                    })
-                    .font(theme.caption_strong)
-                    .color(if tasks.has_unread_failed() {
-                        theme.error
-                    } else {
-                        theme.accent
-                    })
-                }))
         }));
 
     let body = match active_tab {

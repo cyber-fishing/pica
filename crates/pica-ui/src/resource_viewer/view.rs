@@ -323,7 +323,8 @@ pub(super) fn image_body<S: 'static>(
         tr("pdf.zoom_fit_page"),
         tr("resource.image"),
     )
-    .build(&state.stage_zoom, kit, state.viewport_size);
+    .build(&state.stage_zoom, kit, state.viewport_size)
+    .key(format!("{kp}artifact-stage"));
 
     let (layout_lens, wheel_lens, wheel_action) =
         (Rc::clone(lens), Rc::clone(lens), Rc::clone(on_action));

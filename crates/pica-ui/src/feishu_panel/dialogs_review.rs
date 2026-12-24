@@ -129,6 +129,7 @@ pub(super) fn build_create_dialog<S: 'static>(
         .width(560.0)
         .body_padded(true)
         .body_scrollable(true)
+        .close_button(false)
         .on_close(mcx.close())
         .child(body)
         .footer(footer)
@@ -312,6 +313,7 @@ pub(super) fn build_review_dialog<S: 'static>(
     let dialog = Dialog::new(MODAL_KEY, i18n::tr(title_key))
         .open(true)
         .body_padded(true)
+        .close_button(false)
         .on_close(mcx.close())
         .child(body)
         .footer(footer);
@@ -421,6 +423,7 @@ pub(super) fn build_conflict_dialog<S: 'static>(
         .height(560.0)
         .body_padded(true)
         .body_scrollable(true)
+        .close_button(false)
         .on_close(mcx.close())
         .child(body)
         .footer(footer)

@@ -267,7 +267,8 @@ Issue #502 已移除早期硬编码在 `plugin_host.rs` 中的模拟样本插件
 ### 5.2 `pica-cli` 与桌面端 `[plugins]` 开关一致性
 
 `crates/pica-cli/src/commands/plugins.rs` 新增统一插件管理命令与策略校验：
-- `pica plugins list [--json] [--config-dir <DIR>] [--workspace <DIR>]`：统一列出 16 个官方内置插件、已发现的 Layer 0 声明式配置包与静态发现的 Layer 1 外部插件（休眠态 `memory_bytes: 0`、零 VM 实例化）；
+- `pica plugins list [--json] [--config-dir <DIR>] [--workspace <DIR>]`：统一列出 17 个官方内置插件、已发现的 Layer 0 声明式配置包与静态发现的 Layer 1 外部插件（休眠态 `memory_bytes: 0`、零 VM 实例化）；
+- `pica plugins doctor [--json] [--config-dir <DIR>] [--workspace <DIR>]`：复用 `pica-workbench::plugin_doctor` 单一事实源，统一体检清单完整性、外部运行时/依赖可用性、`[state_graph]` 强连通契约、内容哈希权限状态与 3-strike 熔断记录，与桌面端「设置 → 插件」输出保持一致；
 - `pica plugins enable <ID>` / `pica plugins disable <ID>`：原子写入 `settings.toml` 的 `[plugins]` 并通过本地 IPC 通知运行中的桌面端热重载；
 - 命令级开关对齐：`pica format`（`formatter`）、`pica check`（`markdown_checks`）、`pica export`（`document_export`）、`pica export-site` / `pica publish-site`（`site_publishing`）、`pica search`（`workspace_tools`）、`pica backup`（`backup_sync`）在执行前检查 `settings.toml`；若用户显式禁用了对应插件，CLI 将清晰拒绝并给出 `pica plugins enable <id>` 恢复指引。
 

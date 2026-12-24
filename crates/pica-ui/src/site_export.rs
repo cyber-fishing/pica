@@ -1,7 +1,5 @@
 //! Static Site Export dry-run, confirmation, and build flow (`site_publishing` plugin) for `pica-ui`.
-//! Requests [`SiteExportCommand::SaveAllFirst`], runs [`SiteJob::preview`] and
-//! [`SiteJob::run_with_workspace_cache`] off-thread with [`CancelToken`], shows counts and top issues,
-//! requires explicit confirmation, and emits one terminal Reveal toast on completion.
+//! Runs preview/build off-thread with [`CancelToken`] and emits one terminal Reveal toast.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -741,7 +739,7 @@ pub(crate) fn view<S: 'static>(
                 body,
                 footer,
                 i18n::tr("site_visibility.cancel"),
-                move |state: &mut S| lens(state).cancel_and_queue(),
+                move |state: &mut S, _: &mut Tx| lens(state).cancel_and_queue(),
             );
         }
         SiteExportPhase::Confirming(preview) => {
@@ -767,7 +765,7 @@ pub(crate) fn view<S: 'static>(
                 body,
                 footer,
                 i18n::tr("site_visibility.cancel"),
-                move |state: &mut S| lens(state).cancel_and_queue(),
+                move |state: &mut S, _: &mut Tx| lens(state).cancel_and_queue(),
             );
         }
         SiteExportPhase::Done(report) => {
@@ -821,7 +819,7 @@ pub(crate) fn view<S: 'static>(
                 body,
                 footer,
                 i18n::tr("status.notice_close"),
-                move |state: &mut S| lens(state).dismiss(),
+                move |state: &mut S, _: &mut Tx| lens(state).dismiss(),
             );
         }
         SiteExportPhase::Failed(message) => {
@@ -845,7 +843,7 @@ pub(crate) fn view<S: 'static>(
                 body,
                 footer,
                 i18n::tr("status.notice_close"),
-                move |state: &mut S| lens(state).dismiss(),
+                move |state: &mut S, _: &mut Tx| lens(state).dismiss(),
             );
         }
     }
@@ -857,7 +855,7 @@ fn mount_dialog<S: 'static>(
     body: El,
     footer: El,
     close_label: String,
-    on_close: impl Fn(&mut S) + Clone + 'static,
+    on_close: impl Fn(&mut S, &mut Tx) + Clone + 'static,
 ) {
     Dialog::new(
         SITE_EXPORT_DIALOG_KEY,
@@ -867,8 +865,9 @@ fn mount_dialog<S: 'static>(
     .width(DIALOG_WIDTH)
     .fit()
     .body_padded(true)
+    .close_button(false)
     .close_label(close_label)
-    .on_close(on_close)
+    .on_close_tx(on_close)
     .child(body)
     .footer(footer)
     .build(kit, layer);
@@ -969,9 +968,13 @@ fn render_confirm_dialog<S: 'static>(
 
     let manage_lens = lens.clone();
     let on_manage = Rc::clone(&actions.on_manage);
-    let cancel_lens = lens.clone();
-    let cancel_terminal = Rc::clone(&actions.on_terminal);
-    let confirm_lens = lens.clone();
+    let (close_lens, confirm_lens) = (lens.clone(), lens);
+    let close_terminal = Rc::clone(&actions.on_terminal);
+    let on_cancel = move |state: &mut S, tx: &mut Tx| {
+        if let Some(event) = close_lens(state).cancel() {
+            close_terminal(state, event, tx);
+        }
+    };
     let footer = row()
         .w_full()
         .items_center()
@@ -999,11 +1002,7 @@ fn render_confirm_dialog<S: 'static>(
                     Button::new(i18n::tr("site_visibility.cancel"))
                         .variant(ButtonVariant::Neutral)
                         .control_size(ControlSize::Regular)
-                        .on_press(move |state: &mut S, tx: &mut Tx| {
-                            if let Some(event) = cancel_lens(state).cancel() {
-                                cancel_terminal(state, event, tx);
-                            }
-                        })
+                        .on_press(on_cancel.clone())
                         .build(kit)
                         .key(SITE_EXPORT_CANCEL_KEY),
                 )
@@ -1012,7 +1011,7 @@ fn render_confirm_dialog<S: 'static>(
                         .variant(ButtonVariant::Submit)
                         .control_size(ControlSize::Regular)
                         .on_press(move |state: &mut S| {
-                            confirm_lens(state).confirm_build();
+                            let _ = confirm_lens(state).confirm_build();
                         })
                         .build(kit)
                         .key(SITE_EXPORT_CONFIRM_KEY),
@@ -1025,7 +1024,7 @@ fn render_confirm_dialog<S: 'static>(
         rune_kit::ScrollBar::scroll_bar(body, kit),
         footer,
         i18n::tr("site_visibility.cancel"),
-        move |state: &mut S| lens(state).cancel_and_queue(),
+        on_cancel,
     );
 }
 

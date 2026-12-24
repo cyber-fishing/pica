@@ -12,9 +12,10 @@ pub(crate) use pica_workbench::plugins::{
     OFFICIAL_PLUGINS, PluginCategory, PluginDescriptor, WorkbenchPanel, action_available, ids,
     panel_available, plugin_by_id,
 };
-use rune::{Color, El, col, row, text};
+use rune::{Color, El, Tx, col, row, text};
 
 use crate::theme::WorkbenchTheme;
+use crate::ui_kit::button_base;
 
 /// Computed effects when [`PluginSettings`] transitions from `previous` to `next`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -118,9 +119,14 @@ pub(crate) fn plugin_tone_color(tone: UiTone, theme: WorkbenchTheme) -> Color {
 }
 
 /// Renders a Layer 1 plugin's declarative [`PluginUiNode`] tree directly into
-/// native Rune UI elements — zero WebView, unified typography and theme tokens.
+/// native Rune UI elements with interactive [`PluginUiNode::Button`] event
+/// dispatch — zero WebView, unified typography and theme tokens.
 #[must_use]
-pub(crate) fn render_plugin_ui_node(node: &PluginUiNode, theme: WorkbenchTheme) -> El {
+pub(crate) fn render_plugin_ui_node_with_action<S: 'static>(
+    node: &PluginUiNode,
+    theme: WorkbenchTheme,
+    on_button: impl Fn(&mut S, String, &mut Tx) + Clone + 'static,
+) -> El {
     match node {
         PluginUiNode::Card {
             title,
@@ -160,21 +166,33 @@ pub(crate) fn render_plugin_ui_node(node: &PluginUiNode, theme: WorkbenchTheme) 
                 .border_sides([0.0, 0.0, 0.0, 2.0], accent.alpha(0.55))
                 .child(header);
             for child in children {
-                card = card.child(render_plugin_ui_node(child, theme));
+                card = card.child(render_plugin_ui_node_with_action(
+                    child,
+                    theme,
+                    on_button.clone(),
+                ));
             }
             card
         }
         PluginUiNode::List { items } => {
             let mut list = col().w_full().gap(4.0);
             for item in items {
-                list = list.child(render_plugin_ui_node(item, theme));
+                list = list.child(render_plugin_ui_node_with_action(
+                    item,
+                    theme,
+                    on_button.clone(),
+                ));
             }
             list
         }
         PluginUiNode::Row { children } => {
             let mut r = row().w_full().items_center().gap(6.0);
             for child in children {
-                r = r.child(render_plugin_ui_node(child, theme));
+                r = r.child(render_plugin_ui_node_with_action(
+                    child,
+                    theme,
+                    on_button.clone(),
+                ));
             }
             r
         }
@@ -198,14 +216,24 @@ pub(crate) fn render_plugin_ui_node(node: &PluginUiNode, theme: WorkbenchTheme) 
                 .fill(color.alpha(if theme.dark { 0.12 } else { 0.08 }))
                 .child(text(label.clone()).font(theme.micro).color(color))
         }
-        PluginUiNode::Button { id, label, .. } => row()
-            .key(format!("plugin-ui-btn-{id}"))
-            .px(10.0)
-            .py(4.0)
-            .radius(6.0)
-            .fill(theme.raised)
-            .border(1.0, theme.rule)
-            .child(text(label.clone()).font(theme.detail).color(theme.accent)),
+        PluginUiNode::Button { id, label, action } => {
+            let action_id = action.clone();
+            let cb = on_button;
+            button_base(format!("plugin-ui-btn-{id}"), label.clone(), theme)
+                .shrink_by(0.0)
+                .px(10.0)
+                .py(4.0)
+                .radius(6.0)
+                .fill(theme.raised)
+                .border(1.0, theme.rule)
+                .on_press(move |s: &mut S, tx: &mut Tx| cb(s, action_id.clone(), tx))
+                .child(
+                    text(label.clone())
+                        .font(theme.detail)
+                        .color(theme.accent)
+                        .a11y_hidden(),
+                )
+        }
         PluginUiNode::KeyValue { key, value, tone } => row()
             .w_full()
             .items_center()
@@ -233,6 +261,14 @@ pub(crate) fn render_plugin_ui_node(node: &PluginUiNode, theme: WorkbenchTheme) 
                     .color(theme.muted),
             ),
     }
+}
+
+/// Convenience helper for headless tests that inspect a rendered [`PluginUiNode`]
+/// tree without attaching host state mutations.
+#[cfg(test)]
+#[must_use]
+pub(crate) fn render_plugin_ui_node(node: &PluginUiNode, theme: WorkbenchTheme) -> El {
+    render_plugin_ui_node_with_action::<()>(node, theme, |_, _, _| {})
 }
 
 /// Formats a byte count cleanly for plugin observability badges (`0 B`, `4.2 KB`, `1.5 MB`).

@@ -23,6 +23,8 @@ pub mod notices;
 pub mod panel_gate;
 /// Single-source plugin contract metadata, budget constants, and `__guide()` helpers.
 pub mod plugin_contract;
+/// Single-source plugin health diagnostics and capability summaries shared by UI and CLI.
+pub mod plugin_doctor;
 /// Layer 1 isolated background sandbox plugin host, backend trait, native UI protocol, and examples.
 pub mod plugin_host;
 mod plugin_json;

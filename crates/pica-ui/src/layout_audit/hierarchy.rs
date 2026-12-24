@@ -53,7 +53,7 @@ const CHROME_BAR_EXACT_KEYS: &[&str] = &[
 
 const INTERACTIVE_ROLES: &[&str] = &["button", "tab", "menuitem", "checkbox", "switch", "radio"];
 
-/// Runs H1–H4 and H6 structural hierarchy & interaction invariants on one frame.
+/// Runs H1–H4, H6, and H7–H8 structural hierarchy & control hygiene invariants on one frame.
 pub(super) fn audit_hierarchy(
     live: &[&ElementInfo],
     by_path: &HashMap<&str, &ElementInfo>,
@@ -65,6 +65,7 @@ pub(super) fn audit_hierarchy(
     audit_h3_chrome_bar_controls(live, by_path, vp_rect, report);
     audit_h4_duplicate_interactive_keys(live, report);
     audit_h6_a11y_and_hit_targets(live, vp_rect, report);
+    super::control_hygiene::audit_control_hygiene(live, report);
 }
 
 /// Returns `(active_modal_keys, active_popover_keys)` currently mounted in `elements`.

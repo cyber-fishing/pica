@@ -119,8 +119,10 @@ impl GitHubHostState {
             .gap(8.0)
             .child(
                 Button::new(i18n::tr("github.cancel"))
+                    .disabled(dialog.busy)
                     .on_press(move |s: &mut S| access(s).close_create_repo())
-                    .build(&kit),
+                    .build(&kit)
+                    .key("github-create-repo-cancel"),
             )
             .child(
                 Button::new(primary_label)
@@ -133,7 +135,8 @@ impl GitHubHostState {
                     })
                     .disabled(dialog.busy)
                     .on_press(move |s: &mut S| access(s).submit_create_repo())
-                    .build(&kit),
+                    .build(&kit)
+                    .key("github-create-repo-submit"),
             );
 
         Dialog::new(CREATE_REPO_DIALOG_KEY, i18n::tr("github.create_repository"))
@@ -141,6 +144,7 @@ impl GitHubHostState {
             .width(460.0)
             .fit()
             .body_padded(true)
+            .close_button(false)
             .close_disabled(dialog.busy)
             .on_close(move |s: &mut S| access(s).close_create_repo())
             .child(body)
@@ -160,11 +164,9 @@ impl GitHubHostState {
             return;
         };
         let kit = theme.kit();
-        let busy = matches!(
+        let close_locked = matches!(
             dialog.stage,
-            DocsSiteStage::Preparing { .. }
-                | DocsSiteStage::Publishing { .. }
-                | DocsSiteStage::PagesRecovery { busy: true, .. }
+            DocsSiteStage::PagesRecovery { busy: true, .. }
         );
         let (title, body, footer) = match &dialog.stage {
             DocsSiteStage::Preparing { detail, progress }
@@ -178,7 +180,8 @@ impl GitHubHostState {
                 let footer = row().gap(8.0).child(
                     Button::new(i18n::tr("tasks.cancel"))
                         .on_press(move |s: &mut S| access(s).close_docs_dialog())
-                        .build(&kit),
+                        .build(&kit)
+                        .key("github-docs-cancel"),
                 );
                 (i18n::tr("github.publish_docs"), body, footer)
             }
@@ -299,13 +302,15 @@ impl GitHubHostState {
                     .child(
                         Button::new(i18n::tr("github.docs_back_to_editor"))
                             .on_press(move |s: &mut S| access(s).close_docs_dialog())
-                            .build(&kit),
+                            .build(&kit)
+                            .key("github-docs-cancel"),
                     )
                     .child(
                         Button::new(i18n::tr("github.docs_confirm"))
                             .variant(ButtonVariant::Submit)
                             .on_press(move |s: &mut S| access(s).confirm_docs_publish())
-                            .build(&kit),
+                            .build(&kit)
+                            .key("github-docs-confirm"),
                     );
                 (i18n::tr("github.docs_reviewing"), body, footer)
             }
@@ -321,7 +326,8 @@ impl GitHubHostState {
                         Button::new(i18n::tr("github.close"))
                             .disabled(*busy)
                             .on_press(move |s: &mut S| access(s).close_docs_dialog())
-                            .build(&kit),
+                            .build(&kit)
+                            .key("github-docs-close"),
                     )
                     .child(
                         Button::new(i18n::tr("github.docs_retry_pages"))
@@ -332,7 +338,8 @@ impl GitHubHostState {
                             })
                             .disabled(*busy)
                             .on_press(move |s: &mut S| access(s).retry_docs_pages())
-                            .build(&kit),
+                            .build(&kit)
+                            .key("github-docs-retry-pages"),
                     );
                 (i18n::tr("github.docs_enabling_pages"), body, footer)
             }
@@ -370,7 +377,8 @@ impl GitHubHostState {
                 let footer = row().gap(8.0).child(
                     Button::new(i18n::tr("github.close"))
                         .on_press(move |s: &mut S| access(s).close_docs_dialog())
-                        .build(&kit),
+                        .build(&kit)
+                        .key("github-docs-close"),
                 );
                 (i18n::tr("github.publish_docs"), body, footer)
             }
@@ -387,7 +395,8 @@ impl GitHubHostState {
                     .child(
                         Button::new(i18n::tr("github.close"))
                             .on_press(move |s: &mut S| access(s).close_docs_dialog())
-                            .build(&kit),
+                            .build(&kit)
+                            .key("github-docs-close"),
                     )
                     .child(
                         Button::new(i18n::tr("github.retry"))
@@ -395,7 +404,8 @@ impl GitHubHostState {
                             .on_press(move |s: &mut S| {
                                 access(s).begin_docs_prepare((*retry_ctx).clone())
                             })
-                            .build(&kit),
+                            .build(&kit)
+                            .key("github-docs-retry"),
                     );
                 (i18n::tr("github.publish_docs"), body, footer)
             }
@@ -407,7 +417,8 @@ impl GitHubHostState {
             .fit()
             .body_padded(true)
             .body_scrollable(true)
-            .close_disabled(busy)
+            .close_button(false)
+            .close_disabled(close_locked)
             .on_close(move |s: &mut S| access(s).close_docs_dialog())
             .child(body)
             .footer(footer)

@@ -78,7 +78,7 @@ fn utility_tabs_and_reading_mode_never_edit_a_background_note() {
     let id = rt.active_doc();
     rt.state.insert_text("draft ");
     let before = rt.doc_text(id);
-    rt.click_settle("desk-tasks");
+    rt.click_settle("status-tasks");
     for cmd in [
         CommandId::Undo,
         CommandId::ToggleDraft,

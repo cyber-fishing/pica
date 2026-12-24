@@ -29,6 +29,7 @@ pub(crate) fn main_surface_view(
             cx,
             window_key,
             backup_card,
+            false,
         );
     }
 
@@ -314,11 +315,17 @@ pub(super) fn render_surface(
             let is_md = window_view
                 .document_path(doc_id)
                 .is_some_and(|p| p.is_markdown());
+            let actions_panel_visible = outline_inspector_visible(window)
+                && window.right_inspector_tab == crate::state::RightInspectorTab::Actions;
             let projection_slot = if is_md && pane_slot.is_none() && !actions::writing(window) {
                 let target = (doc_id, pane_slot);
                 let (proj, proj_ctrl) =
                     crate::view::projection_control(wk, window_view, target, theme, overlays);
-                if is_focused && !window.sub.session_mode.is_quick_note() && !window.search_open {
+                if is_focused
+                    && !actions_panel_visible
+                    && !window.sub.session_mode.is_quick_note()
+                    && !window.search_open
+                {
                     let compact_actions = estimated_pane_width(window, pane_slot) < 560.0;
                     let formatter_enabled = window
                         .settings_panel

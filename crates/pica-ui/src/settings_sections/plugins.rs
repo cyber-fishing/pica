@@ -1,5 +1,6 @@
 use std::rc::Rc;
 
+use pica_workbench::plugin_doctor::map_official_contributions;
 use pica_workbench::plugin_host::{PluginHealthSeverity, PluginRuntimeStatus};
 use pica_workbench::plugin_packs::PackSource;
 use pica_workbench::plugins::{OFFICIAL_PLUGINS, PluginCategory, ids as plugin_ids};
@@ -10,6 +11,9 @@ use crate::setting_item::{self, SettingItemMeta, TextItemOptions};
 use crate::settings::{FeishuProbeState, PanelLens, SettingsPanel};
 use crate::theme::WorkbenchTheme;
 
+use super::plugins_doctor_ui::{
+    contribution_badges_row, doctor_summary_banner, external_plugins_doctor_subsection,
+};
 use super::{SettingsSection, section_block, small_button};
 
 /// Builds the Plugins section with bundled plugins in 5 categories plus
@@ -25,7 +29,12 @@ pub(crate) fn plugins_section<S: 'static>(
         tr("settings.section_plugins"),
         tr("settings.section_plugins_description"),
         theme,
-    );
+    )
+    .child(doctor_summary_banner(
+        panel.plugin_doctor_report(),
+        theme,
+        Rc::clone(&lens),
+    ));
 
     for category in PluginCategory::ALL {
         let plugins: Vec<_> = OFFICIAL_PLUGINS
@@ -115,7 +124,11 @@ pub(crate) fn plugins_section<S: 'static>(
                                         .font(theme.detail)
                                         .color(theme.muted)
                                         .wrap_anywhere(),
-                                ),
+                                )
+                                .child(contribution_badges_row(
+                                    &map_official_contributions(id, plugin.contributions),
+                                    theme,
+                                )),
                         )
                         .child(right),
                 );
@@ -152,7 +165,13 @@ pub(crate) fn plugins_section<S: 'static>(
             Rc::clone(&lens),
             &query,
         ))
-        .child(layer1_sandbox_subsection(panel, theme, lens, &query));
+        .child(layer1_sandbox_subsection(
+            panel,
+            theme,
+            Rc::clone(&lens),
+            &query,
+        ))
+        .child(external_plugins_doctor_subsection(panel, theme, lens));
     block
 }
 
@@ -468,12 +487,24 @@ fn layer1_sandbox_subsection<S: 'static>(
                     .wrap_anywhere(),
             );
         } else if enabled && let Some(ui_node) = panel.sandbox_last_ui(&id) {
+            let action_lens = Rc::clone(&lens);
+            let action_plugin_id = id.clone();
             card = card.child(
                 col()
                     .key(format!("settings-sandbox-preview-{id}"))
                     .w_full()
                     .pt(4.0)
-                    .child(crate::plugins::render_plugin_ui_node(ui_node, theme)),
+                    .child(crate::plugins::render_plugin_ui_node_with_action(
+                        ui_node,
+                        theme,
+                        move |host: &mut S, action: String, tx: &mut rune::Tx| {
+                            action_lens(host).trigger_sandbox_ui_button(
+                                &action_plugin_id,
+                                &action,
+                                tx,
+                            );
+                        },
+                    )),
             );
         }
         section = section.child(card);

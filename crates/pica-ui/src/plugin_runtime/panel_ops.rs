@@ -519,6 +519,7 @@ impl ExternalPluginRuntime {
                 slot.discovered.manifest.effective_panel_title(),
                 &slot.discovered.manifest.version,
                 false,
+                true,
                 render_empty_plugin_panel(theme),
                 theme,
                 on_reload,
@@ -581,29 +582,32 @@ impl ExternalPluginRuntime {
         let Some(slot) = self.slots.get(plugin_id) else {
             return body_el;
         };
-        let combined = if let Some(err) = &slot.last_error {
-            col()
-                .w_full()
-                .min_w(0.0)
-                .gap(8.0)
-                .child(render_panel_error_card(
-                    plugin_id,
-                    slot.discovered.manifest.effective_panel_title(),
-                    err,
-                    true,
-                    theme,
-                    on_reload.clone(),
-                    on_disable.clone(),
-                ))
-                .child(body_el)
-        } else {
-            body_el
+        let (has_error_banner, combined) = match &slot.last_error {
+            Some(err) => (
+                true,
+                col()
+                    .w_full()
+                    .min_w(0.0)
+                    .gap(8.0)
+                    .child(render_panel_error_card(
+                        plugin_id,
+                        slot.discovered.manifest.effective_panel_title(),
+                        err,
+                        true,
+                        theme,
+                        on_reload.clone(),
+                        on_disable.clone(),
+                    ))
+                    .child(body_el),
+            ),
+            None => (false, body_el),
         };
         render_plugin_panel_frame(
             plugin_id,
             slot.discovered.manifest.effective_panel_title(),
             &slot.discovered.manifest.version,
             slot.is_awake(),
+            !has_error_banner,
             combined,
             theme,
             on_reload,
@@ -611,11 +615,8 @@ impl ExternalPluginRuntime {
         )
     }
 
-    /// Hot-reloads `plugin_id` from disk preserving `saveHotState` -> `loadHotState`.
-    ///
-    /// On syntax/runtime error, the previous working VM stays alive (retaining the
-    /// last-good view) and `slot.last_error` records the reload error for the
-    /// non-intrusive error card.
+    /// Hot-reloads `plugin_id` from disk preserving `saveHotState` -> `loadHotState`,
+    /// retaining the last-good VM on error and surfacing `slot.last_error`.
     pub(crate) fn reload_plugin(&mut self, plugin_id: &str) -> Result<(), String> {
         let (root_dir, entry_rel, bytecode_path, has_script) = {
             let slot = self
@@ -682,14 +683,12 @@ impl ExternalPluginRuntime {
     #[allow(dead_code)]
     pub(crate) fn enable_watch(&mut self, plugin_id: &str) -> Result<(), String> {
         let _ = self.ensure_booted(plugin_id).map_err(|e| e.to_string())?;
-        let slot = self
-            .slots
-            .get_mut(plugin_id)
-            .ok_or_else(|| format!("unknown external plugin '{plugin_id}'"))?;
-        if slot.watching {
-            return Ok(());
-        }
-        if let Some(script) = &slot.script {
+        let Some(slot) = self.slots.get_mut(plugin_id) else {
+            return Err(format!("unknown external plugin '{plugin_id}'"));
+        };
+        if !slot.watching
+            && let Some(script) = &slot.script
+        {
             script
                 .watch(&slot.discovered.root_dir)
                 .map_err(|e| format!("failed watching plugin dir: {e}"))?;

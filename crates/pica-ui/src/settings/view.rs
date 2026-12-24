@@ -77,6 +77,7 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
     panel: &SettingsPanel,
     cx: &mut Cx<S>,
     backup_card: Option<El>,
+    show_close_button: bool,
     close_settings: impl Fn(&mut S, &mut rune::Tx) + 'static,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut SettingsPanel + 'static,
 ) -> El {
@@ -439,19 +440,21 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
         .preserve_focus_on_press(true)
         .default_button();
     let cancel_lens = Rc::clone(&lens);
-    let cancel = Button::new(crate::i18n::tr("components.cancel"))
+    let cancel = Button::new(crate::i18n::tr("settings.discard_changes"))
         .variant(ButtonVariant::Neutral)
         .control_size(ControlSize::Regular)
         .on_press(move |host: &mut S, _tx: &mut rune::Tx| cancel_lens(host).reload())
         .build(&kit)
         .key(SETTINGS_CANCEL_KEY);
-    let close = button_base(SETTINGS_CLOSE_KEY, tr("settings.close_settings"), theme)
-        .help(tr("settings.close_settings"))
-        .size(28.0, 28.0)
-        .center()
-        .radius(6.0)
-        .on_press(close_settings)
-        .child(icon(&glyphs::CLOSE, 15.0).color(theme.muted));
+    let close = show_close_button.then(|| {
+        button_base(SETTINGS_CLOSE_KEY, tr("settings.close_settings"), theme)
+            .help(tr("settings.close_settings"))
+            .size(28.0, 28.0)
+            .center()
+            .radius(6.0)
+            .on_press(close_settings)
+            .child(icon(&glyphs::CLOSE, 15.0).color(theme.muted))
+    });
     let sidebar = col()
         .w(if compact { 180.0 } else { 202.0 })
         .shrink_by(0.0)
@@ -472,7 +475,7 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
                         .font(theme.title)
                         .color(theme.ink),
                 )
-                .child(close),
+                .children(close),
         )
         .child(search_box)
         .child(rail);
@@ -491,14 +494,19 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
         footer = footer.child(
             row()
                 .w_full()
+                .min_w(0.0)
+                .flex_wrap()
                 .items_center()
                 .gap(8.0)
                 .child(save)
                 .child(cancel)
                 .child(
-                    text(tr("shell.unsaved_changes"))
+                    text(tr("settings.unsaved_auto_save_hint"))
                         .font(theme.detail)
-                        .color(theme.muted),
+                        .color(theme.muted)
+                        .min_w(0.0)
+                        .shrink()
+                        .wrap_anywhere(),
                 ),
         );
     }
@@ -630,6 +638,7 @@ pub(crate) fn view<S: 'static>(
         panel,
         cx,
         None,
+        true,
         move |host, _| close(host).set_open(false),
         move |host| lens(host),
     )

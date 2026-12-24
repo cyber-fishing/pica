@@ -22,6 +22,88 @@ pub(crate) type TaskEntry = Task<ResultAction, String>;
 /// Shared workbench task registry wrapped by [`TaskCenterHost`].
 pub(crate) type TaskRegistry = Registry<ResultAction, String>;
 
+/// Single-row quick filter category for the Task Center tab.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) enum TaskFilter {
+    /// Show every active and historical task.
+    #[default]
+    All,
+    /// Agent / MCP driven edits and operations.
+    Agent,
+    /// Single-document export, static site export, and publishing tasks.
+    Export,
+    /// Sync, backup, workspace checks, search, indexing, media import, and formatting.
+    SyncScan,
+    /// Failed tasks, finished tasks carrying warnings, or tasks waiting for confirmation.
+    Attention,
+}
+
+impl TaskFilter {
+    /// Quick-filter tabs in display order.
+    pub(crate) const ALL: [Self; 5] = [
+        Self::All,
+        Self::Agent,
+        Self::Export,
+        Self::SyncScan,
+        Self::Attention,
+    ];
+
+    /// Stable element key for this quick-filter tab.
+    #[must_use]
+    pub(crate) const fn key(self) -> &'static str {
+        match self {
+            Self::All => "task-filter-all",
+            Self::Agent => "task-filter-agent",
+            Self::Export => "task-filter-export",
+            Self::SyncScan => "task-filter-sync",
+            Self::Attention => "task-filter-attention",
+        }
+    }
+
+    /// Localization key for this filter's concise label.
+    #[must_use]
+    pub(crate) const fn label_key(self) -> &'static str {
+        match self {
+            Self::All => "tasks.filter_all",
+            Self::Agent => "tasks.filter_agent",
+            Self::Export => "tasks.filter_export",
+            Self::SyncScan => "tasks.filter_sync_scan",
+            Self::Attention => "tasks.filter_attention",
+        }
+    }
+
+    /// Whether `task` belongs to this quick-filter bucket.
+    #[must_use]
+    pub(crate) fn matches(self, task: &TaskEntry) -> bool {
+        match self {
+            Self::All => true,
+            Self::Agent => {
+                task.kind == TaskKind::Agent || matches!(task.actor, TaskActor::Agent(_))
+            }
+            Self::Export => matches!(
+                task.kind,
+                TaskKind::Export | TaskKind::SiteExport | TaskKind::Publish
+            ),
+            Self::SyncScan => matches!(
+                task.kind,
+                TaskKind::Sync
+                    | TaskKind::Check
+                    | TaskKind::Search
+                    | TaskKind::Index
+                    | TaskKind::Import
+                    | TaskKind::Format
+                    | TaskKind::Open
+                    | TaskKind::Save
+            ),
+            Self::Attention => {
+                task.phase == Phase::Finished(Completion::Failed)
+                    || task.phase == Phase::WaitingForConfirmation
+                    || (matches!(task.phase, Phase::Finished(_)) && !task.warnings.is_empty())
+            }
+        }
+    }
+}
+
 /// Per-window Task Center controller wrapping [`pica_workbench::tasks::Registry`].
 ///
 /// Implements a clean 3-state task lifecycle:
@@ -47,6 +129,7 @@ pub(crate) struct TaskCenterHost {
     /// used to highlight newly completed rows while reviewing.
     session_unread_badges: BTreeSet<u64>,
     expanded: BTreeSet<u64>,
+    filter: TaskFilter,
 }
 
 impl Default for TaskCenterHost {
@@ -77,7 +160,19 @@ impl TaskCenterHost {
             reviewed_in_session: BTreeSet::new(),
             session_unread_badges: BTreeSet::new(),
             expanded: BTreeSet::new(),
+            filter: TaskFilter::All,
         }
+    }
+
+    /// Currently active quick filter in the Task Center tab.
+    #[must_use]
+    pub(crate) const fn filter(&self) -> TaskFilter {
+        self.filter
+    }
+
+    /// Switches the active quick filter in the Task Center tab.
+    pub(crate) fn set_filter(&mut self, filter: TaskFilter) {
+        self.filter = filter;
     }
 
     /// Registers a queued task with the default actor for `kind` and returns its generation-0 [`TaskToken`].
@@ -484,6 +579,20 @@ pub(super) fn task_progress_fraction(task: &TaskEntry) -> Option<f32> {
         } => import_percent(*bytes_done, *bytes_total).map(|p| f32::from(p) / 100.0),
         _ => None,
     }
+}
+
+/// Computes an aggregate average completion fraction (`0.0..=1.0`) across multiple
+/// concurrent active tasks when at least one reports determinate progress.
+pub(super) fn aggregate_progress_fraction(tasks: &[&TaskEntry]) -> Option<f32> {
+    let mut sum = 0.0f32;
+    let mut counted = 0usize;
+    for task in tasks {
+        if let Some(frac) = task_progress_fraction(task) {
+            sum += frac.clamp(0.0, 1.0);
+            counted += 1;
+        }
+    }
+    (counted > 0).then(|| (sum / counted as f32).clamp(0.0, 1.0))
 }
 
 pub(super) fn task_phase_style(phase: Phase, theme: WorkbenchTheme) -> (&'static str, Color) {

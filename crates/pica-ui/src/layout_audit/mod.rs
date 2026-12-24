@@ -30,8 +30,10 @@
 
 pub(crate) mod actionability;
 mod checks;
+mod control_hygiene;
 mod ergonomics;
 pub(crate) mod hierarchy;
+mod issue_596_tests;
 mod scenarios_document;
 mod scenarios_workbench;
 mod scroll_and_dialog;

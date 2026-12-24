@@ -305,7 +305,7 @@ fn fine_grained_g1_surface_g4_retry_and_g5_readonly_denial_are_traced_and_enforc
     let doc_id = rt.active_doc();
 
     // 1. G1 surface switch: Document -> Tasks (WorkspaceUtility) -> Settings -> Document.
-    rt.click_settle("desk-tasks");
+    rt.click_settle("status-tasks");
     let snap_tasks = build_state_graph_status_json(&rt.state, MAIN_WINDOW_KEY);
     assert_eq!(snap_tasks["nodes"]["g1"], "WorkspaceUtility");
     assert_eq!(snap_tasks["doc_write_allowed"], false);

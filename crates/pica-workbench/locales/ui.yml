@@ -2647,6 +2647,12 @@ settings:
   plugins_pack_source_workspace:
     en: "Workspace"
     zh-CN: "工作区"
+  discard_changes:
+    en: "Discard changes"
+    zh-CN: "放弃更改"
+  unsaved_auto_save_hint:
+    en: "Unsaved changes · Closing tab saves automatically"
+    zh-CN: "有未保存更改 · 关闭标签页时自动保存"
   plugin_media_preview:
     en: "Media Preview"
     zh-CN: "媒体预览"
@@ -4755,6 +4761,33 @@ tasks:
   running_background_more:
     en: "+%{count} more running"
     zh-CN: "另有 %{count} 项任务进行中"
+  aggregate_active:
+    en: "%{count} active"
+    zh-CN: "%{count} 项进行中"
+  aggregate_active_pct:
+    en: "%{count} active · %{percent}%"
+    zh-CN: "%{count} 项进行中 · %{percent}%"
+  filter_all:
+    en: "All"
+    zh-CN: "全部"
+  filter_agent:
+    en: "Agent"
+    zh-CN: "Agent"
+  filter_export:
+    en: "Export"
+    zh-CN: "导出"
+  filter_sync_scan:
+    en: "Sync & Scan"
+    zh-CN: "同步与扫描"
+  filter_attention:
+    en: "Attention"
+    zh-CN: "需关注"
+  filter_empty:
+    en: "No tasks match this filter"
+    zh-CN: "当前筛选下暂无任务"
+  filter_reset:
+    en: "Show all"
+    zh-CN: "显示全部"
   agent_edit_title:
     en: "Edited %{file}"
     zh-CN: "修改 %{file}"
@@ -6757,6 +6790,138 @@ plugins_runtime:
   status_awake:
     en: "Active"
     zh-CN: "运行中"
+  allow_once_btn:
+    en: "Allow once"
+    zh-CN: "允许一次"
+  allow_once_settling:
+    en: "Allow once (%{ms} ms)"
+    zh-CN: "允许一次 (%{ms} ms)"
+  always_allow_btn:
+    en: "Always allow"
+    zh-CN: "始终允许"
+  always_allow_settling:
+    en: "Always allow (%{ms} ms)"
+    zh-CN: "始终允许 (%{ms} ms)"
+  risk_high:
+    en: "High risk"
+    zh-CN: "高风险"
+  risk_medium:
+    en: "Medium risk"
+    zh-CN: "中风险"
+  risk_low:
+    en: "Low risk"
+    zh-CN: "低风险"
+  capabilities_heading:
+    en: "Requested capabilities"
+    zh-CN: "申请的能力"
+  scope_heading:
+    en: "Impact scope"
+    zh-CN: "影响范围"
+  show_tech_details:
+    en: "Technical details"
+    zh-CN: "展开技术细节"
+  hide_tech_details:
+    en: "Hide technical details"
+    zh-CN: "收起技术细节"
+  perm_doc_read:
+    en: "Read active Markdown document contents"
+    zh-CN: "读取当前 Markdown 文档内容"
+  perm_doc_write_tx:
+    en: "Propose undoable edits to the active document"
+    zh-CN: "向当前文档提交可撤销的编辑修改"
+  perm_workspace_read:
+    en: "Read files inside the open workspace"
+    zh-CN: "读取当前工作区内的文件"
+  perm_workspace_search:
+    en: "Search across notes in the open workspace"
+    zh-CN: "检索当前工作区中的笔记内容"
+  perm_ui_panel:
+    en: "Render a native inspector panel inside Pica"
+    zh-CN: "在 Pica 右侧栏中展示原生插件面板"
+  perm_ui_command:
+    en: "Add commands to the Command Palette"
+    zh-CN: "向命令面板注册可执行命令"
+  perm_ui_toast:
+    en: "Show non-blocking status notifications"
+    zh-CN: "弹出非阻塞状态提示通知"
+  perm_kv_storage:
+    en: "Store plugin-private key-value preferences"
+    zh-CN: "读写该插件专属的键值存储"
+  perm_fs_read_dir:
+    en: "Read local files inside approved directories"
+    zh-CN: "读取已授权本地目录中的文件"
+  perm_fs_write_dir:
+    en: "Write or modify files inside approved directories"
+    zh-CN: "写入或修改已授权本地目录中的文件"
+  perm_net_http:
+    en: "Send HTTPS requests to approved domains"
+    zh-CN: "向已授权域名发起 HTTPS 网络请求"
+  perm_process_exec:
+    en: "Execute approved local command-line tools"
+    zh-CN: "调用已授权的本地外部命令行程序"
+  perm_secrets_proxy:
+    en: "Inject stored credentials into approved HTTPS requests (never exposed to script)"
+    zh-CN: "在宿主代理中向已授权 HTTPS 请求注入托管凭据（脚本不可见明文）"
+  contrib_diagnostics:
+    en: "Diagnostics"
+    zh-CN: "校验规则"
+  contrib_formatter:
+    en: "Formatter"
+    zh-CN: "格式化"
+  contrib_export:
+    en: "Export"
+    zh-CN: "导出"
+  contrib_panel:
+    en: "UI Panel"
+    zh-CN: "UI 面板"
+  contrib_renderer:
+    en: "Renderer"
+    zh-CN: "渲染器"
+  contrib_command:
+    en: "Commands"
+    zh-CN: "命令"
+  contrib_settings:
+    en: "Settings"
+    zh-CN: "配置项"
+  contrib_adapter:
+    en: "Bridge"
+    zh-CN: "外部桥接"
+  contrib_pack_asset:
+    en: "Pack Assets"
+    zh-CN: "配置资源"
+  plugins_external_title:
+    en: "External Plugins (plugin.toml)"
+    zh-CN: "外部扩展插件（plugin.toml）"
+  plugins_external_description:
+    en: "Dormant-first external scripts and panels from plugins/ or .pica-plugins/ with capability trust verification."
+    zh-CN: "从 plugins/ 或工作区 .pica-plugins/ 静态发现的休眠优先外部插件，受内容哈希信任门控保护。"
+  plugins_external_empty:
+    en: "No external plugins discovered in plugins/ or .pica-plugins/."
+    zh-CN: "未在 plugins/ 或 .pica-plugins/ 中发现外部插件。"
+  doctor_summary_ok:
+    en: "Plugin health: %{healthy} healthy · %{disabled} disabled"
+    zh-CN: "插件体检：%{healthy} 项正常 · %{disabled} 项已停用"
+  doctor_summary_issues:
+    en: "Plugin health: %{healthy} healthy · %{warnings} warning(s) · %{errors} error(s)"
+    zh-CN: "插件体检：%{healthy} 项正常 · %{warnings} 项警告 · %{errors} 项异常"
+  trust_not_required:
+    en: "Standard sandbox"
+    zh-CN: "标准沙箱"
+  trust_approved:
+    en: "Approved"
+    zh-CN: "已授权"
+  trust_needs_approval:
+    en: "Approval required"
+    zh-CN: "待审批"
+  trust_hash_changed:
+    en: "Changed · Re-approve"
+    zh-CN: "内容变更 · 需重审"
+  trust_rejected:
+    en: "Invalid permissions"
+    zh-CN: "权限非法"
+  plugin_button_triggered:
+    en: "Plugin action '%{action}' invoked"
+    zh-CN: "已触发插件操作「%{action}」"
 
 
 

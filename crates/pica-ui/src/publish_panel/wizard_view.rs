@@ -69,7 +69,8 @@ impl PublishWizardState {
         footer = footer.child(
             Button::new(cancel_label)
                 .on_press(move |s: &mut S| a_cancel(s).cancel_and_close())
-                .build(&kit),
+                .build(&kit)
+                .key("publish-wizard-cancel"),
         );
         if let Some(primary_btn) = primary {
             footer = footer.child(primary_btn);
@@ -81,6 +82,7 @@ impl PublishWizardState {
             .fit()
             .body_padded(true)
             .body_scrollable(true)
+            .close_button(false)
             .close_disabled(self.is_busy())
             .on_close(move |s: &mut S| {
                 let _ = access(s).request_close();
@@ -110,6 +112,7 @@ impl PublishWizardState {
                             w.set_step(WizardStep::SelectTarget);
                         })
                         .build(kit)
+                        .key("publish-wizard-back")
                 })
             }
             WizardStep::OfflinePreview(_) | WizardStep::ReviewPlan { .. } => Some(
@@ -120,7 +123,8 @@ impl PublishWizardState {
                         w.error = None;
                         w.set_step(WizardStep::ConfigureForm);
                     })
-                    .build(kit),
+                    .build(kit)
+                    .key("publish-wizard-back"),
             ),
         }
     }
