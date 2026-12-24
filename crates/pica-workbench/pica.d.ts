@@ -26,6 +26,7 @@ export type PicaPermission =
   | "ui.status_bar"
   | "ui.command"
   | "storage.kv"
+  | "diagnostics.register"
   | "events.subscribe"
   | "doc.propose_edit"
   | "doc.write_tx"
@@ -54,7 +55,8 @@ export type PicaOp =
   | "kv.get"
   | "kv.set"
   | "http.request"
-  | "ui.render";
+  | "ui.render"
+  | "diagnostics.register_rule";
 
 export type PicaEvent =
   | "document.opened"
@@ -164,6 +166,8 @@ export interface PicaPluginManifest {
   slots?: string[];
   /** Custom fenced code block info strings rendered by this plugin. */
   fenced_languages?: string[];
+  /** Declarative diagnostic rule IDs contributed by this plugin. */
+  diagnostic_rules?: string[];
   /** Outbound HTTPS host allowlist requiring user content-hash approval. */
   allowed_domains?: string[];
   /** Filesystem directory scopes requiring user content-hash approval. */
@@ -196,6 +200,7 @@ export interface PicaOpArgsMap {
   "kv.set": { key: string; value: string | null };
   "http.request": { method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; url: string; headers?: Record<string, string>; body?: string };
   "ui.render": { slot: PicaUiSlot; tree: PicaUiElement };
+  "diagnostics.register_rule": { id: string; severity: 'error' | 'warning' | 'info'; tier?: 'fast' | 'slow'; description: string; message: string; pattern: string; fenced_language?: string; replacement?: string; fix_title?: string };
 }
 
 export interface PicaOpResultMap {
@@ -218,6 +223,7 @@ export interface PicaOpResultMap {
   "kv.set": { stored: boolean };
   "http.request": { status: number; body: string; headers: Record<string, string> };
   "ui.render": { accepted: boolean };
+  "diagnostics.register_rule": { registered: boolean; rule_id: string };
 }
 
 export interface PicaEventPayloadMap {

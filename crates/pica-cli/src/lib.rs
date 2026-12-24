@@ -27,7 +27,7 @@ pub use cli::{
     ProposalArgs, PublishSiteArgs, RangeArgs, SearchArgs, SectionOpArg, SettingsCommandArgs,
     SiteBuildArgs, SiteTheme, SkillArgs, StateGraphAction, StateGraphArgs, StateGraphTarget,
     StatusArgs, StyleAction, StyleArgs, TargetFormat, TextPayloadArgs, UiAction, UiArgs,
-    UpdateArgs, WatchArgs, WorkspaceJsonArgs,
+    UpdateArgs, VerifyArgs, WatchArgs, WorkspaceJsonArgs,
 };
 pub use commands::Outcome;
 pub use error::CliError;
@@ -135,8 +135,9 @@ pub fn run(
         Command::Comment(args) => commands::comment::run(args, output),
         Command::Proposal(args) => commands::control::run_proposal(args, output),
         Command::Call(args) => commands::control::run_call(args, output),
-        Command::Check(args) => commands::check::run(args, output),
-        Command::Format(args) => commands::format::run(args, output),
+        Command::Check(args) => commands::check::run(args, input, output),
+        Command::Format(args) => commands::format::run(args, input, output),
+        Command::Verify(args) => commands::verify::run(args, input, output),
         Command::Export(args) => commands::export::run(args, output),
         Command::ExportSite(args) => commands::export_site::run(args, output),
         Command::PublishSite(args) => commands::publish_site::run(args, input, output),
@@ -262,8 +263,27 @@ fn enforce_cli_profile_guard(command: &Command) -> Result<(), CliError> {
             }
             Ok(())
         }
-        Command::Check(args) => guard_target(&args.workspace),
-        Command::Format(args) => guard_target(&args.workspace),
+        Command::Check(args) => {
+            if args.stdin {
+                Ok(())
+            } else {
+                guard_target(&args.workspace)
+            }
+        }
+        Command::Format(args) => {
+            if args.stdin {
+                Ok(())
+            } else {
+                guard_target(&args.workspace)
+            }
+        }
+        Command::Verify(args) => {
+            if args.stdin {
+                Ok(())
+            } else {
+                guard_target(&args.workspace)
+            }
+        }
         Command::Export(args) => {
             if let Some(ref ws) = args.workspace {
                 guard_target(ws)?;

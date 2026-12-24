@@ -524,10 +524,10 @@ impl ServeHostState {
                 }
             }
             "daemon_events" => {
-                let target = workspace
+                let Some(ws) = workspace
                     .map(Path::to_path_buf)
-                    .or_else(|| self.default_workspace.clone());
-                let Some(ws) = target else {
+                    .or_else(|| self.default_workspace.clone())
+                else {
                     return Response::CommandResult {
                         data: json!({ "events": [], "latest_seq": 0 }),
                     };
@@ -544,20 +544,17 @@ impl ServeHostState {
                             .map(|ev| ev.payload.clone())
                             .collect();
                         Response::CommandResult {
-                            data: json!({
-                                "events": events,
-                                "latest_seq": warm.latest_seq,
-                            }),
+                            data: json!({ "events": events, "latest_seq": warm.latest_seq }),
                         }
                     }
                     Err((code, message)) => Response::error(code, message),
                 }
             }
             _ => {
-                let target = workspace
+                let Some(ws) = workspace
                     .map(Path::to_path_buf)
-                    .or_else(|| self.default_workspace.clone());
-                let Some(ws) = target else {
+                    .or_else(|| self.default_workspace.clone())
+                else {
                     return Response::error(
                         "no_workspace",
                         "headless host command requires a workspace path",
@@ -569,12 +566,13 @@ impl ServeHostState {
                     mode
                 };
                 let broadcaster = self.broadcaster.clone();
-                let warm = match self.get_or_open(&ws) {
-                    Ok(w) => w,
-                    Err((code, message)) => return Response::error(code, message),
-                };
-                warm.sync_file_events(&broadcaster);
-                warm.execute(command, args, client, effective_mode, &broadcaster)
+                match self.get_or_open(&ws) {
+                    Ok(warm) => {
+                        warm.sync_file_events(&broadcaster);
+                        warm.execute(command, args, client, effective_mode, &broadcaster)
+                    }
+                    Err((code, message)) => Response::error(code, message),
+                }
             }
         }
     }
@@ -671,21 +669,16 @@ impl WarmServeWorkspace {
             .duration_since(UNIX_EPOCH)
             .map_or(0_u64, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
         let clean_extra = redact_sensitive_json(&extra);
-        let mut obj = serde_json::Map::new();
-        obj.insert("seq".to_owned(), json!(self.latest_seq));
-        obj.insert("event".to_owned(), json!(event_name));
-        obj.insert("source".to_owned(), json!("serve"));
-        obj.insert("timestamp_ms".to_owned(), json!(ts));
-        obj.insert(
-            "workspace".to_owned(),
-            json!(self.root.display().to_string()),
-        );
-        if let Some(map) = clean_extra.as_object() {
-            for (k, v) in map {
-                obj.insert(k.clone(), v.clone());
-            }
+        let mut payload = json!({
+            "seq": self.latest_seq,
+            "event": event_name,
+            "source": "serve",
+            "timestamp_ms": ts,
+            "workspace": self.root.display().to_string(),
+        });
+        if let (Some(obj), Some(map)) = (payload.as_object_mut(), clean_extra.as_object()) {
+            obj.extend(map.iter().map(|(k, v)| (k.clone(), v.clone())));
         }
-        let payload = Value::Object(obj);
         if self.events.len() >= MAX_SERVE_EVENTS {
             self.events.pop_front();
         }
@@ -751,7 +744,7 @@ impl WarmServeWorkspace {
                         data: redact_sensitive_json(&data),
                     }
                 }
-                Err(failure) => Response::error(failure.code.as_str(), failure.message),
+                Err(failure) => tool_failure_response(failure),
             };
         }
 
@@ -803,15 +796,9 @@ impl WarmServeWorkspace {
                         let snapshot = self.mcp.workspace().snapshot();
                         self.index = snapshot.index();
                         self.populate_all_docs();
-                        self.push_event(
-                            "document_renamed",
-                            json!({
-                                "from": affected_path,
-                                "to": rename_to,
-                                "client": client,
-                            }),
-                            broadcaster,
-                        );
+                        let ev =
+                            json!({ "from": affected_path, "to": rename_to, "client": client });
+                        self.push_event("document_renamed", ev, broadcaster);
                     } else if let Some(ref p) = affected_path
                         && let Ok(rel) = self.mcp.workspace().resolve(p)
                     {
@@ -836,22 +823,31 @@ impl WarmServeWorkspace {
                     data: redact_sensitive_json(&data),
                 }
             }
-            Err(failure) => Response::error(failure.code.as_str(), failure.message),
+            Err(failure) => tool_failure_response(failure),
         }
     }
 }
 
+fn tool_failure_response(f: pica_mcp::ToolFailure) -> Response {
+    if f.code == pica_mcp::ErrorCode::VerifyFailed {
+        Response::error_with_hint(f.code.as_str(), f.message.clone(), f.to_value().to_string())
+    } else {
+        Response::error(f.code.as_str(), f.message)
+    }
+}
+
 fn is_write_command(command: &str) -> bool {
-    matches!(
-        command,
-        "doc_create"
-            | "doc_edit_section"
-            | "doc_apply_edits"
-            | "doc_update_frontmatter"
-            | "doc_apply_lint_fixes"
-            | "doc_apply_quickfix"
-            | "doc_edit_table"
-            | "doc_rename"
-            | "workspace_apply_safe_fixes"
-    )
+    const WRITE_COMMANDS: &[&str] = &[
+        "doc_create",
+        "doc_edit_section",
+        "doc_apply_edits",
+        "doc_update_frontmatter",
+        "doc_apply_lint_fixes",
+        "doc_apply_quickfix",
+        "doc_format",
+        "doc_edit_table",
+        "doc_rename",
+        "workspace_apply_safe_fixes",
+    ];
+    WRITE_COMMANDS.contains(&command)
 }

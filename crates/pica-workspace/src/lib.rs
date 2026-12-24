@@ -10,6 +10,8 @@ mod atomic;
 mod changes;
 mod cleanup;
 mod diagnostics;
+mod diagnostics_cache;
+mod diagnostics_scan;
 mod disk;
 mod embedded;
 mod error;
@@ -73,6 +75,7 @@ pub use diagnostics::{
     WorkspaceDiagnosticsCancel, WorkspaceDiagnosticsSnapshot, WorkspaceFixError,
     WorkspaceFixFileResult, WorkspaceFixOutcome, WorkspaceFixReport, safe_workspace_fix_edits,
 };
+pub use diagnostics_cache::{WorkspaceDiagnosticsCache, WorkspaceDiagnosticsCacheStats};
 pub use disk::DiskState;
 pub use error::WorkspaceError;
 pub use folder_view_rules::FolderViewRules;

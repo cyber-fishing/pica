@@ -198,7 +198,9 @@ impl WorkspaceSession {
     /// (allowing virtual-clock test runtimes to advance debounce cleanly).
     #[must_use]
     pub fn poll_file_events_at(&mut self, now: Instant) -> FileWatchUpdate {
-        self.watcher.poll_at(now)
+        let update = self.watcher.poll_at(now);
+        self.diagnostics_cache.invalidate_changes(&update.changes);
+        update
     }
 
     /// Installs a coalesced wake callback invoked by the background OS file

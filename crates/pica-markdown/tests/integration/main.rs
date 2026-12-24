@@ -9,6 +9,7 @@ mod inline_support;
 mod block_ref;
 mod block_structure;
 mod cjk_friendly;
+mod diagnostics_agent_rules;
 mod diagnostics_cache;
 mod diagnostics_cjk_emphasis;
 mod diagnostics_inline;

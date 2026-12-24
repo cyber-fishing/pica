@@ -67,6 +67,8 @@ pub enum ErrorCode {
     InvalidTableOp,
     /// The export pipeline could not prepare resources or run Pandoc.
     ExportFailed,
+    /// Post-edit verification rejected the write because it introduced new blocking errors.
+    VerifyFailed,
     /// The desktop user stopped the background task.
     Cancelled,
     /// Reading or writing the file system failed.
@@ -107,6 +109,7 @@ impl ErrorCode {
             Self::InvalidTableOp => "INVALID_TABLE_OP",
             Self::Cancelled => "CANCELLED",
             Self::ExportFailed => "EXPORT_FAILED",
+            Self::VerifyFailed => "VERIFY_FAILED",
             Self::IoError => "IO_ERROR",
             Self::Internal => "INTERNAL_ERROR",
         }

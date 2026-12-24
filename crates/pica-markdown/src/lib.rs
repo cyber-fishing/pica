@@ -9,6 +9,7 @@
 
 mod block;
 mod block_ref;
+mod block_ref_fast;
 pub mod cst;
 pub mod custom_syntax;
 mod debug;
@@ -47,11 +48,14 @@ pub use custom_syntax::{
 };
 pub use debug::debug_tree;
 pub use diagnostics::{
-    CodeAction, CodeActionKind, Diagnostic, DiagnosticCacheStats, DiagnosticCode, DiagnosticSet,
-    DiagnosticSeverity, LINT_CONFIG_VERSION, LintConfig, LintConfigError, LintFixError, LintLevel,
-    LintOptions, LintRules, MAX_CONSECUTIVE_BLANK_LINES, MIN_CONSECUTIVE_BLANK_LINES, diagnostics,
-    diagnostics_with_lints, diagnostics_with_lints_cancellable, preferred_diagnostic_edits,
-    preferred_lint_edits,
+    CodeAction, CodeActionKind, DeclarativeDiagnosticRule, DeclarativeRuleSpec, Diagnostic,
+    DiagnosticCacheStats, DiagnosticCode, DiagnosticRule, DiagnosticRuleDescriptor,
+    DiagnosticRuleRegistry, DiagnosticSet, DiagnosticSeverity, DiagnosticTier, DynTextSource,
+    LINT_CONFIG_VERSION, LintConfig, LintConfigError, LintFixError, LintLevel, LintOptions,
+    LintRules, MAX_CONSECUTIVE_BLANK_LINES, MAX_DECLARATIVE_RULE_PATTERN_BYTES,
+    MIN_CONSECUTIVE_BLANK_LINES, RuleContext, RuleRegistrationError, diagnostics,
+    diagnostics_with_lints, diagnostics_with_lints_cancellable, diagnostics_with_registry,
+    diagnostics_with_registry_cancellable, preferred_diagnostic_edits, preferred_lint_edits,
 };
 pub use dialect::DialectFlags;
 pub use glossary::{

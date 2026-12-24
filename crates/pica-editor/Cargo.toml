@@ -42,3 +42,7 @@ harness = false
 [[bench]]
 name = "presentation"
 harness = false
+
+[[bench]]
+name = "format"
+harness = false

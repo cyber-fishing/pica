@@ -73,6 +73,20 @@ pub struct AsyncDiagnostics {
 }
 
 impl AnalysisSnapshot {
+    /// Builds an immutable analysis job for a trial/in-memory document snapshot
+    /// (for example pre-commit write verification gates in `pica-mcp`).
+    #[must_use]
+    pub fn for_trial(
+        root: PathBuf,
+        config: WorkspaceConfig,
+        document: WorkspacePath,
+        revision: Revision,
+        text: Rope,
+        syntax: SyntaxTree,
+    ) -> Self {
+        Self::from_parts(root, config, document, revision, text, syntax)
+    }
+
     /// Builds the same immutable job from a detached whole-workspace scan.
     pub(crate) fn from_parts(
         root: PathBuf,
@@ -109,6 +123,45 @@ impl AnalysisSnapshot {
             })
     }
 
+    /// Runs only the fast tier (microsecond block-cached structural and lint rules;
+    /// zero LaTeX/Mermaid parsing and zero filesystem probing).
+    #[must_use]
+    pub fn check_fast(&self, lint: &LintConfig) -> AsyncDiagnostics {
+        self.check_fast_cancellable(lint, &ScanCancel::new())
+            .unwrap_or_else(|| AsyncDiagnostics {
+                revision: self.revision,
+                diagnostics: DiagnosticSet::default(),
+            })
+    }
+
+    /// Runs only the fast tier unless `cancel` is set.
+    #[must_use]
+    pub fn check_fast_cancellable(
+        &self,
+        lint: &LintConfig,
+        cancel: &ScanCancel,
+    ) -> Option<AsyncDiagnostics> {
+        let diagnostics =
+            diagnostics_with_lints_cancellable(&self.syntax, &self.text, lint, || {
+                cancel.is_cancelled()
+            })?;
+        (!cancel.is_cancelled()).then_some(AsyncDiagnostics {
+            revision: self.revision,
+            diagnostics,
+        })
+    }
+
+    /// Runs only the slow tier (LaTeX `VMD201`, Mermaid `VMD202`, and local
+    /// filesystem probing `VMD203`) unless `cancel` is set.
+    #[must_use]
+    pub fn check_slow_cancellable(&self, cancel: &ScanCancel) -> Option<AsyncDiagnostics> {
+        let diagnostics = self.check_resources(cancel);
+        (!cancel.is_cancelled()).then_some(AsyncDiagnostics {
+            revision: self.revision,
+            diagnostics,
+        })
+    }
+
     /// Runs every check unless `cancel` is set. Partial findings are discarded.
     #[must_use]
     pub fn check_cancellable(
@@ -116,13 +169,29 @@ impl AnalysisSnapshot {
         lint: &LintConfig,
         cancel: &ScanCancel,
     ) -> Option<AsyncDiagnostics> {
+        self.check_cancellable_with_deps(lint, cancel)
+            .map(|(report, _)| report)
+    }
+
+    /// Runs every check and returns all referenced in-workspace local resource
+    /// targets for reverse dependency cache tracking.
+    pub(crate) fn check_cancellable_with_deps(
+        &self,
+        lint: &LintConfig,
+        cancel: &ScanCancel,
+    ) -> Option<(AsyncDiagnostics, Vec<WorkspacePath>)> {
         let local = diagnostics_with_lints_cancellable(&self.syntax, &self.text, lint, || {
             cancel.is_cancelled()
         })?;
-        let diagnostics = self.check_resources(cancel);
-        (!cancel.is_cancelled()).then(|| AsyncDiagnostics {
-            revision: self.revision,
-            diagnostics: local.into_iter().chain(diagnostics).collect(),
+        let (diagnostics, deps) = self.check_resources_with_deps(cancel);
+        (!cancel.is_cancelled()).then(|| {
+            (
+                AsyncDiagnostics {
+                    revision: self.revision,
+                    diagnostics: local.into_iter().chain(diagnostics).collect(),
+                },
+                deps,
+            )
         })
     }
 
@@ -137,12 +206,20 @@ impl AnalysisSnapshot {
     }
 
     fn check_resources(&self, cancel: &ScanCancel) -> DiagnosticSet {
+        self.check_resources_with_deps(cancel).0
+    }
+
+    fn check_resources_with_deps(
+        &self,
+        cancel: &ScanCancel,
+    ) -> (DiagnosticSet, Vec<WorkspacePath>) {
         let embedded = embedded::analyse(&self.syntax, &self.text, || cancel.is_cancelled());
         // Reuse only within this scan. An embed needs a media probe even
         // when the path was already checked as an ordinary Markdown link.
         let mut links = HashMap::new();
         let mut images = HashMap::new();
         let mut findings = Vec::new();
+        let mut deps = std::collections::BTreeSet::new();
         visit_destinations(
             &self.syntax,
             &self.text,
@@ -151,6 +228,9 @@ impl AnalysisSnapshot {
             |node, dest, embed| {
                 if !is_local(&dest) {
                     return;
+                }
+                if let Ok(Some(resolved)) = resolve_target(&self.document, &dest) {
+                    deps.insert(resolved);
                 }
                 let cache = if embed { &mut images } else { &mut links };
                 let probe = || check_target(&self.root, &self.config, &self.document, &dest, embed);
@@ -175,7 +255,10 @@ impl AnalysisSnapshot {
                 }
             },
         );
-        embedded.into_iter().chain(findings).collect()
+        (
+            embedded.into_iter().chain(findings).collect(),
+            deps.into_iter().collect(),
+        )
     }
 }
 

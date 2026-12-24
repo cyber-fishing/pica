@@ -332,6 +332,7 @@ fn plugin_graph_validator_enforces_scc_permissions_and_approval_gate() {
             events: Vec::new(),
             slots: slots.iter().map(|s| (*s).to_owned()).collect(),
             fenced_languages: Vec::new(),
+            diagnostic_rules: Vec::new(),
             allowed_domains: Vec::new(),
             allowed_dirs: Vec::new(),
             allowed_commands: Vec::new(),

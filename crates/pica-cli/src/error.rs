@@ -258,6 +258,9 @@ fn hint_for_code(code: &str) -> Option<String> {
         "STALE_REF" => Some(
             "Run `pica doc outline <PATH> --json` to refresh `#<path>~<fp>` block references and retry.".to_owned(),
         ),
+        "VERIFY_FAILED" => Some(
+            "Inspect `new_errors[].block_ref` and `suggested_edit`, fix the newly introduced Markdown/LaTeX/Mermaid/link/table error, and retry.".to_owned(),
+        ),
         "SECTION_NOT_FOUND" => Some(
             "Run `pica doc outline <PATH> --json` to list valid heading slugs.".to_owned(),
         ),

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use clap::{Args, Subcommand, ValueEnum};
 
-use super::{OutputFormat, positive};
+use super::{ModeArg, OutputFormat, positive};
 
 /// Arguments of `pica check`.
 #[derive(Debug, Args)]
@@ -16,6 +16,39 @@ pub struct CheckArgs {
     /// `column` are 1-based, the column counting Unicode scalar values.
     #[arg(long, value_enum, default_value_t)]
     pub format: OutputFormat,
+    /// Shorthand for `--format json`.
+    #[arg(long)]
+    pub json: bool,
+    /// Check the running Pica desktop's live in-memory buffers (including pending unreviewed edits).
+    #[arg(long, conflicts_with = "stdin")]
+    pub live: bool,
+    /// Read Markdown content from standard input instead of files on disk.
+    #[arg(long, conflicts_with_all = ["live", "fix"])]
+    pub stdin: bool,
+    /// Scope diagnostics (and `--fix`) to a single CST block (`#<path>~<4char>`, e.g. `#3~k7f2`).
+    #[arg(long, value_name = "REF")]
+    pub block_ref: Option<String>,
+    /// Filter findings to specific rule code(s) (repeatable or comma-separated, e.g. `--rule VMD001,VMD203`).
+    #[arg(long = "rule", value_name = "CODE", value_delimiter = ',')]
+    pub rules: Vec<String>,
+    /// Filter findings by minimum severity (`error`, `warning`, or `info`).
+    #[arg(long, value_name = "LEVEL")]
+    pub severity: Option<String>,
+    /// Apply safe preferred auto-fixes atomically (on disk or via live desktop).
+    #[arg(long, conflicts_with = "fix_dry_run")]
+    pub fix: bool,
+    /// Preview safe preferred auto-fixes and diff hunks without modifying disk or live buffers.
+    #[arg(long, conflicts_with = "fix")]
+    pub fix_dry_run: bool,
+    /// Caller identity for `--live --fix` attribution.
+    #[arg(long, value_name = "NAME")]
+    pub client: Option<String>,
+    /// Write mode override for `--live --fix` (`read-only`, `inline-review`, `review-required`, `auto-apply`).
+    #[arg(long, value_enum)]
+    pub mode: Option<ModeArg>,
+    /// Override the Unix IPC socket directory (for tests/isolated profiles).
+    #[arg(long, value_name = "DIR", hide = true)]
+    pub ipc_dir: Option<PathBuf>,
     /// Files to check, workspace-relative or absolute inside it
     /// (default: every Markdown file of the workspace).
     #[arg(value_name = "PATH")]
@@ -40,9 +73,70 @@ pub struct FormatArgs {
     /// Emit machine-readable JSON output.
     #[arg(long)]
     pub json: bool,
-    /// Markdown paths inside the workspace. Without --check, --dry-run, or --write,
-    /// provide one path to print its formatted bytes to stdout.
-    #[arg(value_name = "PATH", required = true)]
+    /// Format live in-memory buffers inside the running Pica desktop.
+    #[arg(long, conflicts_with = "stdin")]
+    pub live: bool,
+    /// Read Markdown from standard input and print formatted output to stdout.
+    #[arg(long, conflicts_with_all = ["live", "write"])]
+    pub stdin: bool,
+    /// Format only one CST block (`#<path>~<4char>`, e.g. `#3~k7f2`) with zero unrelated diff.
+    #[arg(long, value_name = "REF")]
+    pub block_ref: Option<String>,
+    /// Formatting level: `1` = strict structural equivalence (default), `2` = constructive safe repairs.
+    #[arg(long, value_name = "1|2", default_value_t = 1)]
+    pub level: u8,
+    /// Enable optional CJK ↔ Latin / digit / inline-code automatic spacing.
+    #[arg(long)]
+    pub cjk_spacing: bool,
+    /// Caller identity for `--live` attribution.
+    #[arg(long, value_name = "NAME")]
+    pub client: Option<String>,
+    /// Write mode override for `--live` formatting.
+    #[arg(long, value_enum)]
+    pub mode: Option<ModeArg>,
+    /// Override the Unix IPC socket directory (for tests/isolated profiles).
+    #[arg(long, value_name = "DIR", hide = true)]
+    pub ipc_dir: Option<PathBuf>,
+    /// Markdown paths inside the workspace. Required unless `--stdin` is passed.
+    #[arg(value_name = "PATH")]
+    pub paths: Vec<PathBuf>,
+}
+
+/// Arguments of `pica verify`.
+#[derive(Debug, Args)]
+pub struct VerifyArgs {
+    /// Workspace directory (default: current directory).
+    #[arg(long, value_name = "DIR", default_value = ".")]
+    pub workspace: PathBuf,
+    /// Verify the running Pica desktop's live in-memory buffers.
+    #[arg(long, conflicts_with_all = ["headless", "stdin"])]
+    pub live: bool,
+    /// Force disk-backed headless verification even if Pica desktop is running.
+    #[arg(long, conflicts_with = "live")]
+    pub headless: bool,
+    /// Read Markdown content from standard input instead of workspace files.
+    #[arg(long, conflicts_with = "live")]
+    pub stdin: bool,
+    /// Scope verification to a single CST block (`#<path>~<4char>`, e.g. `#3~k7f2`).
+    #[arg(long, value_name = "REF")]
+    pub block_ref: Option<String>,
+    /// Formatting check level (`1` = strict, `2` = constructive; default `1`).
+    #[arg(long, value_name = "1|2", default_value_t = 1)]
+    pub format_level: u8,
+    /// Skip formatting drift verification (still runs Markdown, LaTeX, Mermaid, local links, and custom syntax checks).
+    #[arg(long)]
+    pub no_format_check: bool,
+    /// Emit machine-readable JSON output.
+    #[arg(long)]
+    pub json: bool,
+    /// Caller identity for `--live` queries.
+    #[arg(long, value_name = "NAME")]
+    pub client: Option<String>,
+    /// Override the Unix IPC socket directory (for tests/isolated profiles).
+    #[arg(long, value_name = "DIR", hide = true)]
+    pub ipc_dir: Option<PathBuf>,
+    /// Optional workspace-relative Markdown paths (default: all workspace Markdown files).
+    #[arg(value_name = "PATH")]
     pub paths: Vec<PathBuf>,
 }
 

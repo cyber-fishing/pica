@@ -14,6 +14,8 @@ use pica_markdown::{
     CodeActionKind, Diagnostic, DiagnosticSet, LintConfig, LintFixError, preferred_diagnostic_edits,
 };
 
+use crate::diagnostics_cache::WorkspaceDiagnosticsCache;
+use crate::diagnostics_scan;
 use crate::error::WorkspaceError;
 use crate::path::WorkspacePath;
 use crate::recovery::RecoveryBase;
@@ -31,6 +33,7 @@ pub type WorkspaceDiagnosticsCancel = crate::ScanCancel;
 pub struct WorkspaceDiagnosticsSnapshot {
     workspace: WorkspaceSnapshot,
     lint: LintConfig,
+    cache: WorkspaceDiagnosticsCache,
 }
 
 /// One scanned Markdown file and the exact source identity of its diagnostics.
@@ -98,71 +101,51 @@ impl WorkspaceDiagnosticReport {
 }
 
 impl WorkspaceSession {
-    /// Captures the current open documents and validated lint configuration.
+    /// Captures the current open documents, validated lint configuration, and
+    /// shared cross-scan `(mtime, size)` + reverse-asset diagnostics cache.
     /// Call [`WorkspaceDiagnosticsSnapshot::scan`] on a background executor.
     #[must_use]
     pub fn diagnostics_snapshot(&self) -> WorkspaceDiagnosticsSnapshot {
         WorkspaceDiagnosticsSnapshot {
             workspace: self.snapshot(),
             lint: self.lint_config().clone(),
+            cache: self.diagnostics_cache(),
         }
     }
 }
 
 impl WorkspaceDiagnosticsSnapshot {
-    /// Scans every listed Markdown file. Open buffers win over disk bytes, and
-    /// each resource check uses the same path/text/CST snapshot as local rules.
+    /// Replaces the cross-scan cache used by this snapshot (useful for explicit
+    /// cold-vs-warm benchmarking or isolated scans).
+    #[must_use]
+    pub fn with_cache(mut self, cache: WorkspaceDiagnosticsCache) -> Self {
+        self.cache = cache;
+        self
+    }
+
+    /// Returns a handle to this snapshot's cross-scan diagnostics cache.
+    #[must_use]
+    pub fn cache(&self) -> &WorkspaceDiagnosticsCache {
+        &self.cache
+    }
+
+    /// Scans every listed Markdown file in parallel across available CPU cores.
+    /// Open buffers win over disk bytes, clean disk files reuse the shared
+    /// `(mtime, size)` + reverse-asset cache, and results are merged in exact
+    /// workspace path order.
     #[must_use]
     pub fn scan(&self, cancel: &WorkspaceDiagnosticsCancel) -> WorkspaceDiagnosticReport {
         self.scan_with_progress(cancel, |_| {})
     }
 
-    /// Checks the workspace with cancellation and actual file counts.
+    /// Checks the workspace in parallel with cancellation and actual file counts.
     #[must_use]
     pub fn scan_with_progress(
         &self,
         cancel: &WorkspaceDiagnosticsCancel,
-        progress: impl FnMut(ScanProgress),
+        progress: impl FnMut(ScanProgress) + Send,
     ) -> WorkspaceDiagnosticReport {
-        let mut files = Vec::new();
-        let skipped = self
-            .workspace
-            .scan_with_progress(cancel, progress, |document| {
-                if cancel.is_cancelled() {
-                    return false;
-                }
-                let revision = document.revision.unwrap_or_default();
-                let source = match &document.original_bytes {
-                    Some(bytes) => RecoveryBase::of(bytes, None),
-                    None => RecoveryBase::of(&document.metadata.encode(&document.text), None),
-                };
-                let syntax = document.syntax(self.workspace.config);
-                let Some(report) = AnalysisSnapshot::from_parts(
-                    self.workspace.root.clone(),
-                    self.workspace.config,
-                    document.path.clone(),
-                    revision,
-                    document.text.clone(),
-                    syntax,
-                )
-                .check_cancellable(&self.lint, cancel) else {
-                    return false;
-                };
-                let diagnostics = report.diagnostics;
-                files.push(WorkspaceDiagnosticFile {
-                    path: document.path,
-                    document: document.id,
-                    revision,
-                    source,
-                    diagnostics,
-                });
-                true
-            });
-        WorkspaceDiagnosticReport {
-            files,
-            skipped,
-            cancelled: cancel.is_cancelled(),
-        }
+        diagnostics_scan::scan_parallel(&self.workspace, &self.lint, &self.cache, cancel, progress)
     }
 
     /// Recomputes safe edits against an immutable source for later guarded application.
@@ -575,6 +558,10 @@ fn stable_batch_action(kind: CodeActionKind, preferred: bool) -> bool {
                 | CodeActionKind::NormalizeListMarker
                 | CodeActionKind::CollapseBlankLines
                 | CodeActionKind::EscapeInlineDelimiter
+                | CodeActionKind::EscalateCodeFence
+                | CodeActionKind::CloseFoldMarker
+                | CodeActionKind::NormalizeInlineMath
+                | CodeActionKind::NormalizeHeadingLevel
         )
 }
 

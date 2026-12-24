@@ -174,7 +174,7 @@ pub fn run_open(args: &OpenArgs, output: &mut dyn Write) -> Result<Outcome, CliE
 
     let data = match dispatch() {
         Ok(data) => data,
-        Err(LiveDispatchError::Remote { code, message }) => {
+        Err(LiveDispatchError::Remote { code, message, .. }) => {
             return Err(CliError::CommandFailed { code, message });
         }
         Err(LiveDispatchError::Offline(first_err)) => {
@@ -201,7 +201,7 @@ pub fn run_open(args: &OpenArgs, output: &mut dyn Write) -> Result<Outcome, CliE
                 LiveDispatchError::Offline(ipc) => CliError::Usage(format!(
                     "Pica desktop did not become ready within 5s after launch ({ipc})"
                 )),
-                LiveDispatchError::Remote { code, message } => {
+                LiveDispatchError::Remote { code, message, .. } => {
                     CliError::CommandFailed { code, message }
                 }
             })?

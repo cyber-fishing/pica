@@ -188,6 +188,12 @@ pub const CONTRACT_MANIFEST_FIELDS: &[ContractManifestField] = &[
         description: "Custom fenced code block info strings rendered by this plugin.",
     },
     ContractManifestField {
+        name: "diagnostic_rules",
+        field_type: "string[]",
+        required: false,
+        description: "Declarative diagnostic rule IDs contributed by this plugin.",
+    },
+    ContractManifestField {
         name: "allowed_domains",
         field_type: "string[]",
         required: false,
@@ -262,6 +268,12 @@ pub const CONTRACT_PERMISSIONS: &[ContractPermission] = &[
         risk: PermissionRisk::Low,
         requires_content_hash_trust: false,
         description: "Read and write private plugin-scoped key-value data managed by the host.",
+    },
+    ContractPermission {
+        id: "diagnostics.register",
+        risk: PermissionRisk::Low,
+        requires_content_hash_trust: false,
+        description: "Register custom CST diagnostic rules, severity defaults, and structured QuickFix suggestions.",
     },
     ContractPermission {
         id: "events.subscribe",
@@ -447,6 +459,13 @@ pub const CONTRACT_OPERATIONS: &[ContractOperation] = &[
         mutating: false,
         supports_dry_run: false,
         description: "Submit a whitelisted declarative native Rune UI tree for a declared slot.",
+    },
+    ContractOperation {
+        id: "diagnostics.register_rule",
+        required_permission: "diagnostics.register",
+        mutating: false,
+        supports_dry_run: false,
+        description: "Register a declarative CST diagnostic rule with severity and optional QuickFix suggestion.",
     },
 ];
 

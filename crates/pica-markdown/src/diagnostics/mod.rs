@@ -10,6 +10,8 @@
 //! Every code has its own analyser working on one block or one document
 //! fact list, so a per-block cache can be added without touching them.
 
+mod agent_doc_rules;
+mod agent_rules;
 mod cache;
 mod config;
 mod duplicates;
@@ -18,6 +20,7 @@ mod html;
 mod inline;
 mod lint;
 mod prefix;
+mod registry;
 mod table;
 mod unclosed;
 mod walk;
@@ -25,7 +28,7 @@ mod walk;
 use std::ops::Range;
 
 use pica_buffer::{BufferOffset, TextEdit, TextSource};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::tree::SyntaxTree;
 
@@ -36,6 +39,11 @@ pub use config::{
     MAX_CONSECUTIVE_BLANK_LINES, MIN_CONSECUTIVE_BLANK_LINES,
 };
 pub use lint::{LintFixError, preferred_diagnostic_edits, preferred_lint_edits};
+pub use registry::{
+    DeclarativeDiagnosticRule, DeclarativeRuleSpec, DiagnosticRule, DiagnosticRuleDescriptor,
+    DiagnosticRuleRegistry, DiagnosticTier, DynTextSource, MAX_DECLARATIVE_RULE_PATTERN_BYTES,
+    RuleContext, RuleRegistrationError,
+};
 
 /// The stable identifier of a diagnostic rule.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
@@ -59,6 +67,16 @@ pub enum DiagnosticCode {
     /// rules leave literal, so the emphasis the author wrote is not rendered.
     #[serde(rename = "VMD006")]
     Vmd006,
+    /// A nested code fence of the same or greater length truncates or collides
+    /// with its outer fence instead of escalating the outer delimiter.
+    #[serde(rename = "VMD007")]
+    Vmd007,
+    /// An unclosed, unmatched, or misnested fold marker (`<!-- fold -->` or `:::fold`).
+    #[serde(rename = "VMD008")]
+    Vmd008,
+    /// Inline math with boundary whitespace (`$ x $`) or fullwidth punctuation misuse.
+    #[serde(rename = "VMD009")]
+    Vmd009,
     /// A reference link whose label has no definition.
     #[serde(rename = "VMD101")]
     Vmd101,
@@ -71,6 +89,12 @@ pub enum DiagnosticCode {
     /// A table row whose cell count differs from the header's.
     #[serde(rename = "VMD104")]
     Vmd104,
+    /// A skipped heading level (e.g. `H1` -> `H3`) or duplicate heading anchor slug.
+    #[serde(rename = "VMD105")]
+    Vmd105,
+    /// A non-portable host absolute filesystem path in a link or image destination.
+    #[serde(rename = "VMD106")]
+    Vmd106,
     /// Invalid LaTeX in an inline or block math body.
     #[serde(rename = "VMD201")]
     Vmd201,
@@ -92,6 +116,9 @@ pub enum DiagnosticCode {
     /// More consecutive blank lines than the configured maximum.
     #[serde(rename = "VML003")]
     Vml003,
+    /// A diagnostic contributed by a dynamically registered language or syntax plugin.
+    #[serde(rename = "PLUGIN")]
+    Plugin,
 }
 
 impl DiagnosticCode {
@@ -105,10 +132,15 @@ impl DiagnosticCode {
             Self::Vmd004 => "VMD004",
             Self::Vmd005 => "VMD005",
             Self::Vmd006 => "VMD006",
+            Self::Vmd007 => "VMD007",
+            Self::Vmd008 => "VMD008",
+            Self::Vmd009 => "VMD009",
             Self::Vmd101 => "VMD101",
             Self::Vmd102 => "VMD102",
             Self::Vmd103 => "VMD103",
             Self::Vmd104 => "VMD104",
+            Self::Vmd105 => "VMD105",
+            Self::Vmd106 => "VMD106",
             Self::Vmd201 => "VMD201",
             Self::Vmd202 => "VMD202",
             Self::Vmd203 => "VMD203",
@@ -116,6 +148,7 @@ impl DiagnosticCode {
             Self::Vml001 => "VML001",
             Self::Vml002 => "VML002",
             Self::Vml003 => "VML003",
+            Self::Plugin => "PLUGIN",
         }
     }
 
@@ -125,10 +158,17 @@ impl DiagnosticCode {
     pub const fn is_lint(self) -> bool {
         matches!(self, Self::Vml001 | Self::Vml002 | Self::Vml003)
     }
+
+    /// Whether this rule belongs to the asynchronous slow tier (sub-language
+    /// parsing or local filesystem probing).
+    #[must_use]
+    pub const fn is_slow(self) -> bool {
+        matches!(self, Self::Vmd201 | Self::Vmd202 | Self::Vmd203)
+    }
 }
 
 /// How serious a diagnostic is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DiagnosticSeverity {
     /// The document is malformed.
@@ -164,6 +204,18 @@ pub enum CodeActionKind {
     /// Insert a space next to an emphasis delimiter run that CommonMark's
     /// flanking rules leave literal.
     PadEmphasisDelimiter,
+    /// Escalate outer code-fence delimiters to wrap nested fences cleanly.
+    EscalateCodeFence,
+    /// Insert the missing closing fold marker (`:::` or `<!-- /fold -->`).
+    CloseFoldMarker,
+    /// Trim boundary whitespace and replace fullwidth punctuation inside `$...$`.
+    NormalizeInlineMath,
+    /// Adjust a skipped heading marker to the expected next depth.
+    NormalizeHeadingLevel,
+    /// Replace a non-portable host absolute path with a relative path.
+    RewriteRelativePath,
+    /// Apply a QuickFix contributed by a registered plugin diagnostic rule.
+    PluginFix,
 }
 
 impl CodeActionKind {
@@ -180,6 +232,12 @@ impl CodeActionKind {
             Self::CollapseBlankLines => "collapse_blank_lines",
             Self::EscapeInlineDelimiter => "escape_inline_delimiter",
             Self::PadEmphasisDelimiter => "pad_emphasis_delimiter",
+            Self::EscalateCodeFence => "escalate_code_fence",
+            Self::CloseFoldMarker => "close_fold_marker",
+            Self::NormalizeInlineMath => "normalize_inline_math",
+            Self::NormalizeHeadingLevel => "normalize_heading_level",
+            Self::RewriteRelativePath => "rewrite_relative_path",
+            Self::PluginFix => "plugin_fix",
         }
     }
 }
@@ -203,6 +261,9 @@ pub struct CodeAction {
 pub struct Diagnostic {
     /// The rule that produced the finding.
     pub code: DiagnosticCode,
+    /// Optional stable plugin rule identifier when [`Self::code`] is [`DiagnosticCode::Plugin`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule_id: Option<String>,
     /// How serious it is.
     pub severity: DiagnosticSeverity,
     /// The text the finding is about.
@@ -234,12 +295,15 @@ impl Diagnostic {
             DiagnosticCode::Vmd001
             | DiagnosticCode::Vmd002
             | DiagnosticCode::Vmd005
+            | DiagnosticCode::Vmd007
+            | DiagnosticCode::Vmd008
             | DiagnosticCode::Vmd201
             | DiagnosticCode::Vmd202 => DiagnosticSeverity::Error,
             _ => DiagnosticSeverity::Warning,
         };
         Self {
             code,
+            rule_id: None,
             severity,
             span,
             owning_block,
@@ -247,6 +311,28 @@ impl Diagnostic {
             fallback_message: fallback_message.into(),
             fixes: Vec::new(),
         }
+    }
+
+    /// Returns the effective rule identifier (`rule_id` for plugin rules, or `code.as_str()`).
+    #[must_use]
+    pub fn rule_code(&self) -> &str {
+        self.rule_id
+            .as_deref()
+            .unwrap_or_else(|| self.code.as_str())
+    }
+
+    /// Attaches an explicit plugin rule identifier to this diagnostic.
+    #[must_use]
+    pub fn with_rule_id(mut self, rule_id: impl Into<String>) -> Self {
+        self.rule_id = Some(rule_id.into());
+        self
+    }
+
+    /// Overrides this diagnostic's severity.
+    #[must_use]
+    pub const fn with_severity(mut self, severity: DiagnosticSeverity) -> Self {
+        self.severity = severity;
+        self
     }
 }
 
@@ -379,7 +465,50 @@ pub fn diagnostics_with_lints_cancellable(
         return None;
     }
     items.sort_by(|a, b| {
-        (a.span.start, a.span.end, a.code).cmp(&(b.span.start, b.span.end, b.code))
+        (a.span.start, a.span.end, a.code, a.rule_id.as_deref()).cmp(&(
+            b.span.start,
+            b.span.end,
+            b.code,
+            b.rule_id.as_deref(),
+        ))
+    });
+    (!cancelled()).then_some(DiagnosticSet { items })
+}
+
+/// Computes structural, lint, and plugin-registered diagnostics.
+#[must_use]
+pub fn diagnostics_with_registry(
+    tree: &SyntaxTree,
+    source: &(impl TextSource + ?Sized),
+    config: &LintConfig,
+    registry: &DiagnosticRuleRegistry,
+) -> DiagnosticSet {
+    diagnostics_with_registry_cancellable(tree, source, config, registry, None, || false)
+        .unwrap_or_default()
+}
+
+/// Computes structural, lint, and plugin-registered diagnostics with cooperative cancellation.
+#[must_use]
+pub fn diagnostics_with_registry_cancellable(
+    tree: &SyntaxTree,
+    source: &(impl TextSource + ?Sized),
+    config: &LintConfig,
+    registry: &DiagnosticRuleRegistry,
+    plugin_tier: Option<DiagnosticTier>,
+    cancelled: impl Fn() -> bool,
+) -> Option<DiagnosticSet> {
+    let mut items = diagnostics_with_lints_cancellable(tree, source, config, &cancelled)?.items;
+    items.extend(registry.run(tree, source, plugin_tier, &cancelled)?);
+    if cancelled() {
+        return None;
+    }
+    items.sort_by(|a, b| {
+        (a.span.start, a.span.end, a.code, a.rule_id.as_deref()).cmp(&(
+            b.span.start,
+            b.span.end,
+            b.code,
+            b.rule_id.as_deref(),
+        ))
     });
     (!cancelled()).then_some(DiagnosticSet { items })
 }

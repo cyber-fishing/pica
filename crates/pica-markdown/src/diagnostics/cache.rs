@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use pica_buffer::BufferOffset;
 
-use super::facts::{Definition, Facts};
+use super::facts::{Definition, Facts, FenceFact, FoldMarkerFact, HeadingFact};
 use super::{CodeAction, Diagnostic};
 use crate::green::GreenNode;
 use crate::lru::ByteLru;
@@ -236,6 +236,21 @@ fn analysis_weight(analysis: &BlockAnalysis) -> usize {
             .iter()
             .map(|label| label.capacity())
             .sum::<usize>()
+        + analysis.facts.fences.capacity() * size_of::<FenceFact>()
+        + analysis
+            .facts
+            .fences
+            .iter()
+            .map(|f| f.continuation_prefix.capacity())
+            .sum::<usize>()
+        + analysis.facts.fold_markers.capacity() * size_of::<FoldMarkerFact>()
+        + analysis.facts.headings.capacity() * size_of::<HeadingFact>()
+        + analysis
+            .facts
+            .headings
+            .iter()
+            .map(|h| h.slug.capacity())
+            .sum::<usize>()
 }
 
 fn diagnostics_weight(diagnostics: &[Diagnostic], capacity: usize) -> usize {
@@ -249,6 +264,7 @@ fn diagnostics_weight(diagnostics: &[Diagnostic], capacity: usize) -> usize {
                         .iter()
                         .map(|(key, value)| key.capacity() + value.capacity())
                         .sum::<usize>()
+                    + diagnostic.rule_id.as_ref().map_or(0, String::capacity)
                     + diagnostic.fallback_message.capacity()
                     + diagnostic.fixes.capacity() * size_of::<CodeAction>()
                     + diagnostic

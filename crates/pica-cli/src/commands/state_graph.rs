@@ -364,7 +364,7 @@ fn run_live(
             }
             Ok(Outcome::Success)
         }
-        Err(LiveDispatchError::Remote { code, message }) => {
+        Err(LiveDispatchError::Remote { code, message, .. }) => {
             Err(CliError::CommandFailed { code, message })
         }
     }

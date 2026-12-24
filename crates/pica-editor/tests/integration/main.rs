@@ -24,6 +24,7 @@ mod display_map_rules;
 mod editing_matrix;
 mod find;
 mod format;
+mod format_issue_595;
 mod format_props;
 mod frontmatter;
 mod markdown_editing_matrix;

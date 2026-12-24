@@ -16,10 +16,16 @@ use pica_workspace::{WorkspaceConfig, WorkspaceSession};
 use serde_json::{Map, Value, json};
 
 use crate::cli::{
-    CallArgs, ControlConnArgs, DocAction, DocArgs, MetadataAction, ModeArg, ProposalAction,
-    ProposalArgs, RangeArgs, StatusArgs, UiAction, UiArgs,
+    CallArgs, ControlConnArgs, DocAction, DocArgs, MetadataAction, ModeArg, StatusArgs, UiAction,
+    UiArgs,
 };
 use crate::commands::Outcome;
+pub(crate) use crate::commands::control_verify::emit_stale_ref_value;
+pub use crate::commands::control_verify::run_proposal;
+use crate::commands::control_verify::{
+    DocEditGuards, build_edit_range, doc_edits_payload_with_guards, emit_stale_ref,
+    emit_verify_failed, parse_verify_failed_payload,
+};
 use crate::commands::daemon::send_daemon_command;
 use crate::error::CliError;
 use crate::output::write_json_pretty;
@@ -60,12 +66,16 @@ impl JsonArgs {
 }
 
 fn doc_edits_payload(path: &str, revision: Option<u64>, edits: Value, dry_run: bool) -> Value {
-    JsonArgs::default()
-        .set("path", path)
-        .set("expected_revision", json!(revision))
-        .set("edits", edits)
-        .flag("dry_run", dry_run)
-        .build()
+    doc_edits_payload_with_guards(
+        path,
+        revision,
+        edits,
+        DocEditGuards {
+            dry_run,
+            format_level: 1,
+            ..DocEditGuards::default()
+        },
+    )
 }
 
 fn doc_block_ref_edits_payload(
@@ -74,14 +84,17 @@ fn doc_block_ref_edits_payload(
     edits: Value,
     dry_run: bool,
 ) -> Value {
-    let mut builder = JsonArgs::default()
-        .set("path", path)
-        .set("edits", edits)
-        .flag("dry_run", dry_run);
-    if let Some(rev) = revision {
-        builder = builder.set("expected_revision", rev);
-    }
-    builder.build()
+    doc_edits_payload_with_guards(
+        path,
+        revision,
+        edits,
+        DocEditGuards {
+            dry_run,
+            format_level: 1,
+            omit_null_revision: true,
+            ..DocEditGuards::default()
+        },
+    )
 }
 
 fn edits_all_use_block_ref(edits: &Value) -> bool {
@@ -95,6 +108,7 @@ fn edits_all_use_block_ref(edits: &Value) -> bool {
 
 enum ControlDispatchError {
     StaleRef(Value),
+    VerifyFailed(Value),
     Cli(CliError),
 }
 
@@ -116,46 +130,25 @@ impl ControlDispatchError {
                     .unwrap_or("stale block_ref")
                     .to_owned(),
             },
+            Self::VerifyFailed(val) => CliError::CommandFailed {
+                code: "VERIFY_FAILED".to_owned(),
+                message: val
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("verification rejected the write")
+                    .to_owned(),
+            },
         }
     }
-}
-
-fn emit_stale_ref(
-    stale: &Value,
-    json_mode: bool,
-    output: &mut dyn Write,
-) -> Result<Outcome, CliError> {
-    if json_mode {
-        write_json_pretty(output, stale)?;
-    } else {
-        let requested = stale
-            .get("requested_ref")
-            .and_then(Value::as_str)
-            .unwrap_or("<block_ref>");
-        let message = stale
-            .get("message")
-            .and_then(Value::as_str)
-            .unwrap_or("target block fingerprint is stale");
-        writeln!(output, "STALE_REF ({requested}): {message}")
-            .map_err(|e| CliError::io("writing output", e))?;
-        if let Some(current_ref) = stale.get("current_ref").and_then(Value::as_str) {
-            let excerpt = stale
-                .get("current_excerpt")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            writeln!(output, "  current: {current_ref}  {excerpt:?}")
-                .map_err(|e| CliError::io("writing output", e))?;
-        }
-        if let Some(hint) = stale.get("suggested_action").and_then(Value::as_str) {
-            writeln!(output, "  hint: {hint}").map_err(|e| CliError::io("writing output", e))?;
-        }
-    }
-    Ok(Outcome::Incomplete)
 }
 
 pub(crate) enum LiveDispatchError {
     Offline(IpcError),
-    Remote { code: String, message: String },
+    Remote {
+        code: String,
+        message: String,
+        hint: Option<String>,
+    },
 }
 
 pub(crate) fn resolve_endpoint(ipc_dir: Option<&Path>) -> Result<Endpoint, CliError> {
@@ -213,6 +206,7 @@ pub(crate) fn send_live_command(
     let endpoint = resolve_endpoint(ipc_dir).map_err(|err| LiveDispatchError::Remote {
         code: "ipc_endpoint".to_owned(),
         message: err.to_string(),
+        hint: None,
     })?;
     match IpcClient::command(
         &endpoint,
@@ -223,9 +217,15 @@ pub(crate) fn send_live_command(
         mode.map(|m| m.as_str().to_owned()),
     ) {
         Ok(data) => Ok(data),
-        Err(IpcError::Remote { code, message, .. }) => {
-            Err(LiveDispatchError::Remote { code, message })
-        }
+        Err(IpcError::Remote {
+            code,
+            message,
+            hint,
+        }) => Err(LiveDispatchError::Remote {
+            code,
+            message,
+            hint,
+        }),
         Err(other) => Err(LiveDispatchError::Offline(other)),
     }
 }
@@ -233,6 +233,8 @@ pub(crate) fn send_live_command(
 fn map_tool_failure(failure: pica_mcp::ToolFailure) -> ControlDispatchError {
     if failure.code == ErrorCode::StaleRef {
         ControlDispatchError::StaleRef(failure.to_value())
+    } else if failure.code == ErrorCode::VerifyFailed {
+        ControlDispatchError::VerifyFailed(failure.to_value())
     } else {
         ControlDispatchError::Cli(CliError::CommandFailed {
             code: failure.code.as_str().to_owned(),
@@ -330,7 +332,7 @@ pub(crate) fn dispatch_live_only(
                 )))
             }
         }
-        Err(LiveDispatchError::Remote { code, message }) => {
+        Err(LiveDispatchError::Remote { code, message, .. }) => {
             Err(CliError::CommandFailed { code, message })
         }
     }
@@ -352,13 +354,22 @@ fn dispatch_daemon_or_headless(
         conn.mode,
     ) {
         Ok(data) => Ok((data, false)),
-        Err(IpcError::Remote { code, message, .. }) => {
+        Err(IpcError::Remote {
+            code,
+            message,
+            hint,
+        }) => {
             if code == "STALE_REF" {
                 Err(ControlDispatchError::StaleRef(json!({
                     "code": "STALE_REF",
                     "stale_ref": true,
                     "message": message,
                 })))
+            } else if code == "VERIFY_FAILED" {
+                let raw = hint.as_deref().unwrap_or(&message);
+                Err(ControlDispatchError::VerifyFailed(
+                    parse_verify_failed_payload(raw),
+                ))
             } else {
                 Err(ControlDispatchError::Cli(CliError::CommandFailed {
                     code,
@@ -441,7 +452,11 @@ fn dispatch_live_or_headless_detailed(
                 dispatch_daemon_or_headless(conn, &ws, command, args)
             }
         }
-        Err(LiveDispatchError::Remote { code, message }) => {
+        Err(LiveDispatchError::Remote {
+            code,
+            message,
+            hint,
+        }) => {
             if !conn.live && matches!(code.as_str(), "workspace_mismatch" | "no_workspace") {
                 dispatch_daemon_or_headless(conn, &ws, command, args)
             } else if code == "STALE_REF" {
@@ -450,6 +465,11 @@ fn dispatch_live_or_headless_detailed(
                     "stale_ref": true,
                     "message": message,
                 })))
+            } else if code == "VERIFY_FAILED" {
+                let raw = hint.as_deref().unwrap_or(&message);
+                Err(ControlDispatchError::VerifyFailed(
+                    parse_verify_failed_payload(raw),
+                ))
             } else {
                 Err(ControlDispatchError::Cli(CliError::CommandFailed {
                     code,
@@ -669,7 +689,7 @@ pub fn run_status(args: &StatusArgs, output: &mut dyn Write) -> Result<Outcome, 
             }
             Ok(Outcome::Success)
         }
-        Err(LiveDispatchError::Remote { code, message }) => {
+        Err(LiveDispatchError::Remote { code, message, .. }) => {
             Err(CliError::CommandFailed { code, message })
         }
     }
@@ -858,20 +878,67 @@ pub fn run_doc(
                     .build(),
             )
         }
+        DocAction::Apply {
+            path,
+            revision,
+            edits_json,
+            edits_file,
+            stdin,
+            format_touched,
+            format_level,
+            verify,
+            dry_run,
+        } => {
+            let raw_json = read_text_payload(
+                edits_json.as_deref(),
+                edits_file.as_deref(),
+                *stdin,
+                input,
+                "--edits-json",
+            )?;
+            let edits: Value = serde_json::from_str(&raw_json).map_err(|err| {
+                CliError::Usage(format!("edits payload must be a JSON array: {err}"))
+            })?;
+            let omit_rev = revision.is_none() && edits_all_use_block_ref(&edits);
+            let payload = doc_edits_payload_with_guards(
+                path,
+                *revision,
+                edits,
+                DocEditGuards {
+                    dry_run: *dry_run,
+                    format_touched: *format_touched,
+                    format_level: *format_level,
+                    verify: *verify,
+                    omit_null_revision: omit_rev,
+                },
+            );
+            ("doc_apply_edits", payload)
+        }
         DocAction::Edit {
             path,
             revision,
             edits_json,
+            format_touched,
+            format_level,
+            verify,
             dry_run,
         } => {
             let edits: Value = serde_json::from_str(edits_json).map_err(|err| {
                 CliError::Usage(format!("--edits-json must be a JSON array: {err}"))
             })?;
-            let payload = if revision.is_none() && edits_all_use_block_ref(&edits) {
-                doc_block_ref_edits_payload(path, None, edits, *dry_run)
-            } else {
-                doc_edits_payload(path, *revision, edits, *dry_run)
-            };
+            let omit_rev = revision.is_none() && edits_all_use_block_ref(&edits);
+            let payload = doc_edits_payload_with_guards(
+                path,
+                *revision,
+                edits,
+                DocEditGuards {
+                    dry_run: *dry_run,
+                    format_touched: *format_touched,
+                    format_level: *format_level,
+                    verify: *verify,
+                    omit_null_revision: omit_rev,
+                },
+            );
             ("doc_apply_edits", payload)
         }
         DocAction::Insert {
@@ -1117,6 +1184,9 @@ pub fn run_doc(
         Err(ControlDispatchError::StaleRef(stale)) => {
             return emit_stale_ref(&stale, args.conn.json, output);
         }
+        Err(ControlDispatchError::VerifyFailed(verify_err)) => {
+            return emit_verify_failed(&verify_err, args.conn.json, output);
+        }
         Err(ControlDispatchError::Cli(err)) => return Err(err),
     };
     if args.conn.json {
@@ -1203,73 +1273,6 @@ pub fn run_doc(
     Ok(Outcome::Success)
 }
 
-/// Runs `pica proposal <ACTION>`.
-pub fn run_proposal(args: &ProposalArgs, output: &mut dyn Write) -> Result<Outcome, CliError> {
-    let ws = canonical_dir(&args.conn.workspace);
-    let (command, payload) = match &args.action {
-        ProposalAction::List => ("ui_proposal_list", json!({})),
-        ProposalAction::Show { id, cursor } => (
-            "ui_proposal_show",
-            JsonArgs::default()
-                .set("id", *id)
-                .opt_str("cursor", cursor.as_ref())
-                .build(),
-        ),
-        ProposalAction::Accept { id, plan_hash } => (
-            "ui_proposal_accept",
-            JsonArgs::default()
-                .set("id", *id)
-                .opt_str("plan_hash", plan_hash.as_ref())
-                .build(),
-        ),
-        ProposalAction::Reject { id } => ("ui_proposal_reject", json!({ "id": id })),
-    };
-
-    let data = dispatch_live_only(&args.conn, Some(ws), command, payload)?;
-    if args.conn.json {
-        write_json_pretty(output, &data)?;
-        return Ok(Outcome::Success);
-    }
-
-    match &args.action {
-        ProposalAction::List => {
-            let proposals = data
-                .get("proposals")
-                .and_then(Value::as_array)
-                .map_or(&[][..], Vec::as_slice);
-            if proposals.is_empty() {
-                writeln!(output, "no pending proposals")
-                    .map_err(|e| CliError::io("writing output", e))?;
-            } else {
-                for p in proposals {
-                    let id = p.get("id").and_then(Value::as_u64).unwrap_or(0);
-                    let client = p.get("client").and_then(Value::as_str).unwrap_or("-");
-                    let kind = p.get("kind").and_then(Value::as_str).unwrap_or("-");
-                    let paths = p
-                        .get("paths")
-                        .and_then(Value::as_array)
-                        .map(|arr| {
-                            arr.iter()
-                                .filter_map(Value::as_str)
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        })
-                        .unwrap_or_default();
-                    let status = p
-                        .get("status")
-                        .and_then(|s| s.get("state"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("ready");
-                    writeln!(output, "#{id} [{status}] ({client}) {kind}: {paths}")
-                        .map_err(|e| CliError::io("writing output", e))?;
-                }
-            }
-        }
-        _ => write_json_pretty(output, &data)?,
-    }
-    Ok(Outcome::Success)
-}
-
 /// Runs `pica call <COMMAND>`.
 pub fn run_call(args: &CallArgs, output: &mut dyn Write) -> Result<Outcome, CliError> {
     let mut obj: Map<String, Value> = match &args.args_json {
@@ -1301,29 +1304,12 @@ pub fn run_call(args: &CallArgs, output: &mut dyn Write) -> Result<Outcome, CliE
             Err(ControlDispatchError::StaleRef(stale)) => {
                 return emit_stale_ref(&stale, true, output);
             }
+            Err(ControlDispatchError::VerifyFailed(verify_err)) => {
+                return emit_verify_failed(&verify_err, true, output);
+            }
             Err(ControlDispatchError::Cli(err)) => return Err(err),
         }
     };
     write_json_pretty(output, &data)?;
     Ok(Outcome::Success)
-}
-
-fn build_edit_range(range: &RangeArgs, verb: &str) -> Result<Value, CliError> {
-    if let (Some(s), Some(e)) = (range.start, range.end) {
-        return Ok(json!({ "start": s, "end": e }));
-    }
-    if let (Some(sl), Some(el)) = (range.start_line, range.end_line) {
-        if sl == 0 || el == 0 {
-            return Err(CliError::Usage(
-                "--start-line and --end-line are 1-based".to_owned(),
-            ));
-        }
-        return Ok(json!({
-            "start": { "line": sl, "column": 0 },
-            "end": { "line": el, "column": 0 },
-        }));
-    }
-    Err(CliError::Usage(format!(
-        "provide --start/--end, --start-line/--end-line, or --block-ref <REF> for `pica doc {verb}`"
-    )))
 }

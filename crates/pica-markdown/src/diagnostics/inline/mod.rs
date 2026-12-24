@@ -18,7 +18,9 @@ use pica_buffer::{BufferOffset, TextEdit, TextSource};
 pub(super) use self::cjk_emphasis_fix::BLOCK_VERIFY_BUDGET;
 use self::cjk_emphasis_fix::{Pair, choose_fixes, emphasis_of, resolves, run_containing};
 use super::facts::{Ctx, Facts, key_of};
-use super::{CodeAction, CodeActionKind, Diagnostic, DiagnosticCode, html};
+use super::{
+    CodeAction, CodeActionKind, Diagnostic, DiagnosticCode, agent_doc_rules, agent_rules, html,
+};
 use crate::cst::{footnote_id, text_without_prefixes};
 use crate::inline::{cjk_adjacent, cjk_friendly_flanking, strict_flanking};
 use crate::red::{RedElement, RedNode};
@@ -41,6 +43,7 @@ pub(super) fn analyse<S: TextSource + ?Sized>(
     let mut stack = vec![resolved];
     while let Some(node) = stack.pop() {
         if matches!(node.kind(), SyntaxKind::Link | SyntaxKind::Image) {
+            agent_rules::analyse_link_or_image_destination(ctx, &node, out);
             // Only the bracketed text can hold more inline content; the
             // destination, title and label are not prose.
             stack.extend(
@@ -51,7 +54,8 @@ pub(super) fn analyse<S: TextSource + ?Sized>(
         }
         let elements: Vec<RedElement> = node.children().collect();
         scan_brackets(ctx, &elements, out);
-        scan_unmatched_delimiters(ctx, &elements, out);
+        let claimed_dollars = agent_rules::scan_spaced_inline_math(ctx, &elements, out);
+        scan_unmatched_delimiters(ctx, &elements, &claimed_dollars, out);
         for element in elements {
             let RedElement::Node(child) = element else {
                 continue;
@@ -62,7 +66,11 @@ pub(super) fn analyse<S: TextSource + ?Sized>(
                         facts.referenced_footnotes.insert(key);
                     }
                 }
-                SyntaxKind::InlineHtml => out.extend(html::analyse_node(ctx, &child)),
+                SyntaxKind::InlineHtml => {
+                    out.extend(html::analyse_node(ctx, &child));
+                    agent_doc_rules::record_html_fold_markers(ctx, &child, facts);
+                }
+                SyntaxKind::InlineMath => agent_rules::analyse_inline_math(ctx, &child, out),
                 SyntaxKind::Emphasis
                 | SyntaxKind::Strong
                 | SyntaxKind::Strikethrough
@@ -86,9 +94,13 @@ pub(super) fn analyse<S: TextSource + ?Sized>(
 fn scan_unmatched_delimiters<S: TextSource + ?Sized>(
     ctx: &Ctx<'_, S>,
     elements: &[RedElement],
+    claimed_dollars: &[usize],
     out: &mut Vec<Diagnostic>,
 ) {
-    for element in elements {
+    for (idx, element) in elements.iter().enumerate() {
+        if claimed_dollars.contains(&idx) {
+            continue;
+        }
         let RedElement::Token(token) = element else {
             continue;
         };
