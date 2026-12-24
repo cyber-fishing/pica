@@ -29,6 +29,7 @@ mod doc_diagnostics;
 mod doc_edit_section;
 mod doc_edit_table;
 pub(crate) mod doc_export;
+mod doc_format;
 
 pub(crate) use doc_export::apply_export;
 mod doc_frontmatter;
@@ -38,6 +39,7 @@ mod doc_read;
 pub(crate) mod doc_read_multimodal;
 mod doc_rename;
 mod doc_update_frontmatter;
+mod doc_verify;
 mod editor;
 mod proposal_get;
 mod workspace_apply_safe_fixes;
@@ -126,6 +128,8 @@ pub(crate) fn registry() -> Vec<Box<dyn Tool>> {
         Box::new(doc_outline::DocOutline),
         Box::new(doc_edit_section::DocEditSection),
         Box::new(doc_diagnostics::DocDiagnostics),
+        Box::new(doc_verify::DocVerify),
+        Box::new(doc_format::DocFormat),
         Box::new(doc_apply_quickfix::DocApplyQuickfix),
         Box::new(doc_apply_lint_fixes::DocApplyLintFixes),
         Box::new(doc_edit_table::DocEditTable),
@@ -238,12 +242,14 @@ mod tests {
             "doc_rename" => json!({ "from_path": "a.md", "to_path": "b.md" }),
             "doc_outline"
             | "doc_diagnostics"
+            | "doc_verify"
             | "doc_ast"
             | "doc_backlinks"
             | "doc_frontmatter"
             | "doc_metadata_suggest" => {
                 json!({ "path": "a.md" })
             }
+            "doc_format" => json!({ "path": "a.md", "expected_revision": 0, "level": 1 }),
             "doc_export" => json!({ "path": "a.md", "format": "html", "output_path": "a.html" }),
             "doc_update_frontmatter" => json!({ "path": "a.md", "expected_revision": 0,
                 "patch": { "title": "Updated" } }),

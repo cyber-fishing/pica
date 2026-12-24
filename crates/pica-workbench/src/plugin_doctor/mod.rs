@@ -97,6 +97,7 @@ pub fn describe_permission(permission_id: &str, locale: &str) -> CapabilitySumma
         "ui.command" => Some("plugins_runtime.perm_ui_command"),
         "ui.toast" => Some("plugins_runtime.perm_ui_toast"),
         "kv.storage" => Some("plugins_runtime.perm_kv_storage"),
+        "diagnostics.register" => Some("plugins_runtime.perm_diagnostics_register"),
         "fs.read_dir" => Some("plugins_runtime.perm_fs_read_dir"),
         "fs.write_dir" => Some("plugins_runtime.perm_fs_write_dir"),
         "net.http" => Some("plugins_runtime.perm_net_http"),
@@ -422,7 +423,9 @@ pub fn map_external_contributions(manifest: &ExternalPluginManifest) -> Vec<Cont
     if !manifest.fenced_languages.is_empty() {
         push_unique(ContributionKind::SyntaxRenderer);
     }
-    if manifest.slots.iter().any(|s| s.contains("diagnostic")) {
+    if !manifest.diagnostic_rules.is_empty()
+        || manifest.slots.iter().any(|s| s.contains("diagnostic"))
+    {
         push_unique(ContributionKind::Diagnostics);
     }
     if manifest.slots.iter().any(|s| s.contains("format")) {

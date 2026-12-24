@@ -7,11 +7,58 @@
 
 use std::ops::Range;
 
-use pica_buffer::{BufferOffset, TextSource};
+use pica_buffer::{BufferOffset, Rope, TextSource};
 use pica_markdown::{RedElement, RedNode, SyntaxKind, TokenKind};
 use unicode_width::UnicodeWidthStr;
 
 use super::sink::Sink;
+
+/// True monospace display width of a table cell covering CJK wide characters,
+/// multi-scalar ZWJ / VS16 / keycap / flag emoji clusters, and inline math.
+pub(super) fn cell_display_width(cell: &str) -> usize {
+    if cell.is_ascii() {
+        return cell.len();
+    }
+    let rope = Rope::from(cell);
+    let mut width = 0usize;
+    let mut cursor = BufferOffset::ZERO;
+    let end = rope.end();
+    while cursor < end {
+        let next = rope.next_grapheme_boundary(cursor);
+        if next <= cursor {
+            break;
+        }
+        let cluster = rope.slice(cursor..next);
+        width += grapheme_display_width(&cluster);
+        cursor = next;
+    }
+    width
+}
+
+fn grapheme_display_width(cluster: &str) -> usize {
+    if cluster.is_ascii() {
+        return cluster.len();
+    }
+    let has_emoji_modifier = cluster.chars().any(|c| {
+        matches!(
+            c,
+            '\u{200D}' // ZWJ (e.g. 👨‍👩‍👧)
+                | '\u{FE0F}' // VS16 emoji presentation (e.g. ☀️, ❤️)
+                | '\u{20E3}' // combining enclosing keycap (e.g. 1️⃣)
+        )
+    });
+    if has_emoji_modifier {
+        return 2;
+    }
+    let mut chars = cluster.chars();
+    if let (Some(a), Some(b), None) = (chars.next(), chars.next(), chars.next())
+        && ('\u{1F1E6}'..='\u{1F1FF}').contains(&a)
+        && ('\u{1F1E6}'..='\u{1F1FF}').contains(&b)
+    {
+        return 2;
+    }
+    cluster.width()
+}
 
 /// The shortest delimiter cell: `---`, `:--`, `--:` or `:-:`.
 const MIN_WIDTH: usize = 3;
@@ -50,7 +97,7 @@ impl Marks {
     /// Returns the number of spaces before and after `cell` to pad it to
     /// `width` columns according to the column's alignment.
     fn padding(self, cell: &str, width: usize) -> (usize, usize) {
-        let gap = width.saturating_sub(cell.width());
+        let gap = width.saturating_sub(cell_display_width(cell));
         let before = match (self.left, self.right) {
             (false, true) => gap,
             (true, true) => gap / 2,
@@ -94,7 +141,7 @@ pub(super) fn plan(sink: &mut Sink<'_>, table: &RedNode) {
                 .enumerate()
                 .filter(|&(index, _)| index != DELIMITER)
                 .filter_map(|(_, row)| row.cells.get(column))
-                .map(|cell| cell.text.width())
+                .map(|cell| cell_display_width(&cell.text))
                 .fold(MIN_WIDTH, usize::max)
         })
         .collect();

@@ -109,6 +109,12 @@
       "description": "Custom fenced code block info strings rendered by this plugin."
     },
     {
+      "name": "diagnostic_rules",
+      "field_type": "string[]",
+      "required": false,
+      "description": "Declarative diagnostic rule IDs contributed by this plugin."
+    },
+    {
       "name": "allowed_domains",
       "field_type": "string[]",
       "required": false,
@@ -181,6 +187,12 @@
       "risk": "low",
       "requires_content_hash_trust": false,
       "description": "Read and write private plugin-scoped key-value data managed by the host."
+    },
+    {
+      "id": "diagnostics.register",
+      "risk": "low",
+      "requires_content_hash_trust": false,
+      "description": "Register custom CST diagnostic rules, severity defaults, and structured QuickFix suggestions."
     },
     {
       "id": "events.subscribe",
@@ -402,6 +414,15 @@
       "args_ts": "{ slot: PicaUiSlot; tree: PicaUiElement }",
       "result_ts": "{ accepted: boolean }",
       "description": "Submit a whitelisted declarative native Rune UI tree for a declared slot."
+    },
+    {
+      "id": "diagnostics.register_rule",
+      "required_permission": "diagnostics.register",
+      "mutating": false,
+      "supports_dry_run": false,
+      "args_ts": "{ id: string; severity: 'error' | 'warning' | 'info'; tier?: 'fast' | 'slow'; description: string; message: string; pattern: string; fenced_language?: string; replacement?: string; fix_title?: string }",
+      "result_ts": "{ registered: boolean; rule_id: string }",
+      "description": "Register a declarative CST diagnostic rule with severity and optional QuickFix suggestion."
     }
   ],
   "events": [

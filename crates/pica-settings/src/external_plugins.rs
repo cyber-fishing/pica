@@ -101,6 +101,9 @@ pub struct ExternalPluginManifest {
     /// Custom fenced code block info strings rendered by this plugin.
     #[serde(default)]
     pub fenced_languages: Vec<String>,
+    /// Declarative diagnostic rule IDs contributed by this plugin.
+    #[serde(default)]
+    pub diagnostic_rules: Vec<String>,
     /// Requested outbound HTTPS hostname allowlist (requires content-hash trust).
     #[serde(default)]
     pub allowed_domains: Vec<String>,

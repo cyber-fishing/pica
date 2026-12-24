@@ -4,14 +4,14 @@
 use std::collections::BTreeSet;
 
 use pica_editor::DocumentSession;
-use pica_markdown::DiagnosticSet;
+use pica_markdown::{BlockIndex, DiagnosticSet};
 use pica_workspace::{WorkspaceDiagnosticFile, WorkspaceDiagnosticReport, WorkspacePath};
 use serde_json::{Map, Value, json};
 
 use super::{Tool, ToolContext, ToolKind};
-use crate::error::{ErrorCode, ToolError, ToolFailure};
+use crate::error::{ErrorCode, ToolError};
 use crate::gate::DocGate;
-use crate::sections::line_of;
+use crate::verify_support::enrich_diagnostic_json;
 
 pub(super) struct WorkspaceDiagnostics;
 
@@ -133,7 +133,7 @@ fn publish_file(
         return Err(crate::gate::revision_conflict(opened.revision).into());
     }
     let count = u64::try_from(file.diagnostics.len()).unwrap_or(u64::MAX);
-    let diagnostics = diagnostics_value(document, &file.diagnostics)?;
+    let diagnostics = diagnostics_value(opened.path.as_str(), document, &file.diagnostics);
     Ok((
         json!({
             "path": opened.path.as_str(),
@@ -145,26 +145,10 @@ fn publish_file(
     ))
 }
 
-fn diagnostics_value(
-    document: &DocumentSession,
-    set: &DiagnosticSet,
-) -> Result<Vec<Value>, ToolError> {
+fn diagnostics_value(path: &str, document: &DocumentSession, set: &DiagnosticSet) -> Vec<Value> {
+    let blocks = BlockIndex::build(document.syntax(), document.text());
     set.iter()
-        .map(|diagnostic| {
-            let mut value = serde_json::to_value(diagnostic).map_err(|error| {
-                ToolFailure::new(
-                    ErrorCode::Internal,
-                    format!("cannot serialise a diagnostic: {error}"),
-                )
-            })?;
-            if let Some(object) = value.as_object_mut() {
-                object.insert(
-                    "line".to_owned(),
-                    json!(line_of(document, diagnostic.span.start)),
-                );
-            }
-            Ok(value)
-        })
+        .map(|diagnostic| enrich_diagnostic_json(Some(path), document.text(), &blocks, diagnostic))
         .collect()
 }
 

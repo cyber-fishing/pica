@@ -231,8 +231,11 @@ impl ProblemsState {
         let small = document.syntax().top_level_count() <= ASYNC_ACTIVE_DIAG_THRESHOLD
             && document.text().len() <= 128 * 1024;
         if async_live || !small {
-            // Never inspect the filesystem on the live UI thread. Only
-            // keep resource ranges belonging to this exact document revision.
+            // Fast/slow tier split (#595 §1.1): never run LaTeX, Mermaid, or
+            // filesystem probing on the live UI thread. On small docs, run the
+            // microsecond block-cached fast tier synchronously and schedule ONLY
+            // the slow tier asynchronously with debounce; on large docs, run both
+            // tiers off the UI thread.
             if small {
                 let mut diagnostics: Vec<Diagnostic> =
                     workspace.diagnostics(document).into_iter().collect();
@@ -241,7 +244,7 @@ impl ProblemsState {
                         self.active_rows
                             .drain(..)
                             .map(|row| row.diagnostic)
-                            .filter(|d| d.code.as_str().starts_with("VMD2")),
+                            .filter(|d| d.code.is_slow()),
                     );
                 }
                 diagnostics.sort_by(|a, b| {
@@ -260,12 +263,15 @@ impl ProblemsState {
                     })
                     .collect();
                 self.active_revision = Some(revision);
+                self.error = None;
+                self.schedule_active_doc_scan(id, workspace, true);
+                return;
             } else if self.active_revision != Some(revision) {
                 self.active_rows.clear();
                 self.active_revision = None;
             }
             self.error = None;
-            self.schedule_active_doc_scan(id, workspace);
+            self.schedule_active_doc_scan(id, workspace, false);
             return;
         }
         self.cancel_active_doc_scan();
@@ -463,6 +469,7 @@ impl ProblemsState {
         &mut self,
         id: DocumentId,
         workspace: &WorkspaceSession,
+        slow_only: bool,
     ) {
         self.cancel_active_doc_scan();
         let Some(snapshot) = workspace.analysis_snapshot(id) else {
@@ -473,9 +480,13 @@ impl ProblemsState {
         let generation = self.active_scan_generation;
         self.active_scan_cancel = Some(cancel.clone());
         self.active_scan.request(
-            (generation, id, snapshot, lint, cancel),
-            |(generation, document, snapshot, lint, cancel)| {
-                let res = snapshot.check_cancellable(&lint, &cancel)?;
+            (generation, id, snapshot, lint, cancel, slow_only),
+            |(generation, document, snapshot, lint, cancel, slow_only)| {
+                let res = if slow_only {
+                    snapshot.check_slow_cancellable(&cancel)?
+                } else {
+                    snapshot.check_cancellable(&lint, &cancel)?
+                };
                 let mut diagnostics: Vec<_> = res.diagnostics.into_iter().collect();
                 diagnostics.sort_by(|a, b| {
                     (a.severity, a.code, a.span.start, a.span.end).cmp(&(
@@ -489,6 +500,7 @@ impl ProblemsState {
                     generation,
                     document,
                     revision: res.revision,
+                    slow_only,
                     diagnostics,
                 })
             },
@@ -521,17 +533,33 @@ impl ProblemsState {
             self.recompute_active_rows(workspace);
             return true;
         }
+        let mut merged = outcome.diagnostics;
+        if outcome.slow_only && self.active_revision == Some(outcome.revision) {
+            merged.extend(
+                self.active_rows
+                    .iter()
+                    .map(|r| r.diagnostic.clone())
+                    .filter(|d| !d.code.is_slow()),
+            );
+            merged.sort_by(|a, b| {
+                (a.severity, a.code, a.span.start, a.span.end).cmp(&(
+                    b.severity,
+                    b.code,
+                    b.span.start,
+                    b.span.end,
+                ))
+            });
+        }
         if self.active_revision == Some(outcome.revision)
             && self
                 .active_rows
                 .iter()
                 .map(|r| &r.diagnostic)
-                .eq(outcome.diagnostics.iter())
+                .eq(merged.iter())
         {
             return false;
         }
-        self.active_rows = outcome
-            .diagnostics
+        self.active_rows = merged
             .into_iter()
             .map(|diagnostic| ProblemRow {
                 diagnostic,

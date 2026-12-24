@@ -277,7 +277,7 @@ fn byte_lineage_composes_across_utf8_and_stops_at_unknown_or_aged_out_steps() {
         None
     );
     let mut tree = a.clone();
-    for _ in 0..40 {
+    for _ in 0..260 {
         tree = tree.reparse(
             "alpha字\n\nend",
             InputEdit {

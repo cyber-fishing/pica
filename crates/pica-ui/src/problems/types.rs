@@ -292,6 +292,7 @@ pub(super) struct ActiveDocDiagOutcome {
     pub(super) generation: u64,
     pub(super) document: DocumentId,
     pub(super) revision: Revision,
+    pub(super) slow_only: bool,
     pub(super) diagnostics: Vec<Diagnostic>,
 }
 

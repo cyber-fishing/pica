@@ -249,3 +249,129 @@ fn cancellation_is_explicit_and_does_not_claim_a_complete_scan() {
     assert!(!report.is_complete());
     assert!(report.files.is_empty());
 }
+
+#[test]
+fn parallel_scan_preserves_order_and_reuses_mtime_size_cache_with_vmd203_reverse_deps() {
+    let mut initial_files: Vec<(String, String)> = Vec::new();
+    initial_files.push((
+        "assets/logo.png".to_owned(),
+        "\u{89}PNG\r\n\u{1a}\n".to_owned(),
+    ));
+    initial_files.push((
+        "a_citing.md".to_owned(),
+        "# A\n\nSee [logo](assets/logo.png).\n".to_owned(),
+    ));
+    initial_files.push((
+        "b_citing.md".to_owned(),
+        "# B\n\nAlso [logo](assets/logo.png).\n".to_owned(),
+    ));
+    for idx in 0..32 {
+        initial_files.push((
+            format!("notes/note-{idx:02}.md"),
+            format!("# Note {idx}\n\nClean body {idx}.\n"),
+        ));
+    }
+    let refs: Vec<(&str, &str)> = initial_files
+        .iter()
+        .map(|(p, s)| (p.as_str(), s.as_str()))
+        .collect();
+    let (dir, session) = workspace(&refs);
+
+    // 1. Cold parallel scan populates cache and reverse asset dependency table.
+    let report1 = scan(&session);
+    assert_eq!(report1.files.len(), 34);
+    assert!(report1.is_complete());
+    assert!(
+        report1
+            .files
+            .windows(2)
+            .all(|w| w[0].path.as_str() < w[1].path.as_str()),
+        "parallel scan must merge in deterministic workspace path order"
+    );
+    assert_eq!(report1.problem_count(), 0);
+    let stats1 = session.diagnostics_cache().stats();
+    assert_eq!(stats1.hits, 0);
+    assert_eq!(stats1.misses, 34);
+    let logo_path = session.resolve("assets/logo.png").expect("logo path");
+    assert_eq!(
+        session.diagnostics_cache().dependents_of(&logo_path),
+        vec![
+            session.resolve("a_citing.md").unwrap(),
+            session.resolve("b_citing.md").unwrap(),
+        ]
+    );
+
+    // 2. Warm scan with zero changes gets 100% cache hits.
+    let report2 = scan(&session);
+    assert_eq!(report2.files.len(), 34);
+    assert_eq!(report2.problem_count(), 0);
+    let stats2 = session.diagnostics_cache().stats();
+    assert_eq!(stats2.hits, 34);
+    assert_eq!(stats2.misses, 34);
+
+    // 3. Deleting the referenced image WITHOUT modifying either .md file must
+    //    invalidate only citing docs via reverse deps and report VMD203 on both.
+    std::fs::remove_file(dir.path().join("assets/logo.png")).expect("remove asset");
+    let report3 = scan(&session);
+    let vmd203_paths: Vec<&str> = report3
+        .files
+        .iter()
+        .filter(|f| {
+            f.diagnostics
+                .iter()
+                .any(|d| d.code == DiagnosticCode::Vmd203)
+        })
+        .map(|f| f.path.as_str())
+        .collect();
+    assert_eq!(vmd203_paths, vec!["a_citing.md", "b_citing.md"]);
+    let stats3 = session.diagnostics_cache().stats();
+    assert_eq!(
+        stats3.hits - stats2.hits,
+        32,
+        "unrelated 32 clean docs must remain cache hits"
+    );
+    assert!(stats3.asset_invalidations >= 1);
+
+    // 4. Restoring the image clears VMD203 automatically on the next scan.
+    std::fs::write(dir.path().join("assets/logo.png"), b"\x89PNG\r\n\x1a\n").expect("restore");
+    let report4 = scan(&session);
+    assert_eq!(report4.problem_count(), 0);
+}
+
+#[test]
+fn fast_and_slow_diagnostic_tiers_separate_hot_path_from_embedded_and_disk_checks() {
+    let (_dir, mut session) = workspace(&[(
+        "mixed.md",
+        "# Title\n\nTrailing \n\n$$\n\\frac{1}{\n$$\n\n[broken](missing.png)\n",
+    )]);
+    let path = session.resolve("mixed.md").unwrap();
+    let id = session.open_document(&path).unwrap();
+    let snapshot = session.analysis_snapshot(id).unwrap();
+
+    let fast = snapshot.check_fast(session.lint_config());
+    assert!(
+        fast.diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::Vml001)
+    );
+    assert!(
+        fast.diagnostics.iter().all(|d| !d.code.is_slow()),
+        "fast tier must never run LaTeX/Mermaid/FS checks: {:?}",
+        fast.diagnostics
+    );
+
+    let slow = snapshot
+        .check_slow_cancellable(&ScanCancel::new())
+        .expect("slow tier");
+    assert!(
+        slow.diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::Vmd201)
+    );
+    assert!(
+        slow.diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::Vmd203)
+    );
+    assert!(slow.diagnostics.iter().all(|d| d.code.is_slow()));
+}

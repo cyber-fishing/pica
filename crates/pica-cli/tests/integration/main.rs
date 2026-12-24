@@ -21,6 +21,7 @@ mod glossary;
 mod hardening;
 mod issue_420;
 mod issue_506;
+mod issue_595_agent_gate;
 mod plugins;
 mod search;
 mod state_graph;

@@ -281,8 +281,10 @@ impl WorkspaceSession {
                 plan.expected = receipt.fingerprint;
                 *plan
             });
+        let saved_path = open.path.clone();
         open.saving = next.is_some();
         self.registry.refresh_file_id(receipt.id, receipt.identity);
+        self.diagnostics_cache.invalidate_path(&saved_path);
         Ok((SaveOutcome::Saved, next))
     }
 

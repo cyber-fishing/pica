@@ -36,6 +36,7 @@ mod sections;
 mod server;
 mod splice;
 mod tools;
+pub mod verify_support;
 mod views;
 
 pub use activity::{

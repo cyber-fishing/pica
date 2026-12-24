@@ -36,7 +36,7 @@ pub use export::{
 pub use op::{OpAction, OpArgs, OpCowAction, OpTestSuite, SkillArgs};
 pub use workspace::{
     BackupAction, BackupArgs, CheckArgs, CleanArgs, ConflictPolicyArg, FormatArgs, MediaAction,
-    MediaArgs, SearchArgs,
+    MediaArgs, SearchArgs, VerifyArgs,
 };
 
 const CLI_ABOUT: &str = concat!(
@@ -119,6 +119,8 @@ pub enum Command {
     Check(CheckArgs),
     /// Format Markdown with the same CST rules as the desktop editor.
     Format(FormatArgs),
+    /// Unified verification gate: Markdown + Lint + LaTeX + Mermaid + local links + custom syntax + format.
+    Verify(VerifyArgs),
     /// Export one or many Markdown notes (single-file or batch mode) through Pica's
     /// lossless CST and bundled Pandoc/Typst runtime.
     Export(ExportArgs),

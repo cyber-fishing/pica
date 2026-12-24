@@ -6,7 +6,7 @@ use pica_buffer::{BufferOffset, TextSource};
 
 use super::cache::{BlockAnalysis, NewlineStyle};
 use super::facts::{Ctx, Definition, Facts, key_of};
-use super::{Diagnostic, duplicates, html, inline, table, unclosed};
+use super::{Diagnostic, agent_doc_rules, agent_rules, duplicates, html, inline, table, unclosed};
 use crate::cst::{child_of_kind, footnote_id, text_without_prefixes};
 use crate::red::RedNode;
 use crate::syntax_kind::SyntaxKind;
@@ -82,7 +82,30 @@ pub(super) fn analyse_document<S: TextSource + ?Sized>(
         return None;
     }
     duplicates::analyse(&facts, &mut out);
+    let ends_with_eol = document_ends_with_eol(tree);
+    agent_doc_rules::analyse_document_facts(
+        source,
+        first_line_ending,
+        ends_with_eol,
+        &facts,
+        &mut out,
+    );
     (!cancelled()).then_some(out)
+}
+
+fn document_ends_with_eol(tree: &SyntaxTree) -> bool {
+    let Some(mut node) = tree.root().child_nodes().last() else {
+        return true;
+    };
+    loop {
+        match node.children().last() {
+            Some(crate::red::RedElement::Token(tok)) => {
+                return tok.kind() == crate::syntax_kind::TokenKind::LineEnding;
+            }
+            Some(crate::red::RedElement::Node(child)) => node = child,
+            None => return false,
+        }
+    }
 }
 
 /// Visits the nodes of one top-level block in document order. Literal
@@ -101,13 +124,30 @@ fn walk_block<S: TextSource + ?Sized>(
             return false;
         }
         match node.kind() {
-            SyntaxKind::FencedCodeBlock | SyntaxKind::MathBlock | SyntaxKind::Frontmatter => {
+            SyntaxKind::FencedCodeBlock => {
+                out.extend(unclosed::analyse(ctx, &node));
+                agent_doc_rules::record_fence(ctx, &node, facts);
+                continue;
+            }
+            SyntaxKind::MathBlock | SyntaxKind::Frontmatter => {
                 out.extend(unclosed::analyse(ctx, &node));
                 continue;
             }
             SyntaxKind::HtmlBlock => {
                 out.extend(html::analyse_node(ctx, &node));
+                agent_doc_rules::record_html_fold_markers(ctx, &node, facts);
                 continue;
+            }
+            SyntaxKind::Paragraph => {
+                agent_doc_rules::record_directive_fold_markers(ctx, &node, facts);
+            }
+            SyntaxKind::Heading => {
+                if node
+                    .parent()
+                    .is_some_and(|parent| parent.kind() == SyntaxKind::Document)
+                {
+                    agent_doc_rules::record_heading(ctx, &node, facts);
+                }
             }
             SyntaxKind::InlineContent => {
                 inline::analyse(ctx, &node, out, facts);
@@ -115,6 +155,7 @@ fn walk_block<S: TextSource + ?Sized>(
             }
             SyntaxKind::LinkReferenceDefinition => {
                 record_link_definition(ctx, &node, facts);
+                agent_rules::analyse_link_def_destination(ctx, &node, out);
                 continue;
             }
             SyntaxKind::FootnoteDefinition => record_footnote_definition(ctx, &node, facts),

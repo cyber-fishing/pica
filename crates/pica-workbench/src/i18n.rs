@@ -147,8 +147,12 @@ fn arg<'a>(args: &'a [(String, String)], name: &str) -> Option<&'a str> {
 pub fn diagnostic_message(diagnostic: &Diagnostic) -> String {
     let code = diagnostic.code.as_str();
     let key = match diagnostic.code {
-        DiagnosticCode::Vmd102
+        DiagnosticCode::Vmd008
+        | DiagnosticCode::Vmd009
+        | DiagnosticCode::Vmd102
         | DiagnosticCode::Vmd103
+        | DiagnosticCode::Vmd105
+        | DiagnosticCode::Vmd106
         | DiagnosticCode::Vmd203
         | DiagnosticCode::Vmd204 => {
             let variant = arg(&diagnostic.args, "kind")

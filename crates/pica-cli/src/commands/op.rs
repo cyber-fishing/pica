@@ -156,6 +156,58 @@ pub fn render_skill_markdown() -> String {
     let _ = writeln!(out);
     let _ = writeln!(
         out,
+        "## 1c. Default Agent Quality Loop (`write -> verify -> auto-fix`)"
+    );
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "Always run writes through touched-block formatting and verification so malformed LaTeX, Mermaid, broken links, or jagged tables are caught immediately instead of entering human review:"
+    );
+    let _ = writeln!(out);
+    let _ = writeln!(out, "```sh");
+    let _ = writeln!(
+        out,
+        "# 1. Write with touched-block formatting and write-time error gate"
+    );
+    let _ = writeln!(
+        out,
+        "pica doc apply notes/guide.md --edits-json '[{{\"block_ref\":\"#3~k7f2\",\"replacement\":\"Revised.\"}}]' --format-touched --verify --json"
+    );
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "# 2. Unified verification gate (Markdown + Lint + LaTeX + Mermaid + local links + custom syntax + format)"
+    );
+    let _ = writeln!(out, "pica verify notes/guide.md --live --json");
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "# 3. Inspect enriched findings (`block_ref`, `can_auto_fix`, `suggested_edit`) & preview/apply safe fixes"
+    );
+    let _ = writeln!(
+        out,
+        "pica check notes/guide.md --live --block-ref '#3~k7f2' --json"
+    );
+    let _ = writeln!(out, "pica check notes/guide.md --live --fix-dry-run --json");
+    let _ = writeln!(out, "pica check notes/guide.md --live --fix --json");
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "# 4. Single-block or Level 2 constructive formatting (zero unrelated diff)"
+    );
+    let _ = writeln!(
+        out,
+        "pica format notes/guide.md --live --block-ref '#3~k7f2' --level 2 --write --json"
+    );
+    let _ = writeln!(out, "```");
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "- When `--verify` rejects a write (`VERIFY_FAILED`), nothing is committed or queued for human review; fix every item in `new_errors[]` using its `block_ref` and `suggested_edit`, then retry."
+    );
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
         "- With `--json`, runtime/usage failures emit `{{\"ok\":false,\"error\":{{\"code\":...,\"message\":...,\"hint\":...}}}}` on stderr; follow `error.hint` directly to self-correct."
     );
     let _ = writeln!(out);
@@ -246,7 +298,15 @@ pub fn render_skill_markdown() -> String {
     );
     let _ = writeln!(
         out,
-        "| `doc_apply_edits` | Atomic byte-range or `block_ref` replacements | yes (`cow: true`) |"
+        "| `doc_apply_edits` | Atomic byte-range or `block_ref` replacements (`format_touched`, `verify`) | yes (`cow: true`) |"
+    );
+    let _ = writeln!(
+        out,
+        "| `doc_format` | CST-verified Level 1/2 formatting (whole file or single `block_ref`) | yes (`cow: true`) |"
+    );
+    let _ = writeln!(
+        out,
+        "| `doc_verify` | Unified Markdown + LaTeX + Mermaid + local links + custom syntax + format gate | read |"
     );
     let _ = writeln!(
         out,

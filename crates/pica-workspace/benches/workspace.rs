@@ -149,5 +149,79 @@ fn comment_anchors(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, workspace, presentation, comment_anchors);
+fn diagnostics_3000_documents(c: &mut Criterion) {
+    use pica_workspace::{WorkspaceDiagnosticsCache, WorkspaceDiagnosticsCancel};
+
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join("assets")).unwrap();
+    std::fs::write(root.path().join("assets/shared.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+    for index in 0..3_000 {
+        let body = if index % 10 == 0 {
+            format!(
+                "# Note {index}\n\n![shared](assets/shared.png)\n\n| A | B |\n| - | - |\n| 中文 | {index} |\n"
+            )
+        } else {
+            format!(
+                "# Note {index}\n\nParagraph {index} with $x + y$ and `code`.\n\n```rust\nlet v = {index};\n```\n"
+            )
+        };
+        std::fs::write(root.path().join(format!("note-{index:04}.md")), body).unwrap();
+    }
+    let session =
+        WorkspaceSession::open_unwatched(root.path(), WorkspaceConfig::default()).unwrap();
+    let cancel = WorkspaceDiagnosticsCancel::new();
+
+    let mut group = c.benchmark_group("diagnostics_3000_documents");
+    group.sample_size(10);
+    group.bench_function("cold_parallel_scan", |b| {
+        b.iter_batched(
+            || {
+                session
+                    .diagnostics_snapshot()
+                    .with_cache(WorkspaceDiagnosticsCache::new())
+            },
+            |snapshot| snapshot.scan(&cancel),
+            BatchSize::LargeInput,
+        );
+    });
+    // Prime the session's shared cache once for warm/incremental measurements.
+    let _ = session.diagnostics_snapshot().scan(&cancel);
+    group.bench_function("warm_cached_scan", |b| {
+        b.iter(|| session.diagnostics_snapshot().scan(&cancel));
+    });
+    let mut toggle = 0usize;
+    group.bench_function("incremental_single_file_edit", |b| {
+        b.iter(|| {
+            toggle += 1;
+            std::fs::write(
+                root.path().join("note-0001.md"),
+                format!("# Note 1\n\nEdited revision {toggle}.\n"),
+            )
+            .unwrap();
+            session.diagnostics_snapshot().scan(&cancel)
+        });
+    });
+    group.bench_function("asset_delete_vmd203_invalidation", |b| {
+        b.iter(|| {
+            let asset = root.path().join("assets/shared.png");
+            std::fs::remove_file(&asset).unwrap();
+            let missing_report = session.diagnostics_snapshot().scan(&cancel);
+            std::fs::write(&asset, b"\x89PNG\r\n\x1a\n").unwrap();
+            let restored_report = session.diagnostics_snapshot().scan(&cancel);
+            (
+                missing_report.problem_count(),
+                restored_report.problem_count(),
+            )
+        });
+    });
+    group.finish();
+}
+
+criterion_group!(
+    benches,
+    workspace,
+    presentation,
+    comment_anchors,
+    diagnostics_3000_documents
+);
 criterion_main!(benches);

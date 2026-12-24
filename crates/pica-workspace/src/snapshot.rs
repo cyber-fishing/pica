@@ -26,8 +26,8 @@ pub(crate) struct OpenSnapshot {
     canonical: PathBuf,
     file_id: Option<FileId>,
     pub(crate) text: Rope,
-    metadata: BufferMetadata,
-    syntax: SyntaxTree,
+    pub(crate) metadata: BufferMetadata,
+    pub(crate) syntax: SyntaxTree,
     pub(crate) revision: Revision,
 }
 
@@ -167,6 +167,14 @@ impl WorkspaceSnapshot {
         WorkspaceIndex::build_cancellable(self, cancel, progress)
     }
 
+    /// Finds a captured open-document snapshot matching `real` or inode `identity`.
+    pub(crate) fn find_open(&self, real: &Path, identity: Option<FileId>) -> Option<&OpenSnapshot> {
+        self.open.iter().find(|document| {
+            document.canonical == real
+                || identity.is_some_and(|identity| document.file_id == Some(identity))
+        })
+    }
+
     /// Loads one file: from memory when a document for it is open, otherwise
     /// decoded from disk. `None` when it cannot be read as text.
     fn source(
@@ -175,11 +183,7 @@ impl WorkspaceSnapshot {
         identity: Option<FileId>,
         cancel: &ScanCancel,
     ) -> Option<SnapshotSource<'_>> {
-        let open = self.open.iter().find(|document| {
-            document.canonical == real
-                || identity.is_some_and(|identity| document.file_id == Some(identity))
-        });
-        match open {
+        match self.find_open(real, identity) {
             Some(open) => Some(SnapshotSource::Open(open)),
             None => read_file(real, cancel).map(SnapshotSource::Disk),
         }
@@ -276,7 +280,7 @@ impl WorkspaceSnapshot {
     }
 }
 
-fn read_file(path: &Path, cancel: &ScanCancel) -> Option<Vec<u8>> {
+pub(crate) fn read_file(path: &Path, cancel: &ScanCancel) -> Option<Vec<u8>> {
     let mut input = std::fs::File::open(path).ok()?;
     let mut bytes = Vec::new();
     // Keep one bounded buffer on the worker stack, and poll between reads.

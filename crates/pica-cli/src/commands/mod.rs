@@ -33,6 +33,7 @@ pub mod check;
 pub mod clean;
 pub mod comment;
 pub mod control;
+mod control_verify;
 pub mod daemon;
 pub mod export;
 pub mod export_site;
@@ -50,6 +51,7 @@ pub mod search;
 pub mod state_graph;
 pub mod style;
 pub mod update;
+pub mod verify;
 pub mod watch;
 
 /// How a command that ran to completion ended.

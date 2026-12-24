@@ -3137,6 +3137,29 @@ diagnostics:
   VMD006:
     en: "Emphasis delimiter `%{delimiter}` is not recognised next to CJK text"
     zh-CN: "中文文本旁的强调分隔符 `%{delimiter}` 未被识别"
+  VMD007:
+    en: "Nested code fence collides with outer block; escalate outer fence to `%{expected}`"
+    zh-CN: "嵌套代码围栏与外层冲突，请将外层围栏升阶为 `%{expected}`"
+  VMD008:
+    unclosed:
+      en: "Fold marker `%{marker}` is not closed"
+      zh-CN: "折叠标记 `%{marker}` 未闭合"
+    unmatched_close:
+      en: "Closing fold marker has no matching opener"
+      zh-CN: "折叠结束标记缺少对应的开始标记"
+    misplaced:
+      en: "Fold markers are cross-nested or misplaced"
+      zh-CN: "折叠标记存在错位或交叉嵌套"
+  VMD009:
+    boundary_whitespace:
+      en: "Inline math should not have leading or trailing spaces inside `$...$`"
+      zh-CN: "行内公式 `$...$` 首尾不应有多余空格"
+    fullwidth_punctuation:
+      en: "Inline math contains fullwidth punctuation that may break LaTeX rendering"
+      zh-CN: "行内公式包含全角标点符号，可能导致 LaTeX 渲染失败"
+    both:
+      en: "Inline math has boundary whitespace and fullwidth punctuation"
+      zh-CN: "行内公式首尾有多余空格且包含全角标点符号"
   VMD101:
     en: "No link definition for `%{label}`"
     zh-CN: "链接 `%{label}` 没有对应的定义"
@@ -3157,6 +3180,29 @@ diagnostics:
   VMD104:
     en: "Table row has %{found} cells but the header has %{expected}"
     zh-CN: "表格行有 %{found} 个单元格，表头有 %{expected} 个"
+  VMD105:
+    level_skip:
+      en: "Heading level skips from H%{previous} to H%{found} (expected H%{expected})"
+      zh-CN: "标题层级从 H%{previous} 跳至 H%{found}（建议为 H%{expected}）"
+    duplicate_slug:
+      en: "Duplicate heading anchor slug `#%{slug}` conflicts with an earlier heading"
+      zh-CN: "重复的标题锚点 `#%{slug}` 与前文标题冲突"
+  VMD106:
+    unix_home:
+      en: "Non-portable local home path `%{target}`; use a workspace-relative path"
+      zh-CN: "不可移植的本机主目录绝对路径 `%{target}`，请改用工作区相对路径"
+    unix_system:
+      en: "Non-portable local filesystem path `%{target}`; use a workspace-relative path"
+      zh-CN: "不可移植的本机绝对路径 `%{target}`，请改用工作区相对路径"
+    windows_drive:
+      en: "Non-portable Windows drive path `%{target}`; use a workspace-relative path"
+      zh-CN: "不可移植的 Windows 盘符绝对路径 `%{target}`，请改用工作区相对路径"
+    unc_path:
+      en: "Non-portable UNC network path `%{target}`; use a workspace-relative path"
+      zh-CN: "不可移植的 UNC 路径 `%{target}`，请改用工作区相对路径"
+    file_uri:
+      en: "Non-portable `file://` URI `%{target}`; use a workspace-relative path"
+      zh-CN: "不可移植的 `file://` 本地路径 `%{target}`，请改用工作区相对路径"
   VMD201:
     en: "Invalid LaTeX: %{error}"
     zh-CN: "LaTeX 无效：%{error}"
@@ -3236,6 +3282,24 @@ fixes:
   pad_emphasis_delimiter:
     en: "Add a space beside `%{delimiter}`"
     zh-CN: "在 `%{delimiter}` 旁加一个空格"
+  escalate_code_fence:
+    en: "Escalate outer fence to `%{expected}`"
+    zh-CN: "将外层代码围栏升阶为 `%{expected}`"
+  close_fold_marker:
+    en: "Insert missing closing fold marker"
+    zh-CN: "补齐缺失的折叠结束标记"
+  normalize_inline_math:
+    en: "Normalize inline math spacing and punctuation"
+    zh-CN: "规范化行内公式空格与全角符号"
+  normalize_heading_level:
+    en: "Change heading to H%{expected}"
+    zh-CN: "将标题层级调整为 H%{expected}"
+  rewrite_relative_path:
+    en: "Replace with workspace-relative path"
+    zh-CN: "替换为工作区相对路径"
+  plugin_fix:
+    en: "Apply plugin fix"
+    zh-CN: "应用插件提供的修复"
 
 table:
   change_failed:
@@ -6847,6 +6911,9 @@ plugins_runtime:
   perm_kv_storage:
     en: "Store plugin-private key-value preferences"
     zh-CN: "读写该插件专属的键值存储"
+  perm_diagnostics_register:
+    en: "Register custom Markdown diagnostic rules and QuickFixes"
+    zh-CN: "注册自定义 Markdown 诊断规则与快速修复建议"
   perm_fs_read_dir:
     en: "Read local files inside approved directories"
     zh-CN: "读取已授权本地目录中的文件"

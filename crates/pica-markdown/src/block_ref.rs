@@ -483,7 +483,7 @@ pub fn summarize_excerpt(raw: &str, max_chars: usize) -> String {
     excerpt
 }
 
-const fn is_addressable_block(kind: SyntaxKind) -> bool {
+pub(crate) const fn is_addressable_block(kind: SyntaxKind) -> bool {
     matches!(
         kind,
         SyntaxKind::Frontmatter

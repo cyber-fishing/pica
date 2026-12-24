@@ -244,6 +244,37 @@ pub enum DocAction {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Apply structured range or `block_ref` edits atomically, with optional
+    /// touched-block formatting (`--format-touched`) and write-time verification (`--verify`).
+    Apply {
+        /// Workspace-relative path.
+        #[arg(value_name = "PATH")]
+        path: String,
+        /// Revision token returned by `pica doc read` (required in live mode unless all edits use `block_ref`).
+        #[arg(long)]
+        revision: Option<u64>,
+        /// JSON array of `{ "range" | "block_ref", "replacement": ... }` edits.
+        #[arg(long, value_name = "JSON", conflicts_with_all = ["edits_file", "stdin"])]
+        edits_json: Option<String>,
+        /// Read JSON edits array from a file.
+        #[arg(long, value_name = "FILE", conflicts_with = "stdin")]
+        edits_file: Option<PathBuf>,
+        /// Read JSON edits array from standard input.
+        #[arg(long)]
+        stdin: bool,
+        /// Format only the CST blocks touched by these edits before committing.
+        #[arg(long)]
+        format_touched: bool,
+        /// Formatting level for `--format-touched` (`1` = strict, `2` = constructive; default `1`).
+        #[arg(long, value_name = "1|2", default_value_t = 1)]
+        format_level: u8,
+        /// Reject the write if it introduces any new Error, broken local link, or malformed table.
+        #[arg(long)]
+        verify: bool,
+        /// Preview the exact diff without mutating disk or live buffers.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Apply one or more structured range edits atomically.
     Edit {
         /// Workspace-relative path.
@@ -255,6 +286,15 @@ pub enum DocAction {
         /// JSON array of `{ "range": ..., "replacement": ... }` edits.
         #[arg(long, value_name = "JSON")]
         edits_json: String,
+        /// Format only the CST blocks touched by these edits before committing.
+        #[arg(long)]
+        format_touched: bool,
+        /// Formatting level for `--format-touched` (`1` = strict, `2` = constructive; default `1`).
+        #[arg(long, value_name = "1|2", default_value_t = 1)]
+        format_level: u8,
+        /// Reject the write if it introduces any new Error, broken local link, or malformed table.
+        #[arg(long)]
+        verify: bool,
         /// Preview the exact diff without mutating disk or live buffers.
         #[arg(long)]
         dry_run: bool,

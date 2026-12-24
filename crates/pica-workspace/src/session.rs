@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use pica_editor::DocumentSession;
 use pica_markdown::{DiagnosticSet, DialectFlags, LintConfig, diagnostics_with_lints};
 
+use crate::diagnostics_cache::WorkspaceDiagnosticsCache;
 use crate::error::WorkspaceError;
 use crate::path::WorkspacePath;
 pub use crate::registry::DocumentId;
@@ -69,6 +70,7 @@ pub struct WorkspaceSession {
     lint: LintConfig,
     pub(crate) registry: Registry,
     pub(crate) watcher: FileWatcher,
+    pub(crate) diagnostics_cache: WorkspaceDiagnosticsCache,
 }
 
 /// Lists a workspace's openable files without borrowing its session, so the
@@ -242,6 +244,7 @@ impl WorkspaceSession {
             lint,
             registry: Registry::default(),
             watcher,
+            diagnostics_cache: WorkspaceDiagnosticsCache::new(),
         })
     }
 
@@ -266,7 +269,14 @@ impl WorkspaceSession {
             lint,
             registry: Registry::default(),
             watcher,
+            diagnostics_cache: WorkspaceDiagnosticsCache::new(),
         })
+    }
+
+    /// Shared cross-scan `(mtime, size)` + reverse-asset diagnostics cache.
+    #[must_use]
+    pub fn diagnostics_cache(&self) -> WorkspaceDiagnosticsCache {
+        self.diagnostics_cache.clone()
     }
 
     /// The canonical absolute root.

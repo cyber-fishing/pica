@@ -38,7 +38,9 @@ impl WorkspaceSession {
             std::fs::create_dir_all(parent)
                 .map_err(|error| WorkspaceError::from_io(shown(path), error))?;
         }
-        write_atomic(&real, content.as_bytes())
+        write_atomic(&real, content.as_bytes())?;
+        self.diagnostics_cache.invalidate_path(path);
+        Ok(())
     }
 
     /// Creates an empty note in an existing workspace directory (or the root).
@@ -170,7 +172,9 @@ impl WorkspaceSession {
         trash::delete(&real).map_err(|error| WorkspaceError::Trash {
             path: shown(path),
             reason: error.to_string(),
-        })
+        })?;
+        self.diagnostics_cache.invalidate_path(path);
+        Ok(())
     }
 
     /// Checks every precondition of [`WorkspaceSession::delete`] without
@@ -277,6 +281,12 @@ impl WorkspaceSession {
             if path.is_some() || canonical.is_some() {
                 self.registry.relocate(id, path, canonical);
             }
+        }
+        if is_dir {
+            self.diagnostics_cache.clear();
+        } else {
+            self.diagnostics_cache.invalidate_path(from);
+            self.diagnostics_cache.invalidate_path(to);
         }
         Ok(())
     }

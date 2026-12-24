@@ -133,6 +133,7 @@ fn is_mutating_mcp_command(command: &str) -> bool {
             | "doc_update_frontmatter"
             | "doc_apply_quickfix"
             | "doc_apply_lint_fixes"
+            | "doc_format"
             | "doc_edit_table"
             | "workspace_apply_safe_fixes"
     )
@@ -308,7 +309,15 @@ pub(super) fn cli_mcp_command_tracked(
         );
     }
     (
-        outcome.map_err(|failure| (failure.code.as_str().to_owned(), failure.message)),
+        outcome.map_err(|failure| {
+            let code = failure.code.as_str().to_owned();
+            let msg = if failure.code == pica_mcp::ErrorCode::VerifyFailed {
+                failure.to_value().to_string()
+            } else {
+                failure.message
+            };
+            (code, msg)
+        }),
         ui_mutated || proposals_changed || cow_changed,
     )
 }
