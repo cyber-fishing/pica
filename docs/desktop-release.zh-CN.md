@@ -16,7 +16,7 @@ Windows 省略 `-Installer`、Linux 省略 `--deb` 时只构建便携包。每�
 
 ### 维护者发布步骤
 
-1. 同步更新五处版本号并保持完全一致：根目录 `Cargo.toml`（及 `Cargo.lock`）、`skills/pica/SKILL.md`（frontmatter 与第 0 步 `--expect-version`）、`website/agents/index.md` 与 `website/en/agents/index.md` 中的 `--expect-version`、`apps/pica-desktop/macos/Info.plist`（`CFBundleShortVersionString` / `CFBundleVersion`），并为该标签准备 `docs/releases/vX.Y.Z.md`。运行 `python3 -I scripts/check_skill_version.py --cargo-check-cli`、`bash scripts/check.sh` 和 `python3 -I -m unittest discover -s scripts -p 'test_*.py'`；发布流水线在构建三端产物前同样强制运行该版本一致性门禁，任一漂移立即阻断发布。
+1. 运行 `python3 -I scripts/bump-version.py X.Y.Z` 一键同步版本号（`Cargo.toml`、`Cargo.lock`、`apps/pica-desktop/macos/Info.plist`、`README.md` 徽标、`website/package.json`、`website/package-lock.json` 根版本、`website/{,en/}agents/index.md`、`website/{,en/}getting-started.md`、`docs/desktop-release.zh-CN.md` 与重新生成的 `skills/pica/SKILL.md`），并完善其生成的 `docs/releases/vX.Y.Z.md`。随后运行 `python3 -I scripts/check_skill_version.py --cargo-check-cli`、`python3 -I scripts/check_docs_parity.py`、`bash scripts/check.sh` 和 `python3 -I -m unittest discover -s scripts -p 'test_*.py'`；发布流水线在构建三端产物前同样强制运行版本与文档一致性门禁，任一漂移立即阻断发布。
 2. 在主分支运行 `gh workflow run desktop-release.yml --ref main`。手动运行只上传构建产物。检查原生测试、安装验证和六个包的校验结果。
 3. 对验收过的提交推送与工作区版本匹配的 `vX.Y.Z` 标签。工作流在四台原生构建机上重新打包，校验完整清单后创建草稿。发布前再次比对所有上传文件的 SHA-256 和字节数。公开后检查下载地址。已有版本或草稿不会被覆盖。
 4. 发布后核对 GitHub 的 latest 接口和实际下载。若草稿校验失败，保留草稿供检查。已经公开的包需要修订时递增补丁版本。

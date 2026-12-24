@@ -16,7 +16,7 @@ Pica is a native, local-first Markdown knowledge workbench built in Rust on **Ru
 
 Design docs live in `docs/` (Chinese-first) and are normative. Read the relevant docs before designing or modifying any crate:
 
-- `docs/README.md` — Architecture index, 20-crate diagram, non-negotiable invariants, and reading order.
+- `docs/README.md` — Architecture index, 19-crate diagram, non-negotiable invariants, and reading order.
 - `docs/core-contract.zh-CN.md` — Core capability boundary, user-visible invariants, current measurements (7.718 B/source-byte CST, 40k-word typing `< 4 ms`), and active gap list linked to `#419`–`#425`.
 - `docs/architecture.zh-CN.md` — Full modern Rune-native architecture: `pica-buffer`, `pica-markdown`, `pica-editor`, `pica-workspace`, `pica-workbench`, `pica-ui`, `pica-sync`, `.pica-assets`, CLI control plane, and export/publish.
 - `docs/markdown-frontend.zh-CN.md` — `pica-markdown` lossless lexer, `DialectFlags` (CommonMark 652/652 + GFM + Pica extensions incl. `highlight` & `glossary`), incremental Green/Red CST, diagnostics, and fuzzing.
@@ -39,7 +39,7 @@ Design docs live in `docs/` (Chinese-first) and are normative. Read the relevant
 | **Export (`pica-export`)** | Non-Markdown export uses only the bundled Pandoc/Typst runtime (zero runtime download); portable Markdown export is pure Rust CST |
 | **Site publish & Git (`pica-publish`, `pica-git`)** | User-facing Git panel removed (replaced by `pica-sync`); `pica-git` is internal-only for site publishing (argv arrays, env allowlist, `core.hooksPath=/dev/null`, timeouts, single writer, no stored credentials); `pica-publish` follows `preview → plan → publish` with `.pica-publish/state.json` |
 | **GitHub (`pica-github`)** | OAuth device flow; tokens only in OS credential store (or memory); HTTPS-only allowlist (`github.com` / `api.github.com`), 30s timeout, 1 MiB cap, no cookies/redirects; single-child `PICA_GIT_ASKPASS` bridge |
-| **Dependencies** | Strict one-way 20-crate DAG enforced by `scripts/check-boundaries.sh` |
+| **Dependencies** | Strict one-way 19-crate DAG enforced by `scripts/check-boundaries.sh` |
 
 ## Commands
 
@@ -181,7 +181,7 @@ Open engineering issues driving current work on `main`:
 ## Conventions & verification discipline
 
 - Code, comments, and commit messages are in English; docs and primary product copy are Chinese-first (`zh-CN` docs, English + 简体中文 UI).
-- Keep `skills/pica/SKILL.md` and `docs/feature-status.zh-CN.md` synchronized whenever CLI or user-visible desktop behavior changes.
+- Keep `skills/pica/SKILL.md`, `docs/feature-status.zh-CN.md`, `README.md`, and bilingual `website/` docs synchronized whenever CLI or user-visible desktop behavior changes (enforced by `scripts/check_docs_parity.py` and CI `Check PR documentation sync`, or label purely internal PRs `no-docs-needed`). Use `python3 -I scripts/bump-version.py X.Y.Z` for releases.
 - Every bug fix or syntax change needs a regression test covering UTF-8 / CJK / emoji / CRLF boundaries where applicable.
 - Never claim checks pass without running them; never weaken assertions or hide failures behind fallback hacks. Tests never touch real networks or live accounts.
 - **Anti-collusion human-approval redline (per `graph-harness`)**: implementation code may be freely refactored, but **four change classes require explicit human confirmation before landing** (guarded by `.github/CODEOWNERS`): (1) modifying canonical state-graph topology (`crates/pica-workbench/src/state_graph/catalog/`, `crates/pica-sync/src/state_graph.rs`), (2) loosening `observe()` projections (`crates/pica-ui/src/state/graph_bridge.rs`, `overlay_graph.rs`), (3) lowering coverage/file/UI ratchets (`scripts/coverage-ratchet.json`, `scripts/file-budget-ratchet.json`, `scripts/check-ui-invariants.py`), and (4) deleting or weakening safety invariants.

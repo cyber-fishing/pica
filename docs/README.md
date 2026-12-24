@@ -64,7 +64,7 @@ pica-ui + pica-desktop（唯一 Rune GPU 桌面宿主）
 5. [Agent 审阅与多角色审批协议](mcp-reviewer-protocol.zh-CN.md) — `inline-review`、提案队列与多角色审批契约。
 6. [统一媒体库与嵌入式备份设计](managed-assets.zh-CN.md) — `.pica-assets` 分类收纳、`ledger.json` 溯源、孤立清理与 `pica-sync` 备份同步。
 7. [独立媒体与资源查看器设计](media-resources.zh-CN.md) — 非 Markdown 文本、图片、音视频与二进制资源的统一打开路由。
-8. [官方插件与第三方插件体系设计](plugin-system.zh-CN.md) — 17 个内置官方插件机制与三层沙箱插件体系（含 `plugin_doctor` 体检）。
+8. [官方插件与第三方插件体系设计](plugin-system.zh-CN.md) — 17 个内置官方插件机制与三层沙箱插件体系（含 `plugin_doctor` 体检）；深层协议见 [插件架构设计](plugin-architecture-design.zh-CN.md)。
 9. [可共享配置的 Markdown Linter](markdown-lint.zh-CN.md) — `.pica-lint.toml`、`VML001–VML003` 规则与安全修复。
 10. [静态站点导出与发布](static-site-export.zh-CN.md) — `pica export-site`、渲染缓存、隐藏范围与内部 Git / GitHub Pages 发布。
 11. [随包导出运行时](export-runtime.zh-CN.md) — 随包 Pandoc / Typst / Noto Sans SC 的清单固定、打包与验收。
@@ -75,7 +75,7 @@ pica-ui + pica-desktop（唯一 Rune GPU 桌面宿主）
 15. [全链路内存基线与优化记录](memory-baseline.zh-CN.md)、[性能与内存三层基准](perf-memory-benchmark.zh-CN.md) 与[桌面回归](desktop-regression.zh-CN.md) — 无头核心内存实测、CST 按节点分解、P50/P95/P99 延迟基线与 `#419` 优化目标。
 16. [架构治理记录](architecture-governance.zh-CN.md) — 模块状态所有权、改动入口速查表与治理任务池。
 17. [强连通状态节点图设计规范](state-graph-design.zh-CN.md) — G1–G6 强连通子图（Tarjan SCC = 1）、`S1`–`S8` 数据真源权限矩阵、插件图契约与故障轨迹规范（`#563`）。
-18. [核心语法覆盖清单](covered-grammar-manifest.zh-CN.md) — Layer 1 核心语法表、配置优先级与编辑语义矩阵（`#594`）。
+18. [核心语法覆盖清单](covered-grammar-manifest.zh-CN.md) — Layer 1 核心语法表、配置优先级与编辑语义矩阵（`#594`）；Rune 原生能力采用清单见 [Rune 原生能力](rune-native-capabilities.zh-CN.md)。
 19. [规范 UI 控件矩阵](ui-action-matrix.zh-CN.md) 与 [UI 审计指南](ui-audit.zh-CN.md) — 8 大区域控件镜像、`H7`–`H9` 人体工学与 `T1`–`T4` 瞬态帧审计。
 20. [v1.1.0 发布说明](releases/v1.1.0.md) 与[协作与开发指南](../CONTRIBUTING.md) — 最新版本变更汇总、Workspace 红线、改动检查矩阵与 PR 规范。
 
