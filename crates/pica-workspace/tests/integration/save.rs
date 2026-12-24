@@ -611,3 +611,47 @@ fn duplicate_save_is_a_noop_and_failed_writes_retire_the_queue() {
             .is_none()
     );
 }
+
+#[test]
+fn reconcile_defers_while_an_async_save_is_in_flight() {
+    let (_dir, mut ws) = workspace();
+    let (id, _) = open_dirty(&mut ws, "x.md");
+
+    let plan = ws.begin_save(id).unwrap();
+    let receipt = plan.write().unwrap();
+    assert!(ws.is_saving(id));
+    assert_eq!(
+        ws.reconcile_with_disk(id).unwrap(),
+        pica_workspace::DiskState::Unchanged,
+        "in-flight save must not be misreported as a disk conflict before finish_save"
+    );
+
+    assert_eq!(
+        ws.finish_save(receipt).unwrap(),
+        pica_workspace::SaveOutcome::Saved
+    );
+    assert!(!ws.is_saving(id));
+    assert_eq!(
+        ws.reconcile_with_disk(id).unwrap(),
+        pica_workspace::DiskState::Unchanged
+    );
+
+    // Once the save settles, external edits reload clean documents and conflict with dirty ones.
+    let external = b"external\nline two\n";
+    write(ws.root(), "x.md", external);
+    assert_eq!(
+        ws.reconcile_with_disk(id).unwrap(),
+        pica_workspace::DiskState::Reloaded(id)
+    );
+    assert_eq!(
+        ws.document(id).unwrap().text().to_string(),
+        "external\nline two\n"
+    );
+
+    edit_line_two(&mut ws, id);
+    write(ws.root(), "x.md", b"concurrent external\n");
+    assert_eq!(
+        ws.reconcile_with_disk(id).unwrap(),
+        pica_workspace::DiskState::Diverged
+    );
+}

@@ -185,7 +185,9 @@ impl WorkspaceSession {
     /// read and hashed: the same content only refreshes the fingerprint. A
     /// changed file reloads a clean document through one full-range
     /// transaction, preserving its id, panes and undo history; a dirty
-    /// document is left alone and reported as [`DiskState::Diverged`].
+    /// document is left alone and reported as [`DiskState::Diverged`]. While a
+    /// save is in flight (`is_saving(id)`), reconciliation defers to that
+    /// save's compare-and-swap check and returns [`DiskState::Unchanged`].
     ///
     /// # Errors
     ///
@@ -195,6 +197,13 @@ impl WorkspaceSession {
     /// a special file), [`WorkspaceError::Decode`] (the new content is not
     /// UTF-8) or [`WorkspaceError::Io`].
     pub fn reconcile_with_disk(&mut self, id: DocumentId) -> Result<DiskState, WorkspaceError> {
+        let open = self
+            .registry
+            .get(id)
+            .ok_or(WorkspaceError::UnknownDocument(id))?;
+        if open.saving {
+            return Ok(DiskState::Unchanged);
+        }
         let Probe::Changed {
             bytes,
             fingerprint,

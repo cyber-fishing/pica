@@ -9,7 +9,7 @@ use pica_settings::{HeadingBadgeMode, LiveLineNumbersMode, ThemeSetting};
 
 use super::{audit_runtime, key_of};
 use crate::state::MAIN_WINDOW_KEY;
-use crate::test_support::{FRAME_DT, TestRuntime, TestWorkbench};
+use crate::test_support::{FRAME_DT, PlatformProfile, TestRuntime, TestWorkbench};
 
 const SAMPLE_MD: &str = "# Unified Engine Title\n\n\
 First paragraph with **bold**, `code`, and prose to verify exact column alignment.\n\n\
@@ -135,7 +135,7 @@ fn issue_594_live_margin_rail_zero_jitter_narrow_backoff_click_copy_and_heading_
     audit_runtime(&rt).assert_clean("issue-594-heading-hidden");
 
     // 4. Narrow viewport backoff: rail hides automatically and prose is never squeezed.
-    let narrow_rt = TestWorkbench::new()
+    let mut narrow_rt = TestWorkbench::new()
         .unwatched()
         .with_file("notes/typeset.md", SAMPLE_MD)
         .open_markdown("notes/typeset.md")
@@ -143,12 +143,18 @@ fn issue_594_live_margin_rail_zero_jitter_narrow_backoff_click_copy_and_heading_
         .with_settings(|s| {
             s.typography.live_line_numbers = LiveLineNumbersMode::SubtleAlways;
         })
-        .boot_strict((470.0, 720.0), false);
+        .boot_strict((crate::window::NOTEBOOK_MIN_SIZE.0, 720.0), false);
     assert!(
         narrow_rt.keys_with_prefix("live-line-rail-").is_empty(),
-        "Narrow 470px viewport must back off left source line rail cleanly"
+        "Narrow 560px viewport must back off left source line rail cleanly"
     );
     audit_runtime(&narrow_rt).assert_clean("issue-594-narrow-backoff");
+    narrow_rt.apply_platform_profile(PlatformProfile::WindowsCaption);
+    assert!(
+        narrow_rt.keys_with_prefix("live-line-rail-").is_empty(),
+        "Narrow 560px viewport under Windows caption insets must back off cleanly"
+    );
+    audit_runtime(&narrow_rt).assert_clean("issue-594-narrow-backoff-windows");
 }
 
 #[test]
