@@ -207,6 +207,7 @@ pub(super) fn build_cell<S: 'static>(
                 live_fill,
                 onscreen,
                 modality,
+                show_caret_badges,
                 ..
             } = &edit.caret
         {
@@ -217,6 +218,7 @@ pub(super) fn build_cell<S: 'static>(
                 live_fill,
                 std::rc::Rc::clone(onscreen),
                 *modality,
+                *show_caret_badges,
             );
             t = t.inline(at, slot, bar);
         }

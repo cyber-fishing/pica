@@ -3,8 +3,9 @@ use std::rc::Rc;
 
 use pica_settings::{
     AccentPalette, AiPromptsSettings, AutoSaveMode, FileOpenGesture, FileOpenLocation,
-    HeadingBadgeMode, Language, LaunchBehavior, LiveLineNumbersMode, MarkdownViewMode,
-    PromptTemplate, Settings, SettingsNotice, SpellCheckLevel, ThemeSetting,
+    HeadingBadgeMode, ImeIndicatorMode, ImeIndicatorPosition, Language, LaunchBehavior,
+    LiveLineNumbersMode, MarkdownViewMode, PromptTemplate, Settings, SettingsNotice,
+    SpellCheckLevel, ThemeSetting,
 };
 use pica_workbench::actions::rebindable_actions;
 use pica_workbench::plugin_host::PluginSummary;
@@ -209,6 +210,18 @@ impl SettingsPanel {
     /// Selects the document spellcheck & offline grammar tier and previews the draft.
     pub(crate) fn set_spell_check_level(&mut self, level: SpellCheckLevel) -> bool {
         Rc::make_mut(&mut self.draft).editor.spell_check = level;
+        self.preview_draft()
+    }
+
+    /// Selects the in-app IME & Caps Lock indicator visibility mode (#582).
+    pub(crate) fn set_ime_indicator_mode(&mut self, mode: ImeIndicatorMode) -> bool {
+        Rc::make_mut(&mut self.draft).editor.ime_indicator_mode = mode;
+        self.preview_draft()
+    }
+
+    /// Selects the in-app IME & Caps Lock indicator placement (`caret` vs `corner`, #582).
+    pub(crate) fn set_ime_indicator_position(&mut self, pos: ImeIndicatorPosition) -> bool {
+        Rc::make_mut(&mut self.draft).editor.ime_indicator_position = pos;
         self.preview_draft()
     }
 

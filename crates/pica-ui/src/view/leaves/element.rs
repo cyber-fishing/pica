@@ -233,6 +233,7 @@ pub(in crate::view) fn leaf_element(
             onscreen,
             upstream_right_dx,
             modality,
+            show_caret_badges,
         } = caret
     {
         let (visual_at, offset_xy) = if let Some(right_dx) = upstream_right_dx
@@ -248,7 +249,14 @@ pub(in crate::view) fn leaf_element(
             (at, [0.0, 0.0])
         };
         let (slot, bar) = caret_slot_with_offset(
-            theme, font, blink_on, &live_fill, onscreen, offset_xy, modality,
+            theme,
+            font,
+            blink_on,
+            &live_fill,
+            onscreen,
+            offset_xy,
+            modality,
+            show_caret_badges,
         );
         element = element.inline(visual_at, slot, bar);
     }
