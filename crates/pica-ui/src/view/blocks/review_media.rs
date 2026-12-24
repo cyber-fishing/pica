@@ -39,6 +39,18 @@ pub(in crate::view) fn hunk_anchor_block(
     range_anchor_block(doc, &hunk.range)
 }
 
+fn range_end_block(doc: &pica_editor::DocumentSession, range: &Range<BufferOffset>) -> usize {
+    let syntax = doc.syntax();
+    let count = syntax.top_level_count();
+    if count == 0 || range.is_empty() {
+        return range_anchor_block(doc, range);
+    }
+    let last_byte = BufferOffset::new(range.end.get().saturating_sub(1));
+    syntax
+        .top_level_index_at(last_byte)
+        .unwrap_or_else(|| count.saturating_sub(1))
+}
+
 fn diff_char_counts(ops: &[crate::agent_inline_review::DiffOp]) -> (usize, usize) {
     let (mut adds, mut dels) = (0usize, 0usize);
     for op in ops {
@@ -189,11 +201,14 @@ fn build_open_deleted_strip(
             super::visual_diff_islands::DiffSide::Before,
             (ctx.avail_width - 28.0).max(200.0),
             style,
+            Some(crate::agent_inline_review::ReviewNavTarget::Hunk(first_id)),
         )
     };
     Some(
         col()
             .key(format!("{key_prefix}agent-hunk-diff-{first_id}"))
+            .motion(rune::Spring::NONE)
+            .instant_changes()
             .w_full()
             .min_w(0.0)
             .pb(6.0)
@@ -256,6 +271,7 @@ fn build_open_split_comparison(
             super::visual_diff_islands::DiffSide::Before,
             ((ctx.avail_width - 48.0) * 0.5).max(180.0),
             style,
+            Some(crate::agent_inline_review::ReviewNavTarget::Hunk(first_id)),
         )
     };
     let left_col = col()
@@ -289,6 +305,8 @@ fn build_open_split_comparison(
         .child(block_el);
     row()
         .key(format!("{key_prefix}agent-hunk-split-{first_id}"))
+        .motion(rune::Spring::NONE)
+        .instant_changes()
         .w_full()
         .min_w(0.0)
         .items_start()
@@ -373,7 +391,8 @@ pub(in crate::view) fn wrap_block_with_inline_review(
                         source_mode,
                         false,
                         theme,
-                        move |s: &mut WorkbenchState, _| {
+                        move |s: &mut WorkbenchState, tx| {
+                            tx.instant();
                             crate::workbench_host::inline_review_toggle_source_mode(s, nav_target);
                         },
                     )
@@ -388,7 +407,8 @@ pub(in crate::view) fn wrap_block_with_inline_review(
                         false,
                         is_read_only,
                         theme,
-                        move |s: &mut WorkbenchState, _tx| {
+                        move |s: &mut WorkbenchState, tx| {
+                            tx.instant();
                             let _ =
                                 crate::workbench_host::inline_review_revert_hunks(s, &ids_revert);
                         },
@@ -404,7 +424,8 @@ pub(in crate::view) fn wrap_block_with_inline_review(
                         true,
                         false,
                         theme,
-                        move |s: &mut WorkbenchState, _tx| {
+                        move |s: &mut WorkbenchState, tx| {
+                            tx.instant();
                             crate::workbench_host::inline_review_keep_hunks(s, &ids_keep);
                         },
                     )
@@ -421,6 +442,7 @@ pub(in crate::view) fn wrap_block_with_inline_review(
     let mut wrap = col()
         .key(format!("{key_prefix}agent-hunk-card-{first_id}"))
         .motion(rune::Spring::NONE)
+        .instant_changes()
         .w_full()
         .min_w(0.0)
         .pl(12.0)
@@ -436,6 +458,11 @@ pub(in crate::view) fn wrap_block_with_inline_review(
                 .child(header),
         );
 
+    let spans_multiple_blocks = hunks.iter().any(|h| {
+        let start_b = range_anchor_block(ctx.document, &h.range);
+        let end_b = range_end_block(ctx.document, &h.range);
+        end_b > start_b
+    });
     match mode {
         crate::agent_inline_review::InlineDiffViewMode::Inline => {
             if let Some(deleted_strip) = build_open_deleted_strip(
@@ -452,7 +479,10 @@ pub(in crate::view) fn wrap_block_with_inline_review(
             wrap.child(block_el)
         }
         crate::agent_inline_review::InlineDiffViewMode::Split => {
-            if ctx.avail_width >= 520.0 {
+            // Multi-block hunks span sibling blocks below `block_el`; cramming all N
+            // before-blocks into the left column beside only block 1 would misalign
+            // blocks 2..N below. Use stacked before-strip so every live block stays 1:1 (#599 G3).
+            if ctx.avail_width >= 520.0 && !spans_multiple_blocks {
                 wrap.child(build_open_split_comparison(
                     ctx,
                     first_id,
@@ -623,64 +653,4 @@ pub(in crate::view) fn make_media_callbacks(
             ) as _
         }),
     }
-}
-
-/// Commits a Live image width resize or preset rewrite for `node_range` on `doc_id`
-/// (verifying that `pane_id` is still editable) and routes unified post-commit
-/// mutation notifications when the buffer actually changed.
-pub(crate) fn commit_image_width_resize(
-    state: &mut WorkbenchState,
-    window_key: &str,
-    doc_id: DocumentId,
-    pane_id: pica_editor::PaneId,
-    node_range: Range<BufferOffset>,
-    spec: Option<crate::rich_islands::ImageSizeSpec>,
-) -> bool {
-    let committed = if let Some(doc) = state.workspace.document_mut(doc_id) {
-        let pane_editable = doc
-            .pane(pane_id)
-            .is_some_and(|pane| !pane.projection().is_read_only());
-        if !pane_editable {
-            false
-        } else {
-            let end_bound = doc.text().end();
-            if node_range.start <= node_range.end && node_range.end <= end_bound {
-                let raw = doc.text().slice(node_range.clone()).to_string();
-                if let Some(rewritten) = rewrite_image_source_width(&raw, spec)
-                    && rewritten != raw
-                {
-                    let rev = doc.revision();
-                    let edit_tx =
-                        pica_buffer::Transaction::new(vec![pica_buffer::TextEdit::replace(
-                            node_range, rewritten,
-                        )])
-                        .with_undo_policy(pica_buffer::UndoPolicy::Boundary);
-                    if doc
-                        .commit(
-                            Some(pane_id),
-                            &edit_tx,
-                            Some(rev),
-                            crate::state::monotonic_now_timestamp(),
-                        )
-                        .is_ok()
-                    {
-                        doc.break_undo_step();
-                        true
-                    } else {
-                        false
-                    }
-                } else {
-                    false
-                }
-            } else {
-                false
-            }
-        }
-    } else {
-        false
-    };
-    if committed {
-        state.notify_document_mutated(window_key, doc_id);
-    }
-    committed
 }

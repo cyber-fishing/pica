@@ -138,6 +138,25 @@ fn is_mutating_mcp_command(command: &str) -> bool {
     )
 }
 
+fn command_needs_live_editor_context(command: &str, args: &serde_json::Value) -> bool {
+    if matches!(command, "editor_get_context" | "doc_context") {
+        return true;
+    }
+    if command == "pica_batch" {
+        return args
+            .get("operations")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|ops| {
+                ops.iter().any(|op| {
+                    op.get("command")
+                        .and_then(serde_json::Value::as_str)
+                        .is_some_and(|c| matches!(c, "editor_get_context" | "doc_context"))
+                })
+            });
+    }
+    false
+}
+
 pub(super) fn cli_mcp_command_tracked(
     state: &mut WorkbenchState,
     window_key: &str,
@@ -147,7 +166,24 @@ pub(super) fn cli_mcp_command_tracked(
     mode: Option<&str>,
     tx: &mut Tx,
 ) -> (CliResult, bool) {
-    sync_live_editor_context(state, window_key);
+    // Only capture full outline & nearby media when the caller actually requests
+    // editor context, avoiding O(doc) outline scans and sync image disk I/O on
+    // every Agent edit command (#599 L4).
+    if command_needs_live_editor_context(command, &args) {
+        sync_live_editor_context(state, window_key);
+    }
+    if command == "pica_guide" {
+        let target = args
+            .get("command")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        let res = state
+            .workspace
+            .mcp()
+            .command_guide(target.as_deref())
+            .map_err(|failure| (failure.code.as_str().to_owned(), failure.message));
+        return (res, false);
+    }
     let mode_override = match mode {
         Some(raw) => match parse_write_mode_override(raw) {
             Some(parsed) => Some(parsed),
@@ -193,16 +229,68 @@ pub(super) fn cli_mcp_command_tracked(
     let caller = client.unwrap_or("pica-cli");
     let before_proposals = state.workspace.mcp().proposals().count();
     let before_cow = state.workspace.mcp().cow_branch_count();
-    let outcome =
+    let outcome = if command == "pica_batch" {
+        let dry_run = opt_bool(&args, "dry_run");
+        let atomic = args
+            .get("atomic")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(true);
+        let ops_val = args
+            .get("operations")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null);
+        let operations: Vec<pica_mcp::BatchOperation> = match serde_json::from_value(ops_val) {
+            Ok(ops) => ops,
+            Err(err) => {
+                return (
+                    Err(cli_err(
+                        "invalid_argument",
+                        format!("invalid pica_batch operations: {err}"),
+                    )),
+                    false,
+                );
+            }
+        };
+        if agent_read_only
+            && !dry_run
+            && operations
+                .iter()
+                .any(|op| is_mutating_mcp_command(&op.command))
+        {
+            let actor = format!("agent:{caller}");
+            let _ = state.app.step_g5(G5Event::AgentInlineEdit, &actor);
+            return (
+                Err(cli_err(
+                    "write_forbidden",
+                    "Agent Read-Only Safety Lock is enabled: mutating pica_batch is blocked",
+                )),
+                false,
+            );
+        }
+        state.workspace.mcp_mut().execute_batch(
+            caller,
+            operations,
+            dry_run,
+            atomic,
+            effective_override,
+        )
+    } else {
         state
             .workspace
             .mcp_mut()
-            .execute_command(caller, command, args, effective_override);
+            .execute_command(caller, command, args, effective_override)
+    };
     let ui_mutated = drain_live_workspace_effects(state, window_key, tx);
     let after_proposals = state.workspace.mcp().proposals().count();
     let after_cow = state.workspace.mcp().cow_branch_count();
     let proposals_changed = after_proposals != before_proposals;
     let cow_changed = after_cow != before_cow || command.starts_with("cow_");
+    if proposals_changed {
+        state
+            .app
+            .inline_review
+            .sync_proposal_tracks(&mut state.workspace);
+    }
     if after_proposals > before_proposals {
         let _ = state
             .app

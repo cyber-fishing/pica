@@ -83,6 +83,9 @@ pub(crate) struct ToolContext<'a> {
     pub(crate) dry_run: bool,
     /// When `true`, write tools stage into the caller's isolated CoW branch.
     pub(crate) cow_requested: bool,
+    /// When `true`, `WriteMode::AutoApply` defers disk persistence to the host's
+    /// async save pipeline instead of blocking on synchronous `fsync`.
+    pub(crate) defer_auto_apply_save: bool,
 }
 
 /// One control-plane semantic command.
@@ -308,6 +311,7 @@ mod tests {
             pending_reveal: &mut None,
             dry_run: false,
             cow_requested: false,
+            defer_auto_apply_save: false,
         };
         run(tool, &mut ctx, valid_args(tool.name()))
     }

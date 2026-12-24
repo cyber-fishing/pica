@@ -102,8 +102,8 @@ fn ws9_heading_section_fold_collapses_to_title_persists_sidecar_and_memo_clean()
     let proof_body_blk = find_block_index(&rt, "对贝尔曼期望方程求导");
     let next_sec_blk = find_block_index(&rt, "## 2. 实验结论");
     let pill_key = format!("heading-folded-pill-b{proof_blk}");
-    let body_block_key = crate::view::block_key(doc_id, proof_body_blk);
-    let next_block_key = crate::view::block_key(doc_id, next_sec_blk);
+    let body_block_key = crate::view::block_key_for_window(rt.main_win(), doc_id, proof_body_blk);
+    let next_block_key = crate::view::block_key_for_window(rt.main_win(), doc_id, next_sec_blk);
 
     assert!(
         rt.has_key(&pill_key),

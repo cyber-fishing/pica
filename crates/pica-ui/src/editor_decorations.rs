@@ -57,6 +57,30 @@ pub(crate) struct AgentDecorationStore {
     entries: Vec<AgentDecoration>,
 }
 
+/// Merges touching or overlapping non-empty UTF-8 buffer ranges into a sorted,
+/// strictly disjoint list so translucent highlights never stack multiple alpha layers.
+#[must_use]
+pub(crate) fn merge_non_overlapping_ranges(
+    ranges: impl IntoIterator<Item = Range<BufferOffset>>,
+) -> Vec<Range<BufferOffset>> {
+    let mut sorted: Vec<Range<BufferOffset>> =
+        ranges.into_iter().filter(|r| r.start < r.end).collect();
+    sorted.sort_by_key(|r| (r.start, r.end));
+    let mut merged: Vec<Range<BufferOffset>> = Vec::with_capacity(sorted.len());
+    for range in sorted {
+        if let Some(last) = merged.last_mut()
+            && range.start <= last.end
+        {
+            if range.end > last.end {
+                last.end = range.end;
+            }
+        } else {
+            merged.push(range);
+        }
+    }
+    merged
+}
+
 #[allow(dead_code)]
 impl AgentDecorationStore {
     /// Records ranges from an [`AgentChange`] scoped to `doc_id` with a 5-second TTL.
@@ -90,7 +114,9 @@ impl AgentDecorationStore {
         self.add_ranges_for_doc(None, document, client, ranges);
     }
 
-    /// Highlights ranges scoped to an optional [`pica_workspace::DocumentId`].
+    /// Highlights ranges scoped to an optional [`pica_workspace::DocumentId`],
+    /// merging overlapping or touching intervals so repeated Agent edits never
+    /// stack multiple translucent highlight layers on the same prose span.
     pub(crate) fn add_ranges_for_doc(
         &mut self,
         doc_id: Option<pica_workspace::DocumentId>,
@@ -98,8 +124,29 @@ impl AgentDecorationStore {
         client: &str,
         ranges: impl IntoIterator<Item = Range<BufferOffset>>,
     ) {
-        let expires_at = Instant::now() + AGENT_DECORATION_TTL;
-        for range in ranges {
+        let now = Instant::now();
+        let expires_at = now + AGENT_DECORATION_TTL;
+        let mut combined: Vec<Range<BufferOffset>> =
+            ranges.into_iter().filter(|r| r.start < r.end).collect();
+        if combined.is_empty() {
+            return;
+        }
+        let mut remaining = Vec::with_capacity(self.entries.len());
+        for entry in self.entries.drain(..) {
+            if entry.doc_id == doc_id {
+                if entry.expires_at > now
+                    && let Some(cur) = document.tracked(entry.track).map(|s| s.primary().range())
+                    && cur.start < cur.end
+                {
+                    combined.push(cur);
+                }
+                document.untrack(entry.track);
+            } else {
+                remaining.push(entry);
+            }
+        }
+        self.entries = remaining;
+        for range in merge_non_overlapping_ranges(combined) {
             let track =
                 document.track(SelectionSet::single(Selection::new(range.start, range.end)));
             self.entries.push(AgentDecoration {
@@ -109,6 +156,29 @@ impl AgentDecorationStore {
                 expires_at,
             });
         }
+    }
+
+    /// Immediately clears and untracks every transient Agent highlight belonging to `doc_id`
+    /// (called on Keep, Undo/Revert, Accept/Reject, Reload, and Close so no 5-second ghost
+    /// highlight ever survives after a terminal review action).
+    pub(crate) fn clear_for_doc(
+        &mut self,
+        doc_id: pica_workspace::DocumentId,
+        mut document: Option<&mut DocumentSession>,
+    ) -> bool {
+        let before = self.entries.len();
+        let mut remaining = Vec::with_capacity(self.entries.len());
+        for entry in self.entries.drain(..) {
+            if entry.doc_id == Some(doc_id) {
+                if let Some(doc) = document.as_deref_mut() {
+                    doc.untrack(entry.track);
+                }
+            } else {
+                remaining.push(entry);
+            }
+        }
+        self.entries = remaining;
+        self.entries.len() != before
     }
 
     /// Removes expired entries across all open workspace documents. Returns `true`

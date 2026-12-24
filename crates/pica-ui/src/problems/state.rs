@@ -224,6 +224,7 @@ impl ProblemsState {
             self.active_revision = None;
             return;
         };
+        crate::perf_monitor::whitebox::inc_diagnostics_run();
         let revision = document.revision();
         let async_live = self.has_waker && !(cfg!(test) || rune::is_headless());
         // A pasted log or long paragraph can be a single, expensive block.

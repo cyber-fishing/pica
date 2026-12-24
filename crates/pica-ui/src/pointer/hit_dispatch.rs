@@ -3,7 +3,7 @@
 use pica_editor::ProjectionPolicy;
 use rune::{Picked, PointerButton, PointerEvent, Tx};
 
-use super::gap_snap::snap_gap_hit;
+use super::gap_snap::{BlockHint, snap_gap_hit};
 use super::resolve::{
     LeafHit, link_target_at, parse_leaf_key, pick_target_leaf, resolve, resolve_ready_inline_math,
 };
@@ -291,15 +291,18 @@ enum PickOutcome {
     Leaf(String, LeafHit),
     Gap {
         pane_prefix: String,
-        hinted_block: Option<usize>,
+        hinted_block: Option<BlockHint>,
     },
     Opaque,
 }
 
-fn parse_block_hint(base_key: &str) -> Option<usize> {
+fn parse_block_hint(base_key: &str) -> Option<BlockHint> {
     if base_key.starts_with("vrow-") || base_key.starts_with("block-") {
         let (_, tail) = base_key.rsplit_once('-')?;
-        return tail.parse().ok();
+        if let Some(sid) = tail.strip_prefix('s') {
+            return sid.parse::<u64>().ok().map(BlockHint::Stable);
+        }
+        return tail.parse::<usize>().ok().map(BlockHint::Indexed);
     }
     None
 }
@@ -410,11 +413,19 @@ pub(super) fn apply_resolved_hit<S: WindowHost>(
                 {
                     let rev = doc.revision();
                     let anchor_key = match leaf_hit {
-                        LeafHit::Indexed { block, leaf } => {
+                        LeafHit::Stable { stable_id, leaf } => {
                             format!(
                                 "{prefix}{}",
-                                crate::document::indexed_leaf_key(*block, *leaf)
+                                crate::document::stable_leaf_key(*stable_id, *leaf)
                             )
+                        }
+                        LeafHit::Indexed { block, leaf } => {
+                            let sid = window
+                                .window
+                                .virtual_height_table
+                                .borrow()
+                                .stable_id(doc_id, *block);
+                            format!("{prefix}{}", crate::document::stable_leaf_key(sid, *leaf))
                         }
                         LeafHit::Range { .. } | LeafHit::Trailing => {
                             window.window.active_editor_key()

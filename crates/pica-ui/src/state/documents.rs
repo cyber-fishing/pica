@@ -153,6 +153,10 @@ impl WindowViewMut<'_> {
             .snapshot_cache
             .borrow_mut()
             .retain(|_, snapshot| snapshot.id != id);
+        self.window
+            .sub
+            .agent_decorations
+            .clear_for_doc(id, self.workspace.document_mut(id));
         let sub = &mut self.window.sub;
         sub.expanded_frontmatter.retain(|(doc, _)| *doc != id);
         sub.ephemeral_code_wrap.retain(|(doc, _)| *doc != id);

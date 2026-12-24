@@ -199,6 +199,7 @@ pub(super) fn prepare_visual<S: WindowHost>(
 
     let env = VisualLeafEnv {
         state,
+        window: view.window,
         key_prefix: &key_prefix,
         document,
         id,
@@ -482,6 +483,7 @@ pub(super) fn resolve_geometry<S: WindowHost>(
 /// when scanning adjacent top-level blocks for a [`VisualLeaf`].
 pub(super) struct VisualLeafEnv<'a, S: WindowHost> {
     pub(super) state: &'a S,
+    pub(super) window: &'a crate::state::WindowState,
     pub(super) key_prefix: &'a str,
     pub(super) document: &'a DocumentSession,
     pub(super) id: DocumentId,
@@ -505,6 +507,7 @@ impl<S: WindowHost> VisualLeafEnv<'_, S> {
     ) -> VisualLeaf {
         build_visual_leaf(
             self.state,
+            self.window,
             self.key_prefix,
             self.document,
             self.id,
@@ -606,6 +609,7 @@ pub(super) fn next_seek_neighbour<S: WindowHost>(
     );
     let env = VisualLeafEnv {
         state,
+        window: view.window,
         key_prefix: &prep.key_prefix,
         document,
         id: prep.fence.document,

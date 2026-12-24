@@ -96,6 +96,8 @@ pub(super) fn render_visual_proposal_body(
             "{}agent-proposal-body-{pid}-{edit_idx}",
             env.key_prefix
         ))
+        .motion(rune::Spring::NONE)
+        .instant_changes()
         .w_full()
         .min_w(0.0)
         .gap(8.0);
@@ -153,7 +155,8 @@ pub(super) fn render_visual_proposal_body(
                             false,
                             false,
                             env.theme,
-                            move |s: &mut WorkbenchState, _| {
+                            move |s: &mut WorkbenchState, tx| {
+                                tx.instant();
                                 crate::workbench_host::inline_review_toggle_unchanged(
                                     s, nav_target, hunk_idx,
                                 );
@@ -363,7 +366,8 @@ pub(super) fn render_visual_proposal_body(
                 false,
                 false,
                 env.theme,
-                move |s: &mut WorkbenchState, _| {
+                move |s: &mut WorkbenchState, tx| {
+                    tx.instant();
                     crate::workbench_host::inline_review_toggle_overflow(s, nav_target);
                 },
             )
@@ -387,6 +391,7 @@ pub(super) fn render_visual_side_blocks(
     side: DiffSide,
     pane_width: f32,
     style: EditorialDiffStyle,
+    nav_target: Option<ReviewNavTarget>,
 ) -> El {
     let plan = match side {
         DiffSide::Before => compute_visual_block_diff(primary_md, counterpart_md),
@@ -394,8 +399,16 @@ pub(super) fn render_visual_side_blocks(
             compute_visual_block_diff(counterpart_md, primary_md)
         }
     };
-    let mut stack = col().w_full().min_w(0.0).gap(6.0);
-    let mut rendered_any = false;
+    let overflow_expanded =
+        nav_target.is_some_and(|target| env.host.app.inline_review.is_overflow_expanded(target));
+    let mut stack = col()
+        .motion(rune::Spring::NONE)
+        .instant_changes()
+        .w_full()
+        .min_w(0.0)
+        .gap(6.0);
+    let mut shown = 0usize;
+    let mut hidden = 0usize;
     for (hi, hunk) in plan.hunks.iter().enumerate() {
         match (side, hunk) {
             (
@@ -405,7 +418,11 @@ pub(super) fn render_visual_side_blocks(
                     after_idx,
                 },
             ) => {
-                rendered_any = true;
+                if !overflow_expanded && shown >= MAX_VISIBLE_CHANGED_BLOCKS {
+                    hidden += 1;
+                    continue;
+                }
+                shown += 1;
                 stack = stack.child(render_single_visual_block(
                     env,
                     &format!("{scope_key}-m{hi}"),
@@ -423,7 +440,11 @@ pub(super) fn render_visual_side_blocks(
                 ));
             }
             (DiffSide::Before, VisualBlockHunk::Deleted { before_idx }) => {
-                rendered_any = true;
+                if !overflow_expanded && shown >= MAX_VISIBLE_CHANGED_BLOCKS {
+                    hidden += 1;
+                    continue;
+                }
+                shown += 1;
                 stack = stack.child(render_single_visual_block(
                     env,
                     &format!("{scope_key}-d{hi}"),
@@ -443,7 +464,11 @@ pub(super) fn render_visual_side_blocks(
                     after_idx,
                 },
             ) => {
-                rendered_any = true;
+                if !overflow_expanded && shown >= MAX_VISIBLE_CHANGED_BLOCKS {
+                    hidden += 1;
+                    continue;
+                }
+                shown += 1;
                 stack = stack.child(render_single_visual_block(
                     env,
                     &format!("{scope_key}-m{hi}"),
@@ -461,7 +486,11 @@ pub(super) fn render_visual_side_blocks(
                 ));
             }
             (DiffSide::After, VisualBlockHunk::Inserted { after_idx }) => {
-                rendered_any = true;
+                if !overflow_expanded && shown >= MAX_VISIBLE_CHANGED_BLOCKS {
+                    hidden += 1;
+                    continue;
+                }
+                shown += 1;
                 stack = stack.child(render_single_visual_block(
                     env,
                     &format!("{scope_key}-i{hi}"),
@@ -476,7 +505,11 @@ pub(super) fn render_visual_side_blocks(
             }
             (DiffSide::Neutral, VisualBlockHunk::Unchanged { after_indices, .. }) => {
                 for bi in after_indices.clone() {
-                    rendered_any = true;
+                    if !overflow_expanded && shown >= MAX_VISIBLE_CHANGED_BLOCKS {
+                        hidden += 1;
+                        continue;
+                    }
+                    shown += 1;
                     stack = stack.child(render_single_visual_block(
                         env,
                         &format!("{scope_key}-n{hi}-{bi}"),
@@ -493,13 +526,19 @@ pub(super) fn render_visual_side_blocks(
             _ => {}
         }
     }
-    if !rendered_any {
+    if shown == 0 && hidden == 0 {
         let (rope, tree, blocks) = if side == DiffSide::Before {
             (&plan.before_rope, &plan.before_tree, &plan.before_blocks)
         } else {
             (&plan.after_rope, &plan.after_tree, &plan.after_blocks)
         };
-        for (bi, blk) in blocks.iter().take(MAX_VISIBLE_CHANGED_BLOCKS).enumerate() {
+        let limit = if overflow_expanded {
+            blocks.len()
+        } else {
+            MAX_VISIBLE_CHANGED_BLOCKS
+        };
+        for (bi, blk) in blocks.iter().take(limit).enumerate() {
+            shown += 1;
             stack = stack.child(render_single_visual_block(
                 env,
                 &format!("{scope_key}-f{bi}"),
@@ -512,6 +551,32 @@ pub(super) fn render_visual_side_blocks(
                 style,
             ));
         }
+        hidden = blocks.len().saturating_sub(shown);
+    }
+    if let Some(target) = nav_target
+        && (hidden > 0 || (overflow_expanded && shown > MAX_VISIBLE_CHANGED_BLOCKS))
+    {
+        let label = if overflow_expanded {
+            crate::i18n::tr("review.collapse_more_blocks")
+        } else {
+            crate::i18n::tr_fmt!("review.expand_more_blocks", count => hidden)
+        };
+        stack = stack.child(
+            action_chip_tx(
+                format!("{scope_key}-more"),
+                label,
+                Tone::Neutral,
+                false,
+                false,
+                env.theme,
+                move |s: &mut WorkbenchState, tx| {
+                    tx.instant();
+                    crate::workbench_host::inline_review_toggle_overflow(s, target);
+                },
+            )
+            .h(22.0)
+            .preserve_focus_on_press(true),
+        );
     }
     stack
 }

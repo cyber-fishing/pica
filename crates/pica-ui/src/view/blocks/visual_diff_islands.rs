@@ -20,7 +20,7 @@ use crate::agent_inline_review::block_diff::{
 use crate::diff_ui::EditorialDiffStyle;
 use crate::layout_engine::DocumentStyleSheet;
 use crate::rich_islands::math::{
-    block_math_body_text, block_math_element_styled_immediate, extract_latex_tag,
+    block_math_body_text, block_math_element_styled_numbered, extract_latex_tag,
     inline_math_box_sized_mode, inline_math_image_sized_mode,
 };
 use crate::rich_islands::table::TableModel;
@@ -170,7 +170,7 @@ pub(super) fn render_projected_leaf_diff(
             math_size,
             host_color,
             env.scale,
-            true,
+            false,
         );
         if is_changed {
             let tint = if side == DiffSide::Before {
@@ -234,7 +234,7 @@ pub(super) fn render_projected_leaf_diff(
                 math_size,
                 host_color,
                 env.scale,
-                true,
+                false,
             ) {
                 txt = txt.inline_image(*byte_pos..(*byte_pos + '\u{FFFC}'.len_utf8()), img);
             }
@@ -360,13 +360,14 @@ pub(super) fn render_single_visual_block(
                         .to_owned()
                 });
             let eq_tag = extract_latex_tag(&raw_body);
-            let math_el = block_math_element_styled_immediate(
+            let math_el = block_math_element_styled_numbered(
                 &env.host.app.islands.math,
                 &raw_body,
                 env.theme,
                 env.sheet,
                 env.scale,
                 eq_tag.as_deref(),
+                None,
                 Some((pane_width - 16.0).max(160.0)),
             );
             wrap_rich_diff_wash(math_el, side, style)

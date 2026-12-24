@@ -555,6 +555,8 @@ pub(in crate::view) fn wrap_containers(
             "{key_prefix}container-wrap-b{block_index}-{}",
             leaf.index
         ))
+        .motion(rune::Spring::NONE)
+        .instant_changes()
     } else {
         out
     }

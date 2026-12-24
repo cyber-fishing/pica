@@ -165,7 +165,10 @@ struct PendingJob {
 
 struct Inner {
     cache: RenderCache<CodeKey, Arc<[ScopeSpan]>>,
-    last_ready: HashMap<(DocumentId, usize, Arc<str>), Arc<[ScopeSpan]>>,
+    /// Indexed by `(owner, stable_block_id, language)` rather than volatile
+    /// `block_index` so inserting/deleting blocks above never applies a
+    /// neighbor block's highlight colors (#599 G5).
+    last_ready: HashMap<(DocumentId, u64, Arc<str>), Arc<[ScopeSpan]>>,
     pending: HashMap<CodeKey, PendingJob>,
     #[cfg(test)]
     failed_keys: HashSet<CodeKey>,
@@ -315,20 +318,20 @@ impl HighlightStore {
         self.lookup_inner(Some(owner), source, language, revision)
     }
 
-    /// Block-scoped stale-while-revalidate lookup: preserves the block's last ready
-    /// highlight spans (clamped safely to UTF-8 boundaries) while re-highlighting on
-    /// active typing so code blocks never flash monochrome white between keystrokes.
+    /// Block-scoped stale-while-revalidate lookup keyed by monotonic `stable_id`:
+    /// preserves the block's last ready highlight spans while re-highlighting on
+    /// active typing, without leaking colors onto shifted neighbors (#599 G5).
     #[must_use]
     pub(crate) fn lookup_for_owner_in_block(
         &self,
         owner: DocumentId,
-        block_index: usize,
+        stable_id: u64,
         source: &CodeSource,
         language: &str,
         revision: Revision,
     ) -> Option<(CodeKey, HighlightSlot)> {
         let (key, slot) = self.lookup_inner(Some(owner), source, language, revision)?;
-        let slot_key = (owner, block_index, Arc::clone(&key.language));
+        let slot_key = (owner, stable_id, Arc::clone(&key.language));
         let mut inner = lock(&self.inner);
         match &slot {
             HighlightSlot::Ready(spans) => {

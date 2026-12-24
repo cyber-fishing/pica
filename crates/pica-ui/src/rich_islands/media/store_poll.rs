@@ -494,9 +494,14 @@ impl MediaIslandStore {
 
     /// Returns the mounted per-instance element keys of all focusable ready embedded
     /// players in `document`, preserving exact document order (including repeated
-    /// embeds of the same destination).
+    /// embeds of the same destination) using monotonic `stable_id`s (#599 G1).
     #[must_use]
-    pub(crate) fn player_element_keys(&self, document: &str, embeds: &[MediaEmbed]) -> Vec<String> {
+    pub(crate) fn player_element_keys_stable(
+        &self,
+        document: &str,
+        embeds: &[MediaEmbed],
+        stable_id_for_block: impl Fn(usize) -> u64,
+    ) -> Vec<String> {
         let inner = lock(&self.shared.inner);
         let mut keys = Vec::new();
         for embed in embeds {
@@ -508,7 +513,11 @@ impl MediaIslandStore {
                 inner.slots.get(&key).map(|e| &e.state),
                 Some(EntryState::PlayerReady { player, .. }) if player.failure().is_none()
             ) {
-                let elem = media_instance_element_key(document, embed);
+                let elem = media_instance_element_key_stable(
+                    document,
+                    embed,
+                    stable_id_for_block(embed.block_index),
+                );
                 if !keys.contains(&elem) {
                     keys.push(elem);
                 }

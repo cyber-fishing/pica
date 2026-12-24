@@ -40,7 +40,7 @@ fn fresh_epoch() -> u64 {
 }
 
 /// How many ancestors a tree remembers for [`SyntaxTree::changed_blocks_since`].
-const LINEAGE_DEPTH: usize = 32;
+const LINEAGE_DEPTH: usize = 256;
 
 /// Identifies one parsed tree. Two trees have the same id only when one is a
 /// clone of the other.

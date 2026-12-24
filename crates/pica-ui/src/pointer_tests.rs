@@ -58,6 +58,26 @@ fn presented_range(
     let hit = parse_leaf_key(element.key.as_deref().unwrap()).unwrap();
     match hit {
         LeafHit::Range { range, .. } => range.start.get()..range.end.get(),
+        LeafHit::Stable { stable_id, .. } => {
+            let block = runtime
+                .state
+                .windows
+                .get(crate::state::MAIN_WINDOW_KEY)
+                .unwrap()
+                .virtual_height_table
+                .borrow()
+                .block_index_of(id, stable_id)
+                .unwrap();
+            let r = runtime
+                .state
+                .workspace
+                .document(id)
+                .unwrap()
+                .syntax()
+                .top_level_range(block)
+                .unwrap();
+            r.start.get()..r.end.get()
+        }
         LeafHit::Indexed { block, .. } => {
             let r = runtime
                 .state

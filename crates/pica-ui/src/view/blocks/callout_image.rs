@@ -142,6 +142,7 @@ pub(super) fn render_callout_title_row(
     let theme = ctx.theme;
     let family = CalloutFamily::from_kind(kind);
     let (accent, _) = theme.callout_colors(family);
+    let stable_id = ctx.block_stable_id(block.index);
     let title_content = if empty_callout_title {
         let blk_idx = block.index;
         let rel_off = leaf
@@ -153,7 +154,7 @@ pub(super) fn render_callout_title_row(
             .key(format!(
                 "{}{}",
                 ctx.key_prefix,
-                crate::document::indexed_leaf_key(block.index, leaf.index)
+                crate::document::stable_leaf_key(stable_id, leaf.index)
             ))
             .font(TextStyle::new(theme.label_sm.size, 620.0).lh(theme.label_sm.line_height))
             .color(accent)
@@ -231,4 +232,64 @@ pub(super) fn render_callout_title_row(
         title_row = title_row.child(toggle_btn);
     }
     title_row
+}
+
+/// Commits a Live image width resize or preset rewrite for `node_range` on `doc_id`
+/// (verifying that `pane_id` is still editable) and routes unified post-commit
+/// mutation notifications when the buffer actually changed.
+pub(crate) fn commit_image_width_resize(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    doc_id: DocumentId,
+    pane_id: pica_editor::PaneId,
+    node_range: Range<BufferOffset>,
+    spec: Option<crate::rich_islands::ImageSizeSpec>,
+) -> bool {
+    let committed = if let Some(doc) = state.workspace.document_mut(doc_id) {
+        let pane_editable = doc
+            .pane(pane_id)
+            .is_some_and(|pane| !pane.projection().is_read_only());
+        if !pane_editable {
+            false
+        } else {
+            let end_bound = doc.text().end();
+            if node_range.start <= node_range.end && node_range.end <= end_bound {
+                let raw = doc.text().slice(node_range.clone()).to_string();
+                if let Some(rewritten) = rewrite_image_source_width(&raw, spec)
+                    && rewritten != raw
+                {
+                    let rev = doc.revision();
+                    let edit_tx =
+                        pica_buffer::Transaction::new(vec![pica_buffer::TextEdit::replace(
+                            node_range, rewritten,
+                        )])
+                        .with_undo_policy(pica_buffer::UndoPolicy::Boundary);
+                    if doc
+                        .commit(
+                            Some(pane_id),
+                            &edit_tx,
+                            Some(rev),
+                            crate::state::monotonic_now_timestamp(),
+                        )
+                        .is_ok()
+                    {
+                        doc.break_undo_step();
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        }
+    } else {
+        false
+    };
+    if committed {
+        state.notify_document_mutated(window_key, doc_id);
+    }
+    committed
 }

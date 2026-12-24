@@ -17,6 +17,7 @@ mod visual_diff;
 mod visual_diff_controls;
 mod visual_diff_islands;
 
+pub(crate) use self::callout_image::commit_image_width_resize;
 #[allow(unused_imports)]
 pub(super) use self::cow_conflicts::{
     append_unified_cow_and_proposal_actions, wrap_block_with_merge_conflicts,
@@ -28,7 +29,7 @@ pub(super) use self::math_wrappers::{
     wrap_containers,
 };
 pub(super) use self::presentation::{BlockControl, DisplayChange, write_presentation};
-pub(crate) use self::review_media::{commit_image_width_resize, range_anchor_block};
+pub(crate) use self::review_media::range_anchor_block;
 #[allow(unused_imports)]
 pub(super) use self::review_media::{
     hunk_anchor_block, make_media_callbacks, wrap_block_with_inline_review,

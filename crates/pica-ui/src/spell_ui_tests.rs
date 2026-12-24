@@ -120,7 +120,11 @@ fn quickfix_replacement_updates_rope_keeps_cursor_and_undoes_cleanly() {
         let doc_id = w.active_document_id().unwrap();
         let pane_id = w.active_pane_id(doc_id).unwrap();
         let rev = s.workspace.document(doc_id).unwrap().revision();
-        let anchor = crate::document::indexed_leaf_key(block_index, 0);
+        let sid = w
+            .virtual_height_table
+            .borrow()
+            .stable_id(doc_id, block_index);
+        let anchor = crate::document::stable_leaf_key(sid, 0);
         assert!(
             w.sub
                 .spell
@@ -177,12 +181,16 @@ fn ime_composition_freezes_spell_checks_and_suppresses_squiggles() {
         let doc_id = w.active_document_id().unwrap();
         let pane_id = w.active_pane_id(doc_id).unwrap();
         let rev = s.workspace.document(doc_id).unwrap().revision();
+        let sid = w
+            .virtual_height_table
+            .borrow()
+            .stable_id(doc_id, diag.block_index);
         assert!(w.sub.spell.open_popover_at(
             doc_id,
             pane_id,
             rev,
             BufferOffset::new(diag.range.start),
-            crate::document::indexed_leaf_key(diag.block_index, 0),
+            crate::document::stable_leaf_key(sid, 0),
         ));
     });
     rt.step();
@@ -246,12 +254,16 @@ fn ignore_once_add_to_dictionary_and_turn_off_lifecycle() {
         let doc_id = w.active_document_id().unwrap();
         let pane_id = w.active_pane_id(doc_id).unwrap();
         let rev = s.workspace.document(doc_id).unwrap().revision();
+        let sid = w
+            .virtual_height_table
+            .borrow()
+            .stable_id(doc_id, zorp.block_index);
         w.sub.spell.open_popover_at(
             doc_id,
             pane_id,
             rev,
             BufferOffset::new(zorp.range.start),
-            crate::document::indexed_leaf_key(zorp.block_index, 0),
+            crate::document::stable_leaf_key(sid, 0),
         );
     });
     rt.step();
@@ -264,12 +276,16 @@ fn ignore_once_add_to_dictionary_and_turn_off_lifecycle() {
         let doc_id = w.active_document_id().unwrap();
         let pane_id = w.active_pane_id(doc_id).unwrap();
         let rev = s.workspace.document(doc_id).unwrap().revision();
+        let sid = w
+            .virtual_height_table
+            .borrow()
+            .stable_id(doc_id, quux.block_index);
         w.sub.spell.open_popover_at(
             doc_id,
             pane_id,
             rev,
             BufferOffset::new(quux.range.start),
-            crate::document::indexed_leaf_key(quux.block_index, 0),
+            crate::document::stable_leaf_key(sid, 0),
         );
     });
     rt.step();

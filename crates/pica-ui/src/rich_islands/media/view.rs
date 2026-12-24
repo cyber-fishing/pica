@@ -1,7 +1,5 @@
 //! Rune view builders for image, video, audio, and error media island cards.
 
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash as _, Hasher as _};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -18,34 +16,6 @@ use super::detect::*;
 use super::player::*;
 use super::size_attr::*;
 use super::*;
-
-/// Stable Rune element key for one media embed destination of `document`.
-#[must_use]
-pub(crate) fn media_element_key(document: &str, destination: &str) -> String {
-    let mut hasher = DefaultHasher::new();
-    document.hash(&mut hasher);
-    destination.hash(&mut hasher);
-    format!("rich-media-{:016x}", hasher.finish())
-}
-
-/// Stable Rune element key for one mounted media embed instance in `document`,
-/// disambiguating repeated embeds by `(block_index, offset_within_leaf)` rather
-/// than volatile absolute document byte offsets so typing above an image never
-/// tears down and remounts its GPU surface.
-#[must_use]
-pub(crate) fn media_instance_element_key(document: &str, embed: &MediaEmbed) -> String {
-    let rel = embed
-        .node_range
-        .start
-        .get()
-        .saturating_sub(embed.range.start.get());
-    format!(
-        "{}-b{}-o{}",
-        media_element_key(document, &embed.destination),
-        embed.block_index,
-        rel
-    )
-}
 
 pub(super) type MediaSimpleCb<S> = Rc<dyn Fn(&mut S, String, String, &mut Tx)>;
 pub(super) type MediaSeekCb<S> = Rc<dyn Fn(&mut S, String, String, f32, bool, &mut Tx)>;
@@ -117,6 +87,7 @@ pub(crate) fn media_island_view_interactive<S: 'static>(
         "",
         document,
         embed,
+        None,
         slot,
         None,
         theme,
@@ -127,12 +98,15 @@ pub(crate) fn media_island_view_interactive<S: 'static>(
 }
 
 /// Renders one media embed scoped to a split pane prefix (`""` or `"pane-N-"`, #549).
+/// When `stable_id` is `Some`, keys use monotonic `s{stable_id}` so structural edits
+/// above never tear down or remount GPU surfaces (#599 G1).
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 #[must_use]
 pub(crate) fn media_island_view_scoped<S: 'static>(
     key_prefix: &str,
     document: &str,
     embed: &MediaEmbed,
+    stable_id: Option<u64>,
     slot: Option<&MediaSlot>,
     cached_size: Option<[u32; 2]>,
     theme: WorkbenchTheme,
@@ -140,10 +114,11 @@ pub(crate) fn media_island_view_scoped<S: 'static>(
     live_drag_width: Option<f32>,
     callbacks: &MediaCallbacks<S>,
 ) -> El {
-    let key = format!(
-        "{key_prefix}{}",
-        media_instance_element_key(document, embed)
-    );
+    let base_key = match stable_id {
+        Some(sid) => media_instance_element_key_stable(document, embed, sid),
+        None => media_instance_element_key(document, embed),
+    };
+    let key = format!("{key_prefix}{base_key}");
     let display_name = if embed.alt.is_empty() {
         embed.destination.clone()
     } else {
@@ -417,10 +392,7 @@ pub(crate) fn media_island_view_scoped<S: 'static>(
             if show_caption {
                 figure = figure.child(
                     text(embed.alt.trim().to_owned())
-                        .key(format!(
-                            "{key_prefix}{}-caption",
-                            media_instance_element_key(document, embed)
-                        ))
+                        .key(format!("{key_prefix}{base_key}-caption"))
                         .font(theme.detail)
                         .color(theme.muted)
                         .wrap_anywhere()

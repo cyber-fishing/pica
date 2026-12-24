@@ -2986,6 +2986,7 @@ dependencies = [
  "pica-workbench",
  "pica-workspace",
  "procwatch",
+ "proptest",
  "ratex-font",
  "ratex-font-loader",
  "ratex-layout",

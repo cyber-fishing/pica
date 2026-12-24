@@ -106,15 +106,23 @@ fn first_visible_non_blank_block(rt: &TestRuntime, doc_id: DocumentId) -> Option
     } else {
         format!("block-{doc_id:?}-")
     };
+    let tbl = rt.main_win().virtual_height_table.borrow();
     let mut best: Option<(usize, String, f32)> = None;
     for el in &elements {
         let Some(key) = el.key.as_deref() else {
             continue;
         };
-        let Some(idx) = key
-            .strip_prefix(&prefix)
-            .and_then(|s| s.parse::<usize>().ok())
-        else {
+        let Some(tail) = key.strip_prefix(&prefix) else {
+            continue;
+        };
+        let Some(idx) = (if let Some(sid_s) = tail.strip_prefix('s') {
+            sid_s
+                .parse::<u64>()
+                .ok()
+                .and_then(|sid| tbl.block_index_of(doc_id, sid))
+        } else {
+            tail.parse::<usize>().ok()
+        }) else {
             continue;
         };
         if doc.syntax().top_level_kind(idx) == Some(pica_markdown::SyntaxKind::BlankLines) {

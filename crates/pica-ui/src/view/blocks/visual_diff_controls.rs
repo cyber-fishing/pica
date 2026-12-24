@@ -99,6 +99,8 @@ pub(super) fn render_aligned_block_row(
     };
 
     col()
+        .motion(rune::Spring::NONE)
+        .instant_changes()
         .w_full()
         .min_w(0.0)
         .pt(4.0)
@@ -207,6 +209,7 @@ pub(super) fn build_per_block_actions(
                     is_read_only,
                     env.theme,
                     wk_rej.on_tx(move |s, k, tx| {
+                        tx.instant();
                         let _ = crate::workbench_host::inline_review_decide_proposal_edit(
                             s,
                             k,
@@ -231,6 +234,7 @@ pub(super) fn build_per_block_actions(
                     is_read_only,
                     env.theme,
                     wk_acc.on_tx(move |s, k, tx| {
+                        tx.instant();
                         let _ = crate::workbench_host::inline_review_decide_proposal_edit(
                             s,
                             k,

@@ -35,6 +35,9 @@ pub(crate) mod hierarchy;
 mod scenarios_document;
 mod scenarios_workbench;
 mod scroll_and_dialog;
+pub(crate) mod transient;
+
+pub(crate) use self::transient::audit_transition_frames;
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};

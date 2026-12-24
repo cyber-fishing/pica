@@ -625,6 +625,9 @@ fn closing_document_evicts_only_its_window_caches() {
             width_bucket: 600,
             theme_epoch: 0,
             policy: ProjectionPolicy::LiveWysiwyg,
+            inline_review_gen: 0,
+            proposal_sig: 0,
+            diff_mode_tag: 0,
         };
         let w = state.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
         for id in [first, second] {
@@ -666,15 +669,20 @@ fn virtual_height_table_preserves_measured_heights_and_stable_ids_across_mid_doc
         width_bucket: 680,
         theme_epoch: 1,
         policy: ProjectionPolicy::LiveWysiwyg,
+        inline_review_gen: 0,
+        proposal_sig: 0,
+        diff_mode_tag: 0,
     };
 
     let (old_count, id_before_10, id_before_40, id_before_120, epoch0) = {
-        let syntax = state.workspace.document(id).unwrap().syntax().clone();
+        let doc = state.workspace.document(id).unwrap();
+        let syntax = doc.syntax().clone();
+        let text = doc.text().clone();
         let count = syntax.top_level_count();
         let mut tbl = state.windows[MAIN_WINDOW_KEY]
             .virtual_height_table
             .borrow_mut();
-        let ep = tbl.sync_syntax(id, pid, stamp, &syntax);
+        let ep = tbl.sync_syntax(id, pid, stamp, &syntax, &text);
         for idx in 0..count {
             tbl.record(id, pid, stamp, idx, 30.0 + (idx as f32) * 1.5);
         }
@@ -707,7 +715,9 @@ fn virtual_height_table_preserves_measured_heights_and_stable_ids_across_mid_doc
             .unwrap();
     }
 
-    let new_syntax = state.workspace.document(id).unwrap().syntax().clone();
+    let doc = state.workspace.document(id).unwrap();
+    let new_syntax = doc.syntax().clone();
+    let new_text = doc.text().clone();
     let new_count = new_syntax.top_level_count();
     let delta = new_count - old_count;
     assert!(delta >= 1, "expected block count growth, delta={delta}");
@@ -715,7 +725,7 @@ fn virtual_height_table_preserves_measured_heights_and_stable_ids_across_mid_doc
     let mut tbl = state.windows[MAIN_WINDOW_KEY]
         .virtual_height_table
         .borrow_mut();
-    let epoch1 = tbl.sync_syntax(id, pid, stamp, &new_syntax);
+    let epoch1 = tbl.sync_syntax(id, pid, stamp, &new_syntax, &new_text);
     assert!(
         epoch1 > epoch0,
         "structural insert must bump topology_epoch"

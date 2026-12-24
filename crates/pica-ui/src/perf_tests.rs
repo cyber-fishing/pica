@@ -559,3 +559,284 @@ fn issue_497_virtual_height_table_tight_overscan_and_anchor_tab_restore() {
     assert_eq!(rt.paint_keep_mismatches(), 0);
     assert!(rt.live_only_warnings().is_empty());
 }
+
+#[test]
+fn issue_599_coalesced_ipc_queue_batches_concurrent_agent_mutations() {
+    use std::sync::mpsc;
+
+    let n = 8usize;
+    let mut wb = crate::test_support::TestWorkbench::new().enable_all_plugins();
+    for i in 0..n {
+        wb = wb.with_file(
+            &format!("batch_{i}.md"),
+            format!("# Coalesce {i}\n\nSeed line {i}.\n"),
+        );
+    }
+    let mut rt = wb
+        .open_markdown("batch_0.md")
+        .live()
+        .boot_strict((1000.0, 700.0), true);
+    let queue = crate::ipc_mcp_host::CoalescedIpcQueue::default();
+    let ws = rt.state.workspace.root().to_path_buf();
+
+    // Read each file's current revision, then enqueue all 8 concurrent mutating IPC
+    // commands into one burst.
+    let mut revs = Vec::with_capacity(n);
+    rt.update(|s, _| {
+        for i in 0..n {
+            let res = s
+                .workspace
+                .mcp_mut()
+                .execute_command(
+                    "claude-code",
+                    "doc_read",
+                    serde_json::json!({ "path": format!("batch_{i}.md") }),
+                    None,
+                )
+                .expect("doc_read");
+            revs.push(res["revision"].as_u64().expect("rev"));
+        }
+    });
+
+    let mut receivers = Vec::with_capacity(n);
+    for (i, rev) in revs.into_iter().enumerate() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        queue.enqueue_for_test(crate::ipc_mcp_host::PendingMutatingCmd {
+            workspace: Some(ws.clone()),
+            command: "doc_edit_section".to_owned(),
+            args: serde_json::json!({
+                "path": format!("batch_{i}.md"),
+                "expected_revision": rev,
+                "section_slug": format!("coalesce-{i}"),
+                "mode": "append",
+                "markdown": format!("\nLine {i}."),
+            }),
+            client: Some("claude-code".to_owned()),
+            mode: Some("inline-review".to_owned()),
+            reply_tx: tx,
+        });
+        receivers.push(rx);
+    }
+
+    let before = crate::perf_monitor::whitebox::snapshot();
+    rt.update(|s, tx| {
+        let mutated = queue.drain_on_ui_thread(s, tx);
+        assert!(mutated, "batch with mutating commands must commit UI frame");
+    });
+    let _ = rt.frame(FRAME_DT);
+
+    for rx in receivers {
+        let resp = rx.recv().expect("per-caller response");
+        assert!(
+            matches!(resp, pica_ipc::Response::CommandResult { .. }),
+            "unexpected IPC response: {resp:?}"
+        );
+    }
+
+    let delta = crate::perf_monitor::whitebox::snapshot().since(before);
+    assert_eq!(
+        delta.ipc_coalesced_batches, 1,
+        "8 concurrent mutating IPC commands must drain in 1 coalesced batch"
+    );
+    assert_eq!(
+        delta.ipc_frame_commits, 1,
+        "8 concurrent mutating IPC commands must trigger exactly 1 Rune frame commit"
+    );
+    assert_eq!(delta.snapshot_cache_clears, 0);
+}
+
+#[test]
+fn issue_599_agent_burst_40k_doc_passes_t1_t4_and_whitebox_budgets() {
+    use crate::layout_audit::audit_transition_frames;
+    use crate::perf_monitor::whitebox;
+    use crate::test_support::AgentBurstHarness;
+
+    // Build a 40k-word document with headings, math, code, tables, and Mermaid diagrams.
+    let mut md = build_large_40k_markdown();
+    md.push_str(
+        "\n## 附录：Mermaid 与块级公式\n\n\
+         $$\\int_0^\\infty e^{-x^2}\\,dx = \\frac{\\sqrt{\\pi}}{2}$$\n\n\
+         ```mermaid\nflowchart LR\n  A[Agent] --> B[Pica]\n```\n\n",
+    );
+
+    let mut harness = AgentBurstHarness::open("stress_40k.md", &md, (1280.0, 820.0));
+    settle_math_and_layout(&mut harness.rt);
+    let doc_id = harness.doc_id;
+    assert!(
+        harness.rt.find("document-virtual-blocks").is_some(),
+        "40k fixture must engage virtualized document path"
+    );
+
+    let wb_start = whitebox::snapshot();
+    let mut frame_times_ms: Vec<f64> = Vec::with_capacity(64);
+    let mut total_agent_batches = 0u64;
+
+    // Execute 54 mixed Agent edits (exceeding old 32-step LINEAGE_DEPTH cliff):
+    // - top insertions shifting every subsequent block index
+    // - partial overlaps and multi-edit rewrites
+    // - inline & display math diffs, code diffs, pure deletions
+    // - desktop `pica_batch` multi-op calls
+    // Actively interleave pointer_move & wheel to inject real `CommitWhy::INPUT`!
+    for step in 0..54usize {
+        if step % 3 == 0 {
+            harness.jiggle_pointer();
+        }
+        if step % 9 == 4 {
+            harness.wheel_step(-180.0);
+        }
+
+        let text_now = harness.rt.doc_text(doc_id);
+        let t0 = Instant::now();
+        if step == 10 || step == 35 {
+            // Exercise desktop `pica_batch` with two read/write operations in one round-trip.
+            let rev = harness.read_revision("claude-code");
+            let anchor = text_now.find("补充段落（第 1 节）").unwrap_or(0);
+            let batch_res = harness
+                .run_cli(
+                    "pica_batch",
+                    serde_json::json!({
+                        "operations": [
+                            { "command": "doc_outline", "args": { "path": "stress_40k.md" } },
+                            {
+                                "command": "doc_apply_edits",
+                                "args": {
+                                    "path": "stress_40k.md",
+                                    "expected_revision": rev,
+                                    "edits": [{
+                                        "range": { "start": anchor, "end": anchor },
+                                        "replacement": format!("【Batch-{step}】"),
+                                    }],
+                                }
+                            }
+                        ]
+                    }),
+                    "claude-code",
+                    Some("inline-review"),
+                )
+                .expect("desktop pica_batch");
+            assert_eq!(batch_res["all_succeeded"], true);
+            total_agent_batches += 1;
+        } else if step % 6 == 0 {
+            // Top structural block insertion (forces block_index shift across >200 blocks!).
+            let pos = text_now.find("\n\n").map_or(0, |i| i + 2);
+            let ins = format!(
+                "Agent 插入段落 #{step}：验证公式 $a_{{{step}}}^2 + b_{{{step}}}^2 = c^2$ 无重影。\n\n"
+            );
+            let _ = harness.apply_edit("claude-code", "inline-review", pos..pos, &ins);
+            total_agent_batches += 1;
+        } else if step % 6 == 3 {
+            // Pure deletion edit.
+            if let Some(pos) = text_now.find("无重影。") {
+                let _ =
+                    harness.apply_edit("codex", "inline-review", pos..(pos + "无重影。".len()), "");
+                total_agent_batches += 1;
+            }
+        } else {
+            // Overlapping / partial-overlap replacement near top visible viewport.
+            let target = "第 1 节讨论";
+            if let Some(pos) = text_now.find(target) {
+                let end = (pos + target.len() + 18).min(text_now.len());
+                let mut safe_end = end;
+                while safe_end < text_now.len() && !text_now.is_char_boundary(safe_end) {
+                    safe_end += 1;
+                }
+                let rep = format!("{target} [rev-{step} $\\alpha_{{{step}}}$] ");
+                let _ = harness.apply_edit("claude-code", "inline-review", pos..safe_end, &rep);
+                total_agent_batches += 1;
+            }
+        }
+
+        let _ = harness.rt.frame(FRAME_DT);
+        frame_times_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+
+        // Audit transient frames immediately after representative burst steps (no settle!).
+        if matches!(step, 0 | 6 | 18 | 36 | 53) {
+            audit_transition_frames(
+                &mut harness.rt,
+                doc_id,
+                4,
+                false,
+                &format!("agent-burst-step-{step}"),
+            )
+            .assert_clean(&format!("agent-burst-t1-t4-step-{step}"));
+        }
+    }
+
+    let wb_burst = whitebox::snapshot().since(wb_start);
+    assert_eq!(
+        wb_burst.sync_math_rasterizes, 0,
+        "Diff/review rendering must NEVER synchronously rasterize RaTeX on the UI thread (#599 L3)"
+    );
+    assert_eq!(
+        wb_burst.snapshot_cache_clears, 0,
+        "Agent edits must NEVER call snapshot_cache.clear() (#599 L2)"
+    );
+    assert!(
+        wb_burst.diagnostics_runs <= total_agent_batches,
+        "diagnostics must run at most once per coalesced batch: runs={} > batches={}",
+        wb_burst.diagnostics_runs,
+        total_agent_batches
+    );
+    assert!(
+        harness.rt.stats.layout_nodes < 2500,
+        "virtualized layout_nodes must stay bounded during 54-step Agent burst: {}",
+        harness.rt.stats.layout_nodes
+    );
+
+    // Pure scroll + pointer hover frames with pending review hunks must execute
+    // ZERO visual diff recomputations and ZERO full syntax reparses (#599 L3).
+    let _ = harness.rt.frame(FRAME_DT);
+    let wb_scroll_start = whitebox::snapshot();
+    for _ in 0..6 {
+        harness.jiggle_pointer();
+        harness.wheel_step(-120.0);
+    }
+    let wb_scroll = whitebox::snapshot().since(wb_scroll_start);
+    assert_eq!(
+        wb_scroll.sync_math_rasterizes, 0,
+        "scroll/hover frames must not synchronously rasterize math"
+    );
+    assert_eq!(
+        wb_scroll.visual_diff_computes, 0,
+        "scroll/hover frames must hit VisualBlockDiffPlan cache (0 recomputes), got {}",
+        wb_scroll.visual_diff_computes
+    );
+    assert_eq!(
+        wb_scroll.full_syntax_parses, 0,
+        "scroll/hover frames must not re-parse visual diff syntax trees, got {}",
+        wb_scroll.full_syntax_parses
+    );
+
+    // Clicking Keep All must clear all agent_decorations & hunks on FRAME 1 (T3, zero 5s ghost).
+    assert!(
+        harness.rt.has_key("agent-inline-keep-all"),
+        "unified review bar must expose Keep All button"
+    );
+    harness.rt.click("agent-inline-keep-all");
+    audit_transition_frames(&mut harness.rt, doc_id, 18, true, "after-keep-all")
+        .assert_clean("agent-burst-after-keep-all");
+
+    // Stage one more inline edit, then perform an external disk reload (`replace_from_disk`)
+    // and assert frame-1 zero zombie review bar and zero lingering decorations (T3 / G6).
+    let _ = harness.apply_edit("claude-code", "inline-review", 0..0, "<!-- agent -->\n");
+    let _ = harness.rt.frame(FRAME_DT);
+    assert!(harness.rt.state.app.inline_review.total_count() > 0);
+    harness.reload_from_disk("# Reloaded From Disk\n\nClean canonical body.\n");
+    audit_transition_frames(&mut harness.rt, doc_id, 10, true, "after-disk-reload")
+        .assert_clean("agent-burst-after-disk-reload");
+    assert_eq!(harness.rt.state.app.inline_review.total_count(), 0);
+    assert!(!harness.rt.has_key("agent-inline-review-bar"));
+
+    assert_eq!(harness.rt.paint_keep_mismatches(), 0);
+    assert!(harness.rt.live_only_warnings().is_empty());
+
+    // Sanity check P95 frame time stays well bounded (debug-mode generous ceiling,
+    // while white-box counters enforce deterministic zero-regression work budgets).
+    frame_times_ms.sort_by(f64::total_cmp);
+    let p95_idx = ((frame_times_ms.len() as f64) * 0.95) as usize;
+    let p95 = frame_times_ms[p95_idx.min(frame_times_ms.len() - 1)];
+    assert!(
+        p95 < 500.0,
+        "debug P95 agent-burst frame time unexpectedly stalled: {p95:.1}ms"
+    );
+}

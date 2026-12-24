@@ -380,11 +380,15 @@ pub(in crate::workbench_host) fn report_restore_open_error(
     state.with_window_mut(window_key, |w| w.sub.toasts.push_error(msg, now, Some(tx)));
 }
 
-pub(super) fn notify_windows_doc_reloaded(
+pub(crate) fn notify_windows_doc_reloaded(
     state: &mut WorkbenchState,
     doc_id: DocumentId,
     clear_failure: bool,
 ) {
+    // `replace_from_disk` drops every `DocumentSession::tracked` handle;
+    // immediately purge all `TrackId`-dependent review hunks, proposals, and
+    // 5s Agent decorations so no zombie review bars survive (#599 G6/T3).
+    invalidate_tracked_dependents(state, doc_id);
     if let Some(doc) = state.workspace.document(doc_id) {
         state
             .app
@@ -407,6 +411,7 @@ pub(super) fn notify_windows_doc_reloaded(
         .flatten();
     let reloaded_rel = state.workspace.document_path(doc_id).cloned();
     for window in state.windows.values_mut() {
+        crate::perf_monitor::whitebox::inc_snapshot_cache_clear();
         window.snapshot_cache.borrow_mut().clear();
         window.sub.autosave.clear_conflict(doc_id);
         if clear_failure {

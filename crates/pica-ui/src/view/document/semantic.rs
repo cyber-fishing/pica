@@ -10,6 +10,7 @@ use super::{canvas::*, chrome::*, popovers::*, virtualized::*};
 /// invalidation keys across virtualized and non-virtualized documents.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn memoized_block_row(
+    host: &WorkbenchState,
     window: &crate::state::WindowState,
     document: &pica_editor::DocumentSession,
     id: DocumentId,
@@ -122,31 +123,90 @@ pub(super) fn memoized_block_row(
                 ^ if active { 0x9e37_79b9_7f4a_7c15 } else { 0 };
             Some((h ^ hit).wrapping_mul(0x0100_0000_01b3))
         });
-    let has_agent_overlap = shared
-        .agent_ranges
-        .iter()
-        .any(|r| r.start < block_range.end && r.end > block_range.start)
-        || shared.inline_hunks.iter().any(|h| {
-            if h.range.is_empty() {
+    let text_may_have_rich = |s: &str| {
+        let b = s.as_bytes();
+        b.contains(&b'$')
+            || b.windows(2).any(|w| w == b"\\(" || w == b"\\[")
+            || s.contains("```")
+            || s.contains("~~~")
+    };
+    let mut review_hash: Option<u64> = None;
+    let mut mix_review = |val: u64| {
+        let acc = review_hash.unwrap_or(0xcbf2_9ce4_8422_2325_u64);
+        review_hash = Some((acc ^ val).wrapping_mul(0x0100_0000_01b3));
+    };
+    let mut review_has_rich = false;
+    for r in &shared.agent_ranges {
+        if r.start < block_range.end && r.end > block_range.start {
+            let rel_s = r.start.get().saturating_sub(block_range.start.get()) as u64;
+            let rel_e = r.end.get().saturating_sub(block_range.start.get()) as u64;
+            mix_review(rel_s.wrapping_shl(20) ^ rel_e ^ 0x1001);
+        }
+    }
+    let active_hunk_id = host.app.inline_review.active_hunk_id();
+    for h in &shared.inline_hunks {
+        let touches = range_anchor_block(document, &h.range) == block_index
+            || if h.range.is_empty() {
                 h.range.start >= block_range.start && h.range.start <= block_range.end
             } else {
                 h.range.start < block_range.end && h.range.end > block_range.start
-            }
-        })
-        || shared.inline_conflicts.iter().any(|c| {
-            if c.range.is_empty() {
-                c.range.start >= block_range.start && c.range.start <= block_range.end
-            } else {
-                c.range.start < block_range.end && c.range.end > block_range.start
-            }
-        })
-        || shared.inline_proposals.iter().any(|p| {
-            if p.range.is_empty() {
-                p.range.start >= block_range.start && p.range.start <= block_range.end
-            } else {
-                p.range.start < block_range.end && p.range.end > block_range.start
-            }
-        });
+            };
+        if touches {
+            let target = crate::agent_inline_review::ReviewNavTarget::Hunk(h.id);
+            mix_review(h.id ^ 0x2002);
+            mix_review(h.range.start.get() as u64);
+            mix_review(h.range.end.get() as u64);
+            mix_review(fast_hash_bytes(h.before_text.as_bytes()));
+            mix_review(fast_hash_bytes(h.after_text.as_bytes()));
+            mix_review(u64::from(active_hunk_id == Some(h.id)));
+            mix_review(u64::from(shared.diff_mode_tag));
+            mix_review(host.app.inline_review.target_view_sig(target));
+            review_has_rich |=
+                text_may_have_rich(&h.before_text) || text_may_have_rich(&h.after_text);
+        }
+    }
+    for c in &shared.inline_conflicts {
+        if range_anchor_block(document, &c.range) == block_index {
+            let target = crate::agent_inline_review::ReviewNavTarget::Conflict(c.id);
+            mix_review(c.id ^ 0x3003);
+            mix_review(c.range.start.get() as u64);
+            mix_review(c.range.end.get() as u64);
+            mix_review(c.variants.len() as u64);
+            mix_review(host.app.inline_review.target_view_sig(target));
+            review_has_rich |= text_may_have_rich(&c.ours_text)
+                || c.variants.iter().any(|v| text_may_have_rich(&v.text));
+        }
+    }
+    let active_prop_target = host.app.inline_review.active_proposal_target();
+    for p in &shared.inline_proposals {
+        if range_anchor_block(document, &p.range) == block_index {
+            let target = crate::agent_inline_review::ReviewNavTarget::ProposalEdit {
+                proposal_id: p.proposal_id,
+                edit_index: p.edit_index,
+            };
+            mix_review(p.proposal_id ^ ((p.edit_index as u64) << 32) ^ 0x4004);
+            mix_review(p.range.start.get() as u64);
+            mix_review(p.range.end.get() as u64);
+            mix_review(fast_hash_bytes(p.before_text.as_bytes()));
+            mix_review(fast_hash_bytes(p.after_text.as_bytes()));
+            mix_review(u64::from(active_prop_target == Some(target)));
+            mix_review(u64::from(shared.diff_mode_tag));
+            mix_review(host.app.inline_review.target_view_sig(target));
+            review_has_rich |=
+                text_may_have_rich(&p.block_before) || text_may_have_rich(&p.block_after);
+        }
+    }
+    let has_agent_overlap = review_hash.is_some();
+    let block_review_sig = review_hash.map(|h| {
+        (
+            h,
+            review_has_rich.then_some((
+                shared.math_epoch,
+                shared.mermaid_epoch,
+                shared.highlight_epoch,
+            )),
+        )
+    });
     // Only blocks whose callbacks or overlays capture absolute buffer
     // offsets depend on `block_range.start`; ordinary paragraphs, headings,
     // inline/block math, quotes, callouts, and lists resolve offsets at
@@ -275,14 +335,7 @@ pub(super) fn memoized_block_row(
         ),
         (diag_count, spell_sig),
         find_sig,
-        has_agent_overlap.then_some((
-            shared.agent_sig,
-            shared.inline_review_gen,
-            shared.proposal_sig,
-            shared.math_epoch,
-            shared.mermaid_epoch,
-            shared.highlight_epoch,
-        )),
+        block_review_sig,
         (
             scale.to_bits(),
             width_bucket,
@@ -351,7 +404,8 @@ pub(in crate::view) fn semantic_document(
     let mut blocks = col()
         .key(format!("{key_prefix}document-blocks-col"))
         .w_full()
-        .motion(rune::Spring::NONE);
+        .motion(rune::Spring::NONE)
+        .instant_changes();
 
     if let Some(model) = &shared.frontmatter {
         let card = build_frontmatter_card(
@@ -366,6 +420,8 @@ pub(in crate::view) fn semantic_document(
         blocks = blocks.child(
             col()
                 .key(format!("{key_prefix}document-frontmatter-card"))
+                .motion(rune::Spring::NONE)
+                .instant_changes()
                 .no_scroll_anchor()
                 .w_full()
                 .pb(shared.typography.paragraph_spacing.max(0.0))
@@ -377,7 +433,7 @@ pub(in crate::view) fn semantic_document(
         .window
         .virtual_height_table
         .borrow_mut()
-        .sync_doc_ids(id, document.syntax());
+        .sync_doc_ids_with_text(id, document.syntax(), document.text());
     let doc_end = document.text().end();
     let is_live = snapshot.policy.is_rendered();
     let trailing_empty_line =
@@ -401,6 +457,7 @@ pub(in crate::view) fn semantic_document(
         let is_blank_block = document.syntax().top_level_kind(block.index)
             == Some(pica_markdown::SyntaxKind::BlankLines);
         let block_el = memoized_block_row(
+            host,
             state.window,
             document,
             id,
@@ -430,7 +487,11 @@ pub(in crate::view) fn semantic_document(
                         },
                     )
                 };
-                let mut wrapper = col().w_full().motion(rune::Spring::NONE).child(inner);
+                let mut wrapper = col()
+                    .w_full()
+                    .motion(rune::Spring::NONE)
+                    .instant_changes()
+                    .child(inner);
                 if !is_memoized {
                     wrapper = wrapper.key(format!(
                         "{key_prefix}mblk-{}-s{stable_id}",

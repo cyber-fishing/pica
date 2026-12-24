@@ -84,11 +84,12 @@ pub(super) fn render_semantic_leaf(
 
     if is_live && matches!(leaf.kind, LeafKind::ThematicBreak) && !leaf_revealed {
         let hr = ctx.sheet.thematic_break;
+        let stable_id = ctx.block_stable_id(block.index);
         let hr_el = el()
             .key(format!(
                 "{}{}",
                 ctx.key_prefix,
-                crate::document::indexed_leaf_key(block.index, leaf.index)
+                crate::document::stable_leaf_key(stable_id, leaf.index)
             ))
             .w_full()
             .py(hr.padding_y.max(4.0))
@@ -267,26 +268,17 @@ pub(in crate::view) fn render_semantic_block(
 ) -> El {
     let is_live = ctx.is_live;
 
+    let stable_id = ctx.block_stable_id(block.index);
+    let root_block_key = format!("{}{}", ctx.key_prefix, stable_block_key(ctx.id, stable_id));
+
     // Oversized blocks are represented by a bounded raw paragraph. Use
     // the validated opening block, not its temporary leaf classification.
     if block.index == 0 && ctx.frontmatter_card_shown {
-        return el()
-            .key(format!("{}{}", ctx.key_prefix, block_key(ctx.id, 0)))
-            .w_full()
-            .h(0.)
-            .no_scroll_anchor();
+        return el().key(root_block_key).w_full().h(0.).no_scroll_anchor();
     }
 
     if is_live && ctx.collapsed_sections.is_block_hidden(block.index) {
-        return el()
-            .key(format!(
-                "{}{}",
-                ctx.key_prefix,
-                block_key(ctx.id, block.index)
-            ))
-            .w_full()
-            .h(0.)
-            .no_scroll_anchor();
+        return el().key(root_block_key).w_full().h(0.).no_scroll_anchor();
     }
 
     if let Some(custom_el) = try_render_custom_block(ctx, block) {
@@ -299,7 +291,6 @@ pub(in crate::view) fn render_semantic_block(
     };
 
     let outer = detect_outermost_container(ctx, block);
-    let root_block_key = format!("{}{}", ctx.key_prefix, block_key(ctx.id, block.index));
     let mut block_element = col().w_full().gap(if is_live {
         ctx.typography.leaf_spacing.max(0.0)
     } else {

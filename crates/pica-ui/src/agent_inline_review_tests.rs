@@ -1322,7 +1322,7 @@ fn multi_block_rendered_visual_diff_math_collapse_toggle_per_block_and_layout_au
         .unwrap();
         assert_eq!(res["status"], "pending_review");
     });
-    rt.settle();
+    crate::layout_audit::settle_math_and_layout(&mut rt);
 
     // 1. Default rendered mode mounts RaTeX math (`role == "img"`) INSIDE the proposal
     //    card itself and NEVER dumps raw `$$` / `\nabla_\theta` source inside the card.

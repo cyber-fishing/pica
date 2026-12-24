@@ -186,15 +186,36 @@ pub(crate) fn handle_cli_command_tracked(
         "ui_close_tab" => (cli_ui_close_tab(state, window_key, &args), true),
         "ui_projection" => (cli_ui_projection(state, window_key, &args), true),
         "ui_reload_settings" => (cli_ui_reload_settings(state, &args, tx), true),
-        "ui_changes_keep" => (cli_ui_changes_apply(state, &args, true), true),
-        "ui_changes_revert" => (cli_ui_changes_apply(state, &args, false), true),
-        "ui_conflict_resolve" => (cli_ui_conflict_resolve(state, &args), true),
-        "ui_cow_merge" => (cli_ui_cow_merge(state, window_key, tx), true),
-        "ui_cow_discard" => (cli_ui_cow_discard(state), true),
+        "ui_changes_keep" => {
+            tx.instant();
+            (cli_ui_changes_apply(state, &args, true), true)
+        }
+        "ui_changes_revert" => {
+            tx.instant();
+            (cli_ui_changes_apply(state, &args, false), true)
+        }
+        "ui_conflict_resolve" => {
+            tx.instant();
+            (cli_ui_conflict_resolve(state, &args), true)
+        }
+        "ui_cow_merge" => {
+            tx.instant();
+            (cli_ui_cow_merge(state, window_key, tx), true)
+        }
+        "ui_cow_discard" => {
+            tx.instant();
+            (cli_ui_cow_discard(state), true)
+        }
         "ui_proposal_list" => (cli_ui_proposal_list(state), false),
         "ui_proposal_show" => (cli_ui_proposal_show(state, &args), false),
-        "ui_proposal_accept" => (cli_ui_proposal_accept(state, window_key, &args, tx), true),
-        "ui_proposal_reject" => (cli_ui_proposal_reject(state, window_key, &args, tx), true),
+        "ui_proposal_accept" => {
+            tx.instant();
+            (cli_ui_proposal_accept(state, window_key, &args, tx), true)
+        }
+        "ui_proposal_reject" => {
+            tx.instant();
+            (cli_ui_proposal_reject(state, window_key, &args, tx), true)
+        }
         other => cli_mcp_command_tracked(state, window_key, other, args, client, mode, tx),
     };
     (
@@ -322,6 +343,8 @@ fn cli_ui_status_value(state: &WorkbenchState, window_key: &str) -> serde_json::
         "ui_proposal_show",
         "ui_proposal_accept",
         "ui_proposal_reject",
+        "pica_batch",
+        "pica_guide",
     ];
     commands.extend(state.workspace.mcp().available_commands());
     let workspaces: Vec<String> = active_root.iter().cloned().collect();

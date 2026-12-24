@@ -428,6 +428,121 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Deterministic thread-local white-box workload counters for L5 performance regression gates (#599).
+///
+/// Tracks UI-thread work via thread-local cells so production builds pay zero atomic
+/// contention and parallel `cargo test` threads never cross-contaminate one another.
+pub(crate) mod whitebox {
+    use std::cell::Cell;
+
+    /// Point-in-time snapshot of white-box UI-thread workload counters.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub(crate) struct WhiteboxSnapshot {
+        pub sync_math_rasterizes: u64,
+        pub snapshot_cache_clears: u64,
+        pub visual_diff_computes: u64,
+        pub full_syntax_parses: u64,
+        pub diagnostics_runs: u64,
+        pub ipc_coalesced_batches: u64,
+        pub ipc_frame_commits: u64,
+    }
+
+    thread_local! {
+        static COUNTERS: Cell<WhiteboxSnapshot> = const {
+            Cell::new(WhiteboxSnapshot {
+                sync_math_rasterizes: 0,
+                snapshot_cache_clears: 0,
+                visual_diff_computes: 0,
+                full_syntax_parses: 0,
+                diagnostics_runs: 0,
+                ipc_coalesced_batches: 0,
+                ipc_frame_commits: 0,
+            })
+        };
+    }
+
+    #[cfg(test)]
+    impl WhiteboxSnapshot {
+        /// Computes the monotonic delta `self - earlier`.
+        #[must_use]
+        pub(crate) fn since(self, earlier: Self) -> Self {
+            Self {
+                sync_math_rasterizes: self
+                    .sync_math_rasterizes
+                    .saturating_sub(earlier.sync_math_rasterizes),
+                snapshot_cache_clears: self
+                    .snapshot_cache_clears
+                    .saturating_sub(earlier.snapshot_cache_clears),
+                visual_diff_computes: self
+                    .visual_diff_computes
+                    .saturating_sub(earlier.visual_diff_computes),
+                full_syntax_parses: self
+                    .full_syntax_parses
+                    .saturating_sub(earlier.full_syntax_parses),
+                diagnostics_runs: self
+                    .diagnostics_runs
+                    .saturating_sub(earlier.diagnostics_runs),
+                ipc_coalesced_batches: self
+                    .ipc_coalesced_batches
+                    .saturating_sub(earlier.ipc_coalesced_batches),
+                ipc_frame_commits: self
+                    .ipc_frame_commits
+                    .saturating_sub(earlier.ipc_frame_commits),
+            }
+        }
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn snapshot() -> WhiteboxSnapshot {
+        COUNTERS.with(Cell::get)
+    }
+
+    #[inline]
+    fn bump(f: impl FnOnce(&mut WhiteboxSnapshot)) {
+        COUNTERS.with(|c| {
+            let mut v = c.get();
+            f(&mut v);
+            c.set(v);
+        });
+    }
+
+    #[inline]
+    pub(crate) fn inc_sync_math_rasterize() {
+        bump(|v| v.sync_math_rasterizes = v.sync_math_rasterizes.saturating_add(1));
+    }
+
+    #[inline]
+    pub(crate) fn inc_snapshot_cache_clear() {
+        bump(|v| v.snapshot_cache_clears = v.snapshot_cache_clears.saturating_add(1));
+    }
+
+    #[inline]
+    pub(crate) fn inc_visual_diff_compute() {
+        bump(|v| v.visual_diff_computes = v.visual_diff_computes.saturating_add(1));
+    }
+
+    #[inline]
+    pub(crate) fn inc_full_syntax_parse(count: u64) {
+        bump(|v| v.full_syntax_parses = v.full_syntax_parses.saturating_add(count));
+    }
+
+    #[inline]
+    pub(crate) fn inc_diagnostics_run() {
+        bump(|v| v.diagnostics_runs = v.diagnostics_runs.saturating_add(1));
+    }
+
+    #[inline]
+    pub(crate) fn inc_ipc_coalesced_batch() {
+        bump(|v| v.ipc_coalesced_batches = v.ipc_coalesced_batches.saturating_add(1));
+    }
+
+    #[inline]
+    pub(crate) fn inc_ipc_frame_commit() {
+        bump(|v| v.ipc_frame_commits = v.ipc_frame_commits.saturating_add(1));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

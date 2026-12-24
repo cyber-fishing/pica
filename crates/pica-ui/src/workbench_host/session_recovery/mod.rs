@@ -35,9 +35,27 @@ pub(crate) use self::navigation::{
     restore_incoming_doc_scroll, restore_shown_pane_scroll, sync_active_surface_from_dock,
 };
 #[allow(unused_imports)]
-pub(super) use self::navigation::{
-    jump_active_document_to_heading, open_heading, projection_from_view_mode,
-};
+pub(super) use self::navigation::{jump_active_document_to_heading, open_heading};
+
+pub(in crate::workbench_host) const fn projection_from_view_mode(
+    mode: pica_settings::MarkdownViewMode,
+) -> pica_editor::ProjectionPolicy {
+    match mode {
+        pica_settings::MarkdownViewMode::Live => pica_editor::ProjectionPolicy::LiveWysiwyg,
+        pica_settings::MarkdownViewMode::Source => pica_editor::ProjectionPolicy::RawSource,
+        pica_settings::MarkdownViewMode::Reading => pica_editor::ProjectionPolicy::Reading,
+    }
+}
+
+pub(super) const fn view_mode_from_projection(
+    policy: pica_editor::ProjectionPolicy,
+) -> pica_settings::MarkdownViewMode {
+    match policy {
+        pica_editor::ProjectionPolicy::LiveWysiwyg => pica_settings::MarkdownViewMode::Live,
+        pica_editor::ProjectionPolicy::RawSource => pica_settings::MarkdownViewMode::Source,
+        pica_editor::ProjectionPolicy::Reading => pica_settings::MarkdownViewMode::Reading,
+    }
+}
 pub(crate) use self::reconcile::{
     compare_recovery_draft, confirm_discard_recovery_draft, hide_conflict_banner,
     load_disk_for_conflict, reconcile_open_documents, reconcile_open_documents_for_changes,
@@ -47,7 +65,8 @@ pub(crate) use self::reconcile::{
 pub(super) use self::reconcile::{load_compared_disk_version, poll_disk_backup};
 #[allow(unused_imports)]
 pub(crate) use self::restore::{
-    apply_restored_text_position, restore_session_state, snap_restored_offset,
+    apply_restored_text_position, notify_windows_doc_reloaded, restore_session_state,
+    snap_restored_offset,
 };
 #[allow(unused_imports)]
 pub(super) use self::restore::{report_restore_open_error, restore_session_state_skipping};

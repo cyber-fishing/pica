@@ -13,7 +13,8 @@
 //! - One-click `Keep File` / `Revert File` and `Keep All` / `Revert All`,
 //! - Cross-file `Prev ↑` / `Next ↓` navigation.
 
-use std::collections::{BTreeMap, HashSet};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 
 use pica_buffer::{
@@ -33,6 +34,9 @@ struct InlineChangeHunk {
     path: WorkspacePath,
     client: String,
     track: TrackId,
+    /// Last known live UTF-8 byte range, kept synchronized on every Agent and
+    /// user edit so multi-hunk coalescing recovers exact pre-edit spans (#599 G3).
+    last_range: Range<BufferOffset>,
     before_text: String,
     after_text: String,
     unsaved_in_memory: bool,
@@ -113,6 +117,21 @@ pub(crate) struct ReviewNavDestination {
     pub range: Range<BufferOffset>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct InsertedRangesCacheKey {
+    pub(super) doc_id: DocumentId,
+    pub(super) revision: u64,
+    pub(super) generation: u64,
+    pub(super) view_mode: InlineDiffViewMode,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct ProposalHunksCacheKey {
+    pub(super) doc_id: DocumentId,
+    pub(super) revision: u64,
+    pub(super) proposal_sig: u64,
+}
+
 /// Process-wide store of active inline Agent changesets across all open documents.
 #[derive(Debug, Default)]
 pub(crate) struct InlineReviewStore {
@@ -126,6 +145,13 @@ pub(crate) struct InlineReviewStore {
     view_prefs: block_diff::ReviewViewPrefs,
     hunks: Vec<InlineChangeHunk>,
     conflicts: conflicts::InlineConflictStore,
+    /// Dynamically tracked `TrackId`s for staged `ProposalAction::Edits` ranges so
+    /// edits above/below a staged proposal shift its anchor cleanly (#599 G3).
+    tracked_proposals: HashMap<(u64, usize), (DocumentId, TrackId)>,
+    /// Derived per-`(doc, rev, gen, mode)` cache for `inserted_buffer_ranges` (#599 L3).
+    inserted_ranges_cache: RefCell<HashMap<InsertedRangesCacheKey, Vec<Range<BufferOffset>>>>,
+    /// Derived per-`(doc, rev, proposal_sig)` cache for `proposal_hunks_for_doc` (#599 L3).
+    proposal_hunks_cache: RefCell<HashMap<ProposalHunksCacheKey, Vec<InlineProposalHunkSnapshot>>>,
     /// Documents that had at least one `in_memory_only` Agent edit kept or pending
     /// and should be persisted when the user confirms Keep / Keep All.
     docs_pending_save: HashSet<DocumentId>,
@@ -143,6 +169,96 @@ impl InlineReviewStore {
     #[must_use]
     pub(crate) const fn view_mode(&self) -> InlineDiffViewMode {
         self.view_mode
+    }
+
+    /// Compact numeric tag of [`Self::view_mode`] for [`crate::state::HeightEnvStamp`].
+    #[must_use]
+    pub(crate) const fn view_mode_tag(&self) -> u8 {
+        match self.view_mode {
+            InlineDiffViewMode::Inline => 0,
+            InlineDiffViewMode::Split => 1,
+            InlineDiffViewMode::Clean => 2,
+        }
+    }
+
+    /// Synchronizes dynamic `DocumentSession::track` anchors for staged `ProposalAction::Edits`
+    /// so intermediate buffer edits shift proposal offsets cleanly instead of slicing with
+    /// stale static `base_revision` coordinates (#599 G3).
+    pub(crate) fn sync_proposal_tracks(
+        &mut self,
+        workspace: &mut crate::ipc_mcp_host::LiveWorkspace,
+    ) {
+        let mut live_keys: HashSet<(u64, usize)> = HashSet::new();
+        let mut to_track: Vec<((u64, usize), DocumentId, Range<BufferOffset>)> = Vec::new();
+        for proposal in workspace.mcp().proposals() {
+            let pica_mcp::ProposalAction::Edits { path, edits, .. } = &proposal.action else {
+                continue;
+            };
+            let Some(doc_id) = workspace.find_open(path) else {
+                continue;
+            };
+            let pid = proposal.id.get();
+            for (edit_index, edit) in edits.iter().enumerate() {
+                let key = (pid, edit_index);
+                live_keys.insert(key);
+                if !self.tracked_proposals.contains_key(&key) {
+                    to_track.push((key, doc_id, edit.range.clone()));
+                }
+            }
+        }
+        let stale: Vec<((u64, usize), (DocumentId, TrackId))> = self
+            .tracked_proposals
+            .iter()
+            .filter(|(k, _)| !live_keys.contains(k))
+            .map(|(k, v)| (*k, *v))
+            .collect();
+        for (key, (doc_id, tid)) in stale {
+            self.tracked_proposals.remove(&key);
+            if let Some(doc) = workspace.document_mut(doc_id) {
+                doc.untrack(tid);
+            }
+        }
+        for (key, doc_id, raw_range) in to_track {
+            if let Some(doc) = workspace.document_mut(doc_id) {
+                let clamped = proposals::clamp_offset_range(raw_range, doc.text().end());
+                let tid = doc.track(SelectionSet::single(Selection::new(
+                    clamped.start,
+                    clamped.end,
+                )));
+                self.tracked_proposals.insert(key, (doc_id, tid));
+            }
+        }
+    }
+
+    /// Cached, dynamically tracked snapshot of staged `ProposalAction::Edits` for `doc_id` (#599 G3/L3).
+    #[must_use]
+    pub(crate) fn cached_proposal_hunks_for_doc(
+        &self,
+        workspace: &crate::ipc_mcp_host::LiveWorkspace,
+        doc_id: DocumentId,
+        document: &DocumentSession,
+        proposal_sig: u64,
+    ) -> Vec<InlineProposalHunkSnapshot> {
+        let key = ProposalHunksCacheKey {
+            doc_id,
+            revision: document.revision().get(),
+            proposal_sig,
+        };
+        if let Some(hit) = self.proposal_hunks_cache.borrow().get(&key) {
+            return hit.clone();
+        }
+        let computed = proposals::proposal_hunks_for_doc_with_tracks(
+            workspace,
+            doc_id,
+            document,
+            &self.tracked_proposals,
+        );
+        let mut cache = self.proposal_hunks_cache.borrow_mut();
+        if cache.len() >= 64 {
+            cache.clear();
+        }
+        cache.insert(key, computed.clone());
+        computed
     }
 
     /// Switches how pending inline Agent diffs render in the editor canvas.
@@ -178,6 +294,13 @@ impl InlineReviewStore {
     pub(crate) fn toggle_overflow(&mut self, target: ReviewNavTarget) {
         self.view_prefs.toggle_overflow(target);
         self.generation = self.generation.saturating_add(1);
+    }
+
+    /// Compact per-card view-preference hash (source toggle, overflow, expanded context)
+    /// for fine-grained block memoization (#599 L3).
+    #[must_use]
+    pub(crate) fn target_view_sig(&self, target: ReviewNavTarget) -> u64 {
+        self.view_prefs.target_sig(target)
     }
     /// Monotonic generation bumped on every hunk record, keep, or revert.
     #[must_use]
@@ -301,9 +424,23 @@ impl InlineReviewStore {
     }
 
     /// Marks `doc_id` as having manual user edits alongside pending Agent hunks so
-    /// reverting an Agent hunk never auto-saves the user's unsaved draft without consent.
-    pub(crate) fn note_user_edit(&mut self, doc_id: DocumentId) {
-        if self.hunks.iter().any(|h| h.document == doc_id) {
+    /// reverting an Agent hunk never auto-saves the user's unsaved draft without consent,
+    /// and keeps each hunk's cached `last_range` synchronized with live tracked offsets.
+    pub(crate) fn note_user_edit(&mut self, doc_id: DocumentId, doc: Option<&DocumentSession>) {
+        let mut had_hunk = false;
+        for hunk in &mut self.hunks {
+            if hunk.document == doc_id {
+                had_hunk = true;
+                if let Some(session) = doc
+                    && let Some(sel) = session.tracked(hunk.track)
+                {
+                    let cur = sel.primary().range();
+                    hunk.last_range = cur.clone();
+                    hunk.after_text = session.text().slice(cur).into_owned();
+                }
+            }
+        }
+        if had_hunk {
             self.docs_had_user_draft.insert(doc_id);
         }
     }
@@ -339,111 +476,28 @@ impl InlineReviewStore {
             None => AgentAttribution::unknown(),
         };
         let client = client_attr.display_name;
-        let mut recorded_any = false;
-
-        for edit in &change.edits {
-            // Try to coalesce with an existing hunk for the same `(document, client)`
-            // whose tracked range encloses or is enclosed by this edit's post-edit span.
-            let mut merged = false;
-            for existing in &mut self.hunks {
-                if existing.document != change.document || existing.client != client {
-                    continue;
-                }
-                let Some(cur) = doc.tracked(existing.track).map(|s| s.primary().range()) else {
-                    continue;
-                };
-                if cur.start <= edit.after.start && edit.after.end <= cur.end {
-                    // Case 1: New edit sits strictly inside the existing hunk.
-                    // The original `before_text` remains exact; refresh `after_text` from live Rope.
-                    existing.after_text = doc.text().slice(cur).into_owned();
-                    existing.unsaved_in_memory |= change.in_memory_only;
-                    existing.path = change.path.clone();
-                    merged = true;
-                    break;
-                }
-                if edit.after.start <= cur.start
-                    && cur.end <= edit.after.end
-                    && !existing.after_text.is_empty()
-                    && let Some(pos) = edit.before_text.find(&existing.after_text)
-                {
-                    // Case 2: New edit completely encloses the existing hunk.
-                    // Splice `existing.before_text` back in place of `existing.after_text` inside
-                    // `edit.before_text` to recover the exact original pre-Agent text.
-                    let mut original = String::with_capacity(
-                        edit.before_text.len() - existing.after_text.len()
-                            + existing.before_text.len(),
-                    );
-                    original.push_str(&edit.before_text[..pos]);
-                    original.push_str(&existing.before_text);
-                    original.push_str(&edit.before_text[pos + existing.after_text.len()..]);
-
-                    doc.untrack(existing.track);
-                    existing.track = doc.track(SelectionSet::single(Selection::new(
-                        edit.after.start,
-                        edit.after.end,
-                    )));
-                    existing.before_text = original;
-                    existing.after_text = edit.after_text.clone();
-                    existing.unsaved_in_memory |= change.in_memory_only;
-                    existing.path = change.path.clone();
-                    merged = true;
-                    break;
-                }
-            }
-
-            if !merged {
-                self.next_id = self.next_id.saturating_add(1);
-                let id = self.next_id;
-                let track = doc.track(SelectionSet::single(Selection::new(
-                    edit.after.start,
-                    edit.after.end,
-                )));
-                self.hunks.push(InlineChangeHunk {
-                    id,
-                    document: change.document,
-                    path: change.path.clone(),
-                    client: client.clone(),
-                    track,
-                    before_text: edit.before_text.clone(),
-                    after_text: edit.after_text.clone(),
-                    unsaved_in_memory: change.in_memory_only,
-                });
-                if self.active_hunk_id.is_none() {
-                    self.active_hunk_id = Some(id);
-                }
-            }
+        let recorded_any = merge::record_change_coalesced(
+            &mut self.hunks,
+            &mut self.next_id,
+            &mut self.active_hunk_id,
+            doc,
+            change,
+            &client,
+        );
+        if recorded_any {
             if change.in_memory_only {
                 self.docs_pending_save.insert(change.document);
             }
-            recorded_any = true;
-        }
-
-        // Prune any hunk whose `before_text` now equals its live `after_text` (no-op round trip).
-        let mut kept = Vec::with_capacity(self.hunks.len());
-        for hunk in self.hunks.drain(..) {
-            if hunk.document == change.document
-                && let Some(cur) = doc.tracked(hunk.track).map(|s| s.primary().range())
-                && doc.text().slice(cur) == hunk.before_text
-            {
-                doc.untrack(hunk.track);
-                if self.active_hunk_id == Some(hunk.id) {
-                    self.active_hunk_id = None;
-                }
-                continue;
-            }
-            kept.push(hunk);
-        }
-        self.hunks = kept;
-        if recorded_any {
             self.nav_cursor_visited = false;
             self.generation = self.generation.saturating_add(1);
+            self.inserted_ranges_cache.borrow_mut().clear();
             if self.active_hunk_id.is_none() {
                 self.active_hunk_id = self.hunks.first().map(|h| h.id);
             }
         }
     }
 
-    /// Releases tracks for a document that is being closed.
+    /// Releases tracks for a document that is being closed or reloaded from disk (#599 G6).
     pub(crate) fn clear_document(&mut self, workspace: &mut WorkspaceSession, doc_id: DocumentId) {
         let before = self.hunks.len();
         let mut remaining = Vec::with_capacity(self.hunks.len());
@@ -460,9 +514,27 @@ impl InlineReviewStore {
             }
         }
         self.hunks = remaining;
+        let stale_props: Vec<((u64, usize), TrackId)> = self
+            .tracked_proposals
+            .iter()
+            .filter(|(_, (did, _))| *did == doc_id)
+            .map(|(k, (_, tid))| (*k, *tid))
+            .collect();
+        for (key, tid) in stale_props {
+            self.tracked_proposals.remove(&key);
+            if let Some(doc) = workspace.document_mut(doc_id) {
+                doc.untrack(tid);
+            }
+        }
         self.docs_pending_save.remove(&doc_id);
         self.docs_had_user_draft.remove(&doc_id);
         let cleared_conflicts = self.conflicts.clear_document(workspace, doc_id);
+        self.inserted_ranges_cache
+            .borrow_mut()
+            .retain(|k, _| k.doc_id != doc_id);
+        self.proposal_hunks_cache
+            .borrow_mut()
+            .retain(|k, _| k.doc_id != doc_id);
         if self.hunks.len() != before || cleared_conflicts {
             self.generation = self.generation.saturating_add(1);
             if self.active_hunk_id.is_none() {
@@ -497,7 +569,7 @@ impl InlineReviewStore {
                 })
             })
             .collect();
-        out.sort_by_key(|h| (h.range.start, h.id));
+        out.sort_by_key(|h| (h.range.start, h.range.end, h.id));
         out
     }
 
@@ -589,7 +661,9 @@ impl InlineReviewStore {
 pub(crate) mod block_diff;
 mod collision;
 mod conflicts;
+mod diff_cache;
 mod inline_atoms;
+mod merge;
 mod proposals;
 mod resolution;
 
@@ -604,6 +678,10 @@ pub(crate) use proposals::{
     InlineProposalHunkSnapshot, clamp_offset_range, proposal_hunks_for_doc,
     proposals_signature_for_doc, staged_file_proposals,
 };
+
+#[cfg(test)]
+#[path = "agent_inline_review/merge_prop_tests.rs"]
+mod merge_proptests;
 
 #[cfg(test)]
 #[path = "agent_inline_review_tests.rs"]

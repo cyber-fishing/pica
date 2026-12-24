@@ -71,6 +71,7 @@ pub(in crate::view) struct CodeBlockOverlayCtx {
 pub(in crate::view) fn leaf_element(
     key_prefix: &str,
     block_index: usize,
+    stable_id: u64,
     block_start: BufferOffset,
     leaf: &LeafSnapshot,
     display: LeafDisplay,
@@ -150,7 +151,7 @@ pub(in crate::view) fn leaf_element(
     let label = format!("Markdown {:?}: {}", leaf.kind, content);
     let leaf_k = format!(
         "{key_prefix}{}",
-        crate::document::indexed_leaf_key(block_index, leaf.index)
+        crate::document::stable_leaf_key(stable_id, leaf.index)
     );
     let is_live_code_block = is_live && matches!(leaf.kind, LeafKind::CodeBlock { .. });
     let is_nonwrapping_source = source_start_line.is_some()
@@ -181,6 +182,7 @@ pub(in crate::view) fn leaf_element(
     let mut element = text(content)
         .key(leaf_k.clone())
         .motion(rune::Spring::NONE)
+        .instant_changes()
         .label(label)
         .font(font)
         .color(text_color)
@@ -259,6 +261,7 @@ pub(in crate::view) fn leaf_element(
         let mut card = col()
             .key(format!("{key_prefix}code-card-{bk}"))
             .motion(rune::Spring::NONE)
+            .instant_changes()
             .w_full()
             .radius(cb.radius)
             .clip_rounded(cb.radius)
@@ -536,6 +539,8 @@ pub(in crate::view) fn leaf_element(
         };
         row()
             .key(format!("{key_prefix}source-row-{bk}"))
+            .motion(rune::Spring::NONE)
+            .instant_changes()
             .w_full()
             .min_w(0.0)
             .gap(12.0)

@@ -87,6 +87,41 @@ class CheckUiInvariantsTests(unittest.TestCase):
             ["backdrop-blur", "popover-vibrancy", "ai-sparkle-icon"],
         )
 
+    def test_detects_599_agent_render_redlines(self):
+        canvas_bad = 'fn k() { let _ = crate::document::indexed_leaf_key(0, 0); }\n'
+        self.assertEqual(
+            [f.rule for f in guard.scan_source("crates/pica-ui/src/view/blocks/demo.rs", canvas_bad)],
+            ["raw-block-index-canvas-key"],
+        )
+
+        math_bad = "fn m() { let _ = block_math_element_styled_immediate(store, src, t, s, 1.0, None, None); }\n"
+        self.assertEqual(
+            [f.rule for f in guard.scan_source("crates/pica-ui/src/view/blocks/visual_diff_islands.rs", math_bad)],
+            ["sync-math-in-blocks"],
+        )
+        # Active-caret floating edit preview in math_wrappers.rs is explicitly exempted.
+        self.assertEqual(
+            guard.scan_source("crates/pica-ui/src/view/blocks/math_wrappers.rs", math_bad),
+            [],
+        )
+
+        ipc_bad = "fn c() { window.snapshot_cache.borrow_mut().clear(); }\n"
+        self.assertEqual(
+            [f.rule for f in guard.scan_source("crates/pica-ui/src/workbench_host/ipc_save/save_effects.rs", ipc_bad)],
+            ["snapshot-cache-clear-in-ipc"],
+        )
+
+        reload_bad = "fn r() { doc.replace_from_disk(text); }\n"
+        self.assertEqual(
+            [f.rule for f in guard.scan_source("crates/pica-ui/src/workbench_host/reconcile.rs", reload_bad)],
+            ["unchecked-replace-from-disk"],
+        )
+        reload_ok = "fn r() { doc.replace_from_disk(text); invalidate_tracked_dependents(s, id); }\n"
+        self.assertEqual(
+            guard.scan_source("crates/pica-ui/src/workbench_host/reconcile.rs", reload_ok),
+            [],
+        )
+
     def test_actual_repo_passes_current_ratchet(self):
         repo_root = Path(__file__).resolve().parents[1]
         ok, msgs = guard.check_repo(repo_root)

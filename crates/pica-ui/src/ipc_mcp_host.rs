@@ -68,6 +68,7 @@ impl LiveWorkspace {
     ) -> Self {
         let server_cfg = ServerConfig {
             mode: write_mode,
+            defer_auto_apply_save: true,
             ..ServerConfig::default()
         };
         let mut server = McpServer::new(session, server_cfg);
@@ -320,6 +321,11 @@ struct RunningIpcWorker {
     acceptor: Option<JoinHandle<()>>,
 }
 
+#[path = "ipc_mcp_host_batch.rs"]
+mod batch;
+
+pub(crate) use self::batch::{CoalescedIpcQueue, PendingMutatingCmd};
+
 #[derive(Clone)]
 struct DesktopRpcBridge {
     tx: Sender<IpcEvent>,
@@ -327,6 +333,7 @@ struct DesktopRpcBridge {
     has_queued: Arc<AtomicBool>,
     shutdown: Arc<AtomicBool>,
     app_handle: Arc<Mutex<Option<rune::AppHandle<crate::state::WorkbenchState>>>>,
+    coalesced: CoalescedIpcQueue,
 }
 
 impl DesktopRpcBridge {
@@ -436,27 +443,17 @@ impl DesktopRpcBridge {
                     false
                 });
             } else {
-                handle.update_if(move |state, tx| {
-                    let target_key = state.focused_or_main_window_key();
-                    let (result, ui_mutated) = crate::workbench_host::handle_cli_command_tracked(
-                        state,
-                        &target_key,
-                        workspace.as_deref(),
-                        &command,
+                self.coalesced.enqueue_and_schedule(
+                    &handle,
+                    PendingMutatingCmd {
+                        workspace,
+                        command,
                         args,
-                        client.as_deref(),
-                        effective_mode.as_deref(),
-                        tx,
-                    );
-                    let response = match result {
-                        Ok(data) => Response::CommandResult {
-                            data: redact_sensitive_json(&data),
-                        },
-                        Err((code, message)) => Response::error(code, message),
-                    };
-                    let _ = reply_tx.send(response);
-                    ui_mutated
-                });
+                        client,
+                        mode: effective_mode,
+                        reply_tx,
+                    },
+                );
             }
             return recv_with_shutdown(&reply_rx, &self.shutdown, Duration::from_secs(180))
                 .unwrap_or_else(|| {
@@ -615,6 +612,7 @@ impl SingleInstanceHost {
             has_queued: Arc::clone(&has_queued),
             shutdown: Arc::clone(&shutdown),
             app_handle: Arc::clone(&app_handle),
+            coalesced: CoalescedIpcQueue::default(),
         };
 
         let http_server = LocalHttpServer::bind(

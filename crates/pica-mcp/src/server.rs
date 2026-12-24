@@ -89,6 +89,10 @@ pub struct ServerConfig {
     /// Recency window in milliseconds for multi-agent collision detection
     /// (default 5 minutes).
     pub collision_window_ms: u64,
+    /// When `true`, `WriteMode::AutoApply` commits edits to the live in-memory
+    /// buffer and leaves disk persistence to the host's asynchronous `SaveFlow`
+    /// instead of blocking the UI thread with synchronous `fsync` (#599 L4).
+    pub defer_auto_apply_save: bool,
 }
 
 impl Default for ServerConfig {
@@ -100,6 +104,7 @@ impl Default for ServerConfig {
             max_cached_documents: 64,
             max_response_chars: DEFAULT_MAX_RESPONSE_CHARS,
             collision_window_ms: crate::activity::DEFAULT_COLLISION_WINDOW_MS,
+            defer_auto_apply_save: false,
         }
     }
 }
@@ -296,6 +301,7 @@ impl McpServer {
             pending_reveal: &mut self.pending_reveal,
             dry_run: dry_run_override,
             cow_requested: false,
+            defer_auto_apply_save: self.config.defer_auto_apply_save,
         };
         let res = crate::tools::run(&*self.tools[tool_index], &mut context, arguments);
         for (path, rev, text) in new_base_snapshots {
