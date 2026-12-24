@@ -14,7 +14,7 @@ use pica_buffer::{BufferOffset, Rope, TextSource as _};
 use pica_editor::{DocumentSession, LeafKind, ProjectionPolicy, ViewportProjection};
 use pica_markdown::{DialectFlags, SyntaxKind, SyntaxTree};
 
-pub(crate) use super::inline_atoms::{diff_inline_atoms, project_leaf_atoms};
+pub(crate) use super::inline_atoms::{ProjectedInlineAtom, diff_inline_atoms, project_leaf_atoms};
 use super::{DiffOp, ReviewNavTarget};
 
 /// Tokenizes prose into Latin/numeric words, whitespace runs, punctuation, and
@@ -123,6 +123,7 @@ pub(crate) fn diff_editorial_tokens(before: &str, after: &str) -> Vec<DiffOp> {
 #[derive(Debug, Default)]
 pub(super) struct ReviewViewPrefs {
     source_mode_targets: HashSet<ReviewNavTarget>,
+    compare_expanded_targets: HashSet<ReviewNavTarget>,
     expanded_unchanged: HashSet<(ReviewNavTarget, usize)>,
     expanded_overflow: HashSet<ReviewNavTarget>,
 }
@@ -135,6 +136,16 @@ impl ReviewViewPrefs {
     pub(super) fn toggle_source_mode(&mut self, target: ReviewNavTarget) {
         if !self.source_mode_targets.remove(&target) {
             self.source_mode_targets.insert(target);
+        }
+    }
+
+    pub(super) fn is_compare_expanded(&self, target: ReviewNavTarget) -> bool {
+        self.compare_expanded_targets.contains(&target)
+    }
+
+    pub(super) fn toggle_compare_expanded(&mut self, target: ReviewNavTarget) {
+        if !self.compare_expanded_targets.remove(&target) {
+            self.compare_expanded_targets.insert(target);
         }
     }
 
@@ -166,6 +177,9 @@ impl ReviewViewPrefs {
         if self.expanded_overflow.contains(&target) {
             h ^= 2;
         }
+        if self.compare_expanded_targets.contains(&target) {
+            h ^= 4;
+        }
         let mut unc: u64 = 0;
         for &(t, idx) in &self.expanded_unchanged {
             if t == target {
@@ -188,6 +202,7 @@ impl ReviewViewPrefs {
             _ => false,
         };
         self.source_mode_targets.retain(|t| !matches(t));
+        self.compare_expanded_targets.retain(|t| !matches(t));
         self.expanded_unchanged.retain(|(t, _)| !matches(t));
         self.expanded_overflow.retain(|t| !matches(t));
     }
@@ -379,7 +394,7 @@ fn compact_summary_line(raw: &str) -> String {
     out
 }
 
-fn parse_review_blocks(rope: &Rope, tree: &SyntaxTree) -> Vec<ParsedReviewBlock> {
+pub(crate) fn parse_review_blocks(rope: &Rope, tree: &SyntaxTree) -> Vec<ParsedReviewBlock> {
     let count = tree.top_level_count();
     let mut out = Vec::new();
     for idx in 0..count {

@@ -278,6 +278,15 @@ impl InlineReviewStore {
         self.generation = self.generation.saturating_add(1);
     }
 
+    pub(crate) fn is_compare_expanded(&self, target: ReviewNavTarget) -> bool {
+        self.view_prefs.is_compare_expanded(target)
+    }
+
+    pub(crate) fn toggle_compare_expanded(&mut self, target: ReviewNavTarget) {
+        self.view_prefs.toggle_compare_expanded(target);
+        self.generation = self.generation.saturating_add(1);
+    }
+
     pub(crate) fn is_unchanged_expanded(&self, target: ReviewNavTarget, hunk_idx: usize) -> bool {
         self.view_prefs.is_unchanged_expanded(target, hunk_idx)
     }
@@ -423,26 +432,21 @@ impl InlineReviewStore {
         self.generation = self.generation.saturating_add(1);
     }
 
-    /// Marks `doc_id` as having manual user edits alongside pending Agent hunks so
-    /// reverting an Agent hunk never auto-saves the user's unsaved draft without consent,
-    /// and keeps each hunk's cached `last_range` synchronized with live tracked offsets.
-    pub(crate) fn note_user_edit(&mut self, doc_id: DocumentId, doc: Option<&DocumentSession>) {
-        let mut had_hunk = false;
-        for hunk in &mut self.hunks {
-            if hunk.document == doc_id {
-                had_hunk = true;
-                if let Some(session) = doc
-                    && let Some(sel) = session.tracked(hunk.track)
-                {
-                    let cur = sel.primary().range();
-                    hunk.last_range = cur.clone();
-                    hunk.after_text = session.text().slice(cur).into_owned();
-                }
-            }
-        }
-        if had_hunk {
-            self.docs_had_user_draft.insert(doc_id);
-        }
+    /// Handles a manual human edit inside `doc_id`:
+    /// - Any pending hunk whose tracked range was directly edited by the user
+    ///   converges automatically (taken over as normal human prose, `#585 §5.3`).
+    /// - Untouched hunks elsewhere in the document stay intact with synced ranges
+    ///   and mark `docs_had_user_draft` so reverting them never overwrites user edits.
+    pub(crate) fn note_user_edit_in_pane(
+        &mut self,
+        doc_id: DocumentId,
+        doc: Option<&mut DocumentSession>,
+        pane_id: Option<pica_editor::PaneId>,
+    ) {
+        let edited_range = doc
+            .as_deref()
+            .and_then(|d| Some(d.pane(pane_id?)?.selections().primary().range()));
+        self.note_user_edit_inner(doc_id, doc, edited_range);
     }
 
     /// Drains any post-review disk save errors (such as `WorkspaceError::DiskChanged`)
@@ -658,6 +662,7 @@ impl InlineReviewStore {
     }
 }
 
+pub(crate) mod adaptive;
 pub(crate) mod block_diff;
 mod collision;
 mod conflicts;
@@ -667,6 +672,10 @@ mod merge;
 mod proposals;
 mod resolution;
 
+pub(crate) use adaptive::{
+    AdaptiveDiffStrategy, SIDE_BY_SIDE_MIN_WIDTH, SIDE_BY_SIDE_VIEWPORT_MIN_WIDTH,
+    UnifiedFileChangeEntry, classify_adaptive_diff,
+};
 #[cfg(test)]
 pub(crate) use collision::collision_alert_for_doc_at;
 pub(crate) use collision::{

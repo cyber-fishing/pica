@@ -56,6 +56,7 @@ pub(crate) enum ActivePopoverLayer {
     QuickFix,
     SlashMenu,
     NotificationCenter,
+    ReviewChangesList,
     ProjectionMenu,
     TableMenu,
     MenubarMenu,
@@ -130,7 +131,7 @@ impl ActiveModalLayer {
 impl ActivePopoverLayer {
     /// Every anchored floating popover/menu layer variant in priority order.
     #[cfg(test)]
-    pub(crate) const ALL: [Self; 14] = [
+    pub(crate) const ALL: [Self; 15] = [
         Self::TabOverflow,
         Self::TabContextMenu,
         Self::CodeLang,
@@ -141,6 +142,7 @@ impl ActivePopoverLayer {
         Self::QuickFix,
         Self::SlashMenu,
         Self::NotificationCenter,
+        Self::ReviewChangesList,
         Self::ProjectionMenu,
         Self::TableMenu,
         Self::MenubarMenu,
@@ -163,6 +165,7 @@ impl ActivePopoverLayer {
             Self::QuickFix => base_key == "quickfix-popover-card",
             Self::SlashMenu => base_key == "slash-menu-popover",
             Self::NotificationCenter => base_key == "notice-center-popover",
+            Self::ReviewChangesList => base_key == "agent-review-changes-popover",
             Self::ProjectionMenu => {
                 role == "menu"
                     && (base_key == "projection-menu" || base_key.ends_with("-projection-menu"))
@@ -348,6 +351,9 @@ fn resolve_window_popover(window: &WindowState) -> Option<ActivePopoverLayer> {
     }
     if sub.notifications.is_open() {
         return Some(ActivePopoverLayer::NotificationCenter);
+    }
+    if doc_surface && sub.review_changes_menu_open {
+        return Some(ActivePopoverLayer::ReviewChangesList);
     }
     if doc_surface && sub.projection_menu.is_some() {
         return Some(ActivePopoverLayer::ProjectionMenu);

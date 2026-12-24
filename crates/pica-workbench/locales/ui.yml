@@ -1324,20 +1324,20 @@ review:
     en: "Next change"
     zh-CN: "下一处改动"
   inline_keep:
-    en: "Keep"
-    zh-CN: "保留"
+    en: "Accept"
+    zh-CN: "采纳"
   inline_undo:
-    en: "Undo"
-    zh-CN: "撤回"
+    en: "Discard"
+    zh-CN: "放弃"
   inline_keep_file:
-    en: "Keep file"
-    zh-CN: "保留本篇"
+    en: "Accept file"
+    zh-CN: "采纳本篇"
   inline_keep_all:
-    en: "Keep all"
-    zh-CN: "全部保留"
+    en: "Accept all"
+    zh-CN: "全部采纳"
   inline_revert_all:
-    en: "Revert all"
-    zh-CN: "全部撤回"
+    en: "Discard all"
+    zh-CN: "全部放弃"
   inline_open_overview:
     en: "Overview"
     zh-CN: "总览"
@@ -1345,14 +1345,59 @@ review:
     en: "%{client} · %{count} edits"
     zh-CN: "%{client} · %{count} 处编辑"
   inline_mode_inline:
-    en: "Stacked"
-    zh-CN: "上下对照"
+    en: "Editorial"
+    zh-CN: "文中修订"
   inline_mode_split:
-    en: "Side by side"
-    zh-CN: "左右对照"
+    en: "Compare"
+    zh-CN: "对照"
   inline_mode_clean:
-    en: "Result"
-    zh-CN: "成稿"
+    en: "Clean preview"
+    zh-CN: "终稿预览"
+  changes_trigger_singular:
+    en: "1 change"
+    zh-CN: "1 处改动"
+  changes_trigger_one:
+    en: "%{count} changes"
+    zh-CN: "%{count} 处改动"
+  changes_trigger_multi:
+    en: "%{files} files · %{count} changes"
+    zh-CN: "%{files} 文件 · %{count} 处改动"
+  changes_menu_title:
+    en: "Pending changes"
+    zh-CN: "待审变更清单"
+  changes_file_count:
+    en: "%{count} changes"
+    zh-CN: "%{count} 处改动"
+  changes_struct_section:
+    en: "File operations"
+    zh-CN: "文件变更"
+  heavy_rewrite_note:
+    en: "Major rewrite"
+    zh-CN: "大段重写"
+  compare_original:
+    en: "Compare original"
+    zh-CN: "对照原版"
+  hide_comparison:
+    en: "Hide compare"
+    zh-CN: "收起对照"
+  pure_addition:
+    en: "Added"
+    zh-CN: "新增"
+  pure_deletion:
+    en: "Removed"
+    zh-CN: "已删除"
+  keyboard_hint:
+    en: "Alt+↑/↓ Navigate · Alt+↵ Accept · Alt+⌫ Discard"
+    zh-CN: "Alt+↑/↓ 切换 · Alt+↵ 采纳 · Alt+⌫ 放弃"
+  mode_read_only_label:
+    en: "Read only"
+    zh-CN: "只读锁定"
+  mode_review_label:
+    en: "Review before saving"
+    zh-CN: "审阅后落盘"
+  mode_auto_apply_label:
+    en: "Auto-Apply"
+    zh-CN: "自动直写"
   inline_before_label:
     en: "Before"
     zh-CN: "修改前"

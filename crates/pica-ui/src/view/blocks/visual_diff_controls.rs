@@ -120,7 +120,7 @@ pub(super) fn build_per_block_actions(
     before_idx: Option<usize>,
     after_idx: Option<usize>,
     enabled: bool,
-    is_read_only: bool,
+    _is_read_only: bool,
 ) -> Option<El> {
     if !enabled {
         return None;
@@ -206,7 +206,7 @@ pub(super) fn build_per_block_actions(
                     crate::i18n::tr("review.reject_block"),
                     Tone::Danger,
                     false,
-                    is_read_only,
+                    false,
                     env.theme,
                     wk_rej.on_tx(move |s, k, tx| {
                         tx.instant();
@@ -231,7 +231,7 @@ pub(super) fn build_per_block_actions(
                     crate::i18n::tr("review.accept_block"),
                     Tone::Subtle,
                     true,
-                    is_read_only,
+                    false,
                     env.theme,
                     wk_acc.on_tx(move |s, k, tx| {
                         tx.instant();

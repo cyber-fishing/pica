@@ -28,6 +28,9 @@ pub(crate) struct DocGate<'a> {
     pub(crate) export: &'a dyn ExportEnvironment,
     /// Optional read-only CoW base history for automatic concurrent multi-agent 3-way merge.
     pub(crate) cow_history: Option<&'a CowBaseHistory>,
+    /// Caller client name + whether same-client historical fallback is allowed.
+    cow_caller: Option<&'a str>,
+    cow_allow_same_client: bool,
     /// Temporary historical snapshot session resolved during `open_expecting` when
     /// a concurrent Agent addresses an older recorded pre-Agent revision in `InlineReview`.
     cow_snapshot: Option<(DocumentId, DocumentSession)>,
@@ -47,6 +50,8 @@ impl<'a> DocGate<'a> {
             cache,
             export,
             cow_history: None,
+            cow_caller: None,
+            cow_allow_same_client: true,
             cow_snapshot: None,
         }
     }
@@ -57,13 +62,25 @@ impl<'a> DocGate<'a> {
         self
     }
 
+    /// Configures client-scoped CoW fallback (`allow_same_client = false` in `AutoApply`).
+    pub(crate) fn with_cow_caller(mut self, caller: &'a str, allow_same_client: bool) -> Self {
+        self.cow_caller = Some(caller);
+        self.cow_allow_same_client = allow_same_client;
+        self
+    }
+
     /// Looks up a previously recorded pre-Agent base snapshot for `(path, revision)`.
     pub(crate) fn cow_base_snapshot(
         &self,
         path: &WorkspacePath,
         revision: RevisionToken,
     ) -> Option<&str> {
-        self.cow_history?.get(path, revision)
+        self.cow_history?.get_for_client(
+            path,
+            revision,
+            self.cow_caller,
+            self.cow_allow_same_client,
+        )
     }
 
     /// Clears and reports whether the preceding `prepare` resolved against a

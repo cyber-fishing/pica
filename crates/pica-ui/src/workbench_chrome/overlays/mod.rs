@@ -627,6 +627,34 @@ pub(crate) fn mount_overlays(
         mount_tab_overflow_overlay(window_view, &wk, ov_slot, theme, overlays);
     }
 
+    // 10f. Unified Agent Review Bar Change List Dropdown (#585 §3)
+    if active_popover == Some(ActivePopoverLayer::ReviewChangesList) {
+        let (header, list) =
+            crate::view::build_review_changes_popover_parts(state, window_key, theme);
+        anchored_menu_overlay(
+            AnchoredMenuConfig {
+                backdrop_key: "agent-review-changes-backdrop",
+                card_key: crate::view::REVIEW_CHANGES_POPOVER_KEY,
+                role: "dialog",
+                label: tr("review.changes_menu_title"),
+                anchor_key: crate::view::REVIEW_CHANGES_TRIGGER_KEY,
+                align: rune::Align::Start,
+                width: 340.0,
+                max_width: Some(420.0),
+                radius: 8.0,
+                scroll_key: "agent-review-changes-scroll",
+                scrollbar_key: "agent-review-changes-scrollbar",
+                max_height: 360.0,
+                absorb_card_press: true,
+            },
+            Some(header),
+            list,
+            theme,
+            wk.on_win(|w| w.sub.review_changes_menu_open = false),
+            overlays,
+        );
+    }
+
     // 11. Unified Bottom-Right ToastRegion: Live Progress Cards + Actionable Warnings/Errors
     //     + residual synchronous window status/notice card.
     overlays.push(crate::status_chrome::bottom_right_status_stack_view::<

@@ -172,7 +172,57 @@ pub(crate) fn submit(
         }
         WriteMode::AutoApply => {
             let action = prepare(&mut ctx.gate)?;
-            let _ = ctx.gate.take_used_cow_snapshot();
+            let used_snapshot = ctx.gate.take_used_cow_snapshot();
+            if let ProposalAction::Edits {
+                path,
+                base_revision,
+                edits,
+            } = &action
+            {
+                let persist = !ctx.defer_auto_apply_save;
+                if used_snapshot
+                    && let Some((rev, merged)) = ctx.cow.auto_merge_concurrent_edits(
+                        &mut ctx.gate,
+                        ctx.client,
+                        path,
+                        *base_revision,
+                        edits,
+                        ctx.agent_changes,
+                        ctx.new_base_snapshots,
+                        persist,
+                    )?
+                {
+                    return Ok(json!({
+                        "status": if merged.clean {
+                            "cow_auto_merged"
+                        } else {
+                            "cow_merged_with_conflicts"
+                        },
+                        "path": path.as_str(),
+                        "revision": rev.get(),
+                        "merged_from_revision": base_revision.get(),
+                        "saved": persist && merged.clean,
+                        "auto_merged_hunks": merged.hunks.len(),
+                        "conflicts": merged.conflicts,
+                        "clean": merged.clean,
+                    }));
+                }
+                let already_recorded = ctx.gate.cow_base_snapshot(path, *base_revision).is_some()
+                    || ctx
+                        .new_base_snapshots
+                        .iter()
+                        .any(|(p, r, _)| p == path && r == base_revision);
+                if !already_recorded
+                    && let Ok(opened) = ctx.gate.open(path.as_str())
+                    && let Ok(doc) = ctx.gate.session(opened.id)
+                {
+                    ctx.new_base_snapshots.push((
+                        path.clone(),
+                        *base_revision,
+                        doc.text().to_string(),
+                    ));
+                }
+            }
             let outcome = apply_inner(
                 &mut ctx.gate,
                 ctx.client,

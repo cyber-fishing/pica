@@ -560,10 +560,9 @@ pub(super) fn panel(
     use pica_settings::McpWriteMode;
     let mode = w.settings_panel.applied_settings().mcp.write_mode;
     let access = match mode {
-        McpWriteMode::ReadOnly => "desk.locked",
-        McpWriteMode::InlineReview => "desk.inline",
-        McpWriteMode::ReviewRequired => "desk.required",
-        McpWriteMode::AutoApply => "desk.auto",
+        McpWriteMode::ReadOnly => "review.mode_read_only_label",
+        McpWriteMode::InlineReview | McpWriteMode::ReviewRequired => "review.mode_review_label",
+        McpWriteMode::AutoApply => "review.mode_auto_apply_label",
     };
     panel.child(body.scroll_bar(&t.kit())).child(
         item(

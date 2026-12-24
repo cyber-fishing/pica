@@ -185,6 +185,8 @@ pub(crate) struct WindowSubsystems {
     pub(crate) table_menu: TableMenuState,
     /// Scope the view picker to the document and pane that opened it.
     pub(crate) projection_menu: Option<(DocumentId, Option<PaneSlotId>)>,
+    /// Whether the single-line Review Bar's Change List dropdown popover is open (#585 §3).
+    pub(crate) review_changes_menu_open: bool,
     /// Per-diagram Mermaid zoom/pan state map.
     pub(crate) mermaid_zoom: MermaidZoomMap,
     /// Z-axis in-app floating draft editor for atomic rich blocks (Math, Mermaid, Code, Image).

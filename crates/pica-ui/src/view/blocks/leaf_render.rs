@@ -3,6 +3,7 @@
 #[allow(unused_imports)]
 use super::super::{chrome_tabs::*, document::*, launcher::*, leaves::*, *};
 pub(super) use super::callout_image::render_callout_title_row;
+use super::media_callbacks::make_media_callbacks;
 #[allow(unused_imports)]
 use super::{
     BlockControl, DisplayChange, callout_image::*, containers::*, cow_conflicts::*,
