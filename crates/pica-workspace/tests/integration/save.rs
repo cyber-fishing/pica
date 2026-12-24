@@ -615,7 +615,9 @@ fn duplicate_save_is_a_noop_and_failed_writes_retire_the_queue() {
 #[test]
 fn reconcile_defers_while_an_async_save_is_in_flight() {
     let (_dir, mut ws) = workspace();
-    let (id, _) = open_dirty(&mut ws, "x.md");
+    write(ws.root(), "x.md", ORIGINAL);
+    let id = ws.open_document(&path(&ws, "x.md")).unwrap();
+    edit_line_two(&mut ws, id);
 
     let plan = ws.begin_save(id).unwrap();
     let receipt = plan.write().unwrap();
