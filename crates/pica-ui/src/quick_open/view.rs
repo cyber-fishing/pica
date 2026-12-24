@@ -31,7 +31,8 @@ pub(crate) fn view_with_width<S: 'static>(
         })
         .gap(2.0);
 
-    if panel.rows.is_empty() {
+    let visible_rows = panel.visible_rows();
+    if visible_rows.is_empty() {
         let query = panel.query.text.trim().to_owned();
         if !panel.busy() && allow_workspace_search && !query.is_empty() {
             let fallback_action = on_action.clone();
@@ -81,7 +82,7 @@ pub(crate) fn view_with_width<S: 'static>(
             );
         }
     } else {
-        for (index, item) in panel.rows.iter().enumerate() {
+        for (index, item) in visible_rows.iter().enumerate() {
             let selected = index == panel.selected;
             let row_action = on_action.clone();
             let action = item.action();
@@ -91,7 +92,10 @@ pub(crate) fn view_with_width<S: 'static>(
                 .count()
                 .saturating_sub(item.name.chars().count());
             let recent = tr("quick_open.recent");
-            let badge = if item.is_starred {
+            let fulltext_badge = tr("quick_open.fulltext_badge");
+            let badge = if item.matched_snippet.is_some() {
+                fulltext_badge.as_str()
+            } else if item.is_starred {
                 "★"
             } else if item.is_pdf {
                 "PDF"
@@ -106,11 +110,18 @@ pub(crate) fn view_with_width<S: 'static>(
                 &item.positions,
                 theme,
             ));
-            let context = item.matched_heading.as_deref().or_else(|| {
-                item.title.as_deref().filter(|s| {
-                    !s.is_empty() && !s.eq_ignore_ascii_case(item.name.trim_end_matches(".md"))
-                })
-            });
+            let snippet_detail = item
+                .matched_snippet
+                .as_ref()
+                .map(|(ln, snip)| format!("L{ln}: {snip}"));
+            let context = snippet_detail
+                .as_deref()
+                .or(item.matched_heading.as_deref())
+                .or_else(|| {
+                    item.title.as_deref().filter(|s| {
+                        !s.is_empty() && !s.eq_ignore_ascii_case(item.name.trim_end_matches(".md"))
+                    })
+                });
             let detail = match (item.directory.as_str(), context) {
                 ("", None) => String::new(),
                 ("", Some(title)) => title.to_owned(),
@@ -203,6 +214,55 @@ pub(crate) fn view_with_width<S: 'static>(
             panel.schedule_rank();
         });
 
+    let mut header_col = col().w_full().min_w(0.0).gap(6.0).child(search_input);
+    if !panel.query.text.trim().is_empty() {
+        let mut tab_row = row().w_full().min_w(0.0).items_center().gap(4.0);
+        for (tab, key, label_key) in [
+            (
+                QuickOpenTab::All,
+                "quick-open-tab-all",
+                "quick_open.tab_all",
+            ),
+            (
+                QuickOpenTab::FilesAndHeadings,
+                "quick-open-tab-files",
+                "quick_open.tab_files",
+            ),
+            (
+                QuickOpenTab::FullText,
+                "quick-open-tab-content",
+                "quick_open.tab_content",
+            ),
+        ] {
+            let active = panel.tab == tab;
+            let t_lens = lens.clone();
+            let label = tr(label_key);
+            tab_row = tab_row.child(
+                button_base(key, label.clone(), theme)
+                    .h(22.0)
+                    .px(8.0)
+                    .radius(5.0)
+                    .items_center()
+                    .fill(if active {
+                        theme.active_tab
+                    } else {
+                        rune::Color::TRANSPARENT
+                    })
+                    .hover(theme.hover)
+                    .on_press(move |state: &mut S, _tx: &mut Tx| {
+                        t_lens(state).set_tab(tab);
+                    })
+                    .child(
+                        text(label)
+                            .font(theme.micro)
+                            .color(if active { theme.ink } else { theme.muted })
+                            .a11y_hidden(),
+                    ),
+            );
+        }
+        header_col = header_col.child(tab_row);
+    }
+
     Some(spotlight_modal(
         SpotlightConfig {
             overlay_key: QUICK_OPEN_KEY,
@@ -218,7 +278,7 @@ pub(crate) fn view_with_width<S: 'static>(
         },
         theme,
         None,
-        search_input,
+        header_col,
         false,
         content_row,
         SpotlightDismiss::BackdropTx(Box::new(move |state: &mut S, tx| backdrop_close(state, tx))),
@@ -272,7 +332,8 @@ fn build_preview_pane(panel: &QuickOpen, theme: WorkbenchTheme) -> El {
             stick_bottom: false,
         });
 
-    if let Some(selected) = panel.rows.get(panel.selected) {
+    let visible = panel.visible_rows();
+    if let Some(selected) = visible.get(panel.selected) {
         let heading_title = selected
             .title
             .as_deref()

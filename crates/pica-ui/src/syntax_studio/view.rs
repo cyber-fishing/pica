@@ -508,11 +508,26 @@ pub(super) fn choices<S: 'static>(
     t: WorkbenchTheme,
     pick: impl Fn(&mut S, usize, &mut Tx) + 'static,
 ) -> El {
+    choices_with_disabled(key, label, labels, selected, disable_second, false, t, pick)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn choices_with_disabled<S: 'static>(
+    key: &'static str,
+    label: String,
+    labels: &[String],
+    selected: usize,
+    disable_second: bool,
+    disable_all: bool,
+    t: WorkbenchTheme,
+    pick: impl Fn(&mut S, usize, &mut Tx) + 'static,
+) -> El {
     let pick = Rc::new(pick);
     let mut group = row()
         .key(key)
         .role("radiogroup")
         .label(label)
+        .disabled(disable_all)
         .w_full()
         .gap(2.)
         .items_center()
@@ -520,7 +535,7 @@ pub(super) fn choices<S: 'static>(
         .min_w(0.);
     for (idx, name) in labels.iter().enumerate() {
         let active = idx == selected;
-        let disabled = idx == 1 && disable_second;
+        let disabled = disable_all || (idx == 1 && disable_second);
         let cb = Rc::clone(&pick);
         let mut option = row()
             .key(format!("{key}-{idx}"))

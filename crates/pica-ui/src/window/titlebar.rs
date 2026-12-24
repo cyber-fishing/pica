@@ -22,6 +22,14 @@ static ICON_COMMENTS: rune::Icon = rune::Icon {
     body: r#"<path d="M3 3.5H13C13.6 3.5 14 3.9 14 4.5V10.5C14 11.1 13.6 11.5 13 11.5H7.2L4.2 13.8V11.5H3C2.4 11.5 2 11.1 2 10.5V4.5C2 3.9 2.4 3.5 3 3.5Z" stroke="currentColor" stroke-linejoin="round"/>"#,
 };
 
+/// Dedicated command-prompt glyph (`>_`) for Command Palette (#598 D8), reserving
+/// the magnifying glass strictly for Search.
+static ICON_COMMAND_PALETTE: rune::Icon = rune::Icon {
+    name: "pica-titlebar-command-palette",
+    view: 16.0,
+    body: r#"<path d="M3.5 5L6.8 8L3.5 11M8.2 11H12.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+
 fn titlebar_icon_btn(
     key: &'static str,
     glyph: &'static rune::Icon,
@@ -215,7 +223,11 @@ pub(crate) fn command_palette_button(
             let key = WorkbenchState::event_key(tx).to_owned();
             open_command_palette(state, &key, tx);
         })
-        .child(icon(&glyphs::SEARCH, 12.0).color(theme.muted).a11y_hidden());
+        .child(
+            icon(&ICON_COMMAND_PALETTE, 12.0)
+                .color(theme.muted)
+                .a11y_hidden(),
+        );
     if compact {
         btn
     } else {

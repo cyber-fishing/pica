@@ -466,6 +466,7 @@ fn custom_syntax_preview_card<S: 'static>(
 
         let mut wrap = col()
             .key(format!("syntax-studio-custom-block-wrap-{idx}"))
+            .role("region")
             .label(select_id.clone())
             .w_full()
             .min_w(0.0)
@@ -477,7 +478,7 @@ fn custom_syntax_preview_card<S: 'static>(
                     fallback_idx: idx,
                 });
             })
-            .child(card.a11y_hidden());
+            .child(card);
         if is_sel {
             wrap = wrap.outline(1.5, 2.0, theme.accent.alpha(0.75));
         }

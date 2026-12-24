@@ -52,11 +52,12 @@ pub(super) fn render_semantic_leaf(
         return LeafRenderOutcome::Skip;
     }
 
-    // Read-Only BlankLines spacer vs editable BlankLines leaf.
+    // Read-Only BlankLines spacer using the exact same single-source blank-line
+    // height as LiveWysiwyg so toggling Live <-> Reading has 1:1 vertical parity (#598 M1.4).
     if ctx.policy.is_read_only() && matches!(leaf.kind, LeafKind::Blank) {
         let raw_blank = ctx.document.text().slice(leaf.range.clone());
         let newline_count = raw_blank.as_bytes().iter().filter(|&&b| b == b'\n').count();
-        let spacer_h = (newline_count.saturating_sub(1) as f32) * 14.0;
+        let spacer_h = ctx.sheet.blank_lines_height(newline_count);
         return LeafRenderOutcome::BlankSpacer(
             el().key(format!(
                 "{}blank-sep-b{}-{}",

@@ -321,6 +321,12 @@ fn enforce_cli_profile_guard(command: &Command) -> Result<(), CliError> {
                 }
                 guard_target(workspace)
             }
+            StateGraphAction::UiMatrix { write } => {
+                if let Some(path) = write {
+                    guard_target(path)?;
+                }
+                Ok(())
+            }
         },
     }
 }

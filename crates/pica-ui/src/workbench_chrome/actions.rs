@@ -509,32 +509,17 @@ pub(super) fn panel(
             .children(context);
         // Keep document management out of the tools for a specific selection.
         body = body.child(group("Agent", t));
-        for (key, label, glyph, cmd) in [
-            (
-                "desk-review",
-                "desk.review",
-                &glyphs::CHECK,
-                Cmd::OpenReview,
-            ),
-            (
-                "desk-artifacts",
-                "desk.artifacts",
-                &glyphs::COPY,
-                Cmd::OpenArtifacts,
-            ),
-        ] {
-            if commands::availability(v, cmd).is_ok() {
-                let count = host.unified_review_pending_count(w);
-                let hint = if cmd == Cmd::OpenReview && count > 0 {
-                    crate::i18n::tr_fmt!("workbench.pending", count => count)
-                } else {
-                    String::new()
-                };
-                body = body.child(
-                    item(key, tr(label), glyph, &hint, t)
-                        .on_press(wk.on_tx(move |s, k, tx| run(s, k, cmd, tx))),
-                );
-            }
+        if commands::availability(v, Cmd::OpenReview).is_ok() {
+            let count = host.unified_review_pending_count(w);
+            let hint = if count > 0 {
+                crate::i18n::tr_fmt!("workbench.pending", count => count)
+            } else {
+                String::new()
+            };
+            body = body.child(
+                item("desk-review", tr("desk.review"), &glyphs::CHECK, &hint, t)
+                    .on_press(wk.on_tx(|s, k, tx| run(s, k, Cmd::OpenReview, tx))),
+            );
         }
         body = body
             .child(group(&tr("desk.workspace_tools"), t))

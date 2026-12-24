@@ -206,10 +206,22 @@ impl SidecarHost {
         self.waker.install(waker);
     }
 
+    #[must_use]
+    pub(crate) const fn has_store(&self) -> bool {
+        self.store.is_some()
+    }
+
     #[cfg(test)]
     #[must_use]
     pub(crate) const fn is_enabled(&self) -> bool {
         self.store.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn disable_for_test(&mut self) {
+        self.store = None;
+        self.active = None;
+        self.disk_dirty = false;
     }
 
     #[cfg(test)]

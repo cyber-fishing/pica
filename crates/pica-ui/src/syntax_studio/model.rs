@@ -120,6 +120,10 @@ impl CustomBlockPreset {
 /// Provenance of one custom rule in the merged Syntax Library list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RuleProvenance {
+    /// Pica's zero-config built-in endogenous syntax (`:::fold`, `:::proof`, #598 M1.2).
+    BuiltinDefault,
+    /// Built-in endogenous syntax overridden by the user in global/workspace settings.
+    BuiltinOverride,
     /// Defined only in global `settings.toml`.
     Global,
     /// Defined only in workspace `.pica-syntax.toml`.

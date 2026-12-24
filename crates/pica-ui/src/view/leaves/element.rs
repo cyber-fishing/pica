@@ -100,6 +100,7 @@ pub(in crate::view) fn leaf_element(
     heading_fold: Option<heading::HeadingFoldSlot<'_>>,
     heading_badge_mode: pica_settings::HeadingBadgeMode,
     rail_visible: bool,
+    is_read_only: bool,
 ) -> El {
     let LeafDisplay {
         text: content,
@@ -181,15 +182,21 @@ pub(in crate::view) fn leaf_element(
     };
     let caret_prev_byte =
         caret_at.and_then(|at| (at > 0 && at < content.len()).then(|| content.as_bytes()[at - 1]));
+    let is_live_blank = is_live && matches!(leaf.kind, LeafKind::Blank);
+    let effective_font = if is_live_blank {
+        font.lh(sheet.single_blank_line_height())
+    } else {
+        font
+    };
     let mut element = text(content)
         .key(leaf_k.clone())
         .motion(rune::Spring::NONE)
         .instant_changes()
         .label(label)
-        .font(font)
+        .font(effective_font)
         .color(text_color)
         .w_full()
-        .min_h(font.line_px())
+        .min_h(effective_font.line_px())
         .spans(spans)
         .strikes(strikes);
     if !cjk_punct_styles.is_empty() {
@@ -478,6 +485,7 @@ pub(in crate::view) fn leaf_element(
             heading_fold,
             heading_badge_mode,
             rail_visible,
+            is_read_only,
         )
     } else if is_live
         && !in_quote

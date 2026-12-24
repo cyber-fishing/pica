@@ -26,7 +26,8 @@ pub mod write_gate;
 use std::fmt;
 
 pub use trace::{
-    DEFAULT_TRACE_CAPACITY, TransitionEntry, TransitionOutcome, TransitionRecord, TransitionTrace,
+    DEFAULT_TRACE_CAPACITY, PathTelemetry8020Summary, PathTelemetryCounter, TransitionEntry,
+    TransitionOutcome, TransitionRecord, TransitionTrace,
 };
 pub use verify::{
     GraphVerificationSummary, GraphViolation, compute_sccs, render_mermaid, verify_graph,

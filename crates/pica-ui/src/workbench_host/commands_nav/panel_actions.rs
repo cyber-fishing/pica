@@ -250,6 +250,25 @@ pub(crate) fn dispatch_quick_open_action(
         QuickOpenAction::OpenHeading { path, heading } => {
             open_heading(state, window_key, &path, heading, tx);
         }
+        QuickOpenAction::OpenMatch { path, line } => {
+            if open_workspace_path_interactive(state, window_key, &path, false, tx).is_ok()
+                && let Some(doc_id) = state.active_doc_id(window_key)
+                && let Some(offset) = state.workspace.document(doc_id).map(|doc| {
+                    let row = u32::try_from(line.saturating_sub(1)).unwrap_or(0);
+                    doc.text()
+                        .line_range(row)
+                        .map_or(pica_buffer::BufferOffset::ZERO, |r| r.start)
+                })
+            {
+                crate::workbench_host::unfold_enclosing_at_offset(
+                    state, window_key, doc_id, offset,
+                );
+                state.route(window_key, |w| {
+                    w.select_buffer_range(offset..offset, false);
+                });
+                tx.focus(state.active_editor_key(window_key), false);
+            }
+        }
         QuickOpenAction::SearchWorkspace(query) => {
             state.show_workspace_search(window_key, Some(query), tx);
         }

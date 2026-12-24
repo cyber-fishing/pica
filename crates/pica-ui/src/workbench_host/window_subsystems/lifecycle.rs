@@ -301,6 +301,7 @@ impl WindowSubsystems {
             plugin_approval_modal: None,
             last_plugin_panel_doc_sig: None,
             pending_plain_paste: false,
+            copilot_spotlight: None,
         })
     }
 

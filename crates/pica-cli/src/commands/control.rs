@@ -755,6 +755,8 @@ pub fn run_ui(args: &UiArgs, output: &mut dyn Write) -> Result<Outcome, CliError
                 .build(),
             Some(ws),
         ),
+        other => crate::commands::control_copilot::build_copilot_ui_request(other, ws)
+            .ok_or_else(|| CliError::Usage("unsupported ui subcommand".to_owned()))?,
     };
     let data = dispatch_live_only(&args.conn, hint, command, payload)?;
     write_json_pretty(output, &data)?;

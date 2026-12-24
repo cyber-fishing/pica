@@ -14,6 +14,7 @@ use super::cli_ui::{
     cli_ui_conflict_resolve, cli_ui_cow_discard, cli_ui_cow_merge, cli_ui_focus, cli_ui_open,
     cli_ui_projection, cli_ui_reload_settings, cli_ui_save,
 };
+use super::cli_ui_copilot::{cli_ui_act, cli_ui_spotlight, cli_ui_targets};
 use super::save_effects::canonical_path_lossy;
 use super::{CliResult, active_doc_projection, active_surface_slug, cli_err};
 use crate::ipc_mcp_host::SingleInstanceHost;
@@ -27,7 +28,12 @@ use crate::workbench_host::{flush_session_now, open_recent_path};
 pub(crate) fn is_zero_redraw_probe_command(command: &str) -> bool {
     matches!(
         command,
-        "ui_status" | "daemon_status" | "ui_audit" | "ui_changes_list" | "daemon_events"
+        "ui_status"
+            | "daemon_status"
+            | "ui_audit"
+            | "ui_targets"
+            | "ui_changes_list"
+            | "daemon_events"
     )
 }
 
@@ -56,6 +62,7 @@ pub(crate) fn handle_zero_redraw_probe(
     let result = match command {
         "ui_status" | "daemon_status" => Ok(cli_ui_status_value(state, window_key)),
         "ui_audit" => cli_ui_audit(state, window_key),
+        "ui_targets" => cli_ui_targets(state, window_key, args),
         "ui_changes_list" => cli_ui_changes_list(state, window_key),
         "daemon_events" => Ok(cli_daemon_events(state, args)),
         other => Err(cli_err(
@@ -185,6 +192,8 @@ pub(crate) fn handle_cli_command_tracked(
         "ui_save" => (cli_ui_save(state, window_key, &args), true),
         "ui_close_tab" => (cli_ui_close_tab(state, window_key, &args), true),
         "ui_projection" => (cli_ui_projection(state, window_key, &args), true),
+        "ui_spotlight" => (cli_ui_spotlight(state, window_key, &args, tx), true),
+        "ui_act" => (cli_ui_act(state, window_key, &args, tx), true),
         "ui_reload_settings" => (cli_ui_reload_settings(state, &args, tx), true),
         "ui_changes_keep" => {
             tx.instant();
@@ -330,6 +339,9 @@ fn cli_ui_status_value(state: &WorkbenchState, window_key: &str) -> serde_json::
         "daemon_stop",
         "ui_quit",
         "ui_audit",
+        "ui_targets",
+        "ui_spotlight",
+        "ui_act",
         "ui_reload_settings",
         "ui_changes_list",
         "ui_changes_keep",

@@ -41,14 +41,7 @@ pub(super) fn view(
         .py(8.)
         .items_center()
         .justify_between()
-        .flex_wrap()
-        .child(
-            action("knowledge-originals", "search.originals").on_press(wk.on_win(|w| {
-                w.search_open = false;
-                w.sub.sidebar_collapsed = false;
-                w.sub.sidebar_tab = SidebarTab::Files;
-            })),
-        );
+        .flex_wrap();
     if focused.is_some()
         && original.is_some()
         && (pair.is_some() || w.sub.dock.can_split())

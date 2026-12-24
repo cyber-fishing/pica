@@ -35,6 +35,7 @@ pub(super) fn frame(
     section_fold: Option<HeadingFoldSlot<'_>>,
     heading_badge_mode: HeadingBadgeMode,
     rail_visible: bool,
+    is_read_only: bool,
 ) -> El {
     let hb = sheet.heading(level);
     let clamped_level = level.clamp(1, 6);
@@ -147,6 +148,7 @@ pub(super) fn frame(
             key_prefix,
             block_index,
             slot.visual,
+            is_read_only,
             theme,
             make_toggle(slot.control, wkey.to_owned()),
         ));

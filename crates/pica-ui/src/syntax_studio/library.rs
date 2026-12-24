@@ -347,13 +347,17 @@ fn custom_rule_row<S: 'static>(
         StudioScope::Global => {
             matches!(
                 entry.provenance,
-                RuleProvenance::Global | RuleProvenance::WorkspaceOverride
+                RuleProvenance::Global
+                    | RuleProvenance::WorkspaceOverride
+                    | RuleProvenance::BuiltinOverride
             )
         }
         StudioScope::Workspace => {
             matches!(
                 entry.provenance,
-                RuleProvenance::Workspace | RuleProvenance::WorkspaceOverride
+                RuleProvenance::Workspace
+                    | RuleProvenance::WorkspaceOverride
+                    | RuleProvenance::BuiltinOverride
             )
         }
     };
@@ -366,6 +370,8 @@ fn custom_rule_row<S: 'static>(
     let row_key = format!("syntax-studio-rule-{kind_slug}-{}", entry.id);
 
     let prov_label = match entry.provenance {
+        RuleProvenance::BuiltinDefault => tr("syntax_studio.provenance_builtin_default"),
+        RuleProvenance::BuiltinOverride => tr("syntax_studio.provenance_builtin_override"),
         RuleProvenance::Global => tr("syntax_studio.provenance_global"),
         RuleProvenance::Workspace => tr("syntax_studio.provenance_workspace"),
         RuleProvenance::WorkspaceOverride => tr("syntax_studio.provenance_workspace_override"),

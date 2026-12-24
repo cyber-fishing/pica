@@ -279,6 +279,38 @@ pub fn render_skill_markdown() -> String {
     let _ = writeln!(out);
     let _ = writeln!(
         out,
+        "## 3b. Agent Visual Co-Pilot (`pica ui targets` / `spotlight` / `act`)"
+    );
+    let _ = writeln!(out);
+    let _ = writeln!(out, "```sh");
+    let _ = writeln!(
+        out,
+        "# Enumerate live semantic UI targets from the canonical mirror (zero redraw)"
+    );
+    let _ = writeln!(out, "pica ui targets --json");
+    let _ = writeln!(out, "pica ui targets --region status_bar --json");
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "# Visually spotlight a control without clicking (guide mode; Esc dismisses)"
+    );
+    let _ = writeln!(
+        out,
+        "pica ui spotlight search.quick_open --mode guide --message \"Press Cmd+P for unified search\" --json"
+    );
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "# Visually act on a control (`step` executes; `confirm` waits for user approval; respects agent_read_only)"
+    );
+    let _ = writeln!(
+        out,
+        "pica ui act workbench.open_starter_guide --visual --mode confirm --json"
+    );
+    let _ = writeln!(out, "```");
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
         "## 4. Core Semantic Operations (`pica call <cmd> --args '{{...}}'`)"
     );
     let _ = writeln!(out);

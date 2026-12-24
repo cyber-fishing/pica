@@ -3,8 +3,9 @@
 //! (`.pica-syntax.toml`) scopes.
 
 use std::collections::BTreeSet;
+use std::sync::OnceLock;
 
-use pica_markdown::{CustomSyntaxRuleSet, SyntaxCheckReport, check_syntax_rules};
+use pica_markdown::{CustomBlockRule, CustomSyntaxRuleSet, SyntaxCheckReport, check_syntax_rules};
 use pica_settings::{Settings, SettingsSectionModel as _};
 use rune::TextEdit;
 
@@ -254,16 +255,84 @@ impl SyntaxStudioState {
         )
     }
 
-    /// Lists all merged block rules with explicit Global / Workspace / Override provenance.
+    pub(crate) fn builtin_endogenous_blocks() -> &'static [CustomBlockRule] {
+        static BUILTINS: OnceLock<Vec<CustomBlockRule>> = OnceLock::new();
+        BUILTINS.get_or_init(|| CustomSyntaxRuleSet::builtin_endogenous().block)
+    }
+
+    /// Returns `true` when `id` matches a Pica built-in endogenous rule (`builtin-fold` / `builtin-proof`).
+    #[must_use]
+    pub(crate) fn is_builtin_endogenous_block(id: &str) -> bool {
+        Self::builtin_endogenous_blocks()
+            .iter()
+            .any(|r| r.id.eq_ignore_ascii_case(id))
+    }
+
+    /// Materializes a built-in endogenous rule into the active scope so the user
+    /// can customize its style/export behavior directly in Syntax Studio (#598 M1.2).
+    pub(crate) fn customize_builtin_block(&mut self, id: &str) -> bool {
+        if self
+            .active_scope_rules()
+            .block
+            .iter()
+            .any(|r| r.id.eq_ignore_ascii_case(id))
+        {
+            return false;
+        }
+        let Some(rule) = Self::builtin_endogenous_blocks()
+            .iter()
+            .find(|r| r.id.eq_ignore_ascii_case(id))
+            .cloned()
+        else {
+            return false;
+        };
+        let rules = self.active_scope_rules_mut();
+        let idx = rules.block.len();
+        rules.block.push(rule);
+        self.selection = StudioSelection::CustomBlock {
+            id: id.to_owned(),
+            fallback_idx: idx,
+        };
+        self.error_message = None;
+        self.status_message = None;
+        self.sync_file_from_active_draft();
+        self.sync_form_from_selection();
+        true
+    }
+
+    /// Lists all merged block rules — including Pica's built-in endogenous rules
+    /// (`:::fold`, `:::proof`, #598 M1.2) — with explicit provenance badges.
     #[must_use]
     pub(crate) fn merged_block_entries(&self) -> Vec<LibraryRuleEntry> {
-        build_merged_entries(
+        let report = self.merged_check_report();
+        let mut entries = build_merged_entries(
             false,
             &self.draft_global.custom_syntax.block,
             &self.draft_workspace.block,
-            &self.merged_check_report(),
+            &report,
             |r| (&r.id, &r.name, format!(":::{}", r.fence_type), r.enabled),
-        )
+        );
+        let builtins = CustomSyntaxRuleSet::builtin_endogenous().block;
+        for builtin in builtins {
+            let fence_match = format!(":::{}", builtin.fence_type);
+            if let Some(existing) = entries.iter_mut().find(|e| {
+                e.id.eq_ignore_ascii_case(&builtin.id)
+                    || e.summary.eq_ignore_ascii_case(&fence_match)
+            }) {
+                existing.provenance = RuleProvenance::BuiltinOverride;
+            } else {
+                entries.push(LibraryRuleEntry {
+                    is_inline: false,
+                    id: builtin.id,
+                    name: builtin.name,
+                    summary: fence_match,
+                    enabled: builtin.enabled,
+                    provenance: RuleProvenance::BuiltinDefault,
+                    has_error: false,
+                });
+            }
+        }
+        entries
     }
 
     /// Requests switching scope; when dirty, arms [`PendingStudioGuard::SwitchScope`]

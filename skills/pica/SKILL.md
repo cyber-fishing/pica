@@ -103,6 +103,20 @@ pica op cow merge --json
 - All Agent changes, merged CoW hunks, conflict choices, and staged proposals present inside ONE unified in-editor review bar and inline diff layer with direct `↑`/`↓` jumping.
 - Disk files are not overwritten until the user explicitly confirms Keep / Accept / Save.
 
+## 3b. Agent Visual Co-Pilot (`pica ui targets` / `spotlight` / `act`)
+
+```sh
+# Enumerate live semantic UI targets from the canonical mirror (zero redraw)
+pica ui targets --json
+pica ui targets --region status_bar --json
+
+# Visually spotlight a control without clicking (guide mode; Esc dismisses)
+pica ui spotlight search.quick_open --mode guide --message "Press Cmd+P for unified search" --json
+
+# Visually act on a control (`step` executes; `confirm` waits for user approval; respects agent_read_only)
+pica ui act workbench.open_starter_guide --visual --mode confirm --json
+```
+
 ## 4. Core Semantic Operations (`pica call <cmd> --args '{...}'`)
 
 | Command | Role | Supports CoW |

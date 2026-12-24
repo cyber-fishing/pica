@@ -218,7 +218,7 @@ impl ActiveSectionFolds {
             }
             let (fold_key, persisted) = lookup_stored(sec);
             let toggled = is_ephemerally_toggled(sec.heading_block_index);
-            let stored_collapsed = persisted.unwrap_or(sec.default_collapsed ^ toggled);
+            let stored_collapsed = persisted.unwrap_or(sec.default_collapsed) ^ toggled;
 
             let body = &sec.body_byte_range;
             let find_in_body = active_find
@@ -354,6 +354,7 @@ pub(crate) fn heading_fold_trailing_controls<S: 'static>(
     key_prefix: &str,
     block_index: usize,
     visual: &HeadingFoldVisual,
+    is_read_only: bool,
     theme: WorkbenchTheme,
     on_toggle: impl Fn(&mut S, &mut Tx) + 'static,
 ) -> El {
@@ -407,7 +408,7 @@ pub(crate) fn heading_fold_trailing_controls<S: 'static>(
         .hover(theme.hover)
         .on_press(on_toggle)
         .child(inner);
-        if visual.default_collapsed {
+        if visual.default_collapsed || is_read_only {
             btn
         } else {
             btn.group_opacity(0.0, 1.0)

@@ -60,6 +60,8 @@ pub mod state_graph;
 mod tabs;
 /// Task lifecycle state shared by UI hosts.
 pub mod tasks;
+/// Pure-Rust Backend Canonical UI Mirror (`State × 8 SurfaceRegion -> ControlSpec`, #598).
+pub mod ui_mirror;
 mod workspace;
 
 pub use history::{CLOSED_CAP, ClosedStack, HISTORY_CAP, History, Place};

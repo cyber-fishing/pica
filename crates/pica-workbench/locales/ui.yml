@@ -205,6 +205,9 @@ menu:
   command_palette:
     en: "Command Palette…"
     zh-CN: "命令面板…"
+  starter_guide:
+    en: "Interactive Starter Guide"
+    zh-CN: "交互式上手活文档"
   toggle_actions_panel:
     en: "Toggle Actions Sidebar"
     zh-CN: "显示/隐藏操作栏"
@@ -2001,6 +2004,9 @@ welcome:
   quick_open_hint:
     en: "Quick Open"
     zh-CN: "快速跳转"
+  open_starter_guide:
+    en: "Try Interactive Guide"
+    zh-CN: "打开上手活文档"
   missing:
     en: "Missing"
     zh-CN: "路径不存在"
@@ -3490,8 +3496,20 @@ quick_open:
     en: "Recent"
     zh-CN: "最近"
   placeholder_enhanced:
-    en: "Search by title, filename, path, or heading…"
-    zh-CN: "按标题、文件名、路径或章节标题搜索…"
+    en: "Search files, headings, or full-text content…"
+    zh-CN: "搜索文件名、标题或正文全文内容…"
+  tab_all:
+    en: "All"
+    zh-CN: "全部"
+  tab_files:
+    en: "Files & Headings"
+    zh-CN: "文件与标题"
+  tab_content:
+    en: "Full Text"
+    zh-CN: "全文内容"
+  fulltext_badge:
+    en: "Match"
+    zh-CN: "正文"
   preview_empty:
     en: "Select a note to preview its opening lines."
     zh-CN: "选中笔记即可预览正文开头与章节。"
@@ -6448,6 +6466,21 @@ syntax_studio:
   custom_block_group:
     en: "Block Rules"
     zh-CN: "块级规则"
+  provenance_builtin_default:
+    en: "Built-in"
+    zh-CN: "内置默认"
+  provenance_builtin_override:
+    en: "Overridden built-in"
+    zh-CN: "已覆写"
+  builtin_rule_hint:
+    en: "Built-in Pica syntax rule. Customize to override in the active scope."
+    zh-CN: "Pica 内置默认语法规则，点击下方按钮可在当前作用域自由覆写样式。"
+  customize_builtin:
+    en: "Customize built-in"
+    zh-CN: "自定义覆写"
+  reset_builtin:
+    en: "Reset to default"
+    zh-CN: "恢复内置默认"
   provenance_global:
     en: "Global"
     zh-CN: "全局"
@@ -7067,6 +7100,26 @@ plugins_runtime:
   plugin_button_triggered:
     en: "Plugin action '%{action}' invoked"
     zh-CN: "已触发插件操作「%{action}」"
+
+copilot:
+  guide_mode:
+    en: "Guide"
+    zh-CN: "引导"
+  step_mode:
+    en: "Auto-Step"
+    zh-CN: "演示执行"
+  confirm_mode:
+    en: "Confirm Action"
+    zh-CN: "确认执行"
+  confirm_btn:
+    en: "Allow & Run"
+    zh-CN: "确认并执行"
+  dismiss_btn:
+    en: "Dismiss"
+    zh-CN: "关闭"
+  esc_hint:
+    en: "Press Esc to dismiss"
+    zh-CN: "按 Esc 随时取消"
 
 
 

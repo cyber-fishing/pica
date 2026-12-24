@@ -104,7 +104,40 @@ pub(crate) fn workspace_empty_stage_view(
                     .build(&kit)
                     .cursor(rune::Cursor::Pointer)
                     .key("empty-stage-quick-open"),
-                ),
+                )
+                .child({
+                    let guide_label = crate::i18n::tr("welcome.open_starter_guide");
+                    let btn = if let Some(spec) =
+                        pica_workbench::ui_mirror::lookup_control_by_key("open-starter-guide-btn")
+                    {
+                        crate::ui_kit::action_button(spec, guide_label.clone(), theme)
+                    } else {
+                        crate::ui_kit::button_base(
+                            "open-starter-guide-btn",
+                            guide_label.clone(),
+                            theme,
+                        )
+                    };
+                    btn.h(32.0)
+                        .px(12.0)
+                        .center()
+                        .radius(6.0)
+                        .fill(theme.sunken)
+                        .on_press(wk.on_tx(|s, k, tx| {
+                            crate::workbench_host::dispatch_command_effect(
+                                s,
+                                k,
+                                crate::commands::CommandEffect::OpenStarterGuide,
+                                tx,
+                            );
+                        }))
+                        .child(
+                            text(guide_label)
+                                .font(theme.label_sm)
+                                .color(theme.ink)
+                                .a11y_hidden(),
+                        )
+                }),
         );
 
     if !recent_notes.is_empty() {

@@ -65,7 +65,7 @@ pub(super) fn audit_hierarchy(
     audit_h3_chrome_bar_controls(live, by_path, vp_rect, report);
     audit_h4_duplicate_interactive_keys(live, report);
     audit_h6_a11y_and_hit_targets(live, vp_rect, report);
-    super::control_hygiene::audit_control_hygiene(live, report);
+    super::control_hygiene::audit_control_hygiene(live, (vp_rect.w, vp_rect.h), report);
 }
 
 /// Returns `(active_modal_keys, active_popover_keys)` currently mounted in `elements`.

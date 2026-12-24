@@ -204,6 +204,7 @@ pub(super) fn render_default_leaf(
         heading_fold,
         ctx.typography.heading_badge,
         ctx.page_rail.rail_visible,
+        ctx.policy.is_read_only(),
     );
     if ctx.math_enabled
         && is_live
@@ -365,8 +366,7 @@ pub(super) fn finalize_block_wrapper(
             theme,
         );
     }
-    let is_plain_live_paragraph = is_live
-        && !ctx.policy.is_read_only()
+    let is_plain_rendered_paragraph = is_live
         && !all_blank_leaves
         && !ctx.sheet.paragraph_margin_bottom_explicit
         && outer.callout_kind.is_none()
@@ -388,24 +388,31 @@ pub(super) fn finalize_block_wrapper(
     } else {
         0.0
     };
-    let mb = if is_live && !collapsed_blank_only && !all_blank_leaves && !is_plain_live_paragraph {
-        outer_box.margin_bottom
-    } else {
-        0.0
-    };
-    // A live blank line already provides a full, editable line of whitespace.
-    // Count it towards the surrounding margins instead of moving the caret.
+    let mb =
+        if is_live && !collapsed_blank_only && !all_blank_leaves && !is_plain_rendered_paragraph {
+            outer_box.margin_bottom
+        } else {
+            0.0
+        };
+    // Unified 1:1 Live/Reading blank-line absorption (#598 M1.4): a single
+    // separator BlankLines block contributes `single_blank_line_height()` in
+    // BOTH Live and Reading, so adjacent block margins absorb the exact same
+    // height and switching Live <-> Reading causes zero vertical jump.
     let absorb_blank = |index, margin: f32| {
-        if ctx.policy == pica_editor::ProjectionPolicy::LiveWysiwyg
+        if ctx.policy.is_rendered()
             && ctx.document.syntax().top_level_kind(index)
                 == Some(pica_markdown::SyntaxKind::BlankLines)
         {
-            (margin - ctx.sheet.paragraph.font.line_px() * 0.5).max(0.)
+            (margin - ctx.sheet.single_blank_line_height() * 0.5).max(0.0)
         } else {
             margin
         }
     };
-    let mt = absorb_blank(block.index.saturating_sub(1), mt);
+    let mt = if block.index > 0 {
+        absorb_blank(block.index - 1, mt)
+    } else {
+        mt
+    };
     let mb = absorb_blank(block.index + 1, mb);
     if inside_expanded_details {
         block_element = col()

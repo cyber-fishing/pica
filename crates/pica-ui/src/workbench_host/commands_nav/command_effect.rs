@@ -206,6 +206,9 @@ pub(crate) fn dispatch_command_effect(
                 window.sub.toasts.push_info(msg, tx.clock(), Some(tx));
             });
         }
+        CommandEffect::OpenStarterGuide => {
+            open_starter_guide(state, window_key, tx);
+        }
         CommandEffect::OpenCodeLanguagePicker => {
             open_code_lang_popover_at_caret(state, window_key, tx);
         }
@@ -387,6 +390,35 @@ fn dispatch_split_right(state: &mut WorkbenchState, key: &str, tx: &mut Tx) {
     {
         split_tab_right(state, key, w.sub.dock.active_pane, &tab, tx);
     }
+}
+
+/// Opens (creating if absent) the interactive starter guide note inside the active workspace.
+pub(crate) fn open_starter_guide(state: &mut WorkbenchState, window_key: &str, tx: &mut Tx) {
+    if !state.is_workspace_session(window_key) {
+        state.toast_info(
+            window_key,
+            crate::i18n::tr("welcome.open_workspace_hint"),
+            tx,
+        );
+        return;
+    }
+    let filename = crate::starter_guide::INTERACTIVE_STARTER_GUIDE_FILENAME;
+    let abs_path = state.workspace.root().join(filename);
+    if !abs_path.exists() {
+        let is_zh = state.app.locale.tag().starts_with("zh");
+        let content = crate::starter_guide::starter_guide_markdown(is_zh);
+        if let Err(err) = std::fs::write(&abs_path, content) {
+            state.toast_error(
+                window_key,
+                format!("Failed to create {filename}: {err}"),
+                tx,
+            );
+            return;
+        }
+    }
+    let _ = crate::workbench_host::open_workspace_path_interactive(
+        state, window_key, filename, false, tx,
+    );
 }
 
 /// Toggles the persistent Agent/MCP Read-Only Safety Lock (`settings.mcp.write_mode`),
