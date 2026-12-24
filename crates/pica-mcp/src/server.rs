@@ -265,6 +265,15 @@ impl McpServer {
         self.cow.discard(branch_id)
     }
 
+    fn doc_gate(&mut self) -> DocGate<'_> {
+        DocGate::new(
+            &mut self.workspace,
+            &mut self.ledger,
+            &mut self.cache,
+            &*self.export,
+        )
+    }
+
     /// Runs a registered tool inside a freshly constructed [`crate::tools::ToolContext`],
     /// recording resulting CoW base snapshots and live Agent changes.
     pub(crate) fn run_tool_in_context(
@@ -277,7 +286,11 @@ impl McpServer {
     ) -> Result<Value, crate::error::ToolError> {
         let mut agent_changes = Vec::new();
         let mut new_base_snapshots = Vec::new();
-        let cow_hist = (effective_mode == WriteMode::InlineReview).then_some(&self.cow_history);
+        let cow_hist = matches!(
+            effective_mode,
+            WriteMode::InlineReview | WriteMode::AutoApply
+        )
+        .then_some(&self.cow_history);
         let mut context = crate::tools::ToolContext {
             gate: DocGate::new(
                 &mut self.workspace,
@@ -285,7 +298,8 @@ impl McpServer {
                 &mut self.cache,
                 &*self.export,
             )
-            .with_cow_history(cow_hist),
+            .with_cow_history(cow_hist)
+            .with_cow_caller(effective_client, effective_mode == WriteMode::InlineReview),
             mode: effective_mode,
             client: effective_client,
             owner: crate::identity::ProposalOwner {
@@ -305,7 +319,8 @@ impl McpServer {
         };
         let res = crate::tools::run(&*self.tools[tool_index], &mut context, arguments);
         for (path, rev, text) in new_base_snapshots {
-            self.cow_history.record(&path, rev, text);
+            self.cow_history
+                .record_by(&path, rev, text, Some(effective_client.to_owned()));
         }
         self.record_agent_changes(agent_changes);
         self.tidy();
@@ -521,12 +536,7 @@ impl McpServer {
         }
         if let Some(action) = updated_action {
             let review = {
-                let mut gate = DocGate::new(
-                    &mut self.workspace,
-                    &mut self.ledger,
-                    &mut self.cache,
-                    &*self.export,
-                );
+                let mut gate = self.doc_gate();
                 crate::proposal::ProposalReview::capture(&mut gate, &action)?
             };
             if let Some(proposal) = self.proposals.get_mut(id) {
@@ -596,12 +606,7 @@ impl McpServer {
         };
         let mut changes = Vec::new();
         let outcome = {
-            let mut gate = DocGate::new(
-                &mut self.workspace,
-                &mut self.ledger,
-                &mut self.cache,
-                &*self.export,
-            );
+            let mut gate = self.doc_gate();
             crate::policy::apply(&mut gate, &client, &single_action, &mut changes)?
         };
         self.record_agent_changes(changes);
@@ -680,15 +685,8 @@ impl McpServer {
             return Ok((outcome, true));
         }
         if let Some(action) = next_action {
-            let review = {
-                let mut gate = DocGate::new(
-                    &mut self.workspace,
-                    &mut self.ledger,
-                    &mut self.cache,
-                    &*self.export,
-                );
-                crate::proposal::ProposalReview::capture(&mut gate, &action)?
-            };
+            let mut gate = self.doc_gate();
+            let review = crate::proposal::ProposalReview::capture(&mut gate, &action)?;
             if let Some(proposal) = self.proposals.get_mut(id) {
                 proposal.review = review;
             }

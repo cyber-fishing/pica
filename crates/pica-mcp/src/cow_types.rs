@@ -135,17 +135,30 @@ pub struct CowMergeReport {
 /// for automatic concurrent multi-agent 3-way merge.
 #[derive(Debug, Default)]
 pub struct CowBaseHistory {
-    snapshots: HashMap<WorkspacePath, VecDeque<(RevisionToken, String)>>,
+    snapshots: HashMap<WorkspacePath, VecDeque<(RevisionToken, String, Option<String>)>>,
 }
 
 impl CowBaseHistory {
     /// Records a pre-Agent canonical document snapshot for `(path, revision)`.
     pub fn record(&mut self, path: &WorkspacePath, revision: RevisionToken, text: String) {
+        self.record_by(path, revision, text, None);
+    }
+
+    /// Records a pre-Agent snapshot attributed to `writer_client` so `AutoApply`
+    /// can auto-merge concurrent edits from distinct Agents while preserving
+    /// single-client optimistic concurrency checks.
+    pub fn record_by(
+        &mut self,
+        path: &WorkspacePath,
+        revision: RevisionToken,
+        text: String,
+        writer_client: Option<String>,
+    ) {
         let queue = self.snapshots.entry(path.clone()).or_default();
-        if queue.iter().any(|(rev, _)| *rev == revision) {
+        if queue.iter().any(|(rev, _, _)| *rev == revision) {
             return;
         }
-        queue.push_back((revision, text));
+        queue.push_back((revision, text, writer_client));
         while queue.len() > MAX_BASE_SNAPSHOTS_PER_DOC {
             queue.pop_front();
         }
@@ -157,8 +170,36 @@ impl CowBaseHistory {
         self.snapshots
             .get(path)?
             .iter()
-            .find(|(rev, _)| *rev == revision)
-            .map(|(_, text)| text.as_str())
+            .find(|(rev, _, _)| *rev == revision)
+            .map(|(_, text, _)| text.as_str())
+    }
+
+    /// Looks up a snapshot for `caller_client`; when `allow_same_client` is `false`,
+    /// ignores snapshots written by the exact same client (preserving optimistic
+    /// concurrency for single-client retries in `AutoApply`).
+    #[must_use]
+    pub fn get_for_client(
+        &self,
+        path: &WorkspacePath,
+        revision: RevisionToken,
+        caller_client: Option<&str>,
+        allow_same_client: bool,
+    ) -> Option<&str> {
+        self.snapshots
+            .get(path)?
+            .iter()
+            .find_map(|(rev, text, writer)| {
+                if *rev != revision {
+                    return None;
+                }
+                if !allow_same_client
+                    && let (Some(w), Some(c)) = (writer.as_deref(), caller_client)
+                    && w == c
+                {
+                    return None;
+                }
+                Some(text.as_str())
+            })
     }
 }
 

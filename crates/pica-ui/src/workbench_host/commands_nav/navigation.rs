@@ -236,18 +236,6 @@ pub(in crate::workbench_host) fn open_singleton_surface(
     });
 }
 
-/// Opens the batch Agent Review Center overview surface directly, bypassing the
-/// single-file inline-review shortcut when the user wants the multi-file overview.
-pub(crate) fn open_review_center_overview(state: &mut WorkbenchState, window_key: &str) {
-    open_singleton_surface(
-        state,
-        window_key,
-        ActiveSurface::Review,
-        PaneTab::Review,
-        false,
-    );
-}
-
 /// Updates the current [`NavPlace`] entry in `dock.history` with the live caret
 /// offset / PDF page / Folder Browser place before navigating away so
 /// Back/Forward restores exact reading & editing state (#544).

@@ -4,6 +4,7 @@ mod cli_proposals;
 mod cli_router;
 mod cli_ui;
 mod inline_review;
+mod inline_review_flow;
 mod save_effects;
 
 use pica_editor::ProjectionPolicy;
@@ -21,13 +22,20 @@ pub(crate) use self::cli_router::{
 };
 pub(in crate::workbench_host) use self::inline_review::sync_windows_after_inline_review;
 pub(crate) use self::inline_review::{
-    inline_review_decide_all_proposals, inline_review_decide_proposal,
-    inline_review_decide_proposal_edit, inline_review_discard_cow_branches, inline_review_keep_all,
-    inline_review_keep_file, inline_review_keep_hunks, inline_review_merge_cow_branches,
-    inline_review_navigate, inline_review_resolve_conflict, inline_review_revert_all,
-    inline_review_revert_hunks, inline_review_set_mode_and_center, inline_review_toggle_overflow,
-    inline_review_toggle_source_mode, inline_review_toggle_unchanged,
-    invalidate_tracked_dependents,
+    inline_review_decide_proposal_edit, inline_review_navigate, inline_review_set_mode_and_center,
+    inline_review_toggle_overflow, inline_review_toggle_source_mode,
+    inline_review_toggle_unchanged, invalidate_tracked_dependents,
+};
+#[cfg(test)]
+pub(crate) use self::inline_review::{
+    inline_review_keep_all, inline_review_merge_cow_branches, inline_review_resolve_conflict,
+};
+pub(crate) use self::inline_review_flow::{
+    inline_review_decide_active_and_advance, inline_review_decide_all_unified,
+    inline_review_decide_file_unified, inline_review_decide_proposal_and_advance,
+    inline_review_exit_nav_focus, inline_review_focus_target, inline_review_jump_to_file,
+    inline_review_keep_hunks_and_advance, inline_review_resolve_conflict_and_advance,
+    inline_review_revert_hunks_and_advance, inline_review_toggle_compare_expanded,
 };
 pub(in crate::workbench_host) use self::save_effects::media_collect_completion_toast;
 pub(crate) use self::save_effects::{

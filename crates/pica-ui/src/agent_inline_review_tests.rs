@@ -492,10 +492,14 @@ fn unified_cow_merge_and_in_place_conflict_resolution_render_inside_live_editor(
     });
     rt.settle();
 
-    // Unified top review bar shows CoW merge/discard controls right inside the editor.
+    // Unified single-line top review bar exposes Change List + unified Discard/Accept all
+    // without manual CoW branch merge/discard jargon (#585 §3).
     assert!(rt.has_key("agent-inline-review-bar"));
-    assert!(rt.has_key("agent-cow-merge-all"));
-    assert!(rt.has_key("agent-cow-discard-all"));
+    assert!(rt.has_key("agent-review-changes-trigger"));
+    assert!(rt.has_key("agent-inline-keep-all"));
+    assert!(rt.has_key("agent-inline-revert-all"));
+    assert!(!rt.has_key("agent-cow-merge-all"));
+    assert!(!rt.has_key("agent-cow-discard-all"));
     assert_eq!(
         rt.state.unified_review_pending_count(rt.main_win()),
         2,
@@ -1466,4 +1470,234 @@ fn multi_block_rendered_visual_diff_math_collapse_toggle_per_block_and_layout_au
         mid_doc.contains("当前状态"),
         "undecided sibling table block must remain unchanged in the live document"
     );
+}
+
+#[test]
+fn issue_585_unified_review_bar_change_list_focus_only_auto_advance_reading_and_human_takeover() {
+    use crate::layout_audit::audit_runtime;
+    use crate::state::{MAIN_WINDOW_KEY, WindowHost as _};
+    use crate::test_support::TestWorkbench;
+    use pica_editor::ProjectionPolicy;
+
+    let doc_a = "# Guide\n\n第一段用于验证轻度修改的文中修订效果，保持原始语序与排版。\n\n第二段完全不同的旧文案将被整段重写为全新的架构说明内容。\n";
+    let doc_b = "# Notes\n\n另一份文档里的待审段落内容。\n";
+
+    let mut rt = TestWorkbench::new()
+        .with_files(&[("a.md", doc_a), ("b.md", doc_b)])
+        .open_markdown("a.md")
+        .live()
+        .boot((1280.0, 820.0), false);
+
+    // 1. Light prose edit (< 40%) + heavy rewrite (>= 40%) on a.md, plus 1 edit on b.md.
+    rt.apply_mcp_inline_edits(
+        "claude",
+        &[
+            ("a.md", "文中修订效果", "智能文中修订效果"),
+            (
+                "a.md",
+                "第二段完全不同的旧文案将被整段重写为全新的架构说明内容。",
+                "彻底重写后的架构总结：单行审阅条、零卡片边框与跨文件自动推进全部就位。",
+            ),
+            ("b.md", "待审段落内容", "已润色段落内容"),
+        ],
+    );
+    rt.settle();
+
+    // Focus-only controls (#585 §4): 2 hunks on a.md, ONLY the active hunk shows action buttons!
+    assert_eq!(rt.state.app.inline_review.total_count(), 3);
+    let action_rows = rt.keys_with_prefix("agent-hunk-actions-");
+    assert_eq!(
+        action_rows.len(),
+        1,
+        "only the active focused hunk should show action controls, got {action_rows:?}"
+    );
+    audit_runtime(&rt).assert_clean("issue-585-editorial-light-and-heavy");
+
+    // 2. Open Change List dropdown (`agent-review-changes-trigger`) -> lists both files cleanly!
+    rt.click_settle("agent-review-changes-trigger");
+    assert!(rt.has_key("agent-review-changes-popover"));
+    assert!(rt.has_key("agent-review-change-file-0"));
+    assert!(rt.has_key("agent-review-change-file-1"));
+    audit_runtime(&rt).assert_clean("issue-585-change-list-popover");
+
+    // Jump to b.md directly from the Change List dropdown.
+    rt.click_settle("agent-review-change-file-1");
+    assert!(!rt.has_key("agent-review-changes-popover"));
+    let active_path = rt
+        .state
+        .active_doc_id(MAIN_WINDOW_KEY)
+        .and_then(|id| rt.state.workspace.document_path(id))
+        .map(|p| p.as_str().to_owned());
+    assert_eq!(active_path.as_deref(), Some("b.md"));
+
+    // 3. Reading-mode decision (#585 §5.3): switch b.md to Reading projection, then click Discard ->
+    //    MUST revert b.md AND auto-advance back to a.md!
+    rt.update(|s, _| {
+        s.route(MAIN_WINDOW_KEY, |w| {
+            w.set_projection(ProjectionPolicy::Reading);
+        });
+    });
+    rt.settle();
+    let revert_b = rt
+        .keys_with_prefix("agent-hunk-revert-")
+        .into_iter()
+        .next()
+        .expect("discard button must stay enabled in Reading projection");
+    rt.click_settle(&revert_b);
+    assert_eq!(
+        rt.state.app.inline_review.total_count(),
+        2,
+        "Discard in Reading mode must NOT be silently ignored"
+    );
+    let b_id = rt
+        .state
+        .workspace
+        .find_open(&rt.state.workspace.resolve("b.md").unwrap())
+        .unwrap();
+    assert!(
+        rt.state
+            .workspace
+            .document(b_id)
+            .unwrap()
+            .text()
+            .to_string()
+            .contains("待审段落内容"),
+        "discarded hunk in Reading mode must restore original text"
+    );
+    // Auto-advance switched back to a.md automatically!
+    let jumped_back = rt
+        .state
+        .active_doc_id(MAIN_WINDOW_KEY)
+        .and_then(|id| rt.state.workspace.document_path(id))
+        .map(|p| p.as_str().to_owned());
+    assert_eq!(jumped_back.as_deref(), Some("a.md"));
+
+    // 4. Heavy rewrite Compare toggle (`agent-hunk-compare-toggle-*`) and Clean Preview mode.
+    rt.click_settle("agent-inline-next");
+    let cmp_key = rt
+        .keys_with_prefix("agent-hunk-compare-toggle-")
+        .into_iter()
+        .next()
+        .expect("Compare original toggle on focused hunk");
+    rt.click_settle(&cmp_key);
+    audit_runtime(&rt).assert_clean("issue-585-compare-original-expanded");
+    rt.click_settle("agent-inline-mode-clean");
+    assert!(
+        rt.keys_with_prefix("agent-hunk-actions-").is_empty(),
+        "Clean Preview must hide all review controls on blocks"
+    );
+    audit_runtime(&rt).assert_clean("issue-585-clean-preview");
+    rt.click_settle("agent-inline-mode-inline");
+
+    // 5. Human-edit takeover (#585 §5.3): typing directly inside hunk #1's block converges ONLY hunk #1,
+    //    leaving hunk #2 in the second paragraph pending!
+    let a_id = rt.state.active_doc_id(MAIN_WINDOW_KEY).unwrap();
+    rt.update(|s, _| {
+        let (h1_start, rev) = {
+            let doc = s.workspace.document(a_id).unwrap();
+            let snaps = s.app.inline_review.snapshots_for_doc(a_id, doc);
+            assert_eq!(snaps.len(), 2);
+            (snaps[0].range.start, doc.revision())
+        };
+        s.route(MAIN_WINDOW_KEY, |w| {
+            w.select_buffer_range(h1_start..h1_start, false);
+        });
+        let pid = s
+            .windows
+            .get(MAIN_WINDOW_KEY)
+            .and_then(|w| w.active_pane_id(a_id));
+        let edit_tx = Transaction::new(vec![TextEdit::insert(h1_start, "人工微调")])
+            .with_origin(TransactionOrigin::User)
+            .with_undo_policy(UndoPolicy::Boundary);
+        let doc_mut = s.workspace.document_mut(a_id).unwrap();
+        doc_mut
+            .commit(pid, &edit_tx, Some(rev), Timestamp::from_millis(99))
+            .unwrap();
+        s.app
+            .inline_review
+            .note_user_edit_in_pane(a_id, s.workspace.document_mut(a_id), pid);
+    });
+    rt.settle();
+    assert_eq!(
+        rt.state.app.inline_review.total_count(),
+        1,
+        "editing inside hunk #1 must converge ONLY hunk #1 and keep hunk #2 pending"
+    );
+
+    // 6. Keyboard flow (#585 §5.2): Alt+Enter accepts the remaining hunk and dismisses the review bar!
+    rt.update(|s, tx| {
+        assert!(
+            crate::workbench_host::inline_review_decide_active_and_advance(
+                s,
+                MAIN_WINDOW_KEY,
+                true,
+                tx,
+            )
+        );
+    });
+    rt.settle();
+    assert_eq!(rt.state.app.inline_review.total_count(), 0);
+    assert!(!rt.has_key("agent-inline-review-bar"));
+}
+
+#[test]
+fn issue_585_auto_apply_concurrent_distinct_agents_auto_3way_merge() {
+    let dir = tempfile::tempdir().unwrap();
+    let initial = "# Plan\n\n## Alpha\n\nOld alpha.\n\n## Beta\n\nOld beta.\n";
+    std::fs::write(dir.path().join("plan.md"), initial).unwrap();
+    let ws = WorkspaceSession::open_unwatched(dir.path(), WorkspaceConfig::default()).unwrap();
+    let mut server = McpServer::new(
+        ws,
+        ServerConfig {
+            mode: WriteMode::AutoApply,
+            ..ServerConfig::default()
+        },
+    );
+
+    let r0 = server
+        .execute_command("Claude", "doc_read", json!({ "path": "plan.md" }), None)
+        .unwrap()["revision"]
+        .as_u64()
+        .unwrap();
+
+    // Agent A updates Alpha at r0 (persisted directly in AutoApply).
+    let res_a = server
+        .execute_command(
+            "Claude",
+            "doc_edit_section",
+            json!({
+                "path": "plan.md",
+                "expected_revision": r0,
+                "section_slug": "alpha",
+                "mode": "replace",
+                "markdown": "## Alpha\n\nNew alpha by Claude.",
+            }),
+            None,
+        )
+        .unwrap();
+    assert_eq!(res_a["saved"], true);
+
+    // Distinct Agent B concurrently updates Beta using the same base revision r0 ->
+    // seamlessly 3-way CoW auto-merges and saves cleanly without RevisionConflict!
+    let res_b = server
+        .execute_command(
+            "Codex",
+            "doc_edit_section",
+            json!({
+                "path": "plan.md",
+                "expected_revision": r0,
+                "section_slug": "beta",
+                "mode": "replace",
+                "markdown": "## Beta\n\nNew beta by Codex.",
+            }),
+            None,
+        )
+        .unwrap();
+    assert_eq!(res_b["status"], "cow_auto_merged");
+    assert_eq!(res_b["clean"], true);
+    assert_eq!(res_b["saved"], true);
+
+    let on_disk = std::fs::read_to_string(dir.path().join("plan.md")).unwrap();
+    assert!(on_disk.contains("New alpha by Claude."));
+    assert!(on_disk.contains("New beta by Codex."));
 }

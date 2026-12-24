@@ -243,8 +243,69 @@ pub(super) fn command_key_capture(
         crate::keybindings::ChordMatch::None => {}
     }
 
-    // 2. Non-primary global navigation / rename keys.
+    // 2. Non-primary global navigation / review flow / rename keys.
     if !primary && !event.mods.cmd && !event.mods.ctrl && !event.mods.logo {
+        // Unified Agent Review keyboard flow (#585 §5.2):
+        // - Alt+Down / Alt+Up: next / previous pending change (cross-file + center-scroll)
+        // - Alt+Enter: Accept active pending change & auto-advance
+        // - Alt+Backspace: Discard active pending change & auto-advance
+        // - Esc: exit review nav focus back to editor typing without dropping pending items
+        let no_blocking_modal = state
+            .windows
+            .get(&key)
+            .is_some_and(|w| crate::ui_layers::resolve_active_modal(state, w, &key).is_none());
+        if no_blocking_modal && crate::view::should_show_unified_review_bar(state) {
+            if event.mods.alt && !event.mods.shift {
+                match event.key {
+                    Key::Down => {
+                        if !tx.key_repeat() {
+                            let _ = crate::workbench_host::inline_review_navigate(
+                                state, &key, true, tx,
+                            );
+                        }
+                        return true;
+                    }
+                    Key::Up => {
+                        if !tx.key_repeat() {
+                            let _ = crate::workbench_host::inline_review_navigate(
+                                state, &key, false, tx,
+                            );
+                        }
+                        return true;
+                    }
+                    Key::Enter => {
+                        if !tx.key_repeat() {
+                            let _ = crate::workbench_host::inline_review_decide_active_and_advance(
+                                state, &key, true, tx,
+                            );
+                        }
+                        return true;
+                    }
+                    Key::Backspace => {
+                        if !tx.key_repeat() {
+                            let _ = crate::workbench_host::inline_review_decide_active_and_advance(
+                                state, &key, false, tx,
+                            );
+                        }
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
+            if !event.mods.alt
+                && !event.mods.shift
+                && event.key == Key::Escape
+                && state.app.inline_review.has_active_nav_focus()
+                && state.windows.get(&key).is_some_and(|w| {
+                    !w.find.is_open()
+                        && crate::ui_layers::resolve_active_popover(state, w, &key).is_none()
+                })
+                && crate::workbench_host::inline_review_exit_nav_focus(state, &key, tx)
+            {
+                return true;
+            }
+        }
+
         // Alt+Left / Alt+Right navigate history on Linux/Windows only (macOS uses Option+Arrow for word motion).
         #[cfg(not(target_os = "macos"))]
         if event.mods.alt && !event.mods.shift && !tx.text_focused() {

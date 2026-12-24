@@ -10,10 +10,11 @@ pub(in crate::view) fn wrap_block_with_merge_conflicts(
     ctx: &BlockRenderCtx<'_>,
     block_el: El,
     conflicts: &[&crate::agent_inline_review::InlineConflictSnapshot],
-    is_read_only: bool,
+    _is_read_only: bool,
     theme: WorkbenchTheme,
 ) -> El {
     let key_prefix = ctx.key_prefix;
+    let wk = ctx.wk;
     let env = super::visual_diff_islands::VisualDiffEnv {
         host: ctx.host,
         sheet: &ctx.sheet,
@@ -74,16 +75,17 @@ pub(in crate::view) fn wrap_block_with_merge_conflicts(
                     crate::i18n::tr("review.conflict_keep_ours"),
                     crate::ui_kit::Tone::Subtle,
                     false,
-                    is_read_only,
+                    false,
                     theme,
-                    move |s: &mut WorkbenchState, tx| {
-                        tx.instant();
-                        let _ = crate::workbench_host::inline_review_resolve_conflict(
+                    wk.on_tx(move |s, k, tx| {
+                        let _ = crate::workbench_host::inline_review_resolve_conflict_and_advance(
                             s,
+                            k,
                             cid,
                             pica_mcp::MergeChoice::KeepOurs,
+                            tx,
                         );
-                    },
+                    }),
                 )
                 .h(20.0)
                 .preserve_focus_on_press(true),
@@ -100,16 +102,17 @@ pub(in crate::view) fn wrap_block_with_merge_conflicts(
                     label,
                     crate::ui_kit::Tone::Primary,
                     true,
-                    is_read_only,
+                    false,
                     theme,
-                    move |s: &mut WorkbenchState, tx| {
-                        tx.instant();
-                        let _ = crate::workbench_host::inline_review_resolve_conflict(
+                    wk.on_tx(move |s, k, tx| {
+                        let _ = crate::workbench_host::inline_review_resolve_conflict_and_advance(
                             s,
+                            k,
                             cid,
                             pica_mcp::MergeChoice::TakeVariant { branch_id: bid },
+                            tx,
                         );
-                    },
+                    }),
                 )
                 .h(20.0)
                 .preserve_focus_on_press(true),
@@ -121,16 +124,17 @@ pub(in crate::view) fn wrap_block_with_merge_conflicts(
                 crate::i18n::tr("review.conflict_keep_both"),
                 crate::ui_kit::Tone::Subtle,
                 false,
-                is_read_only,
+                false,
                 theme,
-                move |s: &mut WorkbenchState, tx| {
-                    tx.instant();
-                    let _ = crate::workbench_host::inline_review_resolve_conflict(
+                wk.on_tx(move |s, k, tx| {
+                    let _ = crate::workbench_host::inline_review_resolve_conflict_and_advance(
                         s,
+                        k,
                         cid,
                         pica_mcp::MergeChoice::KeepBoth,
+                        tx,
                     );
-                },
+                }),
             )
             .h(20.0)
             .preserve_focus_on_press(true),
@@ -232,97 +236,4 @@ pub(in crate::view) fn wrap_block_with_merge_conflicts(
         wrap = wrap.child(panel);
     }
     wrap.child(block_el)
-}
-
-/// Appends unified CoW branch (`Merge` / `Discard`) and pending structural
-/// proposal (`Accept all` / `Reject all`) chips into the editor's single top
-/// review bar.
-pub(in crate::view) fn append_unified_cow_and_proposal_actions(
-    mut actions: El,
-    wk: &WinKey,
-    cow_branches: usize,
-    pending_proposals: usize,
-    theme: WorkbenchTheme,
-) -> El {
-    if cow_branches > 0 {
-        let wk_merge = wk.clone();
-        actions = actions
-            .child(
-                crate::ui_kit::action_chip_tx(
-                    "agent-cow-discard-all",
-                    crate::i18n::tr("review.cow_discard_all"),
-                    crate::ui_kit::Tone::Danger,
-                    false,
-                    false,
-                    theme,
-                    |s: &mut WorkbenchState, tx| {
-                        tx.instant();
-                        let _ = crate::workbench_host::inline_review_discard_cow_branches(s);
-                    },
-                )
-                .h(26.0)
-                .radius(6.0)
-                .preserve_focus_on_press(true),
-            )
-            .child(
-                crate::ui_kit::action_chip_tx(
-                    "agent-cow-merge-all",
-                    crate::i18n::tr("review.cow_merge_all"),
-                    crate::ui_kit::Tone::Primary,
-                    true,
-                    false,
-                    theme,
-                    wk_merge.on_tx(|s, k, tx| {
-                        tx.instant();
-                        let _ = crate::workbench_host::inline_review_merge_cow_branches(s, k, tx);
-                    }),
-                )
-                .h(26.0)
-                .radius(6.0)
-                .preserve_focus_on_press(true),
-            );
-    }
-    if pending_proposals > 0 {
-        let (wk_rej, wk_acc) = (wk.clone(), wk.clone());
-        actions = actions
-            .child(
-                crate::ui_kit::action_chip_tx(
-                    "agent-inline-reject-proposals",
-                    crate::i18n::tr("review.reject_all"),
-                    crate::ui_kit::Tone::Danger,
-                    false,
-                    false,
-                    theme,
-                    wk_rej.on_tx(|s, k, tx| {
-                        tx.instant();
-                        let _ = crate::workbench_host::inline_review_decide_all_proposals(
-                            s, k, false, tx,
-                        );
-                    }),
-                )
-                .h(26.0)
-                .radius(6.0)
-                .preserve_focus_on_press(true),
-            )
-            .child(
-                crate::ui_kit::action_chip_tx(
-                    "agent-inline-accept-proposals",
-                    crate::i18n::tr("review.accept_all"),
-                    crate::ui_kit::Tone::Primary,
-                    true,
-                    false,
-                    theme,
-                    wk_acc.on_tx(|s, k, tx| {
-                        tx.instant();
-                        let _ = crate::workbench_host::inline_review_decide_all_proposals(
-                            s, k, true, tx,
-                        );
-                    }),
-                )
-                .h(26.0)
-                .radius(6.0)
-                .preserve_focus_on_press(true),
-            );
-    }
-    actions
 }

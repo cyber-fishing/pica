@@ -262,6 +262,191 @@ impl InlineReviewStore {
         all
     }
 
+    /// Active navigation target currently focused in the unified review flow.
+    #[must_use]
+    pub(crate) fn active_target(&self) -> Option<ReviewNavTarget> {
+        self.active_nav_target()
+    }
+
+    /// Returns `true` when the user is actively focusing a review target.
+    #[must_use]
+    pub(crate) const fn has_active_nav_focus(&self) -> bool {
+        self.nav_cursor_visited
+            && (self.active_hunk_id.is_some()
+                || self.active_conflict_id.is_some()
+                || self.active_proposal_target.is_some())
+    }
+
+    /// Explicitly focuses one review target (e.g. clicking a pending block or
+    /// selecting a file from the Change List dropdown).
+    pub(crate) fn focus_target(&mut self, target: ReviewNavTarget) {
+        match target {
+            ReviewNavTarget::Hunk(id) => {
+                self.active_hunk_id = Some(id);
+                self.active_conflict_id = None;
+                self.active_proposal_target = None;
+            }
+            ReviewNavTarget::Conflict(id) => {
+                self.active_conflict_id = Some(id);
+                self.active_hunk_id = None;
+                self.active_proposal_target = None;
+            }
+            prop @ (ReviewNavTarget::ProposalEdit { .. } | ReviewNavTarget::ProposalFile(_)) => {
+                self.active_proposal_target = Some(prop);
+                self.active_hunk_id = None;
+                self.active_conflict_id = None;
+            }
+        }
+        self.nav_cursor_visited = true;
+        self.generation = self.generation.saturating_add(1);
+    }
+
+    /// Exits review navigation focus (`Esc`) while preserving all pending items (#585 §5.2).
+    pub(crate) fn exit_nav_focus(&mut self) -> bool {
+        let had = self.has_active_nav_focus();
+        self.nav_cursor_visited = false;
+        self.active_hunk_id = None;
+        self.active_conflict_id = None;
+        self.active_proposal_target = None;
+        if had {
+            self.generation = self.generation.saturating_add(1);
+        }
+        had
+    }
+
+    /// Picks the next remaining pending review target after one item was decided,
+    /// staying inside `active_doc` first and rolling into the next pending file
+    /// when `active_doc` has no remaining changes (#585 §5.1).
+    pub(crate) fn advance_to_next_remaining(
+        &mut self,
+        workspace: &crate::ipc_mcp_host::LiveWorkspace,
+        active_doc: Option<DocumentId>,
+    ) -> Option<ReviewNavDestination> {
+        let all = self.collect_nav_entries(workspace, active_doc);
+        let chosen = if let Some(cur) = self.active_nav_target() {
+            all.iter()
+                .find(|entry| entry.target == cur)
+                .or_else(|| all.first())
+                .cloned()
+        } else {
+            all.first().cloned()
+        };
+        let Some(dest) = chosen else {
+            self.active_hunk_id = None;
+            self.active_conflict_id = None;
+            self.active_proposal_target = None;
+            self.nav_cursor_visited = false;
+            return None;
+        };
+        self.focus_target(dest.target);
+        Some(dest)
+    }
+
+    /// Unified per-file summary for the single-line Review Bar's Change List dropdown:
+    /// merges inline hunks, merge conflicts, and staged text-edit proposals per file.
+    #[must_use]
+    pub(crate) fn unified_file_changes(
+        &self,
+        workspace: &crate::ipc_mcp_host::LiveWorkspace,
+    ) -> Vec<UnifiedFileChangeEntry> {
+        let mut by_path: BTreeMap<WorkspacePath, UnifiedFileChangeEntry> = BTreeMap::new();
+        for entry in self.collect_nav_entries(workspace, None) {
+            if matches!(entry.target, ReviewNavTarget::ProposalFile(_)) {
+                continue;
+            }
+            let item =
+                by_path
+                    .entry(entry.path.clone())
+                    .or_insert_with(|| UnifiedFileChangeEntry {
+                        path: entry.path.clone(),
+                        document: entry.document,
+                        change_count: 0,
+                        hunk_count: 0,
+                        conflict_count: 0,
+                        proposal_ids: Vec::new(),
+                        first_target: entry.target,
+                        first_range: entry.range.clone(),
+                    });
+            if item.document.is_none() {
+                item.document = entry.document;
+            }
+            item.change_count += 1;
+            match entry.target {
+                ReviewNavTarget::Hunk(_) => item.hunk_count += 1,
+                ReviewNavTarget::Conflict(_) => item.conflict_count += 1,
+                ReviewNavTarget::ProposalEdit { proposal_id, .. } => {
+                    if !item.proposal_ids.contains(&proposal_id) {
+                        item.proposal_ids.push(proposal_id);
+                    }
+                }
+                ReviewNavTarget::ProposalFile(_) => {}
+            }
+        }
+        by_path.into_values().collect()
+    }
+
+    pub(super) fn note_user_edit_inner(
+        &mut self,
+        doc_id: DocumentId,
+        mut doc: Option<&mut DocumentSession>,
+        edited_range: Option<Range<BufferOffset>>,
+    ) {
+        let mut had_hunk = false;
+        let mut converged_any = false;
+        let mut remaining = Vec::with_capacity(self.hunks.len());
+        for mut hunk in self.hunks.drain(..) {
+            if hunk.document != doc_id {
+                remaining.push(hunk);
+                continue;
+            }
+            had_hunk = true;
+            let mut take_over = false;
+            if let Some(session) = doc.as_deref()
+                && let Some(sel) = session.tracked(hunk.track)
+            {
+                let cur = sel.primary().range();
+                let current_text = session.text().slice(cur.clone()).into_owned();
+                let text_mutated = current_text != hunk.after_text;
+                let same_edited_block = edited_range.as_ref().is_some_and(|ed| {
+                    let syntax = session.syntax();
+                    let hunk_blk = syntax.top_level_index_at(cur.start);
+                    let edit_blk = syntax.top_level_index_at(ed.start);
+                    (hunk_blk.is_some() && hunk_blk == edit_blk)
+                        || (cur.start <= ed.end && ed.start <= cur.end)
+                });
+                if text_mutated || same_edited_block {
+                    take_over = true;
+                } else {
+                    hunk.last_range = cur;
+                    hunk.after_text = current_text;
+                }
+            }
+            if take_over {
+                converged_any = true;
+                if let Some(session) = doc.as_deref_mut() {
+                    session.untrack(hunk.track);
+                }
+                if self.active_hunk_id == Some(hunk.id) {
+                    self.active_hunk_id = None;
+                    self.nav_cursor_visited = false;
+                }
+            } else {
+                remaining.push(hunk);
+            }
+        }
+        self.hunks = remaining;
+        if had_hunk {
+            self.docs_had_user_draft.insert(doc_id);
+        }
+        if converged_any {
+            if self.active_hunk_id.is_none() {
+                self.active_hunk_id = self.hunks.first().map(|h| h.id);
+            }
+            self.inserted_ranges_cache.borrow_mut().clear();
+            self.generation = self.generation.saturating_add(1);
+        }
+    }
+
     fn active_nav_target(&self) -> Option<ReviewNavTarget> {
         if let Some(cid) = self.active_conflict_id {
             Some(ReviewNavTarget::Conflict(cid))
@@ -324,25 +509,7 @@ impl InlineReviewStore {
             }
         };
         let target = all[next_idx].clone();
-        match target.target {
-            ReviewNavTarget::Hunk(id) => {
-                self.active_hunk_id = Some(id);
-                self.active_conflict_id = None;
-                self.active_proposal_target = None;
-            }
-            ReviewNavTarget::Conflict(id) => {
-                self.active_conflict_id = Some(id);
-                self.active_hunk_id = None;
-                self.active_proposal_target = None;
-            }
-            prop @ (ReviewNavTarget::ProposalEdit { .. } | ReviewNavTarget::ProposalFile(_)) => {
-                self.active_proposal_target = Some(prop);
-                self.active_hunk_id = None;
-                self.active_conflict_id = None;
-            }
-        }
-        self.nav_cursor_visited = true;
-        self.generation = self.generation.saturating_add(1);
+        self.focus_target(target.target);
         Some(target)
     }
 

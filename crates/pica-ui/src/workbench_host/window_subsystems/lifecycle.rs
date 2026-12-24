@@ -224,6 +224,7 @@ impl WindowSubsystems {
             slash_menu: crate::slash_menu::SlashMenuState::default(),
             table_menu: TableMenuState::new(),
             projection_menu: None,
+            review_changes_menu_open: false,
             mermaid_zoom: MermaidZoomMap::new(),
             rich_editor: crate::rich_editor::RichBlockEditorState::default(),
             open_menu: None,

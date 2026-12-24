@@ -4,6 +4,7 @@ mod canvas;
 mod chrome;
 mod heights;
 mod popovers;
+mod review_bar;
 mod semantic;
 mod virtualized;
 
@@ -14,13 +15,18 @@ pub(crate) use self::canvas::{document_view, document_view_for_studio_preview};
 #[allow(unused_imports)]
 pub(crate) use self::chrome::projection_control;
 #[allow(unused_imports)]
-pub(super) use self::chrome::{
-    available_frontmatter, build_frontmatter_card, build_inline_review_bar,
-};
+pub(super) use self::chrome::{available_frontmatter, build_frontmatter_card};
 #[allow(unused_imports)]
 pub(super) use self::popovers::{
     make_table_callbacks, open_definition_popover, toggle_definition_popover,
     trailing_caret_element,
+};
+#[allow(unused_imports)]
+pub(super) use self::review_bar::build_inline_review_bar;
+#[allow(unused_imports)]
+pub(crate) use self::review_bar::{
+    REVIEW_CHANGES_POPOVER_KEY, REVIEW_CHANGES_TRIGGER_KEY, build_review_changes_popover_parts,
+    should_show_unified_review_bar,
 };
 #[allow(unused_imports)]
 pub(super) use self::semantic::semantic_document;

@@ -71,6 +71,7 @@ impl WindowSubsystems {
         self.notifications.set_open(false);
         self.table_menu.close();
         self.projection_menu = None;
+        self.review_changes_menu_open = false;
         self.open_menu = None;
         self.open_submenu = None;
     }

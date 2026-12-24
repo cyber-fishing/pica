@@ -22,8 +22,8 @@ use super::editorial_diff::editorial_stacked_diff_el;
 use super::visual_diff_controls::{build_per_block_actions, render_aligned_block_row};
 use super::visual_diff_islands::{DiffSide, VisualDiffEnv, render_single_visual_block};
 
-/// Minimum available width (pt) before `Split` falls back to stacked layout.
-pub(super) const VISUAL_SPLIT_MIN_WIDTH: f32 = 520.0;
+/// Minimum available width (pt) before `Split` falls back to stacked layout (#585 §4).
+pub(super) const VISUAL_SPLIT_MIN_WIDTH: f32 = crate::agent_inline_review::SIDE_BY_SIDE_MIN_WIDTH;
 /// Maximum changed blocks rendered before collapsing the remainder behind an
 /// explicit expand button (never slicing mid-formula).
 const MAX_VISIBLE_CHANGED_BLOCKS: usize = 12;
@@ -44,7 +44,13 @@ pub(super) fn render_visual_proposal_body(
 ) -> El {
     let before_label = crate::i18n::tr("review.inline_before_label");
     let after_label = crate::i18n::tr("review.inline_after_label");
-    let split = mode == InlineDiffViewMode::Split && env.avail_width >= VISUAL_SPLIT_MIN_WIDTH;
+    let viewport_width = env
+        .host
+        .with_window(wk.as_str(), |w| w.sub.viewport_width)
+        .unwrap_or(env.avail_width);
+    let split = mode == InlineDiffViewMode::Split
+        && viewport_width >= crate::agent_inline_review::SIDE_BY_SIDE_VIEWPORT_MIN_WIDTH
+        && env.avail_width >= VISUAL_SPLIT_MIN_WIDTH;
 
     if source_mode {
         let ops = diff_editorial_tokens(&prop.before_text, &prop.after_text);

@@ -179,10 +179,11 @@ fn named_agent_attribution_inline_review_task_center_and_collision_banner() {
     .unwrap();
     settle_math_and_layout(&mut rt);
 
-    // Named attribution in inline-review banner + High risk badge + Task Center actor.
+    // Single-line unified Review Bar (#585 §3) + named attribution on active hunk + Task Center actor.
     assert!(rt.has_key("agent-inline-review-bar"));
-    assert!(has_text(&rt, "Claude Code edited this document"));
-    assert!(has_text(&rt, "High risk"));
+    assert!(rt.has_key("agent-review-changes-trigger"));
+    assert!(has_text(&rt, "1 change"));
+    assert!(has_text(&rt, "Claude Code"));
     let hist = rt.main_win().sub.tasks.history();
     assert!(!hist.is_empty() && task_actor_label(&hist[0].actor).contains("Claude Code"));
     assert!(!rt.has_key("agent-collision-banner"));
@@ -201,10 +202,10 @@ fn named_agent_attribution_inline_review_task_center_and_collision_banner() {
     settle_math_and_layout(&mut rt);
 
     assert!(!rt.has_key("agent-collision-banner"));
-    assert!(has_text(&rt, "Claude Code +1 edited this document"));
+    assert!(has_text(&rt, "2 changes"));
 
     let _zh = enter_locale(&mut rt, Language::SimplifiedChinese);
-    assert!(has_text(&rt, "编辑了此文档"));
+    assert!(has_text(&rt, "2 处改动"));
     assert!(!rt.has_key("agent-collision-banner"));
 }
 
@@ -667,7 +668,9 @@ fn bilingual_theme_and_narrow_layout_audit_zero_violations() {
 
         assert!(
             rt.has_key("agent-inline-review-bar")
-                && rt.has_key("agent-inline-accept-proposals")
+                && rt.has_key("agent-review-changes-trigger")
+                && rt.has_key("agent-inline-keep-all")
+                && rt.has_key("agent-inline-revert-all")
                 && !rt.has_key("agent-collision-banner")
         );
         audit_runtime(&rt).assert_clean(&format!("{label}-inline-collision-locked"));
@@ -690,8 +693,8 @@ fn bilingual_theme_and_narrow_layout_audit_zero_violations() {
         run_effect(&mut rt, CommandEffect::OpenReview);
         assert_eq!(rt.main_win().sub.active_surface, ActiveSurface::Document);
         audit_runtime(&rt).assert_clean(&format!("{label}-unified-inline-proposal"));
-        // Once every pending proposal is resolved, OpenReview opens the audit/history surface.
-        rt.click_settle("agent-inline-reject-proposals");
+        // Once every pending proposal is resolved via unified Discard All, OpenReview opens audit/history.
+        rt.click_settle("agent-inline-revert-all");
         settle_math_and_layout(&mut rt);
         run_effect(&mut rt, CommandEffect::OpenReview);
         assert!(rt.has_key(REVIEW_PAGE_KEY));

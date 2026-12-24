@@ -36,8 +36,7 @@ use crate::rich_islands::math::{
     inline_math_box_sized_mode, inline_math_image_sized_mode, inline_math_spans,
 };
 use crate::rich_islands::media::{
-    MediaCallbacks, handle_media_key, leaf_media_embeds, media_island_view_scoped,
-    rewrite_image_source_width,
+    MediaCallbacks, leaf_media_embeds, media_island_view_scoped, rewrite_image_source_width,
 };
 use crate::rich_islands::mermaid::is_mermaid_language;
 use crate::rich_islands::table::{

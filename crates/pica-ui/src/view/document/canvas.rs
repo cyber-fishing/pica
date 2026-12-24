@@ -3,7 +3,7 @@
 #[allow(unused_imports)]
 use super::super::{blocks::*, chrome_tabs::*, launcher::*, leaves::*, *};
 #[allow(unused_imports)]
-use super::{chrome::*, popovers::*, semantic::*, virtualized::*};
+use super::{chrome::*, popovers::*, review_bar::*, semantic::*, virtualized::*};
 
 /// Returns `true` when incremental CST diff guarantees that none of the
 /// position-bearing metadata cached in [`CachedDocMetadata`] — footnotes,
@@ -646,9 +646,6 @@ fn document_view_inner(
         .fill(theme.paper);
     if is_focused_pane && should_show_unified_review_bar(host) {
         doc_col = doc_col.child(build_inline_review_bar(host, window_key, id, theme));
-        if let Some(strip) = build_staged_file_proposals_strip(host, window_key, theme) {
-            doc_col = doc_col.child(strip);
-        }
     }
     let scroll_pane_el = scroll_viewport
         .scroll_bar_styled(document_scrollbar_style(&kit, theme))
