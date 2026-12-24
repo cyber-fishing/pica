@@ -30,6 +30,10 @@ MAX_IGNORED_SPAWN = 0
 MAX_BACKDROP_BLUR = 0
 MAX_POPOVER_VIBRANCY = 0
 MAX_AI_SPARKLE_ICON = 0
+MAX_RAW_BLOCK_INDEX_CANVAS_KEY = 0
+MAX_SYNC_MATH_IN_BLOCKS = 0
+MAX_SNAPSHOT_CACHE_CLEAR_IN_IPC = 0
+MAX_UNCHECKED_REPLACE_FROM_DISK = 0
 
 TEST_ONLY_DIRS = frozenset({"tests", "benches", "examples", "layout_audit"})
 TEST_ONLY_FILES = frozenset(
@@ -49,6 +53,19 @@ BACKDROP_BLUR_RE = re.compile(r"\.backdrop_blur\s*\(")
 POPOVER_VIBRANCY_RE = re.compile(r"\bSystemMaterial::Popover\b")
 AI_SPARKLE_ICON_RE = re.compile(r"\bglyphs::SPARKLE\b")
 LINE_COMMENT_RE = re.compile(r"//[^\n]*")
+
+# #599 §6.5 static redlines
+RAW_BLOCK_INDEX_KEY_RE = re.compile(
+    r'\bindexed_leaf_key\s*\(|"[^"]*\bvrow-\{[^}]*\}-\{(?:index|block_index|blk_idx)\}"'
+    r'|"[^"]*\bleaf-b\{|\bblock_key\s*\(\s*ctx\.id'
+)
+SYNC_MATH_IN_BLOCKS_RE = re.compile(
+    r"\blookup_immediate\s*\(|\bblock_math_element_styled_immediate\s*\("
+    r"|\bblock_math_preview_immediate\s*\("
+    r"|\binline_math_(?:box|image)_sized_mode\s*\([^;]*,\s*true\s*,?\s*\)"
+)
+SNAPSHOT_CACHE_CLEAR_RE = re.compile(r"snapshot_cache\s*\.\s*borrow_mut\s*\(\s*\)\s*\.\s*clear\s*\(")
+REPLACE_FROM_DISK_RE = re.compile(r"\.\s*replace_from_disk\s*\(")
 
 
 @dataclass(frozen=True)
@@ -167,6 +184,68 @@ def scan_source(rel_path: str, raw_text: str) -> list[Finding]:
                 )
             )
 
+    # #599 §6.5 static redline 1: document canvas modules must use stable_id key constructors.
+    if (
+        "crates/pica-ui/src/view/document/" in rel_path
+        or "crates/pica-ui/src/view/blocks/" in rel_path
+        or "crates/pica-ui/src/view/leaves/" in rel_path
+    ):
+        for m in RAW_BLOCK_INDEX_KEY_RE.finditer(code_only):
+            ln = line_number_at(code_only, m.start())
+            findings.append(
+                Finding(
+                    rule="raw-block-index-canvas-key",
+                    rel_path=rel_path,
+                    line=ln,
+                    snippet=lines[ln - 1].strip() if ln <= len(lines) else "",
+                )
+            )
+
+    # #599 §6.5 static redline 2: zero synchronous RaTeX rasterization in view/blocks/
+    # (except the single active-caret live-edit floating popover in math_wrappers.rs).
+    if "crates/pica-ui/src/view/blocks/" in rel_path and not rel_path.endswith(
+        "math_wrappers.rs"
+    ):
+        for m in SYNC_MATH_IN_BLOCKS_RE.finditer(code_only):
+            ln = line_number_at(code_only, m.start())
+            findings.append(
+                Finding(
+                    rule="sync-math-in-blocks",
+                    rel_path=rel_path,
+                    line=ln,
+                    snippet=lines[ln - 1].strip() if ln <= len(lines) else "",
+                )
+            )
+
+    # #599 §6.5 static redline 3: ipc_save/ must never wipe the entire snapshot_cache.
+    if "crates/pica-ui/src/workbench_host/ipc_save/" in rel_path:
+        for m in SNAPSHOT_CACHE_CLEAR_RE.finditer(code_only):
+            ln = line_number_at(code_only, m.start())
+            findings.append(
+                Finding(
+                    rule="snapshot-cache-clear-in-ipc",
+                    rel_path=rel_path,
+                    line=ln,
+                    snippet=lines[ln - 1].strip() if ln <= len(lines) else "",
+                )
+            )
+
+    # #599 §6.5 static redline 4: every replace_from_disk path in pica-ui must clear tracked dependents.
+    for m in REPLACE_FROM_DISK_RE.finditer(code_only):
+        if (
+            "invalidate_tracked_dependents(" not in code_only
+            and "notify_windows_doc_reloaded(" not in code_only
+        ):
+            ln = line_number_at(code_only, m.start())
+            findings.append(
+                Finding(
+                    rule="unchecked-replace-from-disk",
+                    rel_path=rel_path,
+                    line=ln,
+                    snippet=lines[ln - 1].strip() if ln <= len(lines) else "",
+                )
+            )
+
     return findings
 
 
@@ -192,6 +271,10 @@ def check_repo(
     max_backdrop_blur: int = MAX_BACKDROP_BLUR,
     max_popover_vibrancy: int = MAX_POPOVER_VIBRANCY,
     max_ai_sparkle_icon: int = MAX_AI_SPARKLE_ICON,
+    max_raw_block_index_canvas_key: int = MAX_RAW_BLOCK_INDEX_CANVAS_KEY,
+    max_sync_math_in_blocks: int = MAX_SYNC_MATH_IN_BLOCKS,
+    max_snapshot_cache_clear_in_ipc: int = MAX_SNAPSHOT_CACHE_CLEAR_IN_IPC,
+    max_unchecked_replace_from_disk: int = MAX_UNCHECKED_REPLACE_FROM_DISK,
 ) -> tuple[bool, list[str]]:
     findings = scan_ui_crate(repo_root)
     by_rule: dict[str, list[Finding]] = {
@@ -201,6 +284,10 @@ def check_repo(
         "backdrop-blur": [],
         "popover-vibrancy": [],
         "ai-sparkle-icon": [],
+        "raw-block-index-canvas-key": [],
+        "sync-math-in-blocks": [],
+        "snapshot-cache-clear-in-ipc": [],
+        "unchecked-replace-from-disk": [],
     }
     for f in findings:
         by_rule[f.rule].append(f)
@@ -236,6 +323,26 @@ def check_repo(
             "#583/#588",
             "Use semantic editorial icons (`ICON_PENCIL`, `FILE_TEXT`) instead of decorative `glyphs::SPARKLE`.",
         ),
+        "raw-block-index-canvas-key": (
+            max_raw_block_index_canvas_key,
+            "#599",
+            "Use `stable_block_key`, `stable_leaf_key`, or `virtual_row_key_stable` driven by `DocStableIds` instead of bare `block_index` canvas keys.",
+        ),
+        "sync-math-in-blocks": (
+            max_sync_math_in_blocks,
+            "#599",
+            "Use asynchronous `MathStore::lookup` / `block_math_element_styled_numbered` / `immediate = false` in `view/blocks/` to avoid main-thread RaTeX rasterization.",
+        ),
+        "snapshot-cache-clear-in-ipc": (
+            max_snapshot_cache_clear_in_ipc,
+            "#599",
+            "Never call `snapshot_cache.borrow_mut().clear()` in `ipc_save/`; rely on incremental revision/reveal cache updates.",
+        ),
+        "unchecked-replace-from-disk": (
+            max_unchecked_replace_from_disk,
+            "#599",
+            "Pair every `.replace_from_disk(...)` path with `invalidate_tracked_dependents` (or `notify_windows_doc_reloaded`) so TrackId-derived state never turns into zombies.",
+        ),
     }
 
     ok = True
@@ -264,7 +371,11 @@ def check_repo(
             f"ignored-spawn={len(by_rule['ignored-spawn'])}/{max_ignored_spawn}, "
             f"backdrop-blur={len(by_rule['backdrop-blur'])}/{max_backdrop_blur}, "
             f"popover-vibrancy={len(by_rule['popover-vibrancy'])}/{max_popover_vibrancy}, "
-            f"ai-sparkle-icon={len(by_rule['ai-sparkle-icon'])}/{max_ai_sparkle_icon})"
+            f"ai-sparkle-icon={len(by_rule['ai-sparkle-icon'])}/{max_ai_sparkle_icon}, "
+            f"raw-block-index-canvas-key={len(by_rule['raw-block-index-canvas-key'])}/{max_raw_block_index_canvas_key}, "
+            f"sync-math-in-blocks={len(by_rule['sync-math-in-blocks'])}/{max_sync_math_in_blocks}, "
+            f"snapshot-cache-clear-in-ipc={len(by_rule['snapshot-cache-clear-in-ipc'])}/{max_snapshot_cache_clear_in_ipc}, "
+            f"unchecked-replace-from-disk={len(by_rule['unchecked-replace-from-disk'])}/{max_unchecked_replace_from_disk})"
         )
     return ok, messages
 

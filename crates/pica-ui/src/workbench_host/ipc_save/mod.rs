@@ -27,6 +27,7 @@ pub(crate) use self::inline_review::{
     inline_review_navigate, inline_review_resolve_conflict, inline_review_revert_all,
     inline_review_revert_hunks, inline_review_set_mode_and_center, inline_review_toggle_overflow,
     inline_review_toggle_source_mode, inline_review_toggle_unchanged,
+    invalidate_tracked_dependents,
 };
 pub(in crate::workbench_host) use self::save_effects::media_collect_completion_toast;
 pub(crate) use self::save_effects::{

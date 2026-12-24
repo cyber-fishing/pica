@@ -9,15 +9,32 @@ use crate::agent_inline_review::InlineDiffViewMode;
 use crate::state::{WindowHost as _, WorkbenchState};
 use crate::workbench_host::open_workspace_path_for_reveal;
 
+/// Canonical cleanup hook invoked whenever a document's `DocumentSession::tracked`
+/// table is invalidated (disk reload via `replace_from_disk`, document close, etc.)
+/// so no zombie review bars, stale proposal tracks, or 5-second ghost highlights
+/// ever survive (#599 G2/G6/T3).
+pub(crate) fn invalidate_tracked_dependents(state: &mut WorkbenchState, doc_id: DocumentId) {
+    state
+        .app
+        .inline_review
+        .clear_document(&mut state.workspace, doc_id);
+    for window in state.windows.values_mut() {
+        let doc = state.workspace.document_mut(doc_id);
+        window.sub.agent_decorations.clear_for_doc(doc_id, doc);
+    }
+}
+
 pub(in crate::workbench_host) fn sync_windows_after_inline_review(
     state: &mut WorkbenchState,
     touched: &[DocumentId],
 ) {
     let save_errors = state.app.inline_review.take_save_errors();
     for window in state.windows.values_mut() {
-        window.snapshot_cache.borrow_mut().clear();
+        for &doc_id in touched {
+            let doc = state.workspace.document_mut(doc_id);
+            window.sub.agent_decorations.clear_for_doc(doc_id, doc);
+        }
         window.sub.files_panel.sync_open_documents(&state.workspace);
-        window.sub.problems.recompute_active_rows(&state.workspace);
         for &doc_id in touched {
             window
                 .sub
@@ -260,10 +277,17 @@ pub(crate) fn inline_review_decide_proposal(
     };
     match outcome {
         Ok(()) => {
+            tx.instant();
             state
                 .app
                 .inline_review
                 .note_proposal_resolved(Some(proposal_id));
+            if let Some(doc_id) = state.active_doc_id(window_key) {
+                for window in state.windows.values_mut() {
+                    let doc = state.workspace.document_mut(doc_id);
+                    window.sub.agent_decorations.clear_for_doc(doc_id, doc);
+                }
+            }
             super::save_effects::drain_live_workspace_effects_with_review(
                 state, window_key, tx, !accept,
             );
@@ -318,6 +342,7 @@ pub(crate) fn inline_review_decide_proposal_edit(
     };
     match outcome {
         Ok(fully_resolved) => {
+            tx.instant();
             if fully_resolved {
                 state
                     .app
@@ -325,6 +350,12 @@ pub(crate) fn inline_review_decide_proposal_edit(
                     .note_proposal_resolved(Some(proposal_id));
             } else {
                 state.app.inline_review.note_proposal_resolved(None);
+            }
+            if let Some(doc_id) = state.active_doc_id(window_key) {
+                for window in state.windows.values_mut() {
+                    let doc = state.workspace.document_mut(doc_id);
+                    window.sub.agent_decorations.clear_for_doc(doc_id, doc);
+                }
             }
             super::save_effects::drain_live_workspace_effects_with_review(
                 state, window_key, tx, !accept,
@@ -409,7 +440,14 @@ pub(crate) fn inline_review_decide_all_proposals(
         }
     }
     if handled > 0 {
+        tx.instant();
         state.app.inline_review.note_proposal_resolved(None);
+        if let Some(doc_id) = state.active_doc_id(window_key) {
+            for window in state.windows.values_mut() {
+                let doc = state.workspace.document_mut(doc_id);
+                window.sub.agent_decorations.clear_for_doc(doc_id, doc);
+            }
+        }
     }
     super::save_effects::drain_live_workspace_effects_with_review(state, window_key, tx, !accept);
     if let Some(err) = first_err {

@@ -296,7 +296,6 @@ pub(super) fn cli_ui_projection(
         pane.set_projection(target);
         target
     };
-    state.with_window_mut(window_key, |w| w.snapshot_cache.borrow_mut().clear());
     Ok(serde_json::json!({ "projection": projection_slug(next_policy) }))
 }
 
@@ -339,7 +338,6 @@ pub(super) fn cli_ui_reload_settings(
             let ws_rules = window.sub.workspace_custom_syntax.clone();
             window.syntax_studio.sync_baselines(&applied, &ws_rules);
         }
-        window.snapshot_cache.borrow_mut().clear();
         window.sub.last_theme_key = None;
         window.sub.theme_epoch = window.sub.theme_epoch.saturating_add(1);
         state.app.islands.sync_theme_epoch(window.sub.theme_epoch);

@@ -418,6 +418,8 @@ fn document_view_inner(
     };
     let mut editor = col()
         .key(format!("{key_prefix}{EDITOR_KEY}"))
+        .motion(rune::Spring::NONE)
+        .instant_changes()
         .role("document")
         .label(format!(
             "Edit {path}. Keyboard editing; pointer clicks place the caret, dragging selects."
@@ -539,6 +541,7 @@ fn document_view_inner(
     let reading_col = col()
         .key(format!("{key_prefix}document-reading-column"))
         .motion(rune::Spring::NONE)
+        .instant_changes()
         .w_full()
         .min_w(0.0)
         .max_w(outer_max_w)
@@ -635,6 +638,8 @@ fn document_view_inner(
     let scroll_viewport = scroll_viewport.child(editor);
     let mut doc_col = col()
         .key(doc_key)
+        .motion(rune::Spring::NONE)
+        .instant_changes()
         .w_full()
         .grow(1.0)
         .min_h(0.0)

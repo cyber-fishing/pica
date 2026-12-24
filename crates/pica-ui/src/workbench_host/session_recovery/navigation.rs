@@ -7,26 +7,6 @@ use super::super::{
 #[allow(unused_imports)]
 use super::{attach_capture::*, dirty_guard::*, reconcile::*, restore::*};
 
-pub(in crate::workbench_host) const fn projection_from_view_mode(
-    mode: MarkdownViewMode,
-) -> pica_editor::ProjectionPolicy {
-    match mode {
-        MarkdownViewMode::Live => pica_editor::ProjectionPolicy::LiveWysiwyg,
-        MarkdownViewMode::Source => pica_editor::ProjectionPolicy::RawSource,
-        MarkdownViewMode::Reading => pica_editor::ProjectionPolicy::Reading,
-    }
-}
-
-pub(super) const fn view_mode_from_projection(
-    policy: pica_editor::ProjectionPolicy,
-) -> MarkdownViewMode {
-    match policy {
-        pica_editor::ProjectionPolicy::LiveWysiwyg => MarkdownViewMode::Live,
-        pica_editor::ProjectionPolicy::RawSource => MarkdownViewMode::Source,
-        pica_editor::ProjectionPolicy::Reading => MarkdownViewMode::Reading,
-    }
-}
-
 pub(crate) fn default_markdown_projection(
     state: &WorkbenchState,
     window_key: &str,
@@ -40,7 +20,7 @@ pub(crate) fn default_markdown_projection(
             })
             .unwrap_or_default()
     });
-    projection_from_view_mode(mode)
+    super::projection_from_view_mode(mode)
 }
 
 /// Follows a Markdown link clicked with `Mod+Click` through `pica_workbench::links::link_action`:
@@ -156,9 +136,10 @@ pub(in crate::workbench_host) fn jump_active_document_to_heading(
             .start;
         let block_count = doc.syntax().top_level_count();
         let block = doc.syntax().top_level_index_at(offset)?;
+        let win = state.windows.get(window_key)?;
         Some((
             offset,
-            crate::view::scrollable_block_key_in(&prefix, id, block, block_count),
+            crate::view::scrollable_block_key_for_window(&prefix, win, id, block, block_count),
         ))
     });
     if let Some((offset, row_key)) = target {
@@ -215,7 +196,9 @@ pub(crate) fn cycle_embedded_media_player(
         .app
         .islands
         .media
-        .player_element_keys(path.as_str(), &embeds);
+        .player_element_keys_stable(path.as_str(), &embeds, |blk| {
+            ctx.window.virtual_height_table.borrow().stable_id(id, blk)
+        });
     if keys.is_empty() {
         return false;
     }

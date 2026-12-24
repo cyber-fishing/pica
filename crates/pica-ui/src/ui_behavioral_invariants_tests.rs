@@ -388,7 +388,9 @@ fn scroll_anchor_stability_under_inline_reveal_typing_undo_and_rich_editor() {
             .into_iter()
             .find(|e| {
                 !e.exiting
-                    && e.key.as_deref().is_some_and(|k| k.starts_with("leaf-b"))
+                    && e.key
+                        .as_deref()
+                        .is_some_and(|k| k.starts_with("leaf-s") || k.starts_with("leaf-b"))
                     && e.text
                         .as_deref()
                         .is_some_and(|t| t.contains("italic emphasis"))

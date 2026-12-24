@@ -72,13 +72,38 @@ impl AgentChange {
         was_dirty_before: bool,
         save_error: Option<String>,
     ) -> Self {
+        Self::committed_with_saved(
+            document,
+            path,
+            change,
+            edits,
+            before_slices,
+            in_memory_only,
+            !in_memory_only && save_error.is_none(),
+            was_dirty_before,
+            save_error,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn committed_with_saved(
+        document: DocumentId,
+        path: WorkspacePath,
+        change: &DocumentChange,
+        edits: &[TextEdit],
+        before_slices: Vec<String>,
+        in_memory_only: bool,
+        saved: bool,
+        was_dirty_before: bool,
+        save_error: Option<String>,
+    ) -> Self {
         Self {
             document,
             path,
             revision: change.revision,
             origin: change.origin.clone(),
             edits: edit_ranges(edits, before_slices),
-            saved: !in_memory_only && save_error.is_none(),
+            saved,
             in_memory_only,
             was_dirty_before,
             save_error,

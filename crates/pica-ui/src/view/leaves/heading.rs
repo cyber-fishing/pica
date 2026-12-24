@@ -182,6 +182,8 @@ pub(super) fn frame(
             "{key_prefix}heading-frame-{block_index}-{}",
             leaf.index
         ))
+        .motion(rune::Spring::NONE)
+        .instant_changes()
         .w_full()
         .min_w(0.0);
     if hb.padding_x > 0.0 {

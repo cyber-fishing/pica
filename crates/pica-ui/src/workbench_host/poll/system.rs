@@ -66,6 +66,9 @@ pub(super) fn poll_ipc_and_appearance(
                     mode.as_deref(),
                     tx,
                 );
+                if ui_mutated {
+                    tx.instant();
+                }
                 changed |= ui_mutated;
                 let response = match result {
                     Ok(data) => pica_ipc::Response::CommandResult { data },

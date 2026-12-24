@@ -115,7 +115,13 @@ pub(crate) fn scroll_to_caret_smooth<S: WindowHost>(
         {
             // In Reading there is no insertion bar. Resolve the selected text
             // inside its row, including a match deep in one wrapped paragraph.
-            let row = scrollable_block_key_in(&prefix, id, index, doc.syntax().top_level_count());
+            let row = scrollable_block_key_for_window(
+                &prefix,
+                w.window,
+                id,
+                index,
+                doc.syntax().top_level_count(),
+            );
             tx.scroll_center_highlight_unless_visible_in(
                 scroll_key.clone(),
                 row,
@@ -193,9 +199,13 @@ pub(crate) fn scroll_to_review_target<S: WindowHost>(
                     .top_level_index_at(head)
                     .unwrap_or_else(|| block_count.saturating_sub(1))
             };
-            let vrow_key = crate::view::virtual_row_key(doc_id, anchor_idx, block_count)
-                .map(|k| format!("{prefix}{k}"));
-            let block_el_key = format!("{prefix}{}", crate::view::block_key(doc_id, anchor_idx));
+            let vrow_key =
+                crate::view::virtual_row_key_for_window(w.window, doc_id, anchor_idx, block_count)
+                    .map(|k| format!("{prefix}{k}"));
+            let block_el_key = format!(
+                "{prefix}{}",
+                crate::view::block_key_for_window(w.window, doc_id, anchor_idx)
+            );
             let mut card_keys: Vec<String> = Vec::new();
             let wants_caret = match target {
                 Some((crate::agent_inline_review::ReviewNavTarget::Conflict(cid), _)) => {

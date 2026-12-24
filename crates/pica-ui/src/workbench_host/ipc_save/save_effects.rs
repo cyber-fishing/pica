@@ -95,13 +95,11 @@ pub(in crate::workbench_host::ipc_save) fn drain_live_workspace_effects_with_rev
 
     if !merge_conflicts.is_empty() {
         changed = true;
+        tx.instant();
         state
             .app
             .inline_review
             .record_conflicts(&mut state.workspace, &merge_conflicts);
-        for window in state.windows.values_mut() {
-            window.snapshot_cache.borrow_mut().clear();
-        }
         let count = merge_conflicts.len();
         let now_clock = tx.clock();
         state.with_window_mut(window_key, |window| {
@@ -122,8 +120,13 @@ pub(in crate::workbench_host::ipc_save) fn drain_live_workspace_effects_with_rev
 
     if !changes.is_empty() {
         changed = true;
+        tx.instant();
         let now_clock = tx.clock();
+        let mut unique_touched_docs: Vec<pica_workspace::DocumentId> = Vec::new();
         for change in &changes {
+            if !unique_touched_docs.contains(&change.document) {
+                unique_touched_docs.push(change.document);
+            }
             if record_inline_review {
                 state
                     .app
@@ -131,7 +134,6 @@ pub(in crate::workbench_host::ipc_save) fn drain_live_workspace_effects_with_rev
                     .record_change(&mut state.workspace, change);
             }
             for window in state.windows.values_mut() {
-                window.snapshot_cache.borrow_mut().clear();
                 if let Some(doc) = state.workspace.document_mut(change.document) {
                     window.sub.agent_decorations.record_change_for_doc(
                         change.document,
@@ -139,12 +141,14 @@ pub(in crate::workbench_host::ipc_save) fn drain_live_workspace_effects_with_rev
                         change,
                     );
                 }
-                window.sub.files_panel.sync_open_documents(&state.workspace);
-                window.sub.problems.recompute_active_rows(&state.workspace);
-                window
-                    .sub
-                    .problems
-                    .notify_document_changed(Some(change.document), &state.workspace);
+            }
+            if !change.in_memory_only && !change.saved && change.save_error.is_none() {
+                // Desktop `AutoApply` defers disk fsync to the non-blocking SaveFlow worker
+                // so agent bursts never stall the UI thread (#599 L4).
+                let _ = state
+                    .app
+                    .save_flow
+                    .start_autosave(&mut state.workspace, change.document);
             }
             if let Some(err) = &change.save_error {
                 let msg = format!("{}: {err}", change.path);
@@ -200,6 +204,15 @@ pub(in crate::workbench_host::ipc_save) fn drain_live_workspace_effects_with_rev
                 });
             }
         }
+        for window in state.windows.values_mut() {
+            window.sub.files_panel.sync_open_documents(&state.workspace);
+            for &doc_id in &unique_touched_docs {
+                window
+                    .sub
+                    .problems
+                    .notify_document_changed(Some(doc_id), &state.workspace);
+            }
+        }
         tx.wake_at(now_clock + 5.05);
         let changed_paths: Vec<String> =
             changes.iter().map(|c| c.path.as_str().to_owned()).collect();
@@ -213,6 +226,10 @@ pub(in crate::workbench_host::ipc_save) fn drain_live_workspace_effects_with_rev
         );
     }
 
+    state
+        .app
+        .inline_review
+        .sync_proposal_tracks(&mut state.workspace);
     state.with_window_ctx(window_key, |ctx| {
         ctx.window
             .sub

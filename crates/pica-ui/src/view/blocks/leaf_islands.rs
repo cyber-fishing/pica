@@ -162,8 +162,10 @@ pub(super) fn render_math_block_leaf(
         .key(format!(
             "{}{}",
             ctx.key_prefix,
-            crate::document::indexed_leaf_key(block.index, leaf.index)
+            crate::document::stable_leaf_key(stable_id, leaf.index)
         ))
+        .motion(rune::Spring::NONE)
+        .instant_changes()
         .hover_group()
         .hover_delays(
             std::time::Duration::ZERO,
@@ -298,8 +300,10 @@ pub(super) fn render_mermaid_leaf(
         .key(format!(
             "{}{}",
             ctx.key_prefix,
-            crate::document::indexed_leaf_key(block.index, leaf.index)
+            crate::document::stable_leaf_key(stable_id, leaf.index)
         ))
+        .motion(rune::Spring::NONE)
+        .instant_changes()
         .hover_group()
         .hover_delays(
             std::time::Duration::ZERO,
@@ -465,6 +469,7 @@ pub(super) fn collect_leaf_inline_extras(
     let is_live = ctx.is_live;
 
     // Tree-sitter fenced-code highlight spans (when enabled & ready).
+    let stable_id = ctx.block_stable_id(block.index);
     let code_highlights: Option<Vec<(Range<BufferOffset>, Color)>> = if ctx.highlight_enabled
         && let LeafKind::CodeBlock {
             language: Some(lang),
@@ -473,7 +478,7 @@ pub(super) fn collect_leaf_inline_extras(
         extract_fenced_code_source(ctx.document, block.index, leaf).and_then(|src| {
             let (_, slot) = ctx.host.app.islands.highlight.lookup_for_owner_in_block(
                 ctx.id,
-                block.index,
+                stable_id,
                 &src,
                 lang,
                 ctx.document.revision(),

@@ -25,11 +25,18 @@ struct GapSnapBatch {
     best: Option<(f32, f32, String, LeafHit, [f32; 4])>,
 }
 
+/// Block hint extracted from a picked `vrow-*` or `block-*` ancestor key.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum BlockHint {
+    Stable(u64),
+    Indexed(usize),
+}
+
 fn gap_snap_candidates<S: WindowHost>(
     state: &S,
     window_key: &str,
     pane_prefix: &str,
-    hinted_block: Option<usize>,
+    hinted_block: Option<BlockHint>,
 ) -> Vec<(String, LeafHit)> {
     let Some(view) = state.view(Some(window_key)) else {
         return Vec::new();
@@ -45,9 +52,17 @@ fn gap_snap_candidates<S: WindowHost>(
     }
     let policy = view.projection().unwrap_or(ProjectionPolicy::RawSource);
     let total_blocks = document.syntax().top_level_count();
+    let resolved_hint = hinted_block.and_then(|hint| match hint {
+        BlockHint::Stable(sid) => view
+            .window
+            .virtual_height_table
+            .borrow()
+            .block_index_of(id, sid),
+        BlockHint::Indexed(idx) => Some(idx),
+    });
     let block_range = if total_blocks <= crate::view::VIRTUALIZE_BLOCK_THRESHOLD {
         0..total_blocks
-    } else if let Some(b) = hinted_block {
+    } else if let Some(b) = resolved_hint {
         b.saturating_sub(6)..b.saturating_add(7).min(total_blocks)
     } else if let Some(ref vis) = view.window.visible_row_range_for_prefix(pane_prefix) {
         vis.start.saturating_sub(4)..vis.end.saturating_add(4).min(total_blocks)
@@ -72,15 +87,20 @@ fn gap_snap_candidates<S: WindowHost>(
         else {
             continue;
         };
+        let stable_id = view
+            .window
+            .virtual_height_table
+            .borrow()
+            .stable_id(id, block_idx);
         for leaf in &block.leaves {
             let elem_key = format!(
                 "{pane_prefix}{}",
-                crate::document::indexed_leaf_key(block_idx, leaf.index)
+                crate::document::stable_leaf_key(stable_id, leaf.index)
             );
             out.push((
                 elem_key,
-                LeafHit::Indexed {
-                    block: block_idx,
+                LeafHit::Stable {
+                    stable_id,
                     leaf: leaf.index,
                 },
             ));
@@ -99,7 +119,7 @@ pub(super) fn snap_gap_hit<S: WindowHost>(
     y: f32,
     mode: Hit,
     pane_prefix: &str,
-    hinted_block: Option<usize>,
+    hinted_block: Option<BlockHint>,
     tx: &mut Tx,
 ) {
     let wkey = S::event_key(tx).to_owned();
@@ -156,55 +176,75 @@ pub(super) fn snap_gap_hit<S: WindowHost>(
                 follow_link: false,
                 ..
             } = mode_cb
-                && let LeafHit::Indexed { block, .. } = best_hit
+                && matches!(best_hit, LeafHit::Stable { .. } | LeafHit::Indexed { .. })
             {
-                let above_first = block == 0 && y < rect[1] - 6.0;
-                let below_block = y > rect[1] + rect[3] + 8.0;
-                if above_first || below_block {
-                    let wkey_esc = S::event_key(tx).to_owned();
-                    let escaped = state
-                        .route(&wkey_esc, |w| {
-                            if w.projection() != Some(ProjectionPolicy::LiveWysiwyg)
-                                || w.is_read_only()
-                            {
-                                return false;
-                            }
-                            let Some(id) = w.active_document() else {
-                                return false;
-                            };
-                            let Some(doc) = w.workspace.document(id) else {
-                                return false;
-                            };
-                            let last_idx = doc.syntax().top_level_count().saturating_sub(1);
-                            let plugins = &w.window.settings_panel.applied_settings().plugins;
-                            let math = plugins.enabled(pica_workbench::plugins::ids::MATH_PREVIEW);
-                            let mermaid = plugins.enabled(pica_workbench::plugins::ids::MERMAID);
-                            let media = plugins.enabled(pica_workbench::plugins::ids::NOTE_MEDIA);
-                            let Some(br) = doc.syntax().top_level_range(block) else {
-                                return false;
-                            };
-                            let is_atomic = crate::rich_editor::atomic_rich_block_range_at(
-                                doc, br.start, math, mermaid, media,
-                            )
-                            .is_some();
-                            if !is_atomic {
-                                return false;
-                            }
-                            let did = if above_first && br.start.get() == 0 {
-                                crate::rich_editor::guard::escape_edge_atomic_block(w, true, tx)
-                            } else if below_block && block == last_idx {
-                                crate::rich_editor::guard::escape_edge_atomic_block(w, false, tx)
-                            } else {
-                                false
-                            };
-                            if did {
-                                tx.focus(w.window.active_editor_key(), false);
-                            }
-                            did
+                let wkey_esc = S::event_key(tx).to_owned();
+                let resolved_block = match best_hit {
+                    LeafHit::Stable { stable_id, .. } => {
+                        state.view(Some(&wkey_esc)).and_then(|v| {
+                            let doc_id = v.active_document()?;
+                            v.window
+                                .virtual_height_table
+                                .borrow()
+                                .block_index_of(doc_id, stable_id)
                         })
-                        .unwrap_or(false);
-                    if escaped {
-                        return;
+                    }
+                    LeafHit::Indexed { block, .. } => Some(block),
+                    LeafHit::Range { .. } | LeafHit::Trailing => None,
+                };
+                if let Some(block) = resolved_block {
+                    let above_first = block == 0 && y < rect[1] - 6.0;
+                    let below_block = y > rect[1] + rect[3] + 8.0;
+                    if above_first || below_block {
+                        let escaped = state
+                            .route(&wkey_esc, |w| {
+                                if w.projection() != Some(ProjectionPolicy::LiveWysiwyg)
+                                    || w.is_read_only()
+                                {
+                                    return false;
+                                }
+                                let Some(id) = w.active_document() else {
+                                    return false;
+                                };
+                                let Some(doc) = w.workspace.document(id) else {
+                                    return false;
+                                };
+                                let last_idx = doc.syntax().top_level_count().saturating_sub(1);
+                                let plugins = &w.window.settings_panel.applied_settings().plugins;
+                                let math =
+                                    plugins.enabled(pica_workbench::plugins::ids::MATH_PREVIEW);
+                                let mermaid =
+                                    plugins.enabled(pica_workbench::plugins::ids::MERMAID);
+                                let media =
+                                    plugins.enabled(pica_workbench::plugins::ids::NOTE_MEDIA);
+                                let Some(br) = doc.syntax().top_level_range(block) else {
+                                    return false;
+                                };
+                                let is_atomic = crate::rich_editor::atomic_rich_block_range_at(
+                                    doc, br.start, math, mermaid, media,
+                                )
+                                .is_some();
+                                if !is_atomic {
+                                    return false;
+                                }
+                                let did = if above_first && br.start.get() == 0 {
+                                    crate::rich_editor::guard::escape_edge_atomic_block(w, true, tx)
+                                } else if below_block && block == last_idx {
+                                    crate::rich_editor::guard::escape_edge_atomic_block(
+                                        w, false, tx,
+                                    )
+                                } else {
+                                    false
+                                };
+                                if did {
+                                    tx.focus(w.window.active_editor_key(), false);
+                                }
+                                did
+                            })
+                            .unwrap_or(false);
+                        if escaped {
+                            return;
+                        }
                     }
                 }
             }

@@ -540,10 +540,27 @@ struct LeafDisplay {
 fn document_key(id: DocumentId) -> String {
     format!("{id:?}")
 }
-/// Returns the focused-pane `El::virtual_rows` row key for `block_index`
-/// (`block_index == block_count` selects the trailing empty line row), or
-/// `None` when the document does not cross `VIRTUALIZE_BLOCK_THRESHOLD`.
-pub(crate) fn virtual_row_key(
+/// Returns the focused-pane `El::virtual_rows` row key for a stable block ID
+/// (`stable_id == None` selects the trailing empty line row), or `None` when
+/// the document does not cross `VIRTUALIZE_BLOCK_THRESHOLD` (#599 G1/G4).
+pub(crate) fn virtual_row_key_stable(
+    id: DocumentId,
+    stable_id: Option<u64>,
+    block_count: usize,
+) -> Option<String> {
+    if block_count <= VIRTUALIZE_BLOCK_THRESHOLD {
+        return None;
+    }
+    Some(match stable_id {
+        Some(sid) => format!("vrow-{}-s{sid}", document_key(id)),
+        None => format!("vrow-{}-trailing", document_key(id)),
+    })
+}
+/// Resolves the focused-pane `El::virtual_rows` row key for `block_index`
+/// (`block_index == block_count` selects the trailing empty line row) using
+/// `window.virtual_height_table`'s monotonic `stable_id`.
+pub(crate) fn virtual_row_key_for_window(
+    window: &crate::state::WindowState,
     id: DocumentId,
     block_index: usize,
     block_count: usize,
@@ -551,16 +568,40 @@ pub(crate) fn virtual_row_key(
     if block_count <= VIRTUALIZE_BLOCK_THRESHOLD {
         return None;
     }
-    Some(format!("vrow-{}-{block_index}", document_key(id)))
+    let sid = (block_index < block_count).then(|| {
+        window
+            .virtual_height_table
+            .borrow()
+            .stable_id(id, block_index)
+    });
+    virtual_row_key_stable(id, sid, block_count)
+}
+/// Returns the stable element key for one top-level document block (`block-{doc}-s{stable_id}`).
+pub(crate) fn stable_block_key(id: DocumentId, stable_id: u64) -> String {
+    format!("block-{}-s{stable_id}", document_key(id))
+}
+/// Resolves the stable element key of top-level `block_index` in `window`.
+pub(crate) fn block_key_for_window(
+    window: &crate::state::WindowState,
+    id: DocumentId,
+    block_index: usize,
+) -> String {
+    let sid = window
+        .virtual_height_table
+        .borrow()
+        .stable_id(id, block_index);
+    stable_block_key(id, sid)
 }
 /// Address a block even when reading mode has no editable caret to scroll to.
-pub(crate) fn scrollable_block_key_in(
+pub(crate) fn scrollable_block_key_for_window(
     prefix: &str,
+    window: &crate::state::WindowState,
     id: DocumentId,
     index: usize,
     count: usize,
 ) -> String {
-    let base = virtual_row_key(id, index, count).unwrap_or_else(|| block_key(id, index));
+    let base = virtual_row_key_for_window(window, id, index, count)
+        .unwrap_or_else(|| block_key_for_window(window, id, index));
     format!("{prefix}{base}")
 }
 fn tab_item_key(id: DocumentId) -> String {
@@ -574,9 +615,6 @@ fn tab_dirty_key(id: DocumentId) -> String {
 }
 fn close_key(id: DocumentId) -> String {
     format!("close-{}", document_key(id))
-}
-pub(crate) fn block_key(id: DocumentId, index: usize) -> String {
-    format!("block-{}-{index}", document_key(id))
 }
 
 /// Computes a deterministic visual signature for `glossary` so memoized blocks

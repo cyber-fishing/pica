@@ -767,12 +767,12 @@ fn three_mode_rendering_verifies_all_block_and_inline_syntaxes() {
 
     // Hidden LinkRefDef & HTML comment collapse to 0px height (no ghost gaps).
     assert_eq!(
-        rt.element_rect(&format!("block-{doc_id:?}-2"))[3],
+        rt.element_rect(&crate::view::block_key_for_window(rt.main_win(), doc_id, 2))[3],
         0.0,
         "LinkRefDef must collapse to 0px height in Live mode"
     );
     assert_eq!(
-        rt.element_rect(&format!("block-{doc_id:?}-4"))[3],
+        rt.element_rect(&crate::view::block_key_for_window(rt.main_win(), doc_id, 4))[3],
         0.0,
         "HTML comment must collapse to 0px height in Live mode"
     );
@@ -890,8 +890,14 @@ fn three_mode_rendering_verifies_all_block_and_inline_syntaxes() {
         !rt.has_text("==="),
         "Reading mode must keep Setext underline hidden"
     );
-    assert_eq!(rt.element_rect(&format!("block-{doc_id:?}-2"))[3], 0.0);
-    assert_eq!(rt.element_rect(&format!("block-{doc_id:?}-4"))[3], 0.0);
+    assert_eq!(
+        rt.element_rect(&crate::view::block_key_for_window(rt.main_win(), doc_id, 2))[3],
+        0.0
+    );
+    assert_eq!(
+        rt.element_rect(&crate::view::block_key_for_window(rt.main_win(), doc_id, 4))[3],
+        0.0
+    );
     assert!(has_exact_text(&rt, "•") && has_exact_text(&rt, "◦") && has_exact_text(&rt, "▪"));
     assert!(!rt.has_text("SECRET_FOLDED_CALLOUT_BODY"));
     assert!(rt.has_text("VISIBLE_EXPANDED_CALLOUT_BODY"));

@@ -441,7 +441,18 @@ fn trailing_enter_at_eof_renders_navigable_empty_line_in_live_and_raw_source() {
         let mut runtime = runtime(state);
         place(&mut runtime, id, "alpha".len());
 
-        let before_leaf = element_rect(&runtime, "leaf-b0-0");
+        let leaf_k = |rt: &rune::Runtime<WorkbenchState>, blk: usize| {
+            let sid = rt
+                .state
+                .windows
+                .get(crate::state::MAIN_WINDOW_KEY)
+                .unwrap()
+                .virtual_height_table
+                .borrow()
+                .stable_id(id, blk);
+            crate::document::stable_leaf_key(sid, 0)
+        };
+        let before_leaf = element_rect(&runtime, &leaf_k(&runtime, 0));
         assert!(
             runtime
                 .elements()
@@ -462,7 +473,7 @@ fn trailing_enter_at_eof_renders_navigable_empty_line_in_live_and_raw_source() {
         );
         assert_eq!(primary(&runtime, id).head, offset(6));
 
-        let after_leaf = element_rect(&runtime, "leaf-b0-0");
+        let after_leaf = element_rect(&runtime, &leaf_k(&runtime, 0));
         let trailing_rect = element_rect(&runtime, crate::view::TRAILING_CARET_KEY);
         let caret_rect = element_rect(&runtime, crate::view::EDITOR_CARET);
         assert!(
@@ -593,9 +604,20 @@ fn trailing_enter_preserves_crlf_cjk_emoji_and_mid_doc_navigation() {
     assert_eq!(rt2.state.document_text(id2).as_deref(), Some(mid_expected));
     let blank_off = "前🙂\r\n".len();
     assert_eq!(primary(&rt2, id2).head, offset(blank_off));
-    let top_rect = element_rect(&rt2, "leaf-b0-0");
-    let blank_rect = element_rect(&rt2, "leaf-b1-0");
-    let bot_rect = element_rect(&rt2, "leaf-b2-0");
+    let leaf_k2 = |blk: usize| {
+        let sid = rt2
+            .state
+            .windows
+            .get(crate::state::MAIN_WINDOW_KEY)
+            .unwrap()
+            .virtual_height_table
+            .borrow()
+            .stable_id(id2, blk);
+        crate::document::stable_leaf_key(sid, 0)
+    };
+    let top_rect = element_rect(&rt2, &leaf_k2(0));
+    let blank_rect = element_rect(&rt2, &leaf_k2(1));
+    let bot_rect = element_rect(&rt2, &leaf_k2(2));
     let mid_caret = element_rect(&rt2, crate::view::EDITOR_CARET);
     assert!(
         blank_rect[3] >= 16.0
@@ -1334,11 +1356,23 @@ fn virtualized_overscan_boundary_visual_motion_recovers_down_up_and_extend() {
     );
 
     let mounted_leaf_blocks = |rt: &rune::Runtime<WorkbenchState>| -> Vec<usize> {
+        let tbl = rt
+            .state
+            .windows
+            .get(crate::state::MAIN_WINDOW_KEY)
+            .unwrap()
+            .virtual_height_table
+            .borrow();
         let mut indices: Vec<usize> = rt
             .elements()
             .iter()
             .filter_map(|e| {
                 let k = e.key.as_deref()?;
+                if let Some(rest) = k.strip_prefix("leaf-s") {
+                    let (sid_s, leaf) = rest.split_once('-')?;
+                    let sid: u64 = sid_s.parse().ok()?;
+                    return (leaf == "0").then(|| tbl.block_index_of(id, sid)).flatten();
+                }
                 let rest = k.strip_prefix("leaf-b")?;
                 let (blk, leaf) = rest.split_once('-')?;
                 (leaf == "0").then(|| blk.parse::<usize>().ok()).flatten()
@@ -1423,7 +1457,13 @@ fn virtualized_overscan_boundary_visual_motion_recovers_down_up_and_extend() {
     // Up symmetry + Shift-extend across top overscan boundary: scroll deep into doc so block 0
     // is evicted, place caret at the first mounted block whose previous block is unmounted.
     let deep_blk = block_count - 15;
-    let deep_vrow = crate::view::virtual_row_key(id, deep_blk, block_count).unwrap();
+    let deep_vrow = crate::view::virtual_row_key_for_window(
+        rt.state.windows.get(crate::state::MAIN_WINDOW_KEY).unwrap(),
+        id,
+        deep_blk,
+        block_count,
+    )
+    .unwrap();
     rt.update(|_, tx| {
         tx.scroll_center_in_instant("document-scroll", deep_vrow);
     });
@@ -1536,8 +1576,19 @@ fn multi_enter_blank_lines_have_monotonic_caret_y_stable_layout_column_memory_an
             state.set_projection(policy);
             let mut rt = runtime(state);
             place(&mut rt, id, 5);
-            let b0_y0 = element_rect(&rt, "leaf-b0-0")[1];
-            let b2_y0 = element_rect(&rt, "leaf-b2-0")[1];
+            let leaf_k = |rt: &rune::Runtime<WorkbenchState>, blk: usize| {
+                let sid = rt
+                    .state
+                    .windows
+                    .get(crate::state::MAIN_WINDOW_KEY)
+                    .unwrap()
+                    .virtual_height_table
+                    .borrow()
+                    .stable_id(id, blk);
+                crate::document::stable_leaf_key(sid, 0)
+            };
+            let b0_y0 = element_rect(&rt, &leaf_k(&rt, 0))[1];
+            let b2_y0 = element_rect(&rt, &leaf_k(&rt, 2))[1];
             let mut prev_y = element_rect(&rt, crate::view::EDITOR_CARET)[1];
 
             for &expected_head in &[6, 7, 8, 13] {
@@ -1553,8 +1604,8 @@ fn multi_enter_blank_lines_have_monotonic_caret_y_stable_layout_column_memory_an
                     "{policy:?}: MID Down must move caret strictly DOWN (prev_y={prev_y}, y={y})"
                 );
                 assert!(
-                    (element_rect(&rt, "leaf-b0-0")[1] - b0_y0).abs() < 0.5
-                        && (element_rect(&rt, "leaf-b2-0")[1] - b2_y0).abs() < 0.5,
+                    (element_rect(&rt, &leaf_k(&rt, 0))[1] - b0_y0).abs() < 0.5
+                        && (element_rect(&rt, &leaf_k(&rt, 2))[1] - b2_y0).abs() < 0.5,
                     "{policy:?}: crossing blank lines must never bounce surrounding paragraphs"
                 );
                 prev_y = y;
@@ -1573,7 +1624,7 @@ fn multi_enter_blank_lines_have_monotonic_caret_y_stable_layout_column_memory_an
                     "{policy:?}: MID Up must move caret strictly UP (prev_y={prev_y}, y={y})"
                 );
                 assert!(
-                    (element_rect(&rt, "leaf-b2-0")[1] - b2_y0).abs() < 0.5,
+                    (element_rect(&rt, &leaf_k(&rt, 2))[1] - b2_y0).abs() < 0.5,
                     "{policy:?}: stepping Up into blank lines must never shift `beta`"
                 );
                 prev_y = y;
@@ -1606,20 +1657,31 @@ fn multi_enter_blank_lines_have_monotonic_caret_y_stable_layout_column_memory_an
             state.set_projection(policy);
             let mut rt = runtime(state);
             place(&mut rt, id, 5);
-            let b2_y0 = element_rect(&rt, "leaf-b2-0")[1];
+            let leaf_k = |rt: &rune::Runtime<WorkbenchState>, blk: usize| {
+                let sid = rt
+                    .state
+                    .windows
+                    .get(crate::state::MAIN_WINDOW_KEY)
+                    .unwrap()
+                    .virtual_height_table
+                    .borrow()
+                    .stable_id(id, blk);
+                crate::document::stable_leaf_key(sid, 0)
+            };
+            let b2_y0 = element_rect(&rt, &leaf_k(&rt, 2))[1];
             let y0 = element_rect(&rt, crate::view::EDITOR_CARET)[1];
 
             press(&mut rt, plain(rune::Key::Down));
             assert!(settle(&mut rt, |r| primary(r, id).head == offset(6)));
             let y1 = element_rect(&rt, crate::view::EDITOR_CARET)[1];
             assert!(y1 > y0 + 16.0);
-            assert!((element_rect(&rt, "leaf-b2-0")[1] - b2_y0).abs() < 0.5);
+            assert!((element_rect(&rt, &leaf_k(&rt, 2))[1] - b2_y0).abs() < 0.5);
 
             press(&mut rt, plain(rune::Key::Down));
             assert!(settle(&mut rt, |r| primary(r, id).head == offset(11)));
             let y2 = element_rect(&rt, crate::view::EDITOR_CARET)[1];
             assert!(y2 > y1 + 16.0);
-            assert!((element_rect(&rt, "leaf-b2-0")[1] - b2_y0).abs() < 0.5);
+            assert!((element_rect(&rt, &leaf_k(&rt, 2))[1] - b2_y0).abs() < 0.5);
         }
 
         // 4. Clicking directly inside any blank line between `alpha` and `beta` lands there.
@@ -1628,8 +1690,19 @@ fn multi_enter_blank_lines_have_monotonic_caret_y_stable_layout_column_memory_an
             state.set_projection(policy);
             let mut rt = runtime(state);
             place(&mut rt, id, 0);
-            let b0 = element_rect(&rt, "leaf-b0-0");
-            let b2 = element_rect(&rt, "leaf-b2-0");
+            let leaf_k = |rt: &rune::Runtime<WorkbenchState>, blk: usize| {
+                let sid = rt
+                    .state
+                    .windows
+                    .get(crate::state::MAIN_WINDOW_KEY)
+                    .unwrap()
+                    .virtual_height_table
+                    .borrow()
+                    .stable_id(id, blk);
+                crate::document::stable_leaf_key(sid, 0)
+            };
+            let b0 = element_rect(&rt, &leaf_k(&rt, 0));
+            let b2 = element_rect(&rt, &leaf_k(&rt, 2));
             let mid_y = (b0[1] + b0[3] + b2[1]) * 0.5;
             rt.pointer_down(b0[0] + 10.0, mid_y);
             rt.pointer_up(b0[0] + 10.0, mid_y);

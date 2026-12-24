@@ -177,6 +177,7 @@ pub(in crate::view) fn build_inline_review_bar(
                 })
                 .hover(if selected { theme.paper } else { theme.hover })
                 .on_press(wk.on_tx(move |s, k, tx| {
+                    tx.instant();
                     crate::workbench_host::inline_review_set_mode_and_center(s, k, mode, tx);
                 }))
                 .child(
@@ -235,6 +236,7 @@ pub(in crate::view) fn build_inline_review_bar(
                 .radius(6.0)
                 .fill(Color::TRANSPARENT)
                 .on_press(wk.on_tx(|s, k, tx| {
+                    tx.instant();
                     crate::workbench_host::inline_review_navigate(s, k, false, tx);
                 }))
                 .child(
@@ -256,6 +258,7 @@ pub(in crate::view) fn build_inline_review_bar(
                 .radius(6.0)
                 .fill(Color::TRANSPARENT)
                 .on_press(wk.on_tx(|s, k, tx| {
+                    tx.instant();
                     crate::workbench_host::inline_review_navigate(s, k, true, tx);
                 }))
                 .child(
@@ -275,7 +278,8 @@ pub(in crate::view) fn build_inline_review_bar(
                 true,
                 false,
                 theme,
-                move |s: &mut WorkbenchState, _tx| {
+                move |s: &mut WorkbenchState, tx| {
+                    tx.instant();
                     crate::workbench_host::inline_review_keep_file(s, active_doc);
                 },
             )
@@ -318,7 +322,8 @@ pub(in crate::view) fn build_inline_review_bar(
                     false,
                     false,
                     theme,
-                    |s: &mut WorkbenchState, _| {
+                    |s: &mut WorkbenchState, tx| {
+                        tx.instant();
                         let _ = crate::workbench_host::inline_review_revert_all(s);
                     },
                 )
@@ -334,7 +339,8 @@ pub(in crate::view) fn build_inline_review_bar(
                     true,
                     false,
                     theme,
-                    |s: &mut WorkbenchState, _| {
+                    |s: &mut WorkbenchState, tx| {
+                        tx.instant();
                         crate::workbench_host::inline_review_keep_all(s);
                     },
                 )
@@ -346,6 +352,8 @@ pub(in crate::view) fn build_inline_review_bar(
 
     row()
         .key("agent-inline-review-bar")
+        .motion(rune::Spring::NONE)
+        .instant_changes()
         .role("region")
         .label("Agent changes review")
         .preserve_focus_on_press(true)

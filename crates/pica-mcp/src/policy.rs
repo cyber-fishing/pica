@@ -108,7 +108,16 @@ pub(crate) fn submit(
                     }
                     // Record pre-Agent canonical text before committing so concurrent
                     // Agents that read `base_revision` can auto-merge via 3-way merge.
-                    if let Ok(opened) = ctx.gate.open(path.as_str())
+                    // Skip copying the entire document when this `(path, base_revision)`
+                    // snapshot is already recorded (#599 L4).
+                    let already_recorded =
+                        ctx.gate.cow_base_snapshot(path, *base_revision).is_some()
+                            || ctx
+                                .new_base_snapshots
+                                .iter()
+                                .any(|(p, r, _)| p == path && r == base_revision);
+                    if !already_recorded
+                        && let Ok(opened) = ctx.gate.open(path.as_str())
                         && let Ok(doc) = ctx.gate.session(opened.id)
                     {
                         ctx.new_base_snapshots.push((
@@ -117,8 +126,14 @@ pub(crate) fn submit(
                             doc.text().to_string(),
                         ));
                     }
-                    let outcome =
-                        apply_inner(&mut ctx.gate, ctx.client, &action, ctx.agent_changes, false)?;
+                    let outcome = apply_inner(
+                        &mut ctx.gate,
+                        ctx.client,
+                        &action,
+                        ctx.agent_changes,
+                        false,
+                        true,
+                    )?;
                     let mut val = outcome.to_value();
                     if let Some(obj) = val.as_object_mut() {
                         obj.insert("saved".to_owned(), Value::Bool(false));
@@ -127,8 +142,14 @@ pub(crate) fn submit(
                     Ok(val)
                 }
                 ProposalAction::Create { .. } => {
-                    let outcome =
-                        apply_inner(&mut ctx.gate, ctx.client, &action, ctx.agent_changes, true)?;
+                    let outcome = apply_inner(
+                        &mut ctx.gate,
+                        ctx.client,
+                        &action,
+                        ctx.agent_changes,
+                        true,
+                        false,
+                    )?;
                     Ok(outcome.to_value())
                 }
                 ProposalAction::Rename { .. } | ProposalAction::Export(_) => {
@@ -152,7 +173,14 @@ pub(crate) fn submit(
         WriteMode::AutoApply => {
             let action = prepare(&mut ctx.gate)?;
             let _ = ctx.gate.take_used_cow_snapshot();
-            let outcome = apply(&mut ctx.gate, ctx.client, &action, ctx.agent_changes)?;
+            let outcome = apply_inner(
+                &mut ctx.gate,
+                ctx.client,
+                &action,
+                ctx.agent_changes,
+                !ctx.defer_auto_apply_save,
+                false,
+            )?;
             Ok(outcome.to_value())
         }
     }
@@ -279,7 +307,7 @@ pub(crate) fn apply(
     action: &ProposalAction,
     agent_changes: &mut Vec<crate::AgentChange>,
 ) -> Result<ProposalOutcome, ToolFailure> {
-    apply_inner(gate, client, action, agent_changes, true)
+    apply_inner(gate, client, action, agent_changes, true, false)
 }
 
 fn apply_inner(
@@ -288,6 +316,7 @@ fn apply_inner(
     action: &ProposalAction,
     agent_changes: &mut Vec<crate::AgentChange>,
     persist_to_disk: bool,
+    in_memory_only: bool,
 ) -> Result<ProposalOutcome, ToolFailure> {
     match action {
         ProposalAction::Edits {
@@ -317,13 +346,15 @@ fn apply_inner(
             } else {
                 None
             };
-            agent_changes.push(crate::AgentChange::committed(
+            let saved = persist_to_disk && save_error.is_none();
+            agent_changes.push(crate::AgentChange::committed_with_saved(
                 opened.id,
                 path.clone(),
                 &change,
                 edits,
                 before_slices,
-                !persist_to_disk,
+                in_memory_only,
+                saved,
                 was_dirty_before,
                 crate::activity::save_error(save_error.as_ref()),
             ));

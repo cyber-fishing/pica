@@ -300,14 +300,14 @@ fn semantic_tabs_switch_and_close_with_pointer_events_preserving_unicode() {
         rt.element(&close_key(second)).label.as_deref(),
         Some("Close nested/second.markdown")
     );
-    assert!(rt.has_key(&block_key(second, 0)));
+    assert!(rt.has_key(&block_key_for_window(rt.main_win(), second, 0)));
     assert!(rt.element(EDITOR_KEY).focusable);
 
     rt.click(&tab_key(first));
     assert_eq!(rt.state.active_document(), Some(first));
     assert!(rt.element(EDITOR_KEY).focused);
-    assert!(rt.has_key(&block_key(first, 0)));
-    let removed = block_key(second, 0);
+    assert!(rt.has_key(&block_key_for_window(rt.main_win(), first, 0)));
+    let removed = block_key_for_window(rt.main_win(), second, 0);
     assert!(rt.find(&removed).is_none());
     assert!(
         rt.elements()
@@ -642,7 +642,10 @@ fn palette_settings_opens_the_page_and_escape_closes_it() {
     open_settings(&mut rt);
     assert!(rt.main_win().settings_panel.is_open());
     assert!(rt.has_key(crate::settings::PANEL_KEY));
-    assert!(rt.find(&block_key(id, 0)).is_none());
+    assert!(
+        rt.find(&block_key_for_window(rt.main_win(), id, 0))
+            .is_none()
+    );
 
     rt.click_settle(crate::settings::THEME_DARK_KEY);
     assert!(rt.element(crate::settings::THEME_DARK_KEY).focused);
@@ -651,7 +654,7 @@ fn palette_settings_opens_the_page_and_escape_closes_it() {
     assert!(rt.element(EDITOR_KEY).focused);
     rt.settle();
     assert!(!rt.has_key(crate::settings::PANEL_KEY));
-    assert!(rt.has_key(&block_key(id, 0)));
+    assert!(rt.has_key(&block_key_for_window(rt.main_win(), id, 0)));
     assert_eq!(
         rt.element("workbench").fill,
         crate::theme::WorkbenchTheme::new(true).canvas
@@ -2505,8 +2508,22 @@ fn issue_496_inline_math_uses_native_inline_image_with_bleed_and_click_reveal() 
 
     let mut rt = TestRuntime::boot_app(Some(temp), state, (900.0, 650.0), true, false);
     assert!(!rt.has_key_prefix("inline-math-"));
-    let plain_leaf = rt.element_rect("leaf-b0-0");
-    let math_leaf = rt.element_rect("leaf-b2-0");
+    let k0 = crate::document::stable_leaf_key(
+        rt.main_win()
+            .virtual_height_table
+            .borrow()
+            .stable_id(doc_id, 0),
+        0,
+    );
+    let k2 = crate::document::stable_leaf_key(
+        rt.main_win()
+            .virtual_height_table
+            .borrow()
+            .stable_id(doc_id, 2),
+        0,
+    );
+    let plain_leaf = rt.element_rect(&k0);
+    let math_leaf = rt.element_rect(&k2);
     assert!((math_leaf[3] - plain_leaf[3]).abs() <= 4.0);
 
     let (mx, my) = (
@@ -2664,8 +2681,8 @@ fn issue_491_sup_sub_entities_safe_html_folds_and_custom_block_markdown() {
     let els = rt.elements();
 
     // 2. LinkRefDef and HTML comment blocks collapse cleanly to 0px height (no ghost gap!).
-    let ref_block = rt.element_rect(&format!("block-{doc_id:?}-2"));
-    let comment_block = rt.element_rect(&format!("block-{doc_id:?}-4"));
+    let ref_block = rt.element_rect(&block_key_for_window(rt.main_win(), doc_id, 2));
+    let comment_block = rt.element_rect(&block_key_for_window(rt.main_win(), doc_id, 4));
     assert_eq!(ref_block[3], 0.0, "hidden LinkRefDef must have 0 height");
     assert_eq!(
         comment_block[3], 0.0,
@@ -2798,15 +2815,19 @@ fn issue_492_outer_edge_reveal_non_jitter_and_code_block_language_picker() {
     // 1. Caret at outer right edge `Hello **bold**| world` keeps `**` folded (zero jitter!).
     let right_edge = md.find("** world").unwrap() + 2;
     rt.place_caret(right_edge);
-    assert_eq!(
-        rt.element("leaf-b0-0").text.as_deref(),
-        Some("Hello bold world")
+    let k0 = crate::document::stable_leaf_key(
+        rt.main_win()
+            .virtual_height_table
+            .borrow()
+            .stable_id(doc_id, 0),
+        0,
     );
+    assert_eq!(rt.element(&k0).text.as_deref(), Some("Hello bold world"));
     // Caret strictly inside `Hello **bo|ld** world` reveals raw `**bold**`.
     let inside = md.find("bold").unwrap() + 2;
     rt.place_caret(inside);
     assert_eq!(
-        rt.element("leaf-b0-0").text.as_deref(),
+        rt.element(&k0).text.as_deref(),
         Some("Hello **bold** world")
     );
 

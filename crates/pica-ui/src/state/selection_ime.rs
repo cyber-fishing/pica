@@ -564,7 +564,7 @@ impl WindowViewMut<'_> {
             dock_pane.keep_preview(&doc_tab);
         }
         if let Some(ref mut review) = self.inline_review {
-            review.note_user_edit(id);
+            review.note_user_edit(id, self.workspace.document(id));
         }
         if let Some(doc) = self.workspace.document(id) {
             if let Some(highlight) = self.highlight {

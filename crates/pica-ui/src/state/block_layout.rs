@@ -6,18 +6,21 @@
 //! both tables apply the exact O(1)-lineage `BlockChange` delta:
 //! - Unchanged prefix blocks (`0..old.start`) keep their exact measured heights
 //!   and monotonic block IDs.
-//! - Only replaced blocks (`old.start..old.end`) are invalidated.
+//! - Only replaced blocks (`old.start..old.end`) are invalidated; replaced rich
+//!   islands (Math / Mermaid) whose content fingerprint changed mint fresh IDs so
+//!   stale bitmaps never flash in place of updated formulas or diagrams (#599 G5).
 //! - Surviving suffix blocks (`old.end..`) shift in place to `new.end..` while
 //!   preserving both their measured heights and stable IDs.
 
 use std::collections::HashMap;
 
+use pica_buffer::{Rope, TextSource as _};
 use pica_editor::{PaneId, ProjectionPolicy};
-use pica_markdown::{SyntaxId, SyntaxTree};
+use pica_markdown::{SyntaxId, SyntaxKind, SyntaxTree};
 use pica_workspace::DocumentId;
 
 /// Layout environment stamp scoping measured virtual row heights so width,
-/// theme, or projection changes automatically drop stale entries.
+/// theme, projection, or attached review-card state automatically drops stale entries.
 ///
 /// Intentionally excludes `block_count`: structural insertions and deletions
 /// preserve surviving block heights incrementally via [`SyntaxTree::changed_blocks_since`].
@@ -26,6 +29,9 @@ pub(crate) struct HeightEnvStamp {
     pub width_bucket: i32,
     pub theme_epoch: u64,
     pub policy: ProjectionPolicy,
+    pub inline_review_gen: u64,
+    pub proposal_sig: u64,
+    pub diff_mode_tag: u8,
 }
 
 struct PaneHeightEntry {
@@ -35,53 +41,149 @@ struct PaneHeightEntry {
     heights: HashMap<usize, f32>,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct StableBlockSlot {
+    id: u64,
+    kind: Option<SyntaxKind>,
+    rich_fingerprint: Option<u64>,
+}
+
+fn fast_hash_slice(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+fn rich_island_fingerprint(syntax: &SyntaxTree, text: Option<&Rope>, index: usize) -> Option<u64> {
+    let kind = syntax.top_level_kind(index)?;
+    let is_math = kind == SyntaxKind::MathBlock;
+    let is_fence = kind == SyntaxKind::FencedCodeBlock;
+    if !is_math && !is_fence {
+        return None;
+    }
+    let range = syntax.top_level_range(index)?;
+    let Some(rope) = text else {
+        return Some(range.end.get().saturating_sub(range.start.get()) as u64);
+    };
+    let raw = rope.slice(range);
+    if is_math {
+        return Some(fast_hash_slice(raw.as_bytes()));
+    }
+    // Only fingerprint Mermaid fences so regular code blocks keep stale-while-revalidate
+    // highlight continuity while editing, while Mermaid diagrams never flash stale SVGs.
+    let first_line = raw.lines().next().unwrap_or("").trim_start();
+    let info = first_line
+        .trim_start_matches('`')
+        .trim_start_matches('~')
+        .split_whitespace()
+        .next()
+        .unwrap_or("");
+    if crate::rich_islands::is_mermaid_language(info) {
+        Some(fast_hash_slice(raw.as_bytes()))
+    } else {
+        None
+    }
+}
+
 struct DocStableIds {
     syntax_id: SyntaxId,
     next_id: u64,
-    ids: Vec<u64>,
+    slots: Vec<StableBlockSlot>,
 }
 
 impl DocStableIds {
-    fn fresh(syntax: &SyntaxTree) -> Self {
+    fn fresh(syntax: &SyntaxTree, text: Option<&Rope>) -> Self {
         let count = syntax.top_level_count();
-        let ids: Vec<u64> = (1..=(count as u64)).collect();
+        let slots: Vec<StableBlockSlot> = (0..count)
+            .map(|idx| StableBlockSlot {
+                id: (idx as u64).saturating_add(1),
+                kind: syntax.top_level_kind(idx),
+                rich_fingerprint: rich_island_fingerprint(syntax, text, idx),
+            })
+            .collect();
         Self {
             syntax_id: syntax.id(),
             next_id: (count as u64).saturating_add(1),
-            ids,
+            slots,
         }
     }
 
-    fn sync(&mut self, syntax: &SyntaxTree) {
+    fn alloc_slot(
+        &mut self,
+        syntax: &SyntaxTree,
+        text: Option<&Rope>,
+        index: usize,
+    ) -> StableBlockSlot {
+        let id = self.next_id;
+        self.next_id = self.next_id.saturating_add(1);
+        StableBlockSlot {
+            id,
+            kind: syntax.top_level_kind(index),
+            rich_fingerprint: rich_island_fingerprint(syntax, text, index),
+        }
+    }
+
+    fn sync(&mut self, syntax: &SyntaxTree, text: Option<&Rope>) {
         if self.syntax_id == syntax.id() {
             return;
         }
         let target_len = syntax.top_level_count();
         if let Some(delta) = syntax.changed_blocks_since(self.syntax_id)
-            && delta.old.end <= self.ids.len()
+            && delta.old.end <= self.slots.len()
         {
             let old_len = delta.old.len();
             let new_len = delta.new.len();
-            let reused = old_len.min(new_len);
             let mut replacement = Vec::with_capacity(new_len);
-            replacement.extend_from_slice(&self.ids[delta.old.start..delta.old.start + reused]);
-            for _ in reused..new_len {
-                replacement.push(self.next_id);
-                self.next_id = self.next_id.saturating_add(1);
+            if old_len == new_len {
+                for offset in 0..new_len {
+                    let old_slot = self.slots[delta.old.start + offset];
+                    let new_idx = delta.new.start + offset;
+                    let new_kind = syntax.top_level_kind(new_idx);
+                    let new_fp = rich_island_fingerprint(syntax, text, new_idx);
+                    // Preserve stable ID on in-place edits of the same block kind,
+                    // EXCEPT when a Math/Mermaid rich island's content fingerprint changed
+                    // (minting a fresh ID prevents stale-while-revalidate from flashing the
+                    // old formula or Mermaid bitmap before the new render lands, #599 G5).
+                    let can_reuse = old_slot.kind == new_kind
+                        && match (old_slot.rich_fingerprint, new_fp) {
+                            (Some(a), Some(b)) => a == b,
+                            (None, None) => true,
+                            _ => false,
+                        };
+                    if can_reuse {
+                        replacement.push(StableBlockSlot {
+                            id: old_slot.id,
+                            kind: new_kind,
+                            rich_fingerprint: new_fp,
+                        });
+                    } else {
+                        replacement.push(self.alloc_slot(syntax, text, new_idx));
+                    }
+                }
+            } else {
+                // Structural insert/split/delete: untouched prefix and suffix keep their exact
+                // stable IDs, while every block inside the replaced delta gets a fresh ID so
+                // Rune `VirtualList` never reuses an old block's measured height for a shifted one.
+                for offset in 0..new_len {
+                    replacement.push(self.alloc_slot(syntax, text, delta.new.start + offset));
+                }
             }
-            self.ids.splice(delta.old, replacement);
-            // Guard against unexpected length drift while preserving prefix/suffix.
-            while self.ids.len() < target_len {
-                self.ids.push(self.next_id);
-                self.next_id = self.next_id.saturating_add(1);
+            self.slots.splice(delta.old, replacement);
+            while self.slots.len() < target_len {
+                let idx = self.slots.len();
+                let slot = self.alloc_slot(syntax, text, idx);
+                self.slots.push(slot);
             }
-            self.ids.truncate(target_len);
+            self.slots.truncate(target_len);
         } else {
-            self.ids.clear();
-            self.ids.reserve(target_len);
-            for _ in 0..target_len {
-                self.ids.push(self.next_id);
-                self.next_id = self.next_id.saturating_add(1);
+            self.slots.clear();
+            self.slots.reserve(target_len);
+            for idx in 0..target_len {
+                let slot = self.alloc_slot(syntax, text, idx);
+                self.slots.push(slot);
             }
         }
         self.syntax_id = syntax.id();
@@ -97,12 +199,18 @@ pub(crate) struct VirtualHeightTable {
 }
 
 impl VirtualHeightTable {
-    /// Synchronizes monotonic stable block IDs for `doc` against `syntax`.
-    pub(crate) fn sync_doc_ids(&mut self, doc: DocumentId, syntax: &SyntaxTree) {
+    /// Synchronizes monotonic stable block IDs for `doc` against `syntax` and `text`.
+    pub(crate) fn sync_doc_ids_with_text(
+        &mut self,
+        doc: DocumentId,
+        syntax: &SyntaxTree,
+        text: &Rope,
+    ) {
         match self.stable_ids.get_mut(&doc) {
-            Some(entry) => entry.sync(syntax),
+            Some(entry) => entry.sync(syntax, Some(text)),
             None => {
-                self.stable_ids.insert(doc, DocStableIds::fresh(syntax));
+                self.stable_ids
+                    .insert(doc, DocStableIds::fresh(syntax, Some(text)));
             }
         }
     }
@@ -112,26 +220,31 @@ impl VirtualHeightTable {
     pub(crate) fn stable_id(&self, doc: DocumentId, index: usize) -> u64 {
         self.stable_ids
             .get(&doc)
-            .and_then(|entry| entry.ids.get(index).copied())
-            .unwrap_or(index as u64)
+            .and_then(|entry| entry.slots.get(index).map(|s| s.id))
+            .unwrap_or((index as u64).saturating_add(1))
+    }
+
+    /// Resolves a `stable_id` back to its current top-level `block_index` in `doc`.
+    #[must_use]
+    pub(crate) fn block_index_of(&self, doc: DocumentId, stable_id: u64) -> Option<usize> {
+        self.stable_ids
+            .get(&doc)?
+            .slots
+            .iter()
+            .position(|slot| slot.id == stable_id)
     }
 
     /// Synchronizes both stable block IDs and `(doc, pane)` measured heights
-    /// against `syntax` and `stamp`, returning the current `topology_epoch`.
-    ///
-    /// - Intra-block typing/wrapping (`old.len() == new.len()`): invalidates
-    ///   only the edited block(s) and keeps `topology_epoch` unchanged.
-    /// - Block split/insert/merge (`old.len() != new.len()`): shifts all
-    ///   surviving measured suffix heights to their exact new indices and bumps
-    ///   `topology_epoch` once so `VirtualList` adopts shifted heights cleanly.
+    /// against `syntax`, `text`, and `stamp`, returning the current `topology_epoch`.
     pub(crate) fn sync_syntax(
         &mut self,
         doc: DocumentId,
         pane: PaneId,
         stamp: HeightEnvStamp,
         syntax: &SyntaxTree,
+        text: &Rope,
     ) -> u64 {
-        self.sync_doc_ids(doc, syntax);
+        self.sync_doc_ids_with_text(doc, syntax, text);
         let entry = self
             .docs
             .entry((doc, pane))

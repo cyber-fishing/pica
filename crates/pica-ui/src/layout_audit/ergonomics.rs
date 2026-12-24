@@ -847,12 +847,17 @@ fn typing_above_and_inside_rich_islands_never_causes_key_churn_or_skeleton_flash
             pica_buffer::BufferOffset::ZERO,
         )
         .unwrap();
+        let rust_sid = rt
+            .main_win()
+            .virtual_height_table
+            .borrow()
+            .stable_id(doc_id, rust_blk);
         let slot = rt
             .state
             .app
             .islands
             .highlight
-            .lookup_for_owner_in_block(doc_id, rust_blk, &src, "rust", doc.revision())
+            .lookup_for_owner_in_block(doc_id, rust_sid, &src, "rust", doc.revision())
             .map(|(_, s)| s);
         assert!(
             matches!(slot, Some(crate::rich_islands::highlight::HighlightSlot::Ready(ref spans)) if !spans.is_empty()),

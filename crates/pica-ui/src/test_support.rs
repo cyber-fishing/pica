@@ -994,6 +994,133 @@ impl TestRuntime {
     }
 }
 
+/// Dual-actor concurrency harness (#599 §6.4): opens a **watched** workspace
+/// (never `.unwatched()`), routes edits through the real desktop CLI/IPC
+/// command handler, and actively interleaves human `pointer_move`, `wheel`,
+/// and `click(Keep|Undo)` inputs so Rune's `CommitWhy::INPUT` defeats the
+/// `unprompted` zero-animation shield just like on a real desktop session.
+pub(crate) struct AgentBurstHarness {
+    pub(crate) rt: TestRuntime,
+    pub(crate) rel_path: String,
+    pub(crate) doc_id: DocumentId,
+    pointer_step: usize,
+}
+
+impl AgentBurstHarness {
+    pub(crate) fn open(rel_path: &str, content: &str, size: (f32, f32)) -> Self {
+        let rt = TestWorkbench::new()
+            .with_file(rel_path, content)
+            .enable_all_plugins()
+            .open_markdown(rel_path)
+            .live()
+            .boot_strict(size, true);
+        let doc_id = rt.active_doc();
+        Self {
+            rt,
+            rel_path: rel_path.to_owned(),
+            doc_id,
+            pointer_step: 0,
+        }
+    }
+
+    /// Dispatches a real CLI/IPC command against the watched live workspace.
+    pub(crate) fn run_cli(
+        &mut self,
+        command: &str,
+        args: serde_json::Value,
+        client: &str,
+        mode: Option<&str>,
+    ) -> Result<serde_json::Value, String> {
+        let ws = self.rt.state.workspace.root().to_path_buf();
+        let mut out: Result<serde_json::Value, String> = Err("uninitialized".to_owned());
+        self.rt.update(|s, tx| {
+            out = crate::workbench_host::handle_cli_command(
+                s,
+                MAIN_WINDOW_KEY,
+                Some(ws.as_path()),
+                command,
+                args,
+                Some(client),
+                mode,
+                tx,
+            )
+            .map_err(|(code, msg)| format!("{code}: {msg}"));
+        });
+        out
+    }
+
+    /// Reads the live revision token of the active document via `doc_read`.
+    pub(crate) fn read_revision(&mut self, client: &str) -> u64 {
+        let res = self
+            .run_cli(
+                "doc_read",
+                serde_json::json!({ "path": self.rel_path }),
+                client,
+                None,
+            )
+            .expect("doc_read");
+        res["revision"].as_u64().expect("revision u64")
+    }
+
+    /// Applies one `doc_apply_edits` replacement through the real IPC router.
+    pub(crate) fn apply_edit(
+        &mut self,
+        client: &str,
+        mode: &str,
+        range: Range<usize>,
+        replacement: &str,
+    ) -> serde_json::Value {
+        let rev = self.read_revision(client);
+        self.run_cli(
+            "doc_apply_edits",
+            serde_json::json!({
+                "path": self.rel_path,
+                "expected_revision": rev,
+                "edits": [{
+                    "range": { "start": range.start, "end": range.end },
+                    "replacement": replacement,
+                }],
+            }),
+            client,
+            Some(mode),
+        )
+        .expect("doc_apply_edits")
+    }
+
+    /// Moves the pointer across the document viewport to inject real `CommitWhy::INPUT`.
+    pub(crate) fn jiggle_pointer(&mut self) {
+        self.pointer_step = self.pointer_step.wrapping_add(1);
+        let dx = ((self.pointer_step % 9) as f32) * 14.0;
+        let dy = ((self.pointer_step % 7) as f32) * 12.0;
+        let (x, y) = self.rt.find("document-scroll").unwrap_or((480.0, 320.0));
+        self.rt.pointer_move(x + dx - 40.0, y + dy - 30.0);
+        let _ = self.rt.frame(FRAME_DT);
+    }
+
+    /// Dispatches one mouse-wheel scroll step over `document-scroll`.
+    pub(crate) fn wheel_step(&mut self, delta_y: f32) {
+        let (x, y) = self.rt.find("document-scroll").unwrap_or((480.0, 320.0));
+        self.rt.wheel(x, y, delta_y);
+        let _ = self.rt.frame(FRAME_DT);
+    }
+
+    /// Simulates an external file overwrite + desktop disk reload (`replace_from_disk`
+    /// -> `notify_windows_doc_reloaded` -> `invalidate_tracked_dependents`).
+    pub(crate) fn reload_from_disk(&mut self, new_content: &str) {
+        let abs = self.rt.state.workspace.root().join(&self.rel_path);
+        fs::write(&abs, new_content).expect("write external file");
+        let doc_id = self.doc_id;
+        self.rt.update(|s, tx| {
+            let _ = s
+                .workspace
+                .reload_document_from_disk(doc_id)
+                .expect("reload_document_from_disk");
+            crate::workbench_host::notify_windows_doc_reloaded(s, doc_id, false);
+            tx.instant();
+        });
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Shared binary & Markdown fixtures
 // ---------------------------------------------------------------------------

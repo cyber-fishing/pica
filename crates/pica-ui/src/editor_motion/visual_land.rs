@@ -73,7 +73,8 @@ pub(super) fn land<S: WindowHost>(
                     } else {
                         block_count.saturating_sub(1)
                     };
-                    reveal_vrow = crate::view::virtual_row_key(
+                    reveal_vrow = crate::view::virtual_row_key_for_window(
+                        window.window,
                         prep.fence.document,
                         target_block,
                         block_count,
@@ -287,7 +288,8 @@ fn caret_vrow_key(window: &WindowViewMut<'_>, offscreen_only: bool) -> Option<St
         return None;
     }
     let prefix = window.window.active_pane_key_prefix();
-    crate::view::virtual_row_key(id, block_idx, block_count).map(|k| format!("{prefix}{k}"))
+    crate::view::virtual_row_key_for_window(window.window, id, block_idx, block_count)
+        .map(|k| format!("{prefix}{k}"))
 }
 
 impl WindowViewMut<'_> {

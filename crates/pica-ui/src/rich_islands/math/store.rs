@@ -238,6 +238,7 @@ impl MathStore {
         if key.source.len() > IMMEDIATE_MAX_BYTES {
             return self.lookup(key);
         }
+        crate::perf_monitor::whitebox::inc_sync_math_rasterize();
         let outcome = rasterize_math_direct(
             &key.source,
             key.display,

@@ -23,7 +23,12 @@ pub(in crate::view) fn wrap_block_with_merge_conflicts(
         key_prefix,
     };
     let pane_w = (ctx.avail_width - 28.0).max(200.0);
-    let mut wrap = col().w_full().min_w(0.0).gap(6.0);
+    let mut wrap = col()
+        .motion(rune::Spring::NONE)
+        .instant_changes()
+        .w_full()
+        .min_w(0.0)
+        .gap(6.0);
     for conflict in conflicts {
         let cid = conflict.id;
         let nav_target = crate::agent_inline_review::ReviewNavTarget::Conflict(cid);
@@ -55,7 +60,8 @@ pub(in crate::view) fn wrap_block_with_merge_conflicts(
                     source_mode,
                     false,
                     theme,
-                    move |s: &mut WorkbenchState, _| {
+                    move |s: &mut WorkbenchState, tx| {
+                        tx.instant();
                         crate::workbench_host::inline_review_toggle_source_mode(s, nav_target);
                     },
                 )
@@ -70,7 +76,8 @@ pub(in crate::view) fn wrap_block_with_merge_conflicts(
                     false,
                     is_read_only,
                     theme,
-                    move |s: &mut WorkbenchState, _tx| {
+                    move |s: &mut WorkbenchState, tx| {
+                        tx.instant();
                         let _ = crate::workbench_host::inline_review_resolve_conflict(
                             s,
                             cid,
@@ -95,7 +102,8 @@ pub(in crate::view) fn wrap_block_with_merge_conflicts(
                     true,
                     is_read_only,
                     theme,
-                    move |s: &mut WorkbenchState, _tx| {
+                    move |s: &mut WorkbenchState, tx| {
+                        tx.instant();
                         let _ = crate::workbench_host::inline_review_resolve_conflict(
                             s,
                             cid,
@@ -115,7 +123,8 @@ pub(in crate::view) fn wrap_block_with_merge_conflicts(
                 false,
                 is_read_only,
                 theme,
-                move |s: &mut WorkbenchState, _tx| {
+                move |s: &mut WorkbenchState, tx| {
+                    tx.instant();
                     let _ = crate::workbench_host::inline_review_resolve_conflict(
                         s,
                         cid,
@@ -144,11 +153,13 @@ pub(in crate::view) fn wrap_block_with_merge_conflicts(
                 super::visual_diff_islands::DiffSide::Neutral,
                 pane_w,
                 style,
+                Some(nav_target),
             )
         };
         let mut panel = col()
             .key(format!("{key_prefix}agent-conflict-card-{cid}"))
             .motion(rune::Spring::NONE)
+            .instant_changes()
             .w_full()
             .min_w(0.0)
             .gap(8.0)
@@ -200,6 +211,7 @@ pub(in crate::view) fn wrap_block_with_merge_conflicts(
                     super::visual_diff_islands::DiffSide::After,
                     pane_w,
                     style,
+                    Some(nav_target),
                 )
             };
             panel = panel.child(
@@ -243,7 +255,8 @@ pub(in crate::view) fn append_unified_cow_and_proposal_actions(
                     false,
                     false,
                     theme,
-                    |s: &mut WorkbenchState, _| {
+                    |s: &mut WorkbenchState, tx| {
+                        tx.instant();
                         let _ = crate::workbench_host::inline_review_discard_cow_branches(s);
                     },
                 )
@@ -260,6 +273,7 @@ pub(in crate::view) fn append_unified_cow_and_proposal_actions(
                     false,
                     theme,
                     wk_merge.on_tx(|s, k, tx| {
+                        tx.instant();
                         let _ = crate::workbench_host::inline_review_merge_cow_branches(s, k, tx);
                     }),
                 )
@@ -280,6 +294,7 @@ pub(in crate::view) fn append_unified_cow_and_proposal_actions(
                     false,
                     theme,
                     wk_rej.on_tx(|s, k, tx| {
+                        tx.instant();
                         let _ = crate::workbench_host::inline_review_decide_all_proposals(
                             s, k, false, tx,
                         );
@@ -298,6 +313,7 @@ pub(in crate::view) fn append_unified_cow_and_proposal_actions(
                     false,
                     theme,
                     wk_acc.on_tx(|s, k, tx| {
+                        tx.instant();
                         let _ = crate::workbench_host::inline_review_decide_all_proposals(
                             s, k, true, tx,
                         );

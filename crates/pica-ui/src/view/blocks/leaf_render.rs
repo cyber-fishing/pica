@@ -29,6 +29,7 @@ pub(super) fn render_default_leaf(
         (Vec::new(), false)
     };
 
+    let stable_id = ctx.block_stable_id(block.index);
     if is_standalone_media && let Some(embed) = leaf_embeds.first() {
         let media_cbs = make_media_callbacks(ctx);
         let (card, is_player) = render_media_embed_card(ctx, embed, &media_cbs);
@@ -38,9 +39,9 @@ pub(super) fn render_default_leaf(
             let key = format!(
                 "{}{}",
                 ctx.key_prefix,
-                crate::document::indexed_leaf_key(block.index, leaf.index)
+                crate::document::stable_leaf_key(stable_id, leaf.index)
             );
-            let stem = format!("{}image-b{}-{}", ctx.key_prefix, block.index, leaf.index);
+            let stem = format!("{}image-s{stable_id}-{}", ctx.key_prefix, leaf.index);
             wrap_image_object_card(ctx, block.index, embed, key, stem, caret_here, card)
         };
     }
@@ -179,6 +180,7 @@ pub(super) fn render_default_leaf(
     let mut base = leaf_element(
         ctx.key_prefix,
         block.index,
+        stable_id,
         block.range.start,
         leaf,
         display,
@@ -351,6 +353,7 @@ pub(super) fn finalize_block_wrapper(
     if !block_proposals.is_empty() {
         block_element = wrap_block_with_staged_proposals(
             ctx,
+            &block.range,
             block_element,
             &block_proposals,
             ctx.host.app.inline_review.active_proposal_target(),
@@ -479,7 +482,10 @@ pub(super) fn finalize_block_wrapper(
                     .on_win(move |w| w.syntax_studio.select(StudioSelection::Builtin(style))),
             );
     }
-    let block_root = block_inner.key(root_block_key).motion(rune::Spring::NONE);
+    let block_root = block_inner
+        .key(root_block_key)
+        .motion(rune::Spring::NONE)
+        .instant_changes();
     if is_blank_block {
         block_root.no_scroll_anchor()
     } else {

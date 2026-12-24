@@ -508,11 +508,18 @@ pub(crate) fn has_trailing_empty_line(text: &Rope, policy: ProjectionPolicy) -> 
     !policy.is_read_only() && ends_with_line_ending(text)
 }
 
-/// Offset-invariant element key of a document leaf: `leaf-b{block}-{leaf}`.
+/// Stable monotonic element key of a document leaf: `leaf-s{stable_id}-{leaf}`.
 ///
-/// Using top-level block index + intra-block leaf index instead of absolute UTF-8
-/// byte offsets keeps every unchanged block's Rune identity and `memo` cache
-/// intact when typing in an earlier paragraph.
+/// Bound to `DocStableIds` monotonic IDs rather than raw `block_index` so
+/// inserting or deleting blocks above never shifts surviving leaf keys or
+/// triggers Rune exit fade-outs / duplicate key collisions (#599 G1 / #591).
+#[must_use]
+pub(crate) fn stable_leaf_key(stable_id: u64, leaf_index: usize) -> String {
+    format!("leaf-s{stable_id}-{leaf_index}")
+}
+
+/// Legacy offset-invariant indexed element key of a document leaf: `leaf-b{block}-{leaf}`.
+#[cfg(test)]
 #[must_use]
 pub(crate) fn indexed_leaf_key(block_index: usize, leaf_index: usize) -> String {
     format!("leaf-b{block_index}-{leaf_index}")

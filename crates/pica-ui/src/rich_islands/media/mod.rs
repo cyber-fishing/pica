@@ -112,10 +112,54 @@ pub(crate) use self::size_attr::{
 };
 #[allow(unused_imports)]
 pub(crate) use self::store::MediaIslandStore;
+/// Stable Rune element key for one media embed destination of `document`.
+#[must_use]
+pub(crate) fn media_element_key(document: &str, destination: &str) -> String {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = DefaultHasher::new();
+    document.hash(&mut hasher);
+    destination.hash(&mut hasher);
+    format!("rich-media-{:016x}", hasher.finish())
+}
+
+fn embed_rel_offset(embed: &MediaEmbed) -> usize {
+    embed
+        .node_range
+        .start
+        .get()
+        .saturating_sub(embed.range.start.get())
+}
+
+/// Stable Rune element key for one mounted media embed instance in `document`,
+/// keyed by monotonic `stable_id` + intra-leaf offset (#599 G1).
+#[must_use]
+pub(crate) fn media_instance_element_key_stable(
+    document: &str,
+    embed: &MediaEmbed,
+    stable_id: u64,
+) -> String {
+    format!(
+        "{}-s{stable_id}-o{}",
+        media_element_key(document, &embed.destination),
+        embed_rel_offset(embed)
+    )
+}
+
+/// Legacy indexed media embed key (`-b{block_index}-o{rel}`), kept for standalone unit tests.
+#[must_use]
+pub(crate) fn media_instance_element_key(document: &str, embed: &MediaEmbed) -> String {
+    format!(
+        "{}-b{}-o{}",
+        media_element_key(document, &embed.destination),
+        embed.block_index,
+        embed_rel_offset(embed)
+    )
+}
+
 #[allow(unused_imports)]
 pub(crate) use self::view::{
-    MediaCallbacks, MediaResizeCb, MediaSelectImageCb, media_element_key,
-    media_instance_element_key, media_island_view_scoped,
+    MediaCallbacks, MediaResizeCb, MediaSelectImageCb, media_island_view_scoped,
 };
 #[cfg(test)]
 #[allow(unused_imports)]

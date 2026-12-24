@@ -147,6 +147,8 @@ pub(in crate::view) fn virtualized_document(
     let total_rows = block_count + usize::from(needs_trailing_caret);
     let mut stack = col()
         .key(format!("{key_prefix}document-virtual-stack"))
+        .motion(rune::Spring::NONE)
+        .instant_changes()
         .w_full();
     if let Some(model) = &shared_meta.frontmatter {
         let card = build_frontmatter_card(
@@ -161,6 +163,8 @@ pub(in crate::view) fn virtualized_document(
         stack = stack.child(
             col()
                 .key(format!("{key_prefix}document-frontmatter-card"))
+                .motion(rune::Spring::NONE)
+                .instant_changes()
                 .no_scroll_anchor()
                 .w_full()
                 .pb(shared_meta.typography.paragraph_spacing.max(0.0))
@@ -228,15 +232,20 @@ pub(in crate::view) fn virtualized_document(
         width_bucket: est_width_bucket,
         theme_epoch: shared_meta.theme_epoch,
         policy,
+        inline_review_gen: shared_meta.inline_review_gen,
+        proposal_sig: shared_meta.proposal_sig,
+        diff_mode_tag: shared_meta.diff_mode_tag,
     };
     let topology_epoch = state.window.virtual_height_table.borrow_mut().sync_syntax(
         id,
         pane_id,
         height_stamp,
         document.syntax(),
+        document.text(),
     );
     let height_table_est = std::rc::Rc::clone(&state.window.virtual_height_table);
     let height_table_row = std::rc::Rc::clone(&state.window.virtual_height_table);
+    let height_table_key = std::rc::Rc::clone(&state.window.virtual_height_table);
     // Incrementally sync measured heights across Enter/Backspace via SyntaxTree lineage;
     // intra-block typing/wrapping keeps `topology_epoch` unchanged and avoids offscreen
     // rescans, while structural inserts/merges shift surviving measured heights cleanly.
@@ -253,6 +262,10 @@ pub(in crate::view) fn virtualized_document(
         topology_epoch,
         media_dims_epoch,
         shared_meta.collapsed_sections.sig,
+        shared_meta.inline_review_gen,
+        shared_meta.proposal_sig,
+        shared_meta.agent_sig,
+        shared_meta.diff_mode_tag,
     );
     let per_row = block_count <= super::heights::PER_ROW_LIMIT;
     let source_font = theme.source;
@@ -270,6 +283,7 @@ pub(in crate::view) fn virtualized_document(
             ..rune::GrowthSpec::default()
         })
         .motion(rune::Spring::NONE)
+        .instant_changes()
         .whole_rows()
         // Calibrated with measured `VirtualHeightTable` feedback: 0.6-viewport
         // overscan + 0.3-viewport edge threshold keeps continuous wheel scrolling
@@ -298,6 +312,23 @@ pub(in crate::view) fn virtualized_document(
                     }
                     let wv = s.view(Some(&wk_known))?;
                     let (doc, _, _) = wv.document_and_pane_in_slot(pane_slot, id)?;
+                    // Bypass exact bare-text heights whenever an inline hunk, conflict, or
+                    // staged proposal card attaches to this block (#599 G4).
+                    let has_review_card = shared_for_known
+                        .inline_hunks
+                        .iter()
+                        .any(|h| range_anchor_block(doc, &h.range) == index)
+                        || shared_for_known
+                            .inline_conflicts
+                            .iter()
+                            .any(|c| range_anchor_block(doc, &c.range) == index)
+                        || shared_for_known
+                            .inline_proposals
+                            .iter()
+                            .any(|p| range_anchor_block(doc, &p.range) == index);
+                    if has_review_card {
+                        return None;
+                    }
                     super::heights::known_exact_height(doc, index, policy)
                 })
         } else {
@@ -400,7 +431,12 @@ pub(in crate::view) fn virtualized_document(
             total_rows,
             est_h,
             move |_: &WorkbenchState, index: usize| {
-                Cow::Owned(format!("{pfx_key}vrow-{doc_key_id}-{index}"))
+                if index >= block_count {
+                    Cow::Owned(format!("{pfx_key}vrow-{doc_key_id}-trailing"))
+                } else {
+                    let sid = height_table_key.borrow().stable_id(id, index);
+                    Cow::Owned(format!("{pfx_key}vrow-{doc_key_id}-s{sid}"))
+                }
             },
             move |s: &WorkbenchState, index: usize| {
                 let Some(wv) = s.view(Some(&wk_build)) else {
@@ -423,6 +459,8 @@ pub(in crate::view) fn virtualized_document(
                         .map(|(_, _, pid)| pid);
                     return col()
                         .w_full()
+                        .motion(rune::Spring::NONE)
+                        .instant_changes()
                         .no_scroll_anchor()
                         .child(trailing_caret_element(
                             &pfx_build,
@@ -527,7 +565,8 @@ pub(in crate::view) fn virtualized_document(
                     // pinned to its relative viewport offset.
                     let is_blank_block = doc.syntax().top_level_kind(index)
                         == Some(pica_markdown::SyntaxKind::BlankLines);
-                    let mut row_wrapper = col().w_full().motion(rune::Spring::NONE);
+                    let mut row_wrapper =
+                        col().w_full().motion(rune::Spring::NONE).instant_changes();
                     if per_row {
                         let tbl = std::rc::Rc::clone(&height_table_row);
                         row_wrapper = row_wrapper.on_layout_any(move |rect, tx| {
@@ -552,6 +591,7 @@ pub(in crate::view) fn virtualized_document(
 
                 let stable_id = wv.window.virtual_height_table.borrow().stable_id(id, index);
                 memoized_block_row(
+                    s,
                     wv.window,
                     doc,
                     id,

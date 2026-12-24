@@ -8,6 +8,7 @@
 
 use std::collections::HashSet;
 use std::ops::Range;
+use std::sync::Arc;
 
 use pica_buffer::{BufferOffset, Rope, TextSource as _};
 use pica_editor::{DocumentSession, LeafKind, ProjectionPolicy, ViewportProjection};
@@ -155,6 +156,23 @@ impl ReviewViewPrefs {
         if !self.expanded_overflow.remove(&target) {
             self.expanded_overflow.insert(target);
         }
+    }
+
+    pub(super) fn target_sig(&self, target: ReviewNavTarget) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        if self.source_mode_targets.contains(&target) {
+            h ^= 1;
+        }
+        if self.expanded_overflow.contains(&target) {
+            h ^= 2;
+        }
+        let mut unc: u64 = 0;
+        for &(t, idx) in &self.expanded_unchanged {
+            if t == target {
+                unc = unc.wrapping_add(((idx as u64).wrapping_add(1)).wrapping_mul(0x9e37_79b9));
+            }
+        }
+        (h ^ unc).wrapping_mul(0x0100_0000_01b3)
     }
 
     pub(super) fn clear_proposal(&mut self, proposal_id: Option<u64>) {
@@ -394,24 +412,21 @@ fn parse_review_blocks(rope: &Rope, tree: &SyntaxTree) -> Vec<ParsedReviewBlock>
     out
 }
 
-fn token_dice_similarity(a: &str, b: &str) -> f32 {
-    if a == b {
+fn token_dice_similarity_pretokenized(
+    a_raw: &str,
+    b_raw: &str,
+    a_set: &HashSet<&str>,
+    a_len: usize,
+    b_tokens: &[&str],
+) -> f32 {
+    if a_raw == b_raw {
         return 1.0;
     }
-    let ta: Vec<&str> = tokenize_editorial(a)
-        .into_iter()
-        .filter(|t| !t.trim().is_empty())
-        .collect();
-    let tb: Vec<&str> = tokenize_editorial(b)
-        .into_iter()
-        .filter(|t| !t.trim().is_empty())
-        .collect();
-    if ta.is_empty() || tb.is_empty() {
+    if a_len == 0 || b_tokens.is_empty() {
         return 0.0;
     }
-    let set_a: HashSet<&str> = ta.iter().copied().collect();
-    let common = tb.iter().filter(|t| set_a.contains(**t)).count();
-    (2.0 * common as f32) / (ta.len() + tb.len()) as f32
+    let common = b_tokens.iter().filter(|t| a_set.contains(**t)).count();
+    (2.0 * common as f32) / (a_len + b_tokens.len()) as f32
 }
 
 fn pair_replace_slice(
@@ -460,6 +475,27 @@ fn pair_replace_slice(
         return;
     }
 
+    // Pre-tokenize each block ONCE outside the DP loop so pairing never allocates
+    // up to 4,096 temporary HashSets inside the inner grid (#599 L3).
+    let before_toks: Vec<(HashSet<&str>, usize)> = (0..old_len)
+        .map(|i| {
+            let toks: Vec<&str> = tokenize_editorial(&before[old_start + i].norm_src)
+                .into_iter()
+                .filter(|t| !t.trim().is_empty())
+                .collect();
+            let len = toks.len();
+            (toks.into_iter().collect(), len)
+        })
+        .collect();
+    let after_toks: Vec<Vec<&str>> = (0..new_len)
+        .map(|j| {
+            tokenize_editorial(&after[new_start + j].norm_src)
+                .into_iter()
+                .filter(|t| !t.trim().is_empty())
+                .collect()
+        })
+        .collect();
+
     // Small monotonic DP maximizing same-family Dice similarity.
     let mut dp = vec![vec![0.0_f32; new_len + 1]; old_len + 1];
     let mut choice = vec![vec![0_u8; new_len + 1]; old_len + 1]; // 1=del, 2=ins, 3=pair
@@ -472,9 +508,12 @@ fn pair_replace_slice(
                 ch = 2;
             }
             if before[old_start + i].family == after[new_start + j].family {
-                let sim = token_dice_similarity(
+                let sim = token_dice_similarity_pretokenized(
                     &before[old_start + i].norm_src,
                     &after[new_start + j].norm_src,
+                    &before_toks[i].0,
+                    before_toks[i].1,
+                    &after_toks[j],
                 );
                 if sim >= 0.20 {
                     let score = dp[i + 1][j + 1] + sim + 0.05;
@@ -544,9 +583,20 @@ fn is_plain_paragraph_side(blocks: &[ParsedReviewBlock], rope: &Rope, tree: &Syn
         && presented.leaves[0].runs.iter().all(|r| r.style.is_empty())
 }
 
-/// Builds a complete block-aligned visual diff plan between `before_md` and `after_md`.
+/// Builds (or reuses a cached) block-aligned visual diff plan between `before_md`
+/// and `after_md` so scroll, hover, and unrelated block frames perform zero
+/// redundant full `SyntaxTree::parse` calls or Patience diffs (#599 L3).
 #[must_use]
-pub(crate) fn compute_visual_block_diff(before_md: &str, after_md: &str) -> VisualBlockDiffPlan {
+pub(crate) fn compute_visual_block_diff(
+    before_md: &str,
+    after_md: &str,
+) -> Arc<VisualBlockDiffPlan> {
+    super::diff_cache::get_or_compute(before_md, after_md, || {
+        compute_visual_block_diff_uncached(before_md, after_md)
+    })
+}
+
+fn compute_visual_block_diff_uncached(before_md: &str, after_md: &str) -> VisualBlockDiffPlan {
     let before_rope = Rope::from(before_md);
     let before_tree = SyntaxTree::parse(&before_rope, DialectFlags::pica());
     let after_rope = Rope::from(after_md);

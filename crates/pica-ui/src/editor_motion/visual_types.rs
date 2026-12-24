@@ -413,6 +413,7 @@ pub(super) fn visual_layout_fingerprint(state: &impl WorkbenchRead) -> u64 {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_visual_leaf<S: WindowHost>(
     state: &S,
+    window: &crate::state::WindowState,
     key_prefix: &str,
     document: &DocumentSession,
     id: DocumentId,
@@ -534,13 +535,17 @@ pub(super) fn build_visual_leaf<S: WindowHost>(
                 leaf.kind,
                 pica_editor::LeafKind::Definition | pica_editor::LeafKind::HtmlBlock
             ) && leaf.runs.is_empty()));
+    let stable_id = window
+        .virtual_height_table
+        .borrow()
+        .stable_id(id, block_index);
     VisualLeaf {
         block_index: Some(block_index),
         key: format!(
             "{key_prefix}{}",
-            crate::document::indexed_leaf_key(block_index, leaf.index)
+            crate::document::stable_leaf_key(stable_id, leaf.index)
         ),
-        vrow_key: crate::view::virtual_row_key(id, block_index, block_count)
+        vrow_key: crate::view::virtual_row_key_stable(id, Some(stable_id), block_count)
             .map(|k| format!("{key_prefix}{k}")),
         segments,
         rendered_len,
@@ -570,7 +575,7 @@ pub(super) fn build_trailing_visual_leaf(
     VisualLeaf {
         block_index: None,
         key: format!("{key_prefix}{}", crate::view::TRAILING_CARET_KEY),
-        vrow_key: crate::view::virtual_row_key(id, block_count, block_count)
+        vrow_key: crate::view::virtual_row_key_stable(id, None, block_count)
             .map(|k| format!("{key_prefix}{k}")),
         segments: Vec::new(),
         rendered_len: 0,

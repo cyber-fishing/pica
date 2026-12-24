@@ -526,10 +526,7 @@ pub(in crate::workbench_host) fn release_document(
         if state.workspace.document(id).is_none() {
             state.app.islands.remove_document(&path);
             state.app.islands.highlight.cancel_owner(id);
-            state
-                .app
-                .inline_review
-                .clear_document(&mut state.workspace, id);
+            invalidate_tracked_dependents(state, id);
             if state.workspace.open_documents().next().is_none() {
                 state.app.islands.release_idle_caches();
             }

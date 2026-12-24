@@ -15,6 +15,7 @@ use super::visual_diff_islands::VisualDiffEnv;
 #[allow(clippy::too_many_arguments)]
 pub(in crate::view) fn wrap_block_with_staged_proposals(
     ctx: &BlockRenderCtx<'_>,
+    block_range: &Range<BufferOffset>,
     block_el: El,
     proposals: &[&crate::agent_inline_review::InlineProposalHunkSnapshot],
     active_target: Option<crate::agent_inline_review::ReviewNavTarget>,
@@ -33,7 +34,12 @@ pub(in crate::view) fn wrap_block_with_staged_proposals(
         key_prefix,
     };
     let style = crate::diff_ui::EditorialDiffStyle::inline_review(theme);
-    let mut wrap = col().w_full().min_w(0.0).gap(6.0);
+    let mut wrap = col()
+        .motion(rune::Spring::NONE)
+        .instant_changes()
+        .w_full()
+        .min_w(0.0)
+        .gap(6.0);
     for prop in proposals {
         let pid = prop.proposal_id;
         let edit_idx = prop.edit_index;
@@ -111,7 +117,8 @@ pub(in crate::view) fn wrap_block_with_staged_proposals(
                             source_mode,
                             false,
                             theme,
-                            move |s: &mut WorkbenchState, _| {
+                            move |s: &mut WorkbenchState, tx| {
+                                tx.instant();
                                 crate::workbench_host::inline_review_toggle_source_mode(
                                     s, nav_target,
                                 );
@@ -129,6 +136,7 @@ pub(in crate::view) fn wrap_block_with_staged_proposals(
                             is_read_only,
                             theme,
                             wk_rej.on_tx(move |s, k, tx| {
+                                tx.instant();
                                 let _ = crate::workbench_host::inline_review_decide_proposal(
                                     s, k, pid, false, tx,
                                 );
@@ -146,6 +154,7 @@ pub(in crate::view) fn wrap_block_with_staged_proposals(
                             is_read_only,
                             theme,
                             wk_acc.on_tx(move |s, k, tx| {
+                                tx.instant();
                                 let _ = crate::workbench_host::inline_review_decide_proposal(
                                     s, k, pid, true, tx,
                                 );
@@ -164,6 +173,7 @@ pub(in crate::view) fn wrap_block_with_staged_proposals(
         let mut card = col()
             .key(format!("{key_prefix}agent-proposal-card-{pid}-{edit_idx}"))
             .motion(rune::Spring::NONE)
+            .instant_changes()
             .w_full()
             .min_w(0.0)
             .pl(12.0)
@@ -191,7 +201,19 @@ pub(in crate::view) fn wrap_block_with_staged_proposals(
         }
         wrap = wrap.child(card);
     }
-    wrap.child(block_el)
+    // Avoid triple-rendering Before + After + Live when the proposal card already
+    // displays Before & After side-by-side/stacked and the user is not actively
+    // editing this block (#599 G3).
+    let caret_or_sel_in_block = !is_read_only
+        && ((ctx.caret_buffer >= block_range.start && ctx.caret_buffer < block_range.end)
+            || (!ctx.selection_buffer.is_empty()
+                && ctx.selection_buffer.start < block_range.end
+                && ctx.selection_buffer.end > block_range.start));
+    if mode == crate::agent_inline_review::InlineDiffViewMode::Clean || caret_or_sel_in_block {
+        wrap.child(block_el)
+    } else {
+        wrap
+    }
 }
 
 /// Renders a quiet hairline strip directly under the unified editor review bar
@@ -209,6 +231,8 @@ pub(in crate::view) fn build_staged_file_proposals_strip(
     let wk = WinKey::new(window_key);
     let mut list = col()
         .key("agent-staged-proposals-strip")
+        .motion(rune::Spring::NONE)
+        .instant_changes()
         .w_full()
         .min_w(0.0)
         .px(16.0)
@@ -290,6 +314,7 @@ pub(in crate::view) fn build_staged_file_proposals_strip(
                     false,
                     theme,
                     wk_rej.on_tx(move |s, k, tx| {
+                        tx.instant();
                         let _ = crate::workbench_host::inline_review_decide_proposal(
                             s, k, pid, false, tx,
                         );
@@ -307,6 +332,7 @@ pub(in crate::view) fn build_staged_file_proposals_strip(
                     false,
                     theme,
                     wk_acc.on_tx(move |s, k, tx| {
+                        tx.instant();
                         let _ = crate::workbench_host::inline_review_decide_proposal(
                             s, k, pid, true, tx,
                         );

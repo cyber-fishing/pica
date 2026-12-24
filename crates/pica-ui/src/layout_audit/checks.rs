@@ -302,10 +302,23 @@ pub(super) fn audit_split_panes(live: &[&ElementInfo], report: &mut LayoutAuditR
 }
 
 pub(super) fn parse_block_index(key: &str) -> Option<usize> {
-    // Keys have shape `[pane-N-]block-DocumentId(0)-r0-12`
+    // Keys have shape `[pane-N-]block-DocumentId(0)-s12` (stable monotonic ID)
+    // or legacy `[pane-N-]block-DocumentId(0)-12`.
     let idx = key.find("block-")?;
     let suffix = &key[idx..];
-    suffix.rsplit_once('-')?.1.parse::<usize>().ok()
+    let tail = suffix.rsplit_once('-')?.1;
+    let digits = tail.strip_prefix('s').unwrap_or(tail);
+    digits.parse::<usize>().ok()
+}
+
+fn parse_vrow_tag(key: &str) -> Option<usize> {
+    let pos = key.find("vrow-")?;
+    let tail = key[pos..].rsplit_once('-')?.1;
+    if tail == "trailing" {
+        return Some(usize::MAX);
+    }
+    let digits = tail.strip_prefix('s').unwrap_or(tail);
+    digits.parse::<usize>().ok()
 }
 
 /// 6. Document blocks must stack strictly top-to-bottom without overlap and fit horizontally
@@ -330,21 +343,26 @@ pub(super) fn audit_document_blocks_and_leaves(
             .filter(|e| is_descendant_of(&e.path, &scroll.path))
             .filter_map(|e| parse_block_index(key_of(e)).map(|idx| (idx, e)))
             .collect();
-        blocks.sort_by_key(|(idx, _)| *idx);
+        // Stable block IDs are monotonic by allocation order, not visual order after top
+        // insertions; sort sibling blocks by visual Y so overlap checks remain exact (#599).
+        blocks.sort_by(|(_, a), (_, b)| {
+            a.rect[1]
+                .total_cmp(&b.rect[1])
+                .then_with(|| a.rect[0].total_cmp(&b.rect[0]))
+        });
 
         // Also check top-level `vrow-*` containers if virtualized.
         let mut vrows: Vec<(usize, &ElementInfo)> = live
             .iter()
             .copied()
             .filter(|e| is_descendant_of(&e.path, &scroll.path))
-            .filter_map(|e| {
-                let k = key_of(e);
-                let pos = k.find("vrow-")?;
-                let idx = k[pos..].rsplit_once('-')?.1.parse::<usize>().ok()?;
-                Some((idx, e))
-            })
+            .filter_map(|e| parse_vrow_tag(key_of(e)).map(|tag| (tag, e)))
             .collect();
-        vrows.sort_by_key(|(idx, _)| *idx);
+        vrows.sort_by(|(_, a), (_, b)| {
+            a.rect[1]
+                .total_cmp(&b.rect[1])
+                .then_with(|| a.rect[0].total_cmp(&b.rect[0]))
+        });
         for pair in vrows.windows(2) {
             let (ia, ea) = pair[0];
             let (ib, eb) = pair[1];

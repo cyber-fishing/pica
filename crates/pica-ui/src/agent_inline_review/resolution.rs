@@ -198,6 +198,8 @@ impl InlineReviewStore {
         Ok(total)
     }
 
+    /// Lightweight navigation list collecting ONLY `(target, doc, path, range)`
+    /// without cloning full `before_text` / `after_text` strings on every frame (#599 L3).
     fn collect_nav_entries(
         &self,
         workspace: &crate::ipc_mcp_host::LiveWorkspace,
@@ -205,22 +207,28 @@ impl InlineReviewStore {
     ) -> Vec<ReviewNavDestination> {
         let conflicts = self.all_conflict_snapshots(workspace);
         let mut all: Vec<ReviewNavDestination> = self
-            .all_snapshots(workspace)
-            .into_iter()
-            .filter(|h| {
-                // Avoid stopping twice on the same conflicting span when an active
-                // multi-agent merge conflict already owns that range.
-                !conflicts.iter().any(|c| {
+            .hunks
+            .iter()
+            .filter_map(|h| {
+                let doc = workspace.document(h.document)?;
+                let range = doc.tracked(h.track)?.primary().range();
+                if conflicts.iter().any(|c| {
                     c.document == h.document
-                        && h.range.start <= c.range.end
-                        && h.range.end >= c.range.start
+                        && range.start <= c.range.end
+                        && range.end >= c.range.start
+                }) {
+                    return None;
+                }
+                let path = workspace
+                    .document_path(h.document)
+                    .cloned()
+                    .unwrap_or_else(|| h.path.clone());
+                Some(ReviewNavDestination {
+                    target: ReviewNavTarget::Hunk(h.id),
+                    document: Some(h.document),
+                    path,
+                    range,
                 })
-            })
-            .map(|h| ReviewNavDestination {
-                target: ReviewNavTarget::Hunk(h.id),
-                document: Some(h.document),
-                path: h.path,
-                range: h.range,
             })
             .collect();
         all.extend(conflicts.into_iter().map(|c| ReviewNavDestination {
@@ -229,7 +237,10 @@ impl InlineReviewStore {
             path: c.path,
             range: c.range,
         }));
-        all.extend(proposals::collect_proposal_nav_entries(workspace));
+        all.extend(proposals::collect_proposal_nav_entries_with_tracks(
+            workspace,
+            &self.tracked_proposals,
+        ));
         all.sort_by(|a, b| {
             let a_cur = active_doc.is_some_and(|cur| a.document != Some(cur));
             let b_cur = active_doc.is_some_and(|cur| b.document != Some(cur));
@@ -353,6 +364,39 @@ impl InlineReviewStore {
             .and_then(|aid| snaps.iter().find(|s| s.id == aid))
             .unwrap_or(&snaps[0]);
         Some((target.id, target.range.clone()))
+    }
+
+    /// Cached per-`(doc, rev, generation, view_mode)` version of
+    /// [`Self::inserted_buffer_ranges`] so scroll, hover, and cursor-blink frames
+    /// never recompute Myers diffs across the document (#599 L3).
+    #[must_use]
+    pub(crate) fn inserted_buffer_ranges_cached(
+        &self,
+        doc_id: DocumentId,
+        revision: u64,
+        hunks: &[InlineHunkSnapshot],
+    ) -> Vec<Range<BufferOffset>> {
+        if matches!(self.view_mode, InlineDiffViewMode::Clean) || hunks.is_empty() {
+            return Vec::new();
+        }
+        let key = InsertedRangesCacheKey {
+            doc_id,
+            revision,
+            generation: self.generation,
+            view_mode: self.view_mode,
+        };
+        if let Some(hit) = self.inserted_ranges_cache.borrow().get(&key) {
+            return hit.clone();
+        }
+        let computed = crate::editor_decorations::merge_non_overlapping_ranges(
+            self.inserted_buffer_ranges(hunks),
+        );
+        let mut cache = self.inserted_ranges_cache.borrow_mut();
+        if cache.len() >= 64 {
+            cache.clear();
+        }
+        cache.insert(key, computed.clone());
+        computed
     }
 
     /// Maps each pending inline hunk in `hunks` to its exact word/CJK-level

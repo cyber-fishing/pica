@@ -697,7 +697,11 @@ fn reading_mode_loads_audio_without_input_and_supports_mouse_controls() {
     let (doc, pane) = rt.state.document_and_pane(id).unwrap();
     let embeds = detect_media_embeds(doc, pane);
     assert_eq!(embeds.len(), 1);
-    let root_key = media_instance_element_key("note.md", &embeds[0]);
+    let sid = rt.state.windows[crate::state::MAIN_WINDOW_KEY]
+        .virtual_height_table
+        .borrow()
+        .stable_id(id, embeds[0].block_index);
+    let root_key = media_instance_element_key_stable("note.md", &embeds[0], sid);
     let loading_key = format!("{root_key}-loading");
     let play_key = format!("{root_key}-play");
     let mute_key = format!("{root_key}-mute");
@@ -815,7 +819,14 @@ fn live_to_reading_preserves_active_player_without_stopping_or_rewinding() {
     let id = rt.state.active_document().unwrap();
     let (doc, pane) = rt.state.document_and_pane(id).unwrap();
     let embeds = detect_media_embeds(doc, pane);
-    let play_key = format!("{}-play", media_instance_element_key("note.md", &embeds[0]));
+    let sid = rt.state.windows[crate::state::MAIN_WINDOW_KEY]
+        .virtual_height_table
+        .borrow()
+        .stable_id(id, embeds[0].block_index);
+    let play_key = format!(
+        "{}-play",
+        media_instance_element_key_stable("note.md", &embeds[0], sid)
+    );
     rt.click(&play_key);
     rt.frame(1.0 / 60.0);
     assert!(
@@ -1011,7 +1022,11 @@ fn resting_poll_commits_unplayed_player_ready_and_failed_once_without_sync_waker
         let id = rt.state.active_document().unwrap();
         let (d, p) = rt.state.document_and_pane(id).unwrap();
         let em = detect_media_embeds(d, p);
-        let root_key = media_instance_element_key("note.md", &em[0]);
+        let sid = rt.state.windows[crate::state::MAIN_WINDOW_KEY]
+            .virtual_height_table
+            .borrow()
+            .stable_id(id, em[0].block_index);
+        let root_key = media_instance_element_key_stable("note.md", &em[0], sid);
         let loading_key = format!("{root_key}-loading");
 
         wait_until_media_settled_without_polling(&rt.state.app.islands.media);
@@ -1057,7 +1072,11 @@ fn resting_poll_commits_unplayed_player_ready_and_failed_once_without_sync_waker
         let id = rt.state.active_document().unwrap();
         let (d, p) = rt.state.document_and_pane(id).unwrap();
         let em = detect_media_embeds(d, p);
-        let root_key = media_instance_element_key("note.md", &em[0]);
+        let sid = rt.state.windows[crate::state::MAIN_WINDOW_KEY]
+            .virtual_height_table
+            .borrow()
+            .stable_id(id, em[0].block_index);
+        let root_key = media_instance_element_key_stable("note.md", &em[0], sid);
         let loading_key = format!("{root_key}-loading");
         let error_msg_key = format!("{root_key}-error-message");
         let retry_key = format!("{root_key}-retry");
@@ -1120,12 +1139,17 @@ fn f6_and_shift_f6_cycle_exact_mounted_player_keys_including_duplicates_in_live_
         let (doc, pane) = rt.state.document_and_pane(id).unwrap();
         let embeds = detect_media_embeds(doc, pane);
         assert_eq!(embeds.len(), 3, "mode={projection:?}");
-        let keys = rt
-            .state
-            .app
-            .islands
-            .media
-            .player_element_keys("note.md", &embeds);
+        let keys =
+            rt.state
+                .app
+                .islands
+                .media
+                .player_element_keys_stable("note.md", &embeds, |blk| {
+                    rt.state.windows[crate::state::MAIN_WINDOW_KEY]
+                        .virtual_height_table
+                        .borrow()
+                        .stable_id(id, blk)
+                });
         assert_eq!(
             keys.len(),
             3,
@@ -1136,7 +1160,14 @@ fn f6_and_shift_f6_cycle_exact_mounted_player_keys_including_duplicates_in_live_
             "repeated embeds of audio/a.wav must have distinct node-offset keys"
         );
         for (i, embed) in embeds.iter().enumerate() {
-            assert_eq!(keys[i], media_instance_element_key("note.md", embed));
+            let sid = rt.state.windows[crate::state::MAIN_WINDOW_KEY]
+                .virtual_height_table
+                .borrow()
+                .stable_id(id, embed.block_index);
+            assert_eq!(
+                keys[i],
+                media_instance_element_key_stable("note.md", embed, sid)
+            );
             assert!(
                 rt.elements().iter().any(|e| {
                     !e.exiting

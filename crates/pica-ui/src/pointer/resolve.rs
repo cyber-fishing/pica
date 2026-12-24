@@ -17,8 +17,10 @@ use crate::state::{WindowHost, WindowViewMut, WorkbenchRead};
 /// Parsed identity of a rendered document leaf element.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum LeafHit {
-    /// Offset-invariant `leaf-b{block}-{leaf}` key used by document blocks so
-    /// typing in an earlier paragraph never churns element keys for subsequent blocks.
+    /// Stable monotonic `leaf-s{stable_id}-{leaf}` key bound to `DocStableIds`
+    /// so structural edits above never shift surviving leaf identities (#599 G1).
+    Stable { stable_id: u64, leaf: usize },
+    /// Legacy offset-invariant `leaf-b{block}-{leaf}` key kept for unit tests.
     Indexed { block: usize, leaf: usize },
     /// Range-clipped `leaf-{start}-{end}-{index}` key used by active 2D table cell
     /// editors (which slice one cell out of a multi-cell table leaf).
@@ -73,6 +75,11 @@ pub(super) fn resolve_ready_inline_math<S: WindowHost>(
         return Vec::new();
     }
     let Some(block_idx) = (match leaf_hit {
+        LeafHit::Stable { stable_id, .. } => view
+            .window
+            .virtual_height_table
+            .borrow()
+            .block_index_of(id, *stable_id),
         LeafHit::Indexed { block, .. } => Some(*block),
         LeafHit::Range { range, .. } => document.syntax().top_level_index_at(range.start),
         LeafHit::Trailing => None,
@@ -189,7 +196,7 @@ fn find_matching_leaf<'a>(
     leaf_hit: &LeafHit,
 ) -> Option<&'a crate::document::LeafSnapshot> {
     match leaf_hit {
-        LeafHit::Indexed { leaf, .. } => block
+        LeafHit::Stable { leaf, .. } | LeafHit::Indexed { leaf, .. } => block
             .leaves
             .iter()
             .find(|l| l.index == *leaf)
@@ -347,6 +354,11 @@ pub(super) fn resolve(
     }
     let policy = window.projection().unwrap_or(ProjectionPolicy::RawSource);
     let block_idx = match leaf_hit {
+        LeafHit::Stable { stable_id, .. } => window
+            .window
+            .virtual_height_table
+            .borrow()
+            .block_index_of(id, *stable_id)?,
         LeafHit::Indexed { block, .. } => *block,
         LeafHit::Range { range, .. } => document.syntax().top_level_index_at(range.start)?,
         LeafHit::Trailing => unreachable!("handled above"),
@@ -377,13 +389,13 @@ pub(super) fn resolve(
     )?;
     let leaf = find_matching_leaf(&block, leaf_hit)?;
     let clip = match leaf_hit {
-        LeafHit::Indexed { .. } => &leaf.range,
+        LeafHit::Stable { .. } | LeafHit::Indexed { .. } => &leaf.range,
         LeafHit::Range { range, .. } => range,
         LeafHit::Trailing => unreachable!("handled above"),
     };
     let leaf_revealed = !policy.is_read_only()
         && crate::document::leaf_touches_reveal(&leaf.range, document.text(), &reveal);
-    let custom_inline_ctx = if matches!(leaf_hit, LeafHit::Indexed { .. })
+    let custom_inline_ctx = if matches!(leaf_hit, LeafHit::Stable { .. } | LeafHit::Indexed { .. })
         && policy.is_rendered()
         && !leaf_revealed
         && crate::custom_syntax::leaf_supports_custom_inline(&leaf.kind)
@@ -539,6 +551,12 @@ pub(super) fn parse_leaf_key(key: &str) -> Option<LeafHit> {
     let rest = key
         .strip_prefix("leaf-")
         .or_else(|| key.rsplit_once("-leaf-").map(|(_, tail)| tail))?;
+    if let Some(stable) = rest.strip_prefix('s') {
+        let (sid_s, leaf_s) = stable.split_once('-')?;
+        let stable_id: u64 = sid_s.parse().ok()?;
+        let leaf: usize = leaf_s.parse().ok()?;
+        return Some(LeafHit::Stable { stable_id, leaf });
+    }
     if let Some(indexed) = rest.strip_prefix('b') {
         let (block_s, leaf_s) = indexed.split_once('-')?;
         let block: usize = block_s.parse().ok()?;

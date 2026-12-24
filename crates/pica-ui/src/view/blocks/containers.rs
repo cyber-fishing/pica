@@ -104,10 +104,12 @@ pub(super) fn render_media_embed_card(
         .islands
         .media
         .known_size(ctx.doc_rel, &embed.destination);
+    let stable_id = ctx.block_stable_id(embed.block_index);
     let card = media_island_view_scoped(
         ctx.key_prefix,
         ctx.doc_rel,
         embed,
+        Some(stable_id),
         slot.as_ref(),
         cached_size,
         ctx.theme,
@@ -151,7 +153,11 @@ pub(super) fn try_render_custom_block(
     if custom_revealed || ctx.active_find_in(&cb_buf_range) {
         return None;
     }
-    let root_block_key = format!("{}{}", ctx.key_prefix, block_key(ctx.id, block.index));
+    let root_block_key = format!(
+        "{}{}",
+        ctx.key_prefix,
+        stable_block_key(ctx.id, ctx.block_stable_id(block.index))
+    );
     if block.index > custom_match.start_block_index {
         return Some(el().key(root_block_key).w_full().h(0.0));
     }
@@ -240,7 +246,11 @@ pub(super) fn try_render_html_details_block(
             inside_expanded: false,
         };
     };
-    let root_block_key = format!("{}{}", ctx.key_prefix, block_key(ctx.id, block.index));
+    let root_block_key = format!(
+        "{}{}",
+        ctx.key_prefix,
+        stable_block_key(ctx.id, ctx.block_stable_id(block.index))
+    );
     let toggled = ctx
         .state
         .window

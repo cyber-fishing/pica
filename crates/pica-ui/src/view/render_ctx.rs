@@ -111,6 +111,7 @@ pub(super) struct SharedDocMeta {
     pub(super) agent_sig: u64,
     pub(super) inline_review_gen: u64,
     pub(super) proposal_sig: u64,
+    pub(super) diff_mode_tag: u8,
     pub(super) sidecar_tables_sig: u64,
     pub(super) sidecar_blocks_sig: u64,
     pub(super) sidecar_comments_sig: u64,
@@ -163,13 +164,18 @@ impl SharedDocMeta {
             .app
             .inline_review
             .conflict_snapshots_for_doc(id, document);
-        let inline_proposals =
-            crate::agent_inline_review::proposal_hunks_for_doc(&host.workspace, id, document);
         let inline_review_gen = host.app.inline_review.generation();
+        let diff_mode_tag = host.app.inline_review.view_mode_tag();
         let proposal_sig = crate::agent_inline_review::proposals_signature_for_doc(
             &host.workspace,
             id,
             host.app.inline_review.active_proposal_target(),
+        );
+        let inline_proposals = host.app.inline_review.cached_proposal_hunks_for_doc(
+            &host.workspace,
+            id,
+            document,
+            proposal_sig,
         );
         let ws_glossary = &state.window.sub.workspace_glossary;
         let ws_custom_rules = if state.window.syntax_studio.is_open() {
@@ -340,7 +346,7 @@ impl SharedDocMeta {
                 glossary_sig = glossary_sig.wrapping_mul(0x0100_0000_01b3);
             }
         }
-        let mut agent_ranges: Vec<Range<BufferOffset>> = state
+        let mut raw_agent_ranges: Vec<Range<BufferOffset>> = state
             .window
             .sub
             .agent_decorations
@@ -348,7 +354,15 @@ impl SharedDocMeta {
             .into_iter()
             .map(|snap| snap.range)
             .collect();
-        agent_ranges.extend(host.app.inline_review.inserted_buffer_ranges(&inline_hunks));
+        raw_agent_ranges.extend(host.app.inline_review.inserted_buffer_ranges_cached(
+            id,
+            rev_u64,
+            &inline_hunks,
+        ));
+        // Merge overlapping/touching highlight ranges so translucent agent highlights
+        // never stack on top of each other (#599 G2/T4).
+        let agent_ranges =
+            crate::editor_decorations::merge_non_overlapping_ranges(raw_agent_ranges);
         let doc_path = state.document_path(id).cloned();
         let doc_rel = doc_path.as_ref().map_or("", |p| p.as_str()).to_owned();
 
@@ -495,6 +509,7 @@ impl SharedDocMeta {
             agent_sig,
             inline_review_gen,
             proposal_sig,
+            diff_mode_tag,
             sidecar_tables_sig,
             sidecar_blocks_sig,
             sidecar_comments_sig,
@@ -503,6 +518,16 @@ impl SharedDocMeta {
 }
 
 impl<'a> BlockRenderCtx<'a> {
+    /// Returns the monotonic `stable_id` of top-level block `block_index` in `self.id`.
+    #[must_use]
+    pub(super) fn block_stable_id(&self, block_index: usize) -> u64 {
+        self.state
+            .window
+            .virtual_height_table
+            .borrow()
+            .stable_id(self.id, block_index)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn from_shared(
         host: &'a WorkbenchState,

@@ -995,10 +995,19 @@ fn issue_500_css_margin_collapse_matches_standard_and_virtual_paths_and_zero_bac
             .iter()
             .filter(|e| e.backdrop_blur > 0.0)
             .count();
-        let h1 = rt.element_rect("leaf-b0-0");
-        let h2 = rt.element_rect("leaf-b2-0");
-        let quote = rt.element_rect("leaf-b4-0");
-        let code = rt.element_rect("leaf-b6-0");
+        let doc_id = rt.active_doc();
+        let leaf_rect = |blk: usize| {
+            let sid = rt
+                .main_win()
+                .virtual_height_table
+                .borrow()
+                .stable_id(doc_id, blk);
+            rt.element_rect(&crate::document::stable_leaf_key(sid, 0))
+        };
+        let h1 = leaf_rect(0);
+        let h2 = leaf_rect(2);
+        let quote = leaf_rect(4);
+        let code = leaf_rect(6);
         (
             h2[1] - (h1[1] + h1[3]),
             code[1] - (quote[1] + quote[3]),

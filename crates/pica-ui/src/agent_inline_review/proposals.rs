@@ -2,10 +2,11 @@
 //! review layer so `review-required` text edits and file operations render and
 //! jump inside the live editor with the exact same UX as inline hunks.
 
+use std::collections::HashMap;
 use std::ops::Range;
 
 use pica_buffer::{BufferOffset, TextSource as _};
-use pica_editor::DocumentSession;
+use pica_editor::{DocumentSession, TrackId};
 use pica_mcp::ProposalAction;
 use pica_workbench::review_engine::AgentAttribution;
 use pica_workspace::{DocumentId, WorkspacePath};
@@ -70,6 +71,19 @@ pub(crate) fn proposal_hunks_for_doc(
     doc_id: DocumentId,
     document: &DocumentSession,
 ) -> Vec<InlineProposalHunkSnapshot> {
+    proposal_hunks_for_doc_with_tracks(workspace, doc_id, document, &HashMap::new())
+}
+
+/// Like [`proposal_hunks_for_doc`], resolving each staged edit's live byte span
+/// via its `DocumentSession::track` anchor when present so intervening edits
+/// shift staged proposals cleanly (#599 G3).
+#[must_use]
+pub(super) fn proposal_hunks_for_doc_with_tracks(
+    workspace: &LiveWorkspace,
+    doc_id: DocumentId,
+    document: &DocumentSession,
+    tracked: &HashMap<(u64, usize), (DocumentId, TrackId)>,
+) -> Vec<InlineProposalHunkSnapshot> {
     let Some(doc_path) = workspace.document_path(doc_id) else {
         return Vec::new();
     };
@@ -82,14 +96,21 @@ pub(crate) fn proposal_hunks_for_doc(
         if path != doc_path {
             continue;
         }
+        let pid = proposal.id.get();
         let client = AgentAttribution::from_client(&proposal.client).display_name;
         for (edit_index, edit) in edits.iter().enumerate() {
-            let clamped = clamp_offset_range(edit.range.clone(), end);
+            let live_range = tracked
+                .get(&(pid, edit_index))
+                .filter(|(did, _)| *did == doc_id)
+                .and_then(|(_, tid)| document.tracked(*tid))
+                .map(|s| s.primary().range())
+                .unwrap_or_else(|| edit.range.clone());
+            let clamped = clamp_offset_range(live_range, end);
             let before_text = document.text().slice(clamped.clone()).into_owned();
             let (block_range, block_before, block_after, edit_prefix_bytes) =
                 super::block_diff::expand_to_block_context(document, &clamped, &edit.replacement);
             out.push(InlineProposalHunkSnapshot {
-                proposal_id: proposal.id.get(),
+                proposal_id: pid,
                 edit_index,
                 client: client.clone(),
                 path: path.clone(),
@@ -188,21 +209,33 @@ pub(crate) fn proposals_signature_for_doc(
 }
 
 /// Collects navigation destinations for every staged proposal across the workspace
-/// so the editor's unified `↑` / `↓` controls jump directly to every pending change.
-pub(super) fn collect_proposal_nav_entries(workspace: &LiveWorkspace) -> Vec<ReviewNavDestination> {
+/// using dynamically tracked `DocumentSession::track` ranges when available (#599 G3).
+pub(super) fn collect_proposal_nav_entries_with_tracks(
+    workspace: &LiveWorkspace,
+    tracked: &HashMap<(u64, usize), (DocumentId, TrackId)>,
+) -> Vec<ReviewNavDestination> {
     let mut out = Vec::new();
     for proposal in workspace.mcp().proposals() {
         let pid = proposal.id.get();
         match &proposal.action {
             ProposalAction::Edits { path, edits, .. } => {
                 let doc_id = workspace.find_open(path);
-                let doc_end = doc_id
-                    .and_then(|id| workspace.document(id))
-                    .map(|d| d.text().end());
+                let doc = doc_id.and_then(|id| workspace.document(id));
+                let doc_end = doc.map(|d| d.text().end());
                 for (edit_index, edit) in edits.iter().enumerate() {
+                    let live_range = doc_id
+                        .zip(doc)
+                        .and_then(|(did, d)| {
+                            tracked
+                                .get(&(pid, edit_index))
+                                .filter(|(td, _)| *td == did)
+                                .and_then(|(_, tid)| d.tracked(*tid))
+                                .map(|s| s.primary().range())
+                        })
+                        .unwrap_or_else(|| edit.range.clone());
                     let range = match doc_end {
-                        Some(end) => clamp_offset_range(edit.range.clone(), end),
-                        None => edit.range.clone(),
+                        Some(end) => clamp_offset_range(live_range, end),
+                        None => live_range,
                     };
                     out.push(ReviewNavDestination {
                         target: ReviewNavTarget::ProposalEdit {
