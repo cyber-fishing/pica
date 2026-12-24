@@ -13,6 +13,7 @@ python3 -I scripts/check-dsm.py
 python3 -I scripts/check-plugin-contract.py --check
 python3 -I scripts/check-ui-invariants.py
 python3 -I scripts/check_skill_version.py
+python3 -I scripts/check_docs_parity.py
 cargo test --locked -p pica-ui --lib cross_platform_profiles_and_concurrent_toast_overlay_collision_matrix
 cargo test --locked -p pica-ui --lib planted_bug_toast_above_popover_caught_by_z_order_oracle
 cargo test --locked -p pica-ui --lib full_ui_overlay_collision_matrix_enforces_single_layer
