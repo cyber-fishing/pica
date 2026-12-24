@@ -81,6 +81,25 @@ fn task_1_version_pinned_skill_and_capabilities_discovery() {
     let err_json: Value = serde_json::from_str(&stderr_bad).expect("structured json error");
     assert_eq!(err_json["ok"], false);
     assert_eq!(err_json["error"]["code"], "SKILL_VERSION_MISMATCH");
+    assert_eq!(err_json["error"]["expected"], "0.0.0-mismatch");
+    assert_eq!(err_json["error"]["actual"], version);
+    assert_eq!(
+        err_json["error"]["repository"],
+        "https://github.com/cyber-fishing/pica"
+    );
+    assert!(
+        err_json["error"]["reinstall_skill"]
+            .as_array()
+            .is_some_and(|cmds| cmds
+                .iter()
+                .any(|c| c.as_str().unwrap_or("").contains("npx skills add")))
+    );
+    assert!(
+        err_json["error"]["upgrade_pica"]["macos_homebrew"]
+            .as_str()
+            .unwrap_or("")
+            .contains("brew upgrade --cask pica")
+    );
     assert!(
         err_json["error"]["hint"]
             .as_str()

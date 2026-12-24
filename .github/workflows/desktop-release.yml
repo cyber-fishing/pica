@@ -36,6 +36,8 @@ jobs:
       - name: Test release metadata and archive tools
         run: |
           cargo test --locked -p pica-github release::
+          python3 -I scripts/check_skill_version.py
+          python3 -I -m unittest discover -s scripts -p 'test_check_skill_version.py'
           python3 -I -m unittest discover -s scripts -p 'test_release_artifact.py'
           python3 -I -m unittest discover -s scripts -p 'test_macos_info_plist.py'
           python3 -I -m unittest discover -s scripts -p 'test_fetch_export_runtime.py'
@@ -61,6 +63,7 @@ jobs:
           "$root/bin/pica" --help >/dev/null
           [[ "$("$root/bin/pica" --version)" == "pica $version" ]]
           [[ "$("$root/bin/pica-desktop" --version)" == "pica-desktop $version" ]]
+          python3 -I scripts/check_skill_version.py --pica-bin "$root/bin/pica"
           mkdir -p "$RUNNER_TEMP/pica-self-test"
           "$root/bin/pica-desktop" --self-test "$RUNNER_TEMP/pica-self-test" | grep -Fq '"ok": true'
           "$root/install.sh" "$RUNNER_TEMP/pica-local"
@@ -103,6 +106,8 @@ jobs:
       - name: Test release metadata and archive tools
         run: |
           cargo test --locked -p pica-github release::
+          python3 -I scripts/check_skill_version.py
+          python3 -I -m unittest discover -s scripts -p 'test_check_skill_version.py'
           python3 -I -m unittest discover -s scripts -p 'test_release_artifact.py'
           python3 -I -m unittest discover -s scripts -p 'test_macos_info_plist.py'
       - name: Verify pinned export runtime sources
@@ -134,6 +139,8 @@ jobs:
           $root = Join-Path $smoke $zip.BaseName
           if ((& "$root/pica.exe" --version) -ne "pica $version") { throw "CLI version mismatch" }
           if ((& "$root/pica-desktop.exe" --version) -ne "pica-desktop $version") { throw "desktop version mismatch" }
+          python3 -I scripts/check_skill_version.py --pica-bin "$root/pica.exe"
+          if ($LASTEXITCODE -ne 0) { throw "skill version parity check failed" }
           $selfTestDir = Join-Path $env:RUNNER_TEMP "pica-self-test"
           New-Item -ItemType Directory -Force -Path $selfTestDir | Out-Null
           $selfTestOut = & "$root/pica-desktop.exe" --self-test $selfTestDir | Out-String
@@ -204,6 +211,8 @@ jobs:
       - name: Test release metadata and archive tools
         if: matrix.arch == 'x86_64'
         run: |
+          python3 -I scripts/check_skill_version.py
+          python3 -I -m unittest discover -s scripts -p 'test_check_skill_version.py'
           python3 -I -m unittest discover -s scripts -p 'test_release_artifact.py'
           python3 -I -m unittest discover -s scripts -p 'test_macos_info_plist.py'
       - name: Build the macOS DMG
@@ -234,6 +243,7 @@ jobs:
           if [[ "$(uname -m)" == "${{ matrix.arch }}" ]]; then
             [[ "$("$app/MacOS/pica" --version)" == "pica $version" ]]
             [[ "$("$app/MacOS/pica-desktop" --version)" == "pica-desktop $version" ]]
+            python3 -I scripts/check_skill_version.py --pica-bin "$app/MacOS/pica"
             mkdir -p "$RUNNER_TEMP/pica-self-test"
             "$app/MacOS/pica-desktop" --self-test "$RUNNER_TEMP/pica-self-test" | grep -Fq '"ok": true'
             "$app/MacOS/pica" --help >/dev/null

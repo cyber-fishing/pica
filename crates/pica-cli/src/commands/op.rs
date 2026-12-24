@@ -9,7 +9,7 @@ use serde_json::json;
 
 use crate::cli::{CallArgs, OpAction, OpArgs, OpCowAction, SkillArgs};
 use crate::commands::Outcome;
-use crate::error::CliError;
+use crate::error::{CliError, PICA_RELEASES_URL, PICA_REPOSITORY_URL};
 use crate::output::write_json_pretty;
 
 /// Computes a deterministic fingerprint binding this Pica binary's version and
@@ -41,6 +41,7 @@ pub fn render_skill_markdown() -> String {
     let _ = writeln!(out, "name: pica");
     let _ = writeln!(out, "version: {version}");
     let _ = writeln!(out, "pica_version: \"={version}\"");
+    let _ = writeln!(out, "repository: {PICA_REPOSITORY_URL}");
     let _ = writeln!(out, "command_count: {command_count}");
     let _ = writeln!(out, "skill_fingerprint: \"{fingerprint}\"");
     let _ = writeln!(
@@ -49,11 +50,32 @@ pub fn render_skill_markdown() -> String {
     );
     let _ = writeln!(out, "---");
     let _ = writeln!(out);
-    let _ = writeln!(out, "# Pica Agent Skill (pinned to Pica v{version})");
+    let _ = writeln!(
+        out,
+        "# Pica Agent Skill (pinned to Pica v{version} · {PICA_REPOSITORY_URL})"
+    );
     let _ = writeln!(out);
     let _ = writeln!(
         out,
-        "> **Version binding (`={version}` · `{fingerprint}`):** This skill contract is generated directly by `pica v{version}` and is valid **only** for Pica `v{version}`. Before running edits against a workspace, confirm binary parity with `pica skill --expect-version {version}`. If `pica --version` changes after an upgrade, discard cached copies and re-run `pica skill`."
+        "> **Version binding (`={version}` · `{fingerprint}` · {PICA_REPOSITORY_URL}):** This skill contract is generated directly by `pica v{version}` and is valid **only** for Pica `v{version}`."
+    );
+    let _ = writeln!(out);
+    let _ = writeln!(out, "## 0. Mandatory Version Parity Check & Self-Update");
+    let _ = writeln!(out);
+    let _ = writeln!(out, "```sh");
+    let _ = writeln!(
+        out,
+        "pica skill --expect-version {version} --json   # Step 0: fail fast if installed CLI != v{version}"
+    );
+    let _ = writeln!(out, "```");
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "- **Skill older than installed Pica**: reinstall from {PICA_REPOSITORY_URL} via `npx skills add cyber-fishing/pica` or `pica skill --install <skill-dir>`."
+    );
+    let _ = writeln!(
+        out,
+        "- **Installed Pica older than skill (or missing)**: upgrade from {PICA_RELEASES_URL} (macOS: `brew upgrade --cask pica` or `curl -fsSL https://cyber-fishing.github.io/pica/install-macos.sh | bash`)."
     );
     let _ = writeln!(out);
     let _ = writeln!(
@@ -259,11 +281,9 @@ pub fn run_skill(args: &SkillArgs, output: &mut dyn Write) -> Result<Outcome, Cl
             .trim_start_matches('=')
             .trim_start_matches('v');
         if expected != actual {
-            return Err(CliError::CommandFailed {
-                code: "SKILL_VERSION_MISMATCH".to_owned(),
-                message: format!(
-                    "skill expects Pica v{expected}, but this binary is v{actual}; re-run `pica skill` to refresh for v{actual}"
-                ),
+            return Err(CliError::SkillVersionMismatch {
+                expected: expected.to_owned(),
+                actual: actual.to_owned(),
             });
         }
     }
@@ -296,6 +316,7 @@ pub fn run_skill(args: &SkillArgs, output: &mut dyn Write) -> Result<Outcome, Cl
             "name": "pica",
             "version": actual,
             "pica_version": format!("={actual}"),
+            "repository": PICA_REPOSITORY_URL,
             "command_count": command_count,
             "skill_fingerprint": fingerprint,
             "dry_run": args.dry_run,

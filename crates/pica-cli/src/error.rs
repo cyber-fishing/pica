@@ -37,6 +37,14 @@ pub enum CliError {
         /// Human-readable error message.
         message: String,
     },
+    /// The installed `pica` binary version does not match `--expect-version`.
+    #[error("SKILL_VERSION_MISMATCH: skill expects Pica v{expected}, but this binary is v{actual}")]
+    SkillVersionMismatch {
+        /// Version expected by the caller or cached skill.
+        expected: String,
+        /// Version compiled into this `pica` binary.
+        actual: String,
+    },
     /// A file or stream could not be read or written.
     #[error("{context}: {source}")]
     Io {
@@ -90,6 +98,7 @@ impl CliError {
     pub fn code(&self) -> &str {
         match self {
             Self::CommandFailed { code, .. } => code.as_str(),
+            Self::SkillVersionMismatch { .. } => "SKILL_VERSION_MISMATCH",
             Self::Ipc(pica_ipc::IpcError::Remote { code, .. }) => code.as_str(),
             Self::Ipc(_) => "IPC_ERROR",
             Self::Workspace(_) => "WORKSPACE_ERROR",
@@ -111,6 +120,9 @@ impl CliError {
             Self::Ipc(pica_ipc::IpcError::Remote {
                 hint: Some(h), ..
             }) => Some(h.clone()),
+            Self::SkillVersionMismatch { expected, actual } => {
+                Some(skill_mismatch_hint(expected, actual))
+            }
             Self::CommandFailed { code, .. }
             | Self::Ipc(pica_ipc::IpcError::Remote { code, .. }) => hint_for_code(code),
             Self::Ipc(_) => Some(
@@ -147,10 +159,94 @@ impl CliError {
         {
             obj.insert("hint".to_owned(), serde_json::Value::String(hint));
         }
+        if let Self::SkillVersionMismatch { expected, actual } = self
+            && let Some(obj) = err.as_object_mut()
+        {
+            obj.insert(
+                "expected".to_owned(),
+                serde_json::Value::String(expected.clone()),
+            );
+            obj.insert(
+                "actual".to_owned(),
+                serde_json::Value::String(actual.clone()),
+            );
+            obj.insert(
+                "direction".to_owned(),
+                serde_json::Value::String(skill_mismatch_direction(expected, actual).to_owned()),
+            );
+            obj.insert(
+                "repository".to_owned(),
+                serde_json::Value::String(PICA_REPOSITORY_URL.to_owned()),
+            );
+            obj.insert(
+                "releases_url".to_owned(),
+                serde_json::Value::String(PICA_RELEASES_URL.to_owned()),
+            );
+            obj.insert(
+                "reinstall_skill".to_owned(),
+                serde_json::json!([
+                    "npx skills add cyber-fishing/pica",
+                    "pica skill --install <skill-dir>",
+                ]),
+            );
+            obj.insert(
+                "upgrade_pica".to_owned(),
+                serde_json::json!({
+                    "releases_url": PICA_RELEASES_URL,
+                    "macos_homebrew": "brew upgrade --cask pica",
+                    "macos_script": "curl -fsSL https://cyber-fishing.github.io/pica/install-macos.sh | bash",
+                }),
+            );
+        }
         serde_json::json!({
             "ok": false,
             "error": err,
         })
+    }
+}
+
+/// Canonical GitHub repository URL for Pica.
+pub(crate) const PICA_REPOSITORY_URL: &str = "https://github.com/cyber-fishing/pica";
+
+/// Canonical latest-release download URL for Pica.
+pub(crate) const PICA_RELEASES_URL: &str = "https://github.com/cyber-fishing/pica/releases/latest";
+
+fn parse_semver_core(raw: &str) -> Option<(u64, u64, u64, bool)> {
+    let trimmed = raw.trim().trim_start_matches('=').trim_start_matches('v');
+    let without_build = trimmed.split_once('+').map_or(trimmed, |(c, _)| c);
+    let (core, is_release) = match without_build.split_once('-') {
+        Some((c, _)) => (c, false),
+        None => (without_build, true),
+    };
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let patch = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch, is_release))
+}
+
+fn skill_mismatch_direction(expected: &str, actual: &str) -> &'static str {
+    match (parse_semver_core(expected), parse_semver_core(actual)) {
+        (Some(exp), Some(act)) if exp < act => "skill_outdated",
+        (Some(exp), Some(act)) if act < exp => "binary_outdated",
+        _ => "mismatch",
+    }
+}
+
+fn skill_mismatch_hint(expected: &str, actual: &str) -> String {
+    match skill_mismatch_direction(expected, actual) {
+        "skill_outdated" => format!(
+            "Your skill (v{expected}) is older than installed Pica v{actual}. Reinstall the skill from {PICA_REPOSITORY_URL} via `npx skills add cyber-fishing/pica` or overwrite locally with `pica skill --install <skill-dir>` (or run `pica skill`)."
+        ),
+        "binary_outdated" => format!(
+            "Installed Pica (v{actual}) is older than the skill (v{expected}). Upgrade Pica at {PICA_RELEASES_URL} (macOS: `brew upgrade --cask pica` or `curl -fsSL https://cyber-fishing.github.io/pica/install-macos.sh | bash`), or refresh the skill to match local v{actual} with `pica skill --install <skill-dir>`."
+        ),
+        _ => format!(
+            "Skill version ({expected}) does not match installed Pica v{actual}. Reinstall the skill from {PICA_REPOSITORY_URL} (`npx skills add cyber-fishing/pica` or `pica skill --install <skill-dir>`) or upgrade Pica at {PICA_RELEASES_URL}."
+        ),
     }
 }
 
@@ -174,9 +270,9 @@ fn hint_for_code(code: &str) -> Option<String> {
         "NO_WORKSPACE" | "WORKSPACE_MISMATCH" => Some(
             "Pass `--workspace <DIR>` matching the open workspace, or pass `--headless` for disk-only execution.".to_owned(),
         ),
-        "SKILL_VERSION_MISMATCH" => Some(
-            "Run `pica skill` to refresh the version-pinned skill contract for this binary.".to_owned(),
-        ),
+        "SKILL_VERSION_MISMATCH" => Some(format!(
+            "Reinstall the skill from {PICA_REPOSITORY_URL} (`npx skills add cyber-fishing/pica` or `pica skill --install <skill-dir>`) or upgrade Pica at {PICA_RELEASES_URL}."
+        )),
         "SINGLE_FILE_DISALLOWED" | "PATH_OUTSIDE_WORKSPACE" => Some(
             "Pass `--workspace <DIR>` pointing to a folder workspace containing the note.".to_owned(),
         ),

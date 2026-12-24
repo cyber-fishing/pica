@@ -6,7 +6,7 @@
 use std::io::Cursor;
 
 use clap::{CommandFactory, Parser};
-use pica_cli::{Cli, CliError, Outcome, run};
+use pica_cli::{Cli, Outcome, run};
 use serde_json::Value;
 
 fn run_cli(args: &[&str], stdin_data: &str) -> (Outcome, String) {
@@ -46,7 +46,11 @@ fn top_level_skill_command_is_version_pinned_and_matches_aliases() {
     assert!(top_md.starts_with("---\nname: pica\n"));
     assert!(top_md.contains(&format!("version: {version}\n")));
     assert!(top_md.contains(&format!("pica_version: \"={version}\"\n")));
+    assert!(top_md.contains("repository: https://github.com/cyber-fishing/pica\n"));
     assert!(top_md.contains("skill_fingerprint: \"v"));
+    assert!(top_md.contains("npx skills add cyber-fishing/pica"));
+    assert!(top_md.contains("pica skill --install"));
+    assert!(top_md.contains("https://github.com/cyber-fishing/pica/releases/latest"));
     assert!(top_md.contains("pica op test"));
     assert!(top_md.contains("cow_merge"));
 
@@ -59,6 +63,10 @@ fn top_level_skill_command_is_version_pinned_and_matches_aliases() {
     let parsed_skill: Value = serde_json::from_str(&json_out).unwrap();
     assert_eq!(parsed_skill["version"], version);
     assert_eq!(parsed_skill["pica_version"], format!("={version}"));
+    assert_eq!(
+        parsed_skill["repository"],
+        "https://github.com/cyber-fishing/pica"
+    );
     assert!(
         parsed_skill["skill_fingerprint"]
             .as_str()
@@ -72,15 +80,63 @@ fn top_level_skill_command_is_version_pinned_and_matches_aliases() {
     );
     assert_eq!(ok_v, Outcome::Success);
 
-    // Mismatched `--expect-version` fails cleanly with SKILL_VERSION_MISMATCH.
+    // Mismatched `--expect-version` fails cleanly with SKILL_VERSION_MISMATCH and structured recovery fields.
     let mismatch_cli =
         Cli::try_parse_from(["pica", "skill", "--expect-version", "0.0.1"]).expect("parse");
     let mut input = Cursor::new(b"".as_slice());
     let mut out = Vec::new();
     let err = run(&mismatch_cli, &mut input, &mut out).expect_err("must reject stale version");
+    assert_eq!(err.code(), "SKILL_VERSION_MISMATCH");
+    let env_old = err.json_envelope();
+    assert_eq!(env_old["ok"], false);
+    assert_eq!(env_old["error"]["code"], "SKILL_VERSION_MISMATCH");
+    assert_eq!(env_old["error"]["expected"], "0.0.1");
+    assert_eq!(env_old["error"]["actual"], version);
+    assert_eq!(env_old["error"]["direction"], "skill_outdated");
+    assert_eq!(
+        env_old["error"]["repository"],
+        "https://github.com/cyber-fishing/pica"
+    );
+    assert_eq!(
+        env_old["error"]["releases_url"],
+        "https://github.com/cyber-fishing/pica/releases/latest"
+    );
+    assert_eq!(
+        env_old["error"]["reinstall_skill"][0],
+        "npx skills add cyber-fishing/pica"
+    );
+    assert_eq!(
+        env_old["error"]["reinstall_skill"][1],
+        "pica skill --install <skill-dir>"
+    );
     assert!(
-        matches!(err, CliError::CommandFailed { ref code, .. } if code == "SKILL_VERSION_MISMATCH"),
-        "expected SKILL_VERSION_MISMATCH, got {err:?}"
+        env_old["error"]["hint"]
+            .as_str()
+            .unwrap_or("")
+            .contains("npx skills add cyber-fishing/pica")
+    );
+
+    // Binary older than skill produces `binary_outdated` with upgrade guidance.
+    let newer_cli =
+        Cli::try_parse_from(["pica", "skill", "--expect-version", "99.0.0"]).expect("parse");
+    let mut input2 = Cursor::new(b"".as_slice());
+    let mut out2 = Vec::new();
+    let err2 = run(&newer_cli, &mut input2, &mut out2).expect_err("must reject newer skill");
+    let env_new = err2.json_envelope();
+    assert_eq!(env_new["error"]["expected"], "99.0.0");
+    assert_eq!(env_new["error"]["actual"], version);
+    assert_eq!(env_new["error"]["direction"], "binary_outdated");
+    assert!(
+        env_new["error"]["upgrade_pica"]["macos_homebrew"]
+            .as_str()
+            .unwrap_or("")
+            .contains("brew upgrade --cask pica")
+    );
+    assert!(
+        env_new["error"]["hint"]
+            .as_str()
+            .unwrap_or("")
+            .contains("releases/latest")
     );
 
     let dir = tempfile::tempdir().unwrap();
