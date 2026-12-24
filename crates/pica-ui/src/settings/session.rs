@@ -318,6 +318,8 @@ impl super::panel::SettingsPanel {
             appearance.accent,
             editor.default_markdown_view,
             editor.spell_check,
+            editor.ime_indicator_mode,
+            editor.ime_indicator_position,
             files.open_gesture,
             files.open_location,
             files.asset_directory,

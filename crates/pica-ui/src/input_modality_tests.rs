@@ -15,7 +15,9 @@ use crate::input_modality_probe::{
 };
 use crate::state::WorkbenchRead as _;
 use crate::test_support::TestWorkbench;
-use crate::view::{EDITOR_CARET, EDITOR_CARET_MODALITY, EDITOR_CARET_TOP_CAP, EDITOR_KEY};
+use crate::view::{
+    EDITOR_CARET, EDITOR_CARET_MODALITY, EDITOR_CARET_TOP_CAP, EDITOR_IME_CORNER_KEY, EDITOR_KEY,
+};
 
 #[test]
 fn preedit_caret_resolution_tracks_growing_pinyin_even_with_zero_cursor() {
@@ -447,4 +449,151 @@ fn trailing_empty_line_pinyin_preedit_advances_caret() {
         x1 > x0,
         "trailing blank line caret must advance with Pinyin preedit even on (0, 0): x0={x0}, x1={x1}"
     );
+}
+
+#[test]
+fn ime_indicator_preferences_control_off_on_switch_always_caret_corner_and_blur() {
+    use pica_settings::{ImeIndicatorMode, ImeIndicatorPosition};
+
+    let mut rt = TestWorkbench::new()
+        .unwatched()
+        .with_file("ime.md", "# IME Test\n\nWrite here.\n")
+        .open_markdown("ime.md")
+        .live()
+        .boot_strict((1280.0, 820.0), false);
+    rt.click(EDITOR_KEY);
+    rt.settle();
+
+    // Default: Always + Caret shows caret flags and hides corner badge.
+    assert!(rt.has_key(EDITOR_CARET));
+    assert!(rt.has_key(EDITOR_CARET_MODALITY));
+    assert!(rt.has_key(EDITOR_CARET_TOP_CAP));
+    assert!(!rt.has_key(EDITOR_IME_CORNER_KEY));
+    crate::layout_audit::audit_runtime(&rt).assert_clean("ime-582-always-caret");
+
+    // Mode::Off hides both caret flags and corner badge while keeping the caret itself.
+    rt.with_tx(|s, _| {
+        let w = s.windows.get_mut(crate::state::MAIN_WINDOW_KEY).unwrap();
+        w.settings_panel
+            .set_ime_indicator_mode(ImeIndicatorMode::Off);
+    });
+    rt.settle();
+    assert!(rt.has_key(EDITOR_CARET));
+    assert!(!rt.has_key(EDITOR_CARET_MODALITY));
+    assert!(!rt.has_key(EDITOR_CARET_TOP_CAP));
+    assert!(!rt.has_key(EDITOR_IME_CORNER_KEY));
+    crate::layout_audit::audit_runtime(&rt).assert_clean("ime-582-off");
+
+    // Mode::Always + Position::Corner renders calm corner badge (zero caret flags).
+    rt.with_tx(|s, _| {
+        let w = s.windows.get_mut(crate::state::MAIN_WINDOW_KEY).unwrap();
+        w.settings_panel
+            .set_ime_indicator_mode(ImeIndicatorMode::Always);
+        w.settings_panel
+            .set_ime_indicator_position(ImeIndicatorPosition::Corner);
+    });
+    rt.settle();
+    assert!(rt.has_key(EDITOR_CARET));
+    assert!(!rt.has_key(EDITOR_CARET_MODALITY));
+    assert!(rt.has_key(EDITOR_IME_CORNER_KEY));
+    assert_eq!(
+        rt.element(EDITOR_IME_CORNER_KEY).label.as_deref(),
+        Some("en")
+    );
+    crate::layout_audit::audit_runtime(&rt).assert_clean("ime-582-always-corner");
+
+    // Switching to Pinyin updates corner badge live; window blur hides it immediately.
+    rt.with_tx(|s, _| {
+        let w = s.windows.get_mut(crate::state::MAIN_WINDOW_KEY).unwrap();
+        w.input_modality.on_ime_commit("你好", true);
+    });
+    rt.settle();
+    assert_eq!(
+        rt.element(EDITOR_IME_CORNER_KEY).label.as_deref(),
+        Some("拼")
+    );
+
+    rt.with_tx(|s, _| {
+        let w = s.windows.get_mut(crate::state::MAIN_WINDOW_KEY).unwrap();
+        w.window_focused = false;
+    });
+    rt.settle();
+    assert!(
+        !rt.has_key(EDITOR_IME_CORNER_KEY),
+        "corner IME indicator must hide immediately when window loses focus"
+    );
+
+    // Mode::OnSwitch stays hidden at rest, appears on switch, and auto-hides after 2.5s.
+    rt.with_tx(|s, _| {
+        let w = s.windows.get_mut(crate::state::MAIN_WINDOW_KEY).unwrap();
+        w.window_focused = true;
+        w.editor_focused = true;
+        w.settings_panel
+            .set_ime_indicator_mode(ImeIndicatorMode::OnSwitch);
+        w.settings_panel
+            .set_ime_indicator_position(ImeIndicatorPosition::Corner);
+        w.sub.last_clock_secs = 10.0;
+        w.ime_indicator_visible_until = None;
+        w.sync_ime_indicator_transient(10.0, None);
+    });
+    rt.settle();
+    assert!(
+        !rt.has_key(EDITOR_IME_CORNER_KEY),
+        "OnSwitch mode must remain hidden at rest before any modality change"
+    );
+
+    // Switch modality back to English (`拼` -> `en`) -> appears immediately for 2.5s.
+    rt.with_tx(|s, _| {
+        let w = s.windows.get_mut(crate::state::MAIN_WINDOW_KEY).unwrap();
+        w.input_modality.on_key_text("a");
+        w.sub.last_clock_secs = 10.5;
+        assert!(w.sync_ime_indicator_transient(10.5, None));
+    });
+    rt.settle();
+    assert!(rt.has_key(EDITOR_IME_CORNER_KEY));
+    assert_eq!(
+        rt.element(EDITOR_IME_CORNER_KEY).label.as_deref(),
+        Some("en")
+    );
+
+    // Advancing clock beyond 2.5s hides it cleanly.
+    rt.with_tx(|s, _| {
+        let w = s.windows.get_mut(crate::state::MAIN_WINDOW_KEY).unwrap();
+        w.sub.last_clock_secs = 13.5;
+        assert!(w.sync_ime_indicator_transient(13.5, None));
+    });
+    rt.settle();
+    assert!(
+        !rt.has_key(EDITOR_IME_CORNER_KEY),
+        "OnSwitch mode must auto-hide cleanly after transient window expires"
+    );
+
+    // Caps Lock transition also arms OnSwitch transient visibility cleanly.
+    rt.with_tx(|s, _| {
+        let w = s.windows.get_mut(crate::state::MAIN_WINDOW_KEY).unwrap();
+        w.input_modality
+            .sync_modifier_state(KeyModifierState::default().with_caps_lock(true));
+        assert!(w.sync_ime_indicator_transient(20.0, None));
+        assert!(w.ime_indicator_visible(20.5));
+        assert!(!w.ime_indicator_visible(23.0));
+        w.input_modality
+            .sync_modifier_state(KeyModifierState::default());
+    });
+
+    // Settings -> Editor renders both IME segmented controls cleanly.
+    rt.with_tx(|s, tx| {
+        let w = s.windows.get_mut(crate::state::MAIN_WINDOW_KEY).unwrap();
+        w.settings_panel
+            .set_active_section(crate::settings_sections::SettingsSection::Editor);
+        crate::workbench_host::dispatch_command_effect(
+            s,
+            crate::state::MAIN_WINDOW_KEY,
+            crate::commands::CommandEffect::Settings,
+            tx,
+        );
+    });
+    rt.settle();
+    assert!(rt.has_key("settings-ime-indicator-mode-group"));
+    assert!(rt.has_key("settings-ime-indicator-position-group"));
+    crate::layout_audit::audit_runtime(&rt).assert_clean("ime-582-settings-editor");
 }

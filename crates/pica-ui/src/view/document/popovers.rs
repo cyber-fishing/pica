@@ -299,10 +299,19 @@ pub(in crate::view) fn trailing_caret_element(
         live_fill,
         onscreen,
         modality,
+        show_caret_badges,
         ..
     } = caret
     {
-        let (slot, bar) = caret_slot(theme, font, blink_on, &live_fill, onscreen, modality);
+        let (slot, bar) = caret_slot(
+            theme,
+            font,
+            blink_on,
+            &live_fill,
+            onscreen,
+            modality,
+            show_caret_badges,
+        );
         let at = preedit.map_or(0, crate::input_modality::PreeditDisplay::caret_byte);
         el = el.inline(at, slot, bar);
     }

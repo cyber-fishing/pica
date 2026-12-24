@@ -81,6 +81,7 @@ pub(crate) const EDITOR_KEY: &str = "editor";
 pub(crate) const EDITOR_CARET: &str = "editor-caret";
 pub(crate) const EDITOR_CARET_TOP_CAP: &str = "editor-caret-top-cap";
 pub(crate) const EDITOR_CARET_MODALITY: &str = "editor-caret-modality";
+pub(crate) const EDITOR_IME_CORNER_KEY: &str = "editor-ime-corner-indicator";
 pub(crate) const SELECTION_MARK: &str = "document-selection-start";
 pub(crate) const TRAILING_CARET_KEY: &str = "document-trailing-caret";
 pub(crate) const VIRTUALIZE_BLOCK_THRESHOLD: usize = 64;
@@ -414,6 +415,7 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
                     tx.wake_at(now + 0.55);
                 } else {
                     modality_changed |= w.input_modality.sync_shift(false);
+                    w.ime_indicator_visible_until = None;
                     w.caret_blink_visible = true;
                     w.file_menu_open = false;
                     w.clear_pointer_gesture();

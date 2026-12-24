@@ -661,7 +661,12 @@ fn document_view_inner(
         .grow(1.0)
         .min_w(0.0)
         .min_h(0.0);
-    doc_col.child(scroll_pane_el)
+    doc_col = doc_col.child(scroll_pane_el);
+    if let Some(badge) = crate::view::editor_ime_corner_badge(is_focused_pane, state.window, theme)
+    {
+        doc_col = doc_col.child(badge);
+    }
+    doc_col
 }
 
 /// Builds the document right-edge vertical scrollbar style (#537):

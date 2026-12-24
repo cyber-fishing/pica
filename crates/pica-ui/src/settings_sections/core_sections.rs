@@ -1,8 +1,8 @@
 use std::rc::Rc;
 
 use pica_settings::{
-    AutoSaveMode, FileOpenGesture, FileOpenLocation, Language, LaunchBehavior, MarkdownViewMode,
-    SpellCheckLevel,
+    AutoSaveMode, FileOpenGesture, FileOpenLocation, ImeIndicatorMode, ImeIndicatorPosition,
+    Language, LaunchBehavior, MarkdownViewMode, SpellCheckLevel,
 };
 use rune::{El, Tx, col, row, text, text_input};
 
@@ -356,8 +356,77 @@ pub(crate) fn editor_section<S: 'static>(
         dict_card = dict_card.child(chips);
     }
 
+    let ime_mode_choices = [
+        (ImeIndicatorMode::Off, tr("settings.ime_indicator_off")),
+        (
+            ImeIndicatorMode::OnSwitch,
+            tr("settings.ime_indicator_on_switch"),
+        ),
+        (
+            ImeIndicatorMode::Always,
+            tr("settings.ime_indicator_always"),
+        ),
+    ];
+    let ime_mode_labels: Vec<String> = ime_mode_choices.iter().map(|(_, l)| l.clone()).collect();
+    let ime_mode_sel = ime_mode_choices
+        .iter()
+        .position(|(m, _)| *m == panel.draft().editor.ime_indicator_mode);
+    let ime_mode_lens = Rc::clone(&lens);
+    let ime_mode_item = setting_item::segmented_item(
+        SettingItemMeta::new(
+            "settings-ime-indicator-mode-group",
+            tr("settings.ime_indicator_mode"),
+        )
+        .description(tr("settings.ime_indicator_mode_description"))
+        .stacked(),
+        &ime_mode_labels,
+        ime_mode_sel,
+        Some(420.0),
+        theme,
+        move |host: &mut S, idx, _tx| {
+            if let Some((mode, _)) = ime_mode_choices.get(idx) {
+                ime_mode_lens(host).set_ime_indicator_mode(*mode);
+            }
+        },
+    );
+
+    let ime_pos_choices = [
+        (
+            ImeIndicatorPosition::Caret,
+            tr("settings.ime_indicator_caret"),
+        ),
+        (
+            ImeIndicatorPosition::Corner,
+            tr("settings.ime_indicator_corner"),
+        ),
+    ];
+    let ime_pos_labels: Vec<String> = ime_pos_choices.iter().map(|(_, l)| l.clone()).collect();
+    let ime_pos_sel = ime_pos_choices
+        .iter()
+        .position(|(p, _)| *p == panel.draft().editor.ime_indicator_position);
+    let ime_pos_lens = Rc::clone(&lens);
+    let ime_pos_item = setting_item::segmented_item(
+        SettingItemMeta::new(
+            "settings-ime-indicator-position-group",
+            tr("settings.ime_indicator_position"),
+        )
+        .description(tr("settings.ime_indicator_position_description"))
+        .stacked(),
+        &ime_pos_labels,
+        ime_pos_sel,
+        Some(320.0),
+        theme,
+        move |host: &mut S, idx, _tx| {
+            if let Some((pos, _)) = ime_pos_choices.get(idx) {
+                ime_pos_lens(host).set_ime_indicator_position(*pos);
+            }
+        },
+    );
+
     section_heading_block(tr("settings.section_editor"), theme)
         .child(view_item)
+        .child(ime_mode_item)
+        .child(ime_pos_item)
         .child(spell_item)
         .child(dict_card)
 }

@@ -463,6 +463,30 @@ impl SpellCheckLevel {
     }
 }
 
+/// Visibility cadence for Pica's in-app input-method & Caps Lock indicator (#582).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImeIndicatorMode {
+    /// Hide the in-app IME & Caps Lock indicator flags (status bar retains subtle readout).
+    Off,
+    /// Show briefly (~2.5s) whenever input method or Caps Lock changes.
+    OnSwitch,
+    /// Keep visible whenever Pica's editor is focused (automatically hides on blur).
+    #[default]
+    Always,
+}
+
+/// Anchor placement for Pica's in-app input-method & Caps Lock indicator (#582).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImeIndicatorPosition {
+    /// Attach compact top/bottom flags directly to the focused editor caret.
+    #[default]
+    Caret,
+    /// Pin a calm non-intrusive indicator badge in the bottom-right corner of the editor canvas.
+    Corner,
+}
+
 /// Editor preferences.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -471,6 +495,10 @@ pub struct EditorSettings {
     pub default_markdown_view: MarkdownViewMode,
     /// Active document spellcheck and offline grammar checking tier.
     pub spell_check: SpellCheckLevel,
+    /// Visibility mode for the in-app IME & Caps Lock indicator (#582).
+    pub ime_indicator_mode: ImeIndicatorMode,
+    /// Placement for the in-app IME & Caps Lock indicator (`caret` or `corner`, #582).
+    pub ime_indicator_position: ImeIndicatorPosition,
 }
 
 impl SettingsSectionModel for EditorSettings {

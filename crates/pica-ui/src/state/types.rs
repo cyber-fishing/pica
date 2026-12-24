@@ -232,6 +232,13 @@ pub(crate) struct WindowState {
     pub(super) composition: Option<Composition>,
     /// Observed keyboard / IME modality (`En` / `中` / `A` / composing) for the caret.
     pub(crate) input_modality: crate::input_modality::InputModalityTracker,
+    /// Last observed `(method, case)` pair used to arm `OnSwitch` transient visibility (#582).
+    pub(crate) last_observed_modality: Option<(
+        crate::input_modality::InputMethodKind,
+        crate::input_modality::CaseState,
+    )>,
+    /// Rune clock deadline until which `ImeIndicatorMode::OnSwitch` remains visible (#582).
+    pub(crate) ime_indicator_visible_until: Option<f64>,
     /// Set when Pica cancels an active IME composition internally (blur, tab/split switch, Esc)
     /// so a stale `Ime::Commit` flushed later by Rune's `AppComposition` is ignored once.
     pub(crate) ime_cancelled_waiting_reset: bool,
@@ -418,6 +425,8 @@ impl WindowState {
             visual_motion_queue: crate::editor_motion::VisualMotionQueue::default(),
             composition: None,
             input_modality: crate::input_modality::InputModalityTracker::new(),
+            last_observed_modality: None,
+            ime_indicator_visible_until: None,
             ime_cancelled_waiting_reset: false,
             status: None,
             notice: None,
@@ -540,6 +549,70 @@ impl WindowState {
     pub(crate) fn caret_modality(&self) -> crate::input_modality::CaretModality {
         self.input_modality
             .modality(self.composition.as_ref().map(|c| c.text.as_str()))
+    }
+
+    /// Returns whether the in-app IME & Caps Lock indicator should currently render
+    /// under the user's configured [`pica_settings::ImeIndicatorMode`] (#582).
+    /// Always returns `false` when Pica's window or editor surface is unfocused.
+    #[must_use]
+    pub(crate) fn ime_indicator_visible(&self, now: f64) -> bool {
+        if !self.window_focused || !self.editor_focused {
+            return false;
+        }
+        match self
+            .settings_panel
+            .applied_settings()
+            .editor
+            .ime_indicator_mode
+        {
+            pica_settings::ImeIndicatorMode::Off => false,
+            pica_settings::ImeIndicatorMode::Always => true,
+            pica_settings::ImeIndicatorMode::OnSwitch => self
+                .ime_indicator_visible_until
+                .is_some_and(|until| now < until),
+        }
+    }
+
+    /// Tracks `(method, case)` transitions for `ImeIndicatorMode::OnSwitch` (~2.5s window)
+    /// and schedules wakeups for clean auto-hide (#582).
+    pub(crate) fn sync_ime_indicator_transient(
+        &mut self,
+        now: f64,
+        tx: Option<&mut rune::Tx>,
+    ) -> bool {
+        const ON_SWITCH_VISIBLE_SECS: f64 = 2.5;
+        let modality = self.caret_modality();
+        let sig = (modality.effective_method(), modality.case);
+        let mut changed = false;
+        match self.last_observed_modality {
+            Some(prev) if prev != sig => {
+                self.last_observed_modality = Some(sig);
+                if self.window_focused && self.editor_focused {
+                    self.ime_indicator_visible_until = Some(now + ON_SWITCH_VISIBLE_SECS);
+                    changed = true;
+                }
+            }
+            None => {
+                self.last_observed_modality = Some(sig);
+            }
+            _ => {}
+        }
+        if let Some(until) = self.ime_indicator_visible_until {
+            if !self.window_focused || !self.editor_focused || now >= until {
+                self.ime_indicator_visible_until = None;
+                changed = true;
+            } else if let Some(t) = tx
+                && self
+                    .settings_panel
+                    .applied_settings()
+                    .editor
+                    .ime_indicator_mode
+                    == pica_settings::ImeIndicatorMode::OnSwitch
+            {
+                t.wake_at(until);
+            }
+        }
+        changed
     }
 
     /// Whether a blocking modal, drawer, palette, or settings/studio overlay currently

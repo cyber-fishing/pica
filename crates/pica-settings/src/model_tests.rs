@@ -448,3 +448,46 @@ fn spell_check_level_round_trips_and_defaults_compatibly() {
     assert!(SpellCheckLevel::SystemAndGrammar.uses_system_spell());
     assert!(SpellCheckLevel::SystemAndGrammar.uses_offline_grammar());
 }
+
+#[test]
+fn ime_indicator_preferences_round_trip_and_default_compatibly() {
+    let legacy = "version = 18\n[editor]\ndefault_markdown_view = \"live\"\n";
+    let parsed = Settings::from_toml(legacy).expect("parse legacy v18 without ime_indicator");
+    assert_eq!(parsed.editor.ime_indicator_mode, ImeIndicatorMode::Always);
+    assert_eq!(
+        parsed.editor.ime_indicator_position,
+        ImeIndicatorPosition::Caret
+    );
+
+    for (mode, token) in [
+        (ImeIndicatorMode::Off, "ime_indicator_mode = \"off\""),
+        (
+            ImeIndicatorMode::OnSwitch,
+            "ime_indicator_mode = \"on_switch\"",
+        ),
+        (ImeIndicatorMode::Always, "ime_indicator_mode = \"always\""),
+    ] {
+        let mut s = Settings::default();
+        s.editor.ime_indicator_mode = mode;
+        let toml = s.to_toml().expect("serialize");
+        assert!(toml.contains(token), "expected {token} in:\n{toml}");
+        assert_eq!(Settings::from_toml(&toml).expect("roundtrip"), s);
+    }
+
+    for (pos, token) in [
+        (
+            ImeIndicatorPosition::Caret,
+            "ime_indicator_position = \"caret\"",
+        ),
+        (
+            ImeIndicatorPosition::Corner,
+            "ime_indicator_position = \"corner\"",
+        ),
+    ] {
+        let mut s = Settings::default();
+        s.editor.ime_indicator_position = pos;
+        let toml = s.to_toml().expect("serialize");
+        assert!(toml.contains(token), "expected {token} in:\n{toml}");
+        assert_eq!(Settings::from_toml(&toml).expect("roundtrip"), s);
+    }
+}

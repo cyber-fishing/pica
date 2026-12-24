@@ -59,6 +59,9 @@ pub(super) fn poll_caret_blink_and_surface_sync(
     if ctx.window.input_modality.poll_os_probe() {
         changed = true;
     }
+    if ctx.window.sync_ime_indicator_transient(now, Some(tx)) {
+        changed = true;
+    }
 
     // Caret blink cadence via `Live<Color>` so blinking never rebuilds `view()`.
     let theme =

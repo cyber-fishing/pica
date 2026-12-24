@@ -2356,6 +2356,33 @@ settings:
   spell_check_system_grammar:
     en: "System + offline grammar"
     zh-CN: "系统拼写 + 离线语法"
+  ime_indicator_mode:
+    en: "Input method & Caps Lock indicator"
+    zh-CN: "输入法与大写锁定指示器"
+  ime_indicator_mode_description:
+    en: "Displays active input source and Caps Lock state while Pica's editor is focused, and hides automatically when unfocused."
+    zh-CN: "在 Pica 编辑器获焦时显示当前输入法与大写锁定状态，窗口失焦后自动隐藏，不干扰系统候选框。"
+  ime_indicator_off:
+    en: "Off"
+    zh-CN: "关闭"
+  ime_indicator_on_switch:
+    en: "On switch"
+    zh-CN: "仅切换时显示"
+  ime_indicator_always:
+    en: "Always"
+    zh-CN: "常驻显示"
+  ime_indicator_position:
+    en: "Indicator placement"
+    zh-CN: "指示器位置"
+  ime_indicator_position_description:
+    en: "Attach compact flags directly to the editor caret, or pin a calm badge to the editor corner."
+    zh-CN: "选择将轻量标志紧贴编辑光标，或固定在编辑器右下角避免遮挡正文。"
+  ime_indicator_caret:
+    en: "Follow caret"
+    zh-CN: "跟随光标"
+  ime_indicator_corner:
+    en: "Editor corner"
+    zh-CN: "编辑器角落"
   spell_dictionary:
     en: "Custom dictionary"
     zh-CN: "用户自定义词典"
