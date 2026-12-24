@@ -144,6 +144,20 @@ pub(crate) fn button_base(
         .focus_ring(1.5, 1.0, focus_color(theme))
 }
 
+/// Canonical UI-Mirror bound button primitive (#598 M2.1).
+///
+/// Binds the element key and accessible label directly from a pure-Rust
+/// [`pica_workbench::ui_mirror::ControlSpec`] so Rune projections stay aligned
+/// with the backend mirror catalog and `H7`/`H8`/`H9` audits.
+#[must_use]
+pub(crate) fn action_button(
+    spec: &pica_workbench::ui_mirror::ControlSpec,
+    label: impl Into<String>,
+    theme: WorkbenchTheme,
+) -> El {
+    button_base(spec.key, label, theme).help(format!("{} · {}", spec.label_en, spec.action_id))
+}
+
 /// Compact pill-style interactive button without `&mut Tx`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn action_chip<S: 'static>(

@@ -655,6 +655,25 @@ pub(crate) fn mount_overlays(
         );
     }
 
+    // 10g. Agent Visual Co-Pilot Spotlight Callout (#598 M3)
+    if active_modal.is_none()
+        && let Some(spot) = window.sub.copilot_spotlight.as_ref()
+    {
+        overlays.push(crate::copilot_spotlight::spotlight_overlay_view::<
+            WorkbenchState,
+        >(
+            spot,
+            theme,
+            wk.on_action_tx(|s, k, action_id: String, tx| {
+                let _ =
+                    crate::workbench_host::execute_confirmed_copilot_action(s, k, &action_id, tx);
+            }),
+            wk.on_win(|w| {
+                w.sub.copilot_spotlight = None;
+            }),
+        ));
+    }
+
     // 11. Unified Bottom-Right ToastRegion: Live Progress Cards + Actionable Warnings/Errors
     //     + residual synchronous window status/notice card.
     overlays.push(crate::status_chrome::bottom_right_status_stack_view::<

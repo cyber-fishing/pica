@@ -329,4 +329,6 @@ pub(crate) struct WindowSubsystems {
     pub(crate) last_plugin_panel_doc_sig: Option<(DocumentId, u64)>,
     /// One-shot flag requesting verbatim plain-text paste (`Mod+Shift+V`) on the next clipboard callback.
     pub(crate) pending_plain_paste: bool,
+    /// Active Agent Visual Co-Pilot spotlight callout (#598 M3).
+    pub(crate) copilot_spotlight: Option<crate::copilot_spotlight::CoPilotSpotlightState>,
 }

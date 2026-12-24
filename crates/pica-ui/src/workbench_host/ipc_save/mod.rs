@@ -3,6 +3,7 @@
 mod cli_proposals;
 mod cli_router;
 mod cli_ui;
+mod cli_ui_copilot;
 mod inline_review;
 mod inline_review_flow;
 mod save_effects;
@@ -20,6 +21,7 @@ pub(crate) use self::cli_router::{
     handle_cli_command_tracked, handle_zero_redraw_probe, is_zero_redraw_probe_command,
     read_only_status_snapshot,
 };
+pub(crate) use self::cli_ui_copilot::execute_confirmed_copilot_action;
 pub(in crate::workbench_host) use self::inline_review::sync_windows_after_inline_review;
 pub(crate) use self::inline_review::{
     inline_review_decide_proposal_edit, inline_review_navigate, inline_review_set_mode_and_center,

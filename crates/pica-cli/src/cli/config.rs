@@ -393,4 +393,10 @@ pub enum StateGraphAction {
         #[arg(long)]
         json: bool,
     },
+    /// Export the canonical UI Action Matrix (`docs/ui-action-matrix.zh-CN.md`) from `pica-workbench::ui_mirror`.
+    UiMatrix {
+        /// Optional output path to write the Markdown table (prints to stdout when omitted).
+        #[arg(long, value_name = "PATH")]
+        write: Option<PathBuf>,
+    },
 }

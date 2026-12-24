@@ -311,7 +311,12 @@ impl SyntaxStudioState {
             StudioScope::Global => &self.draft_workspace.block,
             StudioScope::Workspace => &self.draft_global.custom_syntax.block,
         };
-        other.iter().find(|r| r.id.eq_ignore_ascii_case(id))
+        if let Some(found) = other.iter().find(|r| r.id.eq_ignore_ascii_case(id)) {
+            return Some(found);
+        }
+        Self::builtin_endogenous_blocks()
+            .iter()
+            .find(|r| r.id.eq_ignore_ascii_case(id))
     }
 
     pub(crate) fn mutate_selected_inline(&mut self, f: impl FnOnce(&mut CustomInlineRule)) -> bool {

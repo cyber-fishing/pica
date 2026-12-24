@@ -197,7 +197,8 @@ pub(super) fn try_render_custom_block(
     let is_collapsed = fold_lookup
         .and_then(|f| f.presentation)
         .and_then(|p| p.folded)
-        .unwrap_or(default_collapsed ^ toggled);
+        .unwrap_or(default_collapsed)
+        ^ toggled;
     let math_ctx = ctx
         .math_enabled
         .then_some((&ctx.host.app.islands.math, ctx.scale));

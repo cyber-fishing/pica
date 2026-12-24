@@ -33,11 +33,17 @@ const INTERACTIVE_ROLES: &[&str] = &[
     "button", "tab", "menuitem", "checkbox", "switch", "radio", "link",
 ];
 
-/// Runs H7 (semantic duplicate action + global key collision) and H8 (fake
-/// button hygiene + Task Center / tablist / floating card budgets) on one frame.
-pub(super) fn audit_control_hygiene(live: &[&ElementInfo], report: &mut LayoutAuditReport) {
+/// Runs H7 (semantic duplicate action + global key collision), H8 (fake button
+/// hygiene + Task Center / tablist / floating card budgets), and H9 (Fitts's Law
+/// reachability & target-size scoring over mirrored controls) on one frame.
+pub(super) fn audit_control_hygiene(
+    live: &[&ElementInfo],
+    viewport: (f32, f32),
+    report: &mut LayoutAuditReport,
+) {
     audit_h7_duplicate_semantic_actions(live, report);
     audit_h8_control_hygiene_and_budget(live, report);
+    audit_h9_reachability_and_fitts(live, viewport, report);
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -297,5 +303,111 @@ fn audit_h8_control_hygiene_and_budget(live: &[&ElementInfo], report: &mut Layou
                 live_cards.len()
             ),
         );
+    }
+}
+
+/// Fitts's Law reachability & hit-target metric computed for one rendered mirrored control (#598 H9).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct FittsControlMetric {
+    pub key: String,
+    pub action_id: &'static str,
+    pub click_depth: u8,
+    pub width: f32,
+    pub height: f32,
+    pub distance: f32,
+    /// Shannon formulation `log2(2 * D / W + 1)` in bits.
+    pub fitts_id: f32,
+}
+
+fn match_mirror_spec(key: &str) -> Option<&'static pica_workbench::ui_mirror::ControlSpec> {
+    if key.is_empty() {
+        return None;
+    }
+    pica_workbench::ui_mirror::CANONICAL_UI_MIRROR
+        .iter()
+        .find(|spec| spec.key == key || (spec.key.ends_with('-') && key.starts_with(spec.key)))
+}
+
+/// Computes Fitts's Law reachability metrics (`ID = log2(2D / W + 1)`) from the
+/// active canvas center (or viewport center) to every visible mirrored interactive control.
+#[must_use]
+pub(crate) fn compute_fitts_metrics(
+    live: &[&ElementInfo],
+    viewport: (f32, f32),
+) -> Vec<FittsControlMetric> {
+    let origin = live
+        .iter()
+        .copied()
+        .find(|e| key_of(e) == "editor" && e.rect[2] > 1.0 && e.rect[3] > 1.0)
+        .map_or((viewport.0 * 0.5, viewport.1 * 0.5), |e| {
+            let x0 = e.rect[0].clamp(0.0, viewport.0);
+            let y0 = e.rect[1].clamp(0.0, viewport.1);
+            let x1 = (e.rect[0] + e.rect[2]).clamp(0.0, viewport.0);
+            let y1 = (e.rect[1] + e.rect[3]).clamp(0.0, viewport.1);
+            ((x0 + x1) * 0.5, (y0 + y1) * 0.5)
+        });
+
+    let mut out = Vec::new();
+    for &el in live {
+        if !INTERACTIVE_ROLES.contains(&el.role) {
+            continue;
+        }
+        let k = key_of(el);
+        let Some(spec) = match_mirror_spec(k) else {
+            continue;
+        };
+        let w = el.rect[2];
+        let h = el.rect[3];
+        if w < 0.5 || h < 0.5 {
+            continue;
+        }
+        let cx = el.rect[0] + w * 0.5;
+        let cy = el.rect[1] + h * 0.5;
+        let dist = ((cx - origin.0).powi(2) + (cy - origin.1).powi(2)).sqrt();
+        let eff_w = w.min(h).max(1.0);
+        let fitts_id = ((2.0 * dist) / eff_w + 1.0).log2();
+        out.push(FittsControlMetric {
+            key: k.to_owned(),
+            action_id: spec.action_id,
+            click_depth: spec.click_depth,
+            width: w,
+            height: h,
+            distance: dist,
+            fitts_id,
+        });
+    }
+    out
+}
+
+/// H9: Validates that every visible mirrored control meets minimum physical hit-target
+/// ergonomics and stays within bounded Fitts's Law index of difficulty (`<= 12.0` bits).
+fn audit_h9_reachability_and_fitts(
+    live: &[&ElementInfo],
+    viewport: (f32, f32),
+    report: &mut LayoutAuditReport,
+) {
+    for metric in compute_fitts_metrics(live, viewport) {
+        if metric.width.min(metric.height) < 12.0 {
+            report.push(
+                "h9_fitts_target_too_small",
+                format!(
+                    "mirrored control '{}' ({}) has collapsed target {:.1}x{:.1}pt (< 12pt)",
+                    metric.key, metric.action_id, metric.width, metric.height
+                ),
+            );
+        }
+        if !metric.fitts_id.is_finite() || metric.fitts_id > 12.0 {
+            report.push(
+                "h9_fitts_excessive_difficulty",
+                format!(
+                    "mirrored control '{}' ({}) Fitts ID {:.2} bits exceeds 12.0 (D={:.1}, W={:.1})",
+                    metric.key,
+                    metric.action_id,
+                    metric.fitts_id,
+                    metric.distance,
+                    metric.width.min(metric.height),
+                ),
+            );
+        }
     }
 }

@@ -17,6 +17,7 @@ mod commands;
 mod comments_panel;
 mod comparison;
 mod component_gallery;
+mod copilot_spotlight;
 mod custom_syntax;
 mod definitions;
 mod diff_ui;
@@ -106,6 +107,7 @@ mod spell_host;
 mod spell_popover;
 #[cfg(test)]
 mod spell_ui_tests;
+mod starter_guide;
 mod state;
 #[cfg(test)]
 mod state_graph_monkey_tests;

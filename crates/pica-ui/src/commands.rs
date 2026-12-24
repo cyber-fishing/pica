@@ -138,6 +138,8 @@ pub enum CommandEffect {
     PrintDocument,
     /// Toggle the live Rune frame & cache performance monitor HUD.
     TogglePerfMonitor,
+    /// Open the built-in interactive starter live guide note (#598 M2.5).
+    OpenStarterGuide,
     /// Open the code-block language picker for the fenced code block at the caret.
     OpenCodeLanguagePicker,
     /// Toggle the right-dock W3C Comments sidebar.
@@ -338,6 +340,7 @@ registry![
     FeishuUnlink: wb_actions::FEISHU_UNLINK_ID, "Feishu: Unlink note", "飞书解绑 feishu lark unlink", ("", ""), None, 0, Some(plugin_ids::FEISHU), Some(CommandEffect::Feishu(FeishuCommand::Unlink));
     PrintDocument: "file.print", "Print document", "打印 print pdf", ("", ""), Some("menu.print"), 0, None, Some(CommandEffect::PrintDocument);
     TogglePerfMonitor: "developer.toggle_perf_monitor", "Toggle performance monitor", "性能监视器 帧率 调试 perf monitor fps", ("", ""), Some("menu.toggle_perf_monitor"), NO_WS | NO_DOC, None, Some(CommandEffect::TogglePerfMonitor);
+    OpenStarterGuide: "workbench.open_starter_guide", "Interactive Starter Guide", "上手 活文档 教程 示例 引导 starter guide tutorial showcase", ("", ""), Some("menu.starter_guide"), WS_ONLY | NO_DOC, None, Some(CommandEffect::OpenStarterGuide);
 ];
 
 impl CommandSpec {

@@ -42,7 +42,27 @@ pub fn run(args: &StateGraphArgs, output: &mut dyn Write) -> Result<Outcome, Cli
             tail,
             json: as_json,
         } => run_live(workspace, ipc_dir.as_deref(), *tail, *as_json, output),
+        StateGraphAction::UiMatrix { write } => run_ui_matrix(write.as_deref(), output),
     }
+}
+
+fn run_ui_matrix(write_path: Option<&Path>, output: &mut dyn Write) -> Result<Outcome, CliError> {
+    let md = pica_workbench::ui_mirror::render_ui_action_matrix_markdown();
+    if let Some(path) = write_path {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| CliError::io(format!("creating {}", parent.display()), e))?;
+        }
+        fs::write(path, md.as_bytes())
+            .map_err(|e| CliError::io(format!("writing {}", path.display()), e))?;
+        writeln!(output, "wrote {} ({} bytes)", path.display(), md.len())
+            .map_err(|e| CliError::io("writing output", e))?;
+    } else {
+        output
+            .write_all(md.as_bytes())
+            .map_err(|e| CliError::io("writing output", e))?;
+    }
+    Ok(Outcome::Success)
 }
 
 fn run_verify(as_json: bool, output: &mut dyn Write) -> Result<Outcome, CliError> {

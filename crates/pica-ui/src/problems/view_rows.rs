@@ -217,7 +217,7 @@ fn render_diagnostic_row<S: 'static>(
         .gap(6.0)
         .child(disclosure)
         .child(jump_area);
-    if let Some((action_index, action)) = inline_quickfix(diagnostic) {
+    if !expanded && let Some((action_index, action)) = inline_quickfix(diagnostic) {
         let fix_cmd = on_command.clone();
         summary_row = summary_row.child(
             Button::new(fix_title(diagnostic, action))

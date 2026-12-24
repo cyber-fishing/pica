@@ -100,6 +100,7 @@ pub(super) fn known_exact_height(
     doc: &DocumentSession,
     index: usize,
     policy: ProjectionPolicy,
+    sheet: &DocumentStyleSheet,
 ) -> Option<f32> {
     if !policy.is_read_only() {
         return None;
@@ -117,7 +118,7 @@ pub(super) fn known_exact_height(
         .iter()
         .filter(|&&b| b == b'\n')
         .count();
-    Some((newlines.saturating_sub(1) as f32) * 14.0)
+    Some(sheet.blank_lines_height(newlines))
 }
 
 fn estimate(

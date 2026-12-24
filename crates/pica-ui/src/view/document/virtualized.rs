@@ -332,7 +332,7 @@ pub(in crate::view) fn virtualized_document(
                     if has_review_card {
                         return None;
                     }
-                    super::heights::known_exact_height(doc, index, policy)
+                    super::heights::known_exact_height(doc, index, policy, &shared_for_known.sheet)
                 })
         } else {
             rows

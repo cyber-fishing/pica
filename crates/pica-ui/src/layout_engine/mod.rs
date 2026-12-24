@@ -614,6 +614,21 @@ impl DocumentStyleSheet {
         }
     }
 
+    /// Single-source height of one blank separator line shared identically across
+    /// `LiveWysiwyg` and `Reading` modes so toggling modes produces 0px vertical
+    /// jump while keeping Enter/caret motion on blank lines full-height (#598 M1.4).
+    #[must_use]
+    pub(crate) fn single_blank_line_height(&self) -> f32 {
+        self.paragraph.font.line_px()
+    }
+
+    /// Total height of a `BlankLines` block with `newline_count` line breaks in
+    /// rendered (`LiveWysiwyg` / `Reading`) mode (#598 M1.4).
+    #[must_use]
+    pub(crate) fn blank_lines_height(&self, newline_count: usize) -> f32 {
+        (newline_count.max(1) as f32) * self.single_blank_line_height()
+    }
+
     /// Estimated average row height for `El::virtual_rows`, calibrated to the
     /// resolved paragraph metrics so virtual scrolling stays smooth across any
     /// custom typography or margin overrides.

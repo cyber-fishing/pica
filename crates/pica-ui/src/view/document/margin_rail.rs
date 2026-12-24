@@ -107,11 +107,11 @@ pub(in crate::view) fn wrap_block_with_margin_rail(
         shared.typography.paragraph_spacing.max(0.0),
     );
     let raw_mt = block_box.collapsed_margin_top(is_first_visible, prev_mb);
-    let collapsed_mt = if policy == ProjectionPolicy::LiveWysiwyg
+    let collapsed_mt = if policy.is_rendered()
         && block_index > 0
         && document.syntax().top_level_kind(block_index - 1) == Some(SyntaxKind::BlankLines)
     {
-        (raw_mt - shared.sheet.paragraph.font.line_px() * 0.5).max(0.0)
+        (raw_mt - shared.sheet.single_blank_line_height()).max(0.0)
     } else {
         raw_mt
     };

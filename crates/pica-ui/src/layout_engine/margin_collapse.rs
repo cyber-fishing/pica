@@ -93,11 +93,10 @@ impl DocumentStyleSheet {
                 }
             }
             SyntaxKind::Paragraph => {
-                let plain_live_paragraph = !policy.is_read_only()
-                    && !self.paragraph_margin_bottom_explicit
+                let plain_rendered_paragraph = !self.paragraph_margin_bottom_explicit
                     && self.paragraph.background.is_none()
                     && self.paragraph.border_left == 0.0;
-                if plain_live_paragraph {
+                if plain_rendered_paragraph {
                     0.0
                 } else {
                     self.paragraph.margin_bottom

@@ -28,7 +28,19 @@ pub(crate) const QUICK_OPEN_QUERY_KEY: &str = "quick-open-query";
 /// Maximum rows rendered in the palette.
 pub(crate) const ROW_LIMIT: usize = 50;
 
-/// One ranked file row in Quick Open.
+/// Scope filter tab inside unified Quick Open (`Mod+P`, #598 M1.3).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum QuickOpenTab {
+    /// Files, headings, and full-text body matches combined.
+    #[default]
+    All,
+    /// Filenames, paths, titles, and section headings only.
+    FilesAndHeadings,
+    /// Full-text body matches with line snippets only.
+    FullText,
+}
+
+/// One ranked file, heading, or full-text match row in Quick Open.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct QuickOpenRow {
     /// Workspace-relative `/`-separated path.
@@ -41,6 +53,8 @@ pub(crate) struct QuickOpenRow {
     pub title: Option<String>,
     /// Section heading that matched the current query, if any.
     pub matched_heading: Option<String>,
+    /// Full-text body match `(1-based line, trimmed snippet)`, if any (#598 M1.3).
+    pub matched_snippet: Option<(usize, String)>,
     /// Character indices inside `path` matched by the fuzzy query.
     pub positions: Vec<usize>,
     /// Whether this row is a PDF resource.
@@ -58,6 +72,8 @@ pub(crate) enum QuickOpenAction {
     OpenPath(String),
     /// Navigate to a section when it supplied the match.
     OpenHeading { path: String, heading: String },
+    /// Navigate directly to a 1-based line matched by full-text search (#598 M1.3).
+    OpenMatch { path: String, line: usize },
     /// Fall back to full-text Workspace Search with the current query.
     SearchWorkspace(String),
 }
@@ -68,6 +84,11 @@ impl QuickOpenRow {
             QuickOpenAction::OpenHeading {
                 path: self.path.clone(),
                 heading: heading.clone(),
+            }
+        } else if let Some((line, _)) = &self.matched_snippet {
+            QuickOpenAction::OpenMatch {
+                path: self.path.clone(),
+                line: *line,
             }
         } else {
             QuickOpenAction::OpenPath(self.path.clone())
@@ -100,6 +121,7 @@ pub(crate) struct QuickOpen {
     ranking: bool,
     pending_confirm: Option<bool>,
     rows: Vec<QuickOpenRow>,
+    tab: QuickOpenTab,
     selected: usize,
     loading: bool,
     generation: u64,
@@ -132,6 +154,7 @@ impl QuickOpen {
             ranking: false,
             pending_confirm: None,
             rows: Vec::new(),
+            tab: QuickOpenTab::All,
             selected: 0,
             loading: false,
             generation: 0,
@@ -171,6 +194,7 @@ impl QuickOpen {
     ) {
         self.close();
         self.open = true;
+        self.tab = QuickOpenTab::All;
         self.query = TextEdit::new("");
         self.selected = 0;
         self.generation = self.generation.saturating_add(1);
@@ -309,14 +333,35 @@ impl QuickOpen {
             });
     }
 
+    /// Switches the active Quick Open result filter tab (`All` / `Files` / `FullText`).
+    pub(crate) fn set_tab(&mut self, tab: QuickOpenTab) {
+        if self.tab != tab {
+            self.tab = tab;
+            self.selected = 0;
+        }
+    }
+
+    /// Returns rows matching the active [`QuickOpenTab`].
+    #[must_use]
+    pub(crate) fn visible_rows(&self) -> Vec<&QuickOpenRow> {
+        self.rows
+            .iter()
+            .filter(|r| match self.tab {
+                QuickOpenTab::All => true,
+                QuickOpenTab::FilesAndHeadings => r.matched_snippet.is_none(),
+                QuickOpenTab::FullText => r.matched_snippet.is_some(),
+            })
+            .collect()
+    }
+
     /// Moves selection up or down with wrap-around.
     pub(crate) fn move_selection(&mut self, delta: isize) {
-        if self.rows.is_empty() {
+        let len = self.visible_rows().len();
+        if len == 0 {
             self.selected = 0;
             return;
         }
-        let len = self.rows.len() as isize;
-        self.selected = (self.selected as isize + delta).rem_euclid(len) as usize;
+        self.selected = (self.selected as isize + delta).rem_euclid(len as isize) as usize;
     }
 
     fn busy(&self) -> bool {
@@ -347,7 +392,8 @@ impl QuickOpen {
         if self.busy() {
             return None;
         }
-        if let Some(row) = self.rows.get(self.selected) {
+        let visible = self.visible_rows();
+        if let Some(row) = visible.get(self.selected) {
             return Some(row.action());
         }
         let query = self.query.text.trim();
@@ -419,6 +465,7 @@ fn make_row(
         directory,
         title,
         matched_heading,
+        matched_snippet: None,
         positions,
         is_pdf: path.is_pdf(),
         is_starred,

@@ -2,6 +2,7 @@
 //! only for displayed rows. A cache miss never excludes a file from search.
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use pica_buffer::Rope;
@@ -14,6 +15,9 @@ use super::{QuickOpenRow, ROW_LIMIT, make_row};
 
 const CACHE_BUDGET: usize = 8 * 1024 * 1024;
 const HEADING_LIMIT: usize = 12;
+const FULLTEXT_SCAN_LIMIT: usize = 400;
+const FULLTEXT_HIT_LIMIT: usize = 20;
+const FULLTEXT_MAX_BYTES: u64 = 256 * 1024;
 
 #[derive(Default)]
 struct Entries {
@@ -22,6 +26,7 @@ struct Entries {
 }
 
 pub(super) struct NoteIndex {
+    root: PathBuf,
     lister: FileLister,
     open: HashMap<WorkspacePath, Rope>,
     cache: Mutex<Entries>,
@@ -37,10 +42,42 @@ impl NoteIndex {
             })
             .collect();
         Self {
+            root: workspace.root().to_path_buf(),
             lister: workspace.file_lister(),
             open,
             cache: Mutex::default(),
         }
+    }
+
+    fn find_body_snippet(
+        &self,
+        path: &WorkspacePath,
+        needle_lower: &str,
+    ) -> Option<(usize, String)> {
+        if !path.is_markdown() || needle_lower.chars().count() < 2 {
+            return None;
+        }
+        let content = if let Some(rope) = self.open.get(path) {
+            rope.to_string()
+        } else {
+            let abs = self.root.join(path.as_str());
+            let meta = std::fs::metadata(&abs).ok()?;
+            if meta.len() > FULLTEXT_MAX_BYTES {
+                return None;
+            }
+            std::fs::read_to_string(&abs).ok()?
+        };
+        for (idx, line) in content.lines().enumerate() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            if trimmed.to_lowercase().contains(needle_lower) {
+                let snippet: String = trimmed.chars().take(120).collect();
+                return Some((idx + 1, snippet));
+            }
+        }
+        None
     }
 
     fn read(&self, path: &WorkspacePath, preview: bool) -> Option<MarkdownSummary> {
@@ -167,7 +204,44 @@ impl Query<'_> {
                 headings.remove(idx);
             }
         }
-        self.render(&groups, &paths, &headings)
+        let mut matches = self.render(&groups, &paths, &headings);
+        // #598 M1.3: Unified Quick Open surfaces full-text body matches right
+        // alongside file & heading hits (never hidden behind 0-match fallback).
+        if !self.cancel.is_cancelled() && needle.chars().count() >= 2 {
+            let matched_paths: HashSet<String> =
+                matches.rows.iter().map(|r| r.path.clone()).collect();
+            let mut fulltext_added = 0usize;
+            for path in self.files.iter().take(FULLTEXT_SCAN_LIMIT) {
+                if self.cancel.is_cancelled() || fulltext_added >= FULLTEXT_HIT_LIMIT {
+                    break;
+                }
+                if matched_paths.contains(path.as_str()) {
+                    continue;
+                }
+                if let Some((line, snippet)) = index.find_body_snippet(path, &needle) {
+                    let title = index.read(path, true).and_then(|summary| {
+                        let t = summary.title.clone();
+                        matches
+                            .meta
+                            .entry(path.as_str().to_owned())
+                            .or_insert(summary);
+                        t
+                    });
+                    let mut row = make_row(
+                        path,
+                        title,
+                        None,
+                        Vec::new(),
+                        self.starred.iter().any(|s| s == path.as_str()),
+                        self.recents.iter().any(|s| s == path.as_str()),
+                    );
+                    row.matched_snippet = Some((line, snippet));
+                    matches.rows.push(row);
+                    fulltext_added += 1;
+                }
+            }
+        }
+        matches
     }
 
     fn header_hits(&self, index: &NoteIndex, needle: &str) -> Vec<HeaderHits> {

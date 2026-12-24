@@ -513,32 +513,69 @@ pub(crate) fn build_state_graph_status_json(
             .map(pica_editor::PaneState::projection)
     });
 
-    let (g1_id, g2_id, g3_id, doc_write_allowed, g6_awake_vms, win_lines, plugin_lines) =
-        if let Some(w) = state.windows.get(window_key) {
-            let g1 = w.g1_node(state.has_workspace, active_proj);
-            let overlays = w.overlay_set(github_owns);
-            let g3 = w.g3_node();
-            let write_ok = g1.allows_doc_write() && !overlays.blocks_editor_input();
-            (
-                g1.g1_node_id(),
-                overlays.active_g2_node(),
-                g3.g3_node_id(),
-                write_ok,
-                w.sub.external_plugins.active_vm_count(),
-                collect_trace_lines(&w.graph_trace, 16),
-                collect_trace_lines(w.sub.external_plugins.graph_trace(), 16),
-            )
-        } else {
-            (
-                "Launcher",
-                "BaseSurface",
-                "Idle",
-                false,
-                0,
-                Vec::new(),
-                Vec::new(),
-            )
-        };
+    let (
+        g1_id,
+        g2_id,
+        g3_id,
+        doc_write_allowed,
+        g6_awake_vms,
+        win_lines,
+        plugin_lines,
+        path_telemetry,
+        classification_80_20,
+    ) = if let Some(w) = state.windows.get(window_key) {
+        let g1 = w.g1_node(state.has_workspace, active_proj);
+        let overlays = w.overlay_set(github_owns);
+        let g3 = w.g3_node();
+        let write_ok = g1.allows_doc_write() && !overlays.blocks_editor_input();
+        let counters: serde_json::Map<String, serde_json::Value> = w
+            .graph_trace
+            .path_telemetry()
+            .iter()
+            .map(|(action, c)| {
+                (
+                    action.clone(),
+                    serde_json::json!({
+                        "hit_count": c.hit_count,
+                        "abandon_count": c.abandon_count,
+                        "surface_bucket": c.surface_bucket,
+                    }),
+                )
+            })
+            .collect();
+        let summary = w.graph_trace.classify_80_20();
+        (
+            g1.g1_node_id(),
+            overlays.active_g2_node(),
+            g3.g3_node_id(),
+            write_ok,
+            w.sub.external_plugins.active_vm_count(),
+            collect_trace_lines(&w.graph_trace, 16),
+            collect_trace_lines(w.sub.external_plugins.graph_trace(), 16),
+            serde_json::Value::Object(counters),
+            serde_json::json!({
+                "hot_paths": summary.hot_paths,
+                "cold_hidden_count": summary.cold_hidden_paths.len(),
+                "cold_prominent_count": summary.cold_prominent_paths.len(),
+            }),
+        )
+    } else {
+        (
+            "Launcher",
+            "BaseSurface",
+            "Idle",
+            false,
+            0,
+            Vec::new(),
+            Vec::new(),
+            serde_json::json!({}),
+            serde_json::json!({
+                "hot_paths": [],
+                "cold_hidden_count": 0,
+                "cold_prominent_count": 0,
+            }),
+        )
+    };
 
     let g4_id = observe_g4_node(state, window_key, active_doc).g4_node_id();
     let g5_id = observe_g5_node(state, window_key).g5_node_id();
@@ -559,5 +596,7 @@ pub(crate) fn build_state_graph_status_json(
             "workspace_g4_g5": app_lines,
             "plugin_g6": plugin_lines,
         },
+        "path_telemetry": path_telemetry,
+        "classification_80_20": classification_80_20,
     })
 }

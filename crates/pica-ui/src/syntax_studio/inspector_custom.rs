@@ -373,6 +373,7 @@ pub(super) fn rule_scope_action_bar<S: 'static>(
     dispatch: &StudioDispatch<S>,
 ) -> El {
     let mut actions = row().w_full().min_w(0.0).flex_wrap().gap(6.0);
+    let is_builtin = !is_inline && SyntaxStudioState::is_builtin_endogenous_block(rule_id);
     if editable {
         let l_dup = Rc::clone(lens);
         let d_dup = Rc::clone(dispatch);
@@ -395,8 +396,16 @@ pub(super) fn rule_scope_action_bar<S: 'static>(
             ))
             .child(action_chip_tx(
                 "syntax-studio-delete-selected-rule",
-                tr("syntax_studio.delete_rule"),
-                Tone::Danger,
+                if is_builtin {
+                    tr("syntax_studio.reset_builtin")
+                } else {
+                    tr("syntax_studio.delete_rule")
+                },
+                if is_builtin {
+                    Tone::Subtle
+                } else {
+                    Tone::Danger
+                },
                 false,
                 false,
                 theme,
@@ -407,6 +416,35 @@ pub(super) fn rule_scope_action_bar<S: 'static>(
                 },
             ));
         return actions;
+    }
+
+    if is_builtin {
+        let l_cust = Rc::clone(lens);
+        let d_cust = Rc::clone(dispatch);
+        let cust_id = rule_id.to_owned();
+        return col()
+            .w_full()
+            .min_w(0.0)
+            .gap(6.0)
+            .child(notice_banner(
+                "syntax-studio-builtin-rule-note",
+                tr("syntax_studio.builtin_rule_hint"),
+                Tone::Subtle,
+                theme,
+            ))
+            .child(action_chip_tx(
+                "syntax-studio-customize-builtin",
+                tr("syntax_studio.customize_builtin"),
+                Tone::Accent,
+                false,
+                false,
+                theme,
+                move |host: &mut S, tx| {
+                    if l_cust(host).customize_builtin_block(&cust_id) {
+                        d_cust(host, StudioHostAction::PreviewChanged, Some(tx));
+                    }
+                },
+            ));
     }
 
     let mut wrap = col().w_full().min_w(0.0).gap(6.0).child(notice_banner(

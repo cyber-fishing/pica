@@ -119,31 +119,29 @@ pub(super) fn builtin_inspector<S: 'static>(
                             .font(theme.label_sm)
                             .color(theme.ink),
                     )
-                    .child(
-                        super::view::choices(
-                            "studio-builtin-weight",
-                            tr("settings.style_weight"),
-                            &weight_labels,
-                            weight_idx,
-                            false,
-                            theme,
-                            {
-                                let l = Rc::clone(lens);
-                                let d = Rc::clone(dispatch);
-                                move |host: &mut S, idx, tx| {
-                                    let w = WEIGHT_VALUES.get(idx).copied().flatten();
-                                    if l(host).update_styles(|s| {
-                                        if let Some(inl) = target.inline_mut(s) {
-                                            inl.weight = w;
-                                        }
-                                    }) {
-                                        d(host, StudioHostAction::PreviewChanged, Some(tx));
+                    .child(super::view::choices_with_disabled(
+                        "studio-builtin-weight",
+                        tr("settings.style_weight"),
+                        &weight_labels,
+                        weight_idx,
+                        false,
+                        disabled,
+                        theme,
+                        {
+                            let l = Rc::clone(lens);
+                            let d = Rc::clone(dispatch);
+                            move |host: &mut S, idx, tx| {
+                                let w = WEIGHT_VALUES.get(idx).copied().flatten();
+                                if l(host).update_styles(|s| {
+                                    if let Some(inl) = target.inline_mut(s) {
+                                        inl.weight = w;
                                     }
+                                }) {
+                                    d(host, StudioHostAction::PreviewChanged, Some(tx));
                                 }
-                            },
-                        )
-                        .disabled(disabled),
-                    ),
+                            }
+                        },
+                    )),
             )
             .child(builtin_num_row(
                 "studio-inline-scale",

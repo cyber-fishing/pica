@@ -21,7 +21,7 @@
 | 系统菜单栏常驻托盘入口 | 已实装 | 全局快速入口（悬停提示“Pica — 快速入口（点击打开快捷菜单）”，分组菜单含新建随手记、固定/最近工作区、打开文件夹/文件、打开启动台与退出 Pica，设置中可随时启停；macOS/Windows/Linux 实机主点击菜单弹出与焦点行为仍需真机 GUI 复核） |
 | 左侧文件树、画廊/列表文件夹页与工作区位置栏 | 已实装 | 支持目录树与下钻浏览、星标置顶、新建/重命名/删除/拖拽移动、`.gitignore`/`.picaignore` 过滤与显隐切换；画廊与列表两种视图共享排序与摘录预览；点击左侧已打开的文件会直接跳转激活对应标签页或已有分屏窗格 |
 | 多标签与分屏 | 已实装 | 最多 4 个窗格，支持拖拽排序、数字键切换、前进、后退与重开关闭的标签。分屏分别保存光标、视图模式和可见段落。同一篇笔记在各窗格共享正文和撤销记录 |
-| 快速打开与命令 | 已实装 | `⌘P / Ctrl+P` 按路径、文件名或开头的标题查找。标题匹配后按回车可直达该段，扫描范围为每篇开头 4 KiB、至多 12 个标题。查找更深处的内容可用工作区搜索。`⌘⇧P / Ctrl+Shift+P` 打开命令面板。设置支持按命令名称、按键组合或命令 ID 查找快捷键、改绑、解除和恢复默认 |
+| 快速打开、实时全文搜索与交互式上手活文档 | 已实装 | `⌘P / Ctrl+P` 统一融合「全部 / 文件与标题 / 全文内容」三栏切换，同时呈现文件名、标题与带行号的正文片段命中并回车直达行首；标题栏命令面板改用独立命令符号（`>_`）与搜索彻底区分；空工作区舞台与命令面板均提供一键打开《交互式上手活文档》（`Pica-Starter-Guide.md`），亲手体验实时预览、`/` 斜杠菜单、公式、Mermaid、`:::fold` / `:::proof`、标题折叠、书签与导出 |
 | 多窗口与独立工作区 | 部分实装 | 同规范根共享同一份 `WorkspaceSession` 与文档实例，互不包含的不同目录各自独立；非 Unix 平台单实例路由与多窗口完整布局持久化待补齐 |
 
 ---
@@ -30,7 +30,7 @@
 
 | 能力 | 状态 | 说明 |
 | --- | --- | --- |
-| `源码` / `实时预览` / `只读` 三模态编辑 | 已实装 | 单一增量无损 Green/Red CST（CommonMark 652/652 全通过），支持 GFM、YAML/TOML Frontmatter、CJK 友好强调、`==高亮==`、Callout、上下标、脚注与基础名词解释；源码与代码块均带左侧等宽行号，只读模式锁定内容同时保留选区与复制 |
+| `源码` / `实时预览` / `只读` 三模态编辑与折叠 | 已实装 | 单一增量无损 Green/Red CST（CommonMark 652/652 全通过），支持 GFM、YAML/TOML Frontmatter、CJK 友好强调、`==高亮==`、Callout、上下标、脚注与基础名词解释；源码与代码块均带左侧等宽行号；**实时预览（Live）与只读阅读（Reading）共用统一空行与段距公式，切换模式垂直排版 1:1 零跳变**；只读模式保留完整标题小节 / `:::fold` / `:::proof` / Callout 折叠与可见收起提示，sidecar 不可写时无条件回退窗口内存态；Syntax Studio 完整显性化展示内置 `:::fold` / `:::proof` 规则并支持覆写与一键恢复默认 |
 | 智能成对输入、选区包裹与 2D 表格连续流 | 已实装 | 选中文本按 `*`/`~`/`=`/`$`/`` ` `` 及中英文成对括号引号自动包裹；IME 组合态自动冻结防误触；2D GFM 表格支持单元格编辑、行列增删/对齐菜单、单元格内公式与脚注，末格 `Tab`/`Enter` 自动续行 |
 | RaTeX 数学公式与原生 GPU 矢量 Mermaid | 已实装 | 支持行内 `$...$` 与行间 `$$...$$` 数学公式，独立行间公式自动右对齐编号 `(1)/(2)` 并兼容 `\tag{...}`，编辑期就地悬浮实时预览；Mermaid 图表原生 GPU 矢量绘制并支持缩放平移（后台线程异步化跟踪于 [#419](https://github.com/cyber-fishing/pica/issues/419)） |
 | 围栏代码语法高亮与无损文档格式化 | 已实装 | 支持后台高亮与一键复制（当前内置 4 种 Tree-sitter 语言，扩展至 50+ 语言跟踪于 [#421](https://github.com/cyber-fishing/pica/issues/421)）；`Shift+Alt+F` 与 `pica format` 基于同一 CST 无损格式化，支持 Level 1 严格等价（CJK/Emoji/行内公式表宽对齐、块级空行隔离、引用/嵌套列表规范化与可选中英混排留白）与 Level 2 建设性安全修复（表格补齐、列表统一/重排、CJK 强调与嵌套围栏升阶），单块 `--block-ref` 局部增量校验，单事务可撤销 |
@@ -79,7 +79,7 @@
 | 字数与「设置 → 数据统计」 | 已实装 | 状态栏显示当前笔记字数与预计阅读时间，选中时显示选区和全文字数。统计页区分当前文档、近期使用和工作区存储。当前文档含未保存的编辑，工作区字数以磁盘文件为准，未能统计的条目单独提示。使用记录只保存在本机 |
 | 17 个官方内置插件与运行时热启停 | 已实装 | 在「设置 → 官方插件」按场景分组管理，启停立即生效并回收对应缓存/播放器；`backup_sync`、`github` 与 `github_manager` 默认开启，其余 14 项默认关闭 |
 | 将选区交给 Agent | 已实装 | 右侧「操作」可预览选区、补充指令并复制。长选区按需显示，复制前校验当前文档、版本与选区，实际复制完整内容。粘贴给哪个 Agent 由用户决定。需要直接读取实时上下文的 Agent 可参考 [Pica Skill](../skills/pica/SKILL.md) |
-| `pica` CLI 控制面、校验门禁与统一 Agent 审阅 | 已实装 | 顶层命令覆盖 `status / open / ui / style / doc / proposal / call / check / format / verify / search / export / export-site / publish-site / backup / media / clean / state-graph / plugins / op / skill`；支持 `pica check --live/--stdin/--block-ref/--rule/--severity/--fix/--fix-dry-run --json`、`pica format --live/--block-ref/--level 1\|2`、`pica verify` 统一门禁与 `pica doc apply --format-touched --verify` 写时守卫（新引入 Error 直接携带 `block_ref` 与 `suggested_edit` 打回，不污染人类审阅队列）；统一单行文档审阅条（变更清单下拉 + 跨文件进度导航 + `文中修订 / 对照 / 终稿预览` + 全局 `全部放弃 / 全部采纳`）、按改动比例 × 块类型自适应 Diff（轻改原位修订、大段重写洁净预览 + 按需对照原版）、焦点唯一极简操作行、操作自动推进与 `Alt+↑/↓/↵/⌫` 全键盘流、人类直编接管与阅读模式审阅决策、多 Agent 自动 3-way CoW 合并；配套单一版本强绑定 [`skills/pica/SKILL.md`](../skills/pica/SKILL.md) |
+| `pica` CLI 控制面、校验门禁、UI 镜像与 Agent 可视化引导 | 已实装 | 顶层命令覆盖 `status / open / ui / style / doc / proposal / call / check / format / verify / search / export / export-site / publish-site / backup / media / clean / state-graph / plugins / op / skill`；支持 `pica check --live/--stdin/--block-ref/--rule/--severity/--fix/--fix-dry-run --json`、`pica format --live/--block-ref/--level 1\|2`、`pica verify` 统一门禁与 `pica doc apply --format-touched --verify` 写时守卫；后端 `pica-workbench::ui_mirror` 维护 8 大区域规范控件镜像、自动生成零漂移 [`docs/ui-action-matrix.zh-CN.md`](ui-action-matrix.zh-CN.md)、在 `layout_audit` 固化 `H7/H8/H9`（含 Fitts's Law 可达性评分）与 L6 双路线对照模拟，并通过去标识化 `TransitionTrace` 输出 80/20 路径遥测；新增 Agent 可视化引导协议 `pica ui targets --json`、`pica ui spotlight`、`pica ui act --visual --mode guide\|step\|confirm`（支持 `Esc` 随时中断并严守 `agent_read_only` 护栏）；配套单一版本强绑定 [`skills/pica/SKILL.md`](../skills/pica/SKILL.md) |
 | 独立 `pica daemon` 与 Windows IPC | 规划中 | 详见 [#420](https://github.com/cyber-fishing/pica/issues/420) |
 | 第三方沙箱插件生态与插件性能监控 | 已实装 | 单一真相源 `plugin-contract.json` + Codegen 防漂移；支持 Layer 0 声明式 `pica-pack.toml`/`action.toml`、纯 Rust `rune-psychoscript` 休眠态外部插件运行时（冷启动 0 VM / 非响应式 `64 KiB` 休眠队列 / 空闲自动回收）、3 原语事务桥（`__pica`/`__print`/`__guide`，单步 `Mod+Z` 原子撤销 + 异常全量回滚）、`@rune/ui` 零 VDOM 原生面板与 `saveHotState`/`loadHotState` 热重载、`DecisionCard` + `450 ms` `SettleGuard` 高危权限 SHA-256 哈希审批、`{{secret:name}}` 零明文泄露密钥代理、硬资源限流与 3-Strike 熔断，以及预留纯 Rust `wasmi` `PluginBackend` 挂载点与 2 个真实外部示例插件（`examples/plugins/`），详见 [#422](https://github.com/cyber-fishing/pica/issues/422)、[#502](https://github.com/cyber-fishing/pica/issues/502) |
 | Markdown Artifact 发布与自定义 AI 提示词注入 | 规划中 | 详见 [#425](https://github.com/cyber-fishing/pica/issues/425) |

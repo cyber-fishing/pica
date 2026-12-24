@@ -11,24 +11,37 @@ use crate::state::{WindowHost as _, WorkbenchState};
 
 use super::containers::toggle_doc_block_flag;
 
+/// Outcome of attempting to persist a presentation change to the workspace sidecar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::view) enum PresentationWriteOutcome {
+    /// Persisted cleanly to the workspace sidecar store.
+    Persisted,
+    /// Sidecar is unavailable or disabled (non-workspace / read-only preview).
+    Unavailable,
+    /// Workspace sidecar is mounted, but reading/writing the shard failed.
+    Error,
+}
+
 /// Reading and writing presentation must have the same failure semantics.
-/// A failed write must not shadow the disk value with a window-local toggle.
 pub(in crate::view) fn write_presentation(
     host: &mut WorkbenchState,
     window: &str,
     id: DocumentId,
     tx: &mut Tx,
     write: impl FnOnce(&mut SidecarHost, SidecarDocRef<'_>) -> Result<(), SidecarError>,
-) {
+) -> PresentationWriteOutcome {
     if !host.is_workspace_session(window) {
-        return;
+        return PresentationWriteOutcome::Unavailable;
     }
     let Some(mut ctx) = host.window_ctx(window) else {
-        return;
+        return PresentationWriteOutcome::Unavailable;
     };
+    if !ctx.window.sub.sidecar.has_store() {
+        return PresentationWriteOutcome::Unavailable;
+    }
     let (Some(path), Some(doc)) = (ctx.workspace.document_path(id), ctx.workspace.document(id))
     else {
-        return;
+        return PresentationWriteOutcome::Unavailable;
     };
     let target = SidecarDocRef {
         doc_id: id,
@@ -41,7 +54,9 @@ pub(in crate::view) fn write_presentation(
             _ => tr("comments.presentation_save_error"),
         };
         ctx.toast_error(message, tx.clock(), Some(tx));
+        return PresentationWriteOutcome::Error;
     }
+    PresentationWriteOutcome::Persisted
 }
 
 #[derive(Clone)]
@@ -128,6 +143,12 @@ impl BlockControl {
         if let Some(key) = self.fold_key.as_deref()
             && host.is_workspace_session(window)
         {
+            let is_read_only = host
+                .windows
+                .get(window)
+                .and_then(|w| w.active_pane_id(self.id))
+                .and_then(|pid| host.workspace.document(self.id)?.pane(pid))
+                .is_some_and(|pane| pane.projection().is_read_only());
             let (wrap, fold) = match change {
                 DisplayChange::CodeWrap(v, _) => (Some(v), None),
                 DisplayChange::CodeFold(v, _)
@@ -135,10 +156,37 @@ impl BlockControl {
                 | DisplayChange::Custom(v)
                 | DisplayChange::HeadingSection { collapsed: v, .. } => (None, Some(v)),
             };
-            write_presentation(host, window, self.id, tx, |sidecar, target| {
+            match write_presentation(host, window, self.id, tx, |sidecar, target| {
                 sidecar.set_block_overlay(target, key, wrap, fold)
-            });
-            return;
+            }) {
+                PresentationWriteOutcome::Persisted => {
+                    // Persisted cleanly: clear any stale ephemeral fallback toggle.
+                    if let Some(w) = host.windows.get_mut(window) {
+                        match change {
+                            DisplayChange::Callout(_) => {
+                                w.sub.toggled_callouts.remove(&(self.id, block));
+                            }
+                            DisplayChange::Custom(_) => {
+                                w.sub.toggled_custom_blocks.remove(&(self.id, block));
+                            }
+                            DisplayChange::HeadingSection { .. } => {
+                                w.sub.toggled_heading_sections.remove(&(self.id, block));
+                            }
+                            DisplayChange::CodeWrap(_, _) | DisplayChange::CodeFold(_, _) => {}
+                        }
+                    }
+                    return;
+                }
+                PresentationWriteOutcome::Error if !is_read_only => {
+                    // Writable Live/Source session with damaged/unwritable sidecar shard:
+                    // keep explicit error feedback without silently pretending it persisted.
+                    return;
+                }
+                PresentationWriteOutcome::Unavailable | PresentationWriteOutcome::Error => {
+                    // Sidecar unavailable or read-only preview mode: fall through
+                    // unconditionally to window-local memory state (#598 M1.1).
+                }
+            }
         }
         // Standalone files and non-persistable blocks have window-local state.
         if let Some(w) = host.windows.get_mut(window) {
