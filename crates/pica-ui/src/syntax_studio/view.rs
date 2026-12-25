@@ -11,12 +11,12 @@ use rune::{El, Key, Tx, col, row, text};
 use super::draft::SyntaxStudioState;
 use super::inspector::inspector_column;
 use super::library::library_column;
-use super::model::{PendingStudioGuard, StudioNarrowTab, StudioScope, StudioViewMode};
+use super::model::{PendingStudioGuard, StudioNarrowTab, StudioScope};
 use super::preview::preview_column;
 use super::{
     STUDIO_CANCEL_KEY, STUDIO_CLOSE_KEY, STUDIO_GUARD_CANCEL_KEY, STUDIO_GUARD_DISCARD_KEY,
     STUDIO_GUARD_KEY, STUDIO_GUARD_SAVE_KEY, STUDIO_INSPECTOR_COL_KEY, STUDIO_LIBRARY_COL_KEY,
-    STUDIO_MODE_KEY, STUDIO_NARROW_TABS_KEY, STUDIO_PREVIEW_COL_KEY, STUDIO_ROOT_KEY,
+    STUDIO_NARROW_TABS_KEY, STUDIO_OPEN_CONFIG_KEY, STUDIO_PREVIEW_COL_KEY, STUDIO_ROOT_KEY,
     STUDIO_SAVE_KEY, STUDIO_SCOPE_KEY, STUDIO_STATUS_KEY, STUDIO_WORKSPACE_DISABLED_KEY,
     WIDE_STUDIO_MIN_WIDTH,
 };
@@ -43,8 +43,8 @@ pub(crate) enum StudioHostAction {
     GuardSaveAndContinue,
     /// Discard active scope and then complete [`PendingStudioGuard`].
     GuardDiscardAndContinue,
-    /// Copy active scope TOML text to system clipboard.
-    CopyActiveToml,
+    /// Open the active scope's config file (`settings.toml` or `.pica-syntax.toml`).
+    OpenConfigFile,
 }
 
 /// Callback dispatching [`StudioHostAction`] back to the workbench host.
@@ -181,29 +181,16 @@ fn header_bar<S: 'static>(
             l_scope(host).request_scope_switch(target, has_ws);
         },
     );
-    let mode_labels = [
-        tr("syntax_studio.mode_visual"),
-        tr("syntax_studio.mode_file"),
-    ];
-    let mode_idx = match studio.view_mode {
-        StudioViewMode::Visual => 0,
-        StudioViewMode::File => 1,
-    };
-    let l_mode = Rc::clone(lens);
-    let mode_seg = choices(
-        STUDIO_MODE_KEY,
-        tr("syntax_studio.mode_label"),
-        &mode_labels,
-        mode_idx,
+    let d_open = Rc::clone(dispatch);
+    let open_cfg_btn = action_chip_tx(
+        STUDIO_OPEN_CONFIG_KEY,
+        tr("syntax_studio.open_config"),
+        Tone::Subtle,
+        false,
         false,
         theme,
-        move |host: &mut S, idx, _tx| {
-            let next = if idx == 1 {
-                StudioViewMode::File
-            } else {
-                StudioViewMode::Visual
-            };
-            l_mode(host).set_view_mode(next);
+        move |host: &mut S, tx| {
+            d_open(host, StudioHostAction::OpenConfigFile, Some(tx));
         },
     );
 
@@ -218,7 +205,7 @@ fn header_bar<S: 'static>(
         .shrink_by(0.0),
     );
     if !studio.focused_style {
-        left = left.child(scope_seg).child(mode_seg);
+        left = left.child(scope_seg).child(open_cfg_btn);
     } else {
         let show = Rc::clone(lens);
         left = left

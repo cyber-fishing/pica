@@ -29,7 +29,6 @@ impl SyntaxStudioState {
         self.draft_global.styles = preset.syntax_styles();
         self.error_message = None;
         self.status_message = None;
-        self.sync_file_from_active_draft();
         self.sync_form_from_selection();
         true
     }
@@ -44,7 +43,6 @@ impl SyntaxStudioState {
         mutate(&mut self.draft_global.styles);
         self.error_message = None;
         self.status_message = None;
-        self.sync_file_from_active_draft();
         true
     }
 
@@ -86,10 +84,8 @@ impl SyntaxStudioState {
             id,
             fallback_idx: idx,
         };
-        self.ensure_sample_contains("@@", "示例行内标记：@@重点标记@@ 与 `@@代码内跳过@@`。");
         self.error_message = None;
         self.status_message = None;
-        self.sync_file_from_active_draft();
         self.sync_form_from_selection();
     }
 
@@ -104,10 +100,8 @@ impl SyntaxStudioState {
             id,
             fallback_idx: idx,
         };
-        self.ensure_sample_for_block_preset(preset);
         self.error_message = None;
         self.status_message = None;
-        self.sync_file_from_active_draft();
         self.sync_form_from_selection();
     }
 
@@ -146,7 +140,6 @@ impl SyntaxStudioState {
             }
             StudioSelection::Builtin(_) => return false,
         }
-        self.sync_file_from_active_draft();
         self.sync_form_from_selection();
         true
     }
@@ -210,14 +203,13 @@ impl SyntaxStudioState {
             }
             StudioSelection::Builtin(_) => return false,
         }
-        self.sync_file_from_active_draft();
         self.sync_form_from_selection();
         true
     }
 
     pub(crate) fn toggle_custom_rule_by_id(&mut self, is_inline: bool, id: &str) -> bool {
         let rules = self.active_scope_rules_mut();
-        let toggled = if is_inline {
+        if is_inline {
             rules
                 .inline
                 .iter_mut()
@@ -235,11 +227,7 @@ impl SyntaxStudioState {
                     r.enabled = !r.enabled;
                     true
                 })
-        };
-        if toggled {
-            self.sync_file_from_active_draft();
         }
-        toggled
     }
 
     pub(crate) fn delete_custom_rule_by_id(&mut self, is_inline: bool, id: &str) -> bool {
@@ -263,7 +251,6 @@ impl SyntaxStudioState {
             return false;
         }
         self.reconcile_selection_after_edit();
-        self.sync_file_from_active_draft();
         self.sync_form_from_selection();
         true
     }
@@ -338,7 +325,6 @@ impl SyntaxStudioState {
         };
         self.error_message = None;
         self.status_message = None;
-        self.sync_file_from_active_draft();
         true
     }
 
@@ -359,7 +345,6 @@ impl SyntaxStudioState {
         };
         self.error_message = None;
         self.status_message = None;
-        self.sync_file_from_active_draft();
         true
     }
 

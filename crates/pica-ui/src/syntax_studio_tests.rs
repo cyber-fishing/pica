@@ -21,12 +21,12 @@ use tempfile::TempDir;
 use super::{
     CustomBlockPreset, GlobalSyntaxFileDoc, PendingStudioGuard, RuleProvenance,
     STUDIO_ADD_CARD_KEY, STUDIO_ADD_COLUMNS_KEY, STUDIO_ADD_FOLD_KEY, STUDIO_ADD_INLINE_KEY,
-    STUDIO_CLOSE_KEY, STUDIO_FILE_EDITOR_KEY, STUDIO_FILE_ERROR_KEY, STUDIO_GUARD_CANCEL_KEY,
-    STUDIO_GUARD_DISCARD_KEY, STUDIO_GUARD_KEY, STUDIO_GUARD_SAVE_KEY, STUDIO_INSPECTOR_COL_KEY,
-    STUDIO_LIBRARY_COL_KEY, STUDIO_MODE_KEY, STUDIO_NARROW_TABS_KEY, STUDIO_PREVIEW_COL_KEY,
-    STUDIO_ROOT_KEY, STUDIO_SAVE_KEY, STUDIO_SCOPE_KEY, STUDIO_STATUS_KEY,
+    STUDIO_CLOSE_KEY, STUDIO_GUARD_CANCEL_KEY, STUDIO_GUARD_DISCARD_KEY, STUDIO_GUARD_KEY,
+    STUDIO_GUARD_SAVE_KEY, STUDIO_INSPECTOR_COL_KEY, STUDIO_LIBRARY_COL_KEY,
+    STUDIO_NARROW_TABS_KEY, STUDIO_OPEN_CONFIG_KEY, STUDIO_PREVIEW_COL_KEY, STUDIO_ROOT_KEY,
+    STUDIO_SAVE_KEY, STUDIO_SCOPE_KEY, STUDIO_SINGLE_PREVIEW_KEY, STUDIO_STATUS_KEY,
     STUDIO_WORKSPACE_DISABLED_KEY, StudioHostAction, StudioLaunchTarget, StudioNarrowTab,
-    StudioScope, StudioSelection, StudioViewMode, SyntaxStudioState,
+    StudioScope, StudioSelection, SyntaxStudioState,
 };
 use crate::commands::CommandEffect;
 use crate::layout_audit::audit_runtime;
@@ -253,22 +253,17 @@ fn builtin_selection_custom_preset_crud_and_visual_file_roundtrip() {
     assert!(studio.delete_custom_rule_by_id(false, &dup_id));
     assert_eq!(studio.draft_global.custom_syntax.block.len(), 3);
 
-    // Visual -> File -> Visual canonical round-trip preserves EVERY field.
+    // GlobalSyntaxFileDoc::apply_onto patches ONLY syntax/style/accent onto Settings.
     let expected = studio.draft_global.clone();
-    studio.set_view_mode(StudioViewMode::File);
-    let generated_toml = studio.file_edit.text.clone();
-    assert!(generated_toml.contains("[styles.h1]"));
-    assert!(generated_toml.contains("[[custom_syntax.inline]]"));
-    assert!(generated_toml.contains("[[custom_syntax.block]]"));
-
-    let reparsed = GlobalSyntaxFileDoc::from_toml(&generated_toml).expect("canonical round-trip");
-    assert_eq!(reparsed, expected);
-
-    // Mutate TOML in File mode and verify Visual draft reflects it immediately.
-    let edited_toml = generated_toml.replace("font_scale = 2.15", "font_scale = 2.3");
-    studio.file_edit = TextEdit::new(edited_toml);
-    assert!(studio.on_file_text_changed());
-    assert_eq!(studio.draft_global.styles.h1.font_scale, Some(2.3));
+    let mut base = Settings::default();
+    base.typography.font_size = 19.0;
+    base.files.auto_save_delay_ms = 2500;
+    let patched = expected.apply_onto(&base);
+    assert_eq!(patched.typography.font_size, 19.0);
+    assert_eq!(patched.files.auto_save_delay_ms, 2500);
+    assert_eq!(patched.styles.h1.font_scale, Some(2.15));
+    assert_eq!(patched.styles.h1.border_bottom, Some(2.0));
+    assert_eq!(GlobalSyntaxFileDoc::from_settings(&patched), expected);
 }
 
 #[test]
@@ -481,75 +476,88 @@ fn invalid_toml_numeric_range_and_conflict_block_save_and_preserve_raw_text() {
     let cfg_dir = TempDir::new().unwrap();
     let settings_path = cfg_dir.path().join("settings.toml");
     let mut rt = boot_studio_workbench(Some(settings_path.clone()), (1440.0, 900.0), true);
+    let ws_syntax_path = rt.state.workspace.root().join(WORKSPACE_SYNTAX_FILE);
     let doc_count_before = rt.state.workspace.open_documents().count();
 
     rt.with_tx(|s, tx| {
         open_syntax_studio(s, MAIN_WINDOW_KEY, StudioLaunchTarget::Default, Some(tx));
-        s.windows
-            .get_mut(MAIN_WINDOW_KEY)
-            .unwrap()
-            .syntax_studio
-            .set_view_mode(StudioViewMode::File);
     });
     rt.settle();
-    assert!(rt.has_key(STUDIO_FILE_EDITOR_KEY));
-    // File editor MUST NEVER pollute DocumentRegistry.
+    assert!(rt.has_key(STUDIO_OPEN_CONFIG_KEY));
     assert_eq!(
         rt.state.workspace.open_documents().count(),
         doc_count_before
     );
 
-    // 1. Malformed TOML: preserves raw text across Visual/File toggle, blocks Save, zero disk write.
-    let broken_toml = "[styles.strong\ncolor = \"amber\"";
+    // 1. Invalid HEX blocks Save, preserves raw input, and writes nothing to disk.
     rt.with_tx(|s, tx| {
         let st = &mut s.windows.get_mut(MAIN_WINDOW_KEY).unwrap().syntax_studio;
-        st.file_edit = TextEdit::new(broken_toml);
-        assert!(!st.on_file_text_changed());
-        assert!(st.file_error.is_some());
-        // Switching File -> Visual -> File MUST NOT clobber user's broken TOML!
-        st.set_view_mode(StudioViewMode::Visual);
-        st.set_view_mode(StudioViewMode::File);
-        assert_eq!(st.file_edit.text, broken_toml);
+        st.form.hex_fg = TextEdit::new("not-a-hex");
+        assert!(!st.apply_color_input(StyleColorSlot::Foreground, false));
+        assert_eq!(st.form.hex_fg.text, "not-a-hex");
+        assert!(st.form.hex_error.is_some());
         dispatch_studio_action(s, MAIN_WINDOW_KEY, StudioHostAction::Save, Some(tx));
     });
     rt.settle();
-    assert!(rt.has_key(STUDIO_FILE_ERROR_KEY));
+    assert!(rt.main_win().syntax_studio.error_message.is_some());
+    assert!(!settings_path.exists());
+    audit_runtime(&rt).assert_clean("syntax-studio-invalid-hex-error");
+
+    // 2. Out-of-range numeric value blocks Save and writes nothing to disk.
+    rt.with_tx(|s, tx| {
+        let st = &mut s.windows.get_mut(MAIN_WINDOW_KEY).unwrap().syntax_studio;
+        st.discard_active_scope();
+        st.update_styles(|styles| styles.h1.font_scale = Some(9.5));
+        dispatch_studio_action(s, MAIN_WINDOW_KEY, StudioHostAction::Save, Some(tx));
+    });
+    rt.settle();
+    assert!(rt.main_win().syntax_studio.error_message.is_some());
+    assert!(!settings_path.exists());
+
+    // 3. Built-in Markdown delimiter conflict (`$$...$$`) blocks Save and shows conflict alert.
+    rt.with_tx(|s, tx| {
+        let st = &mut s.windows.get_mut(MAIN_WINDOW_KEY).unwrap().syntax_studio;
+        st.discard_active_scope();
+        st.add_custom_inline_preset();
+        st.form.inline_start = TextEdit::new("$$");
+        st.form.inline_end = TextEdit::new("$$");
+        assert!(st.apply_custom_text_fields());
+        dispatch_studio_action(s, MAIN_WINDOW_KEY, StudioHostAction::Save, Some(tx));
+    });
+    rt.settle();
+    assert!(rt.main_win().syntax_studio.error_message.is_some());
+    assert!(!settings_path.exists());
+    audit_runtime(&rt).assert_clean("syntax-studio-conflict-error");
+
+    // 4. Open Config File materializes `settings.toml` (Global) and `.pica-syntax.toml` (Workspace).
+    rt.with_tx(|s, tx| {
+        let st = &mut s.windows.get_mut(MAIN_WINDOW_KEY).unwrap().syntax_studio;
+        st.discard_active_scope();
+        dispatch_studio_action(
+            s,
+            MAIN_WINDOW_KEY,
+            StudioHostAction::OpenConfigFile,
+            Some(tx),
+        );
+    });
+    rt.settle();
+    assert!(settings_path.exists());
     assert!(rt.has_key(STUDIO_STATUS_KEY));
-    assert!(!settings_path.exists());
-    audit_runtime(&rt).assert_clean("syntax-studio-invalid-toml-error");
+    assert!(rt.main_win().syntax_studio.status_message.is_some());
 
-    // 2. Out-of-range numeric value in TOML blocks Save and keeps raw text intact.
-    let bad_range = "[styles.h1]\nfont_scale = 9.5\n";
     rt.with_tx(|s, tx| {
         let st = &mut s.windows.get_mut(MAIN_WINDOW_KEY).unwrap().syntax_studio;
-        st.file_edit = TextEdit::new(bad_range);
-        assert!(!st.on_file_text_changed());
-        assert_eq!(st.file_edit.text, bad_range);
-        dispatch_studio_action(s, MAIN_WINDOW_KEY, StudioHostAction::Save, Some(tx));
+        assert!(st.request_scope_switch(StudioScope::Workspace, true));
+        dispatch_studio_action(
+            s,
+            MAIN_WINDOW_KEY,
+            StudioHostAction::OpenConfigFile,
+            Some(tx),
+        );
     });
     rt.settle();
-    assert!(rt.main_win().syntax_studio.file_error.is_some());
-    assert!(!settings_path.exists());
-
-    // 3. Built-in Markdown delimiter conflict (`$$...$$`) in TOML blocks Save and preserves raw text.
-    let conflicting_toml = r#"
-[[custom_syntax.inline]]
-id = "bad-math"
-name = "Bad Math"
-enabled = true
-start = "$$"
-end = "$$"
-"#;
-    rt.with_tx(|s, tx| {
-        let st = &mut s.windows.get_mut(MAIN_WINDOW_KEY).unwrap().syntax_studio;
-        st.file_edit = TextEdit::new(conflicting_toml);
-        assert!(!st.on_file_text_changed());
-        assert_eq!(st.file_edit.text, conflicting_toml);
-        dispatch_studio_action(s, MAIN_WINDOW_KEY, StudioHostAction::Save, Some(tx));
-    });
-    rt.settle();
-    assert!(rt.main_win().syntax_studio.file_error.is_some());
-    assert!(!settings_path.exists());
+    assert!(ws_syntax_path.exists());
+    assert!(rt.main_win().syntax_studio.status_message.is_some());
 }
 
 #[test]
@@ -675,32 +683,29 @@ fn bilingual_wide_1440_narrow_680_responsive_tabs_and_keyboard_audit() {
         let r_insp = live_element(&rt, STUDIO_INSPECTOR_COL_KEY).rect;
         assert!(r_lib[0] + r_lib[2] <= r_prev[0] + 1.0);
         assert!(r_prev[0] + r_prev[2] <= r_insp[0] + 1.0);
+        assert!(has_live_key(&rt, STUDIO_OPEN_CONFIG_KEY));
+        assert!(has_live_key(&rt, "studio-block-typography"));
+        assert!(has_live_key(&rt, "studio-block-container"));
         audit_runtime(&rt).assert_clean(&format!("{tag}-wide-visual-builtin"));
 
-        // Add inline & block presets via `+` buttons and audit both inspectors.
+        // Add inline & block presets via `+` buttons and audit both modular inspectors.
         rt.click_frame("studio-library-1");
         rt.settle();
         rt.click_frame(STUDIO_ADD_INLINE_KEY);
         rt.settle();
+        assert!(has_live_key(&rt, "studio-block-trigger"));
+        assert!(has_live_key(&rt, "studio-block-typography"));
+        assert!(has_live_key(&rt, "studio-block-container"));
         audit_runtime(&rt).assert_clean(&format!("{tag}-wide-visual-custom-inline"));
 
         rt.click_frame(STUDIO_ADD_FOLD_KEY);
         rt.click_frame(STUDIO_ADD_CARD_KEY);
         rt.click_frame(STUDIO_ADD_COLUMNS_KEY);
         rt.settle();
+        assert!(has_live_key(&rt, "studio-block-trigger"));
+        assert!(has_live_key(&rt, "studio-block-container"));
+        assert!(has_live_key(&rt, "studio-block-interaction"));
         audit_runtime(&rt).assert_clean(&format!("{tag}-wide-visual-custom-block"));
-
-        // Switch to File (TOML) mode and audit.
-        rt.with_tx(|s, _| {
-            s.windows
-                .get_mut(MAIN_WINDOW_KEY)
-                .unwrap()
-                .syntax_studio
-                .set_view_mode(StudioViewMode::File);
-        });
-        rt.settle();
-        assert!(has_live_key(&rt, STUDIO_FILE_EDITOR_KEY));
-        audit_runtime(&rt).assert_clean(&format!("{tag}-wide-file-mode"));
     }
 
     // 2. Narrow 680×760 responsive layout in EN & ZH-CN: switches cleanly across
@@ -755,7 +760,7 @@ fn bilingual_wide_1440_narrow_680_responsive_tabs_and_keyboard_audit() {
 
         // Keyboard focus reachability & Escape dirty-guard check.
         assert!(has_live_key(&rt, STUDIO_SCOPE_KEY));
-        assert!(has_live_key(&rt, STUDIO_MODE_KEY));
+        assert!(has_live_key(&rt, STUDIO_OPEN_CONFIG_KEY));
         assert!(has_live_key(&rt, STUDIO_SAVE_KEY));
         rt.press(KeyEvent::from(Key::Tab));
         rt.press(KeyEvent::from(Key::Escape));
@@ -789,11 +794,13 @@ fn builtin_custom_block_preview_renders_cards_cleanly_without_false_workspace_er
     });
     rt.settle();
 
-    // 1. Both built-in blocks (`:::fold`, `:::proof`) render real preview cards.
+    // 1. Clean 1:1 single-element preview renders ONLY the selected built-in block (`:::fold`).
+    assert!(has_live_key(&rt, STUDIO_SINGLE_PREVIEW_KEY));
     assert!(has_live_key(&rt, "syntax-studio-custom-block-0"));
-    assert!(has_live_key(&rt, "syntax-studio-custom-block-1"));
+    assert!(!has_live_key(&rt, "syntax-studio-custom-block-1"));
+    assert!(!has_live_key(&rt, "syntax-studio-sample-input"));
 
-    // 2. No false empty-rules banner or raw unparsed fence markers in preview elements.
+    // 2. Zero mixed showcase prose, zero debug timing stats, zero false workspace error.
     for el in rt.elements() {
         if el.exiting || el.role == "textbox" {
             continue;
@@ -811,6 +818,13 @@ fn builtin_custom_block_preview_renders_cards_cleanly_without_false_workspace_er
                 !txt.contains("该规则归属工作区 .pica-syntax.toml"),
                 "built-in rule in Global scope showed false workspace readonly reason: {txt}"
             );
+            assert!(
+                !txt.contains("强化学习")
+                    && !txt.contains("DocumentStyleSheet")
+                    && !txt.contains("零重叠排版")
+                    && !txt.contains("µs"),
+                "retired mixed showcase or debug timing text leaked into preview: {txt}"
+            );
         }
     }
 
@@ -820,10 +834,10 @@ fn builtin_custom_block_preview_renders_cards_cleanly_without_false_workspace_er
 
     // 4. Header controls and preview toolbar stay cleanly on single horizontal rows.
     let r_scope = live_element(&rt, "syntax-studio-scope-0").rect;
-    let r_mode = live_element(&rt, "syntax-studio-view-mode-0").rect;
+    let r_open = live_element(&rt, STUDIO_OPEN_CONFIG_KEY).rect;
     assert!(
-        (r_scope[1] - r_mode[1]).abs() < 2.0,
-        "header segments wrapped unexpectedly: scope={r_scope:?}, mode={r_mode:?}"
+        (r_scope[1] - r_open[1]).abs() < 2.0,
+        "header controls wrapped unexpectedly: scope={r_scope:?}, open={r_open:?}"
     );
     let r_src = live_element(&rt, "syntax-studio-preview-source-0").rect;
     let r_paper = live_element(&rt, "studio-paper").rect;
@@ -833,7 +847,23 @@ fn builtin_custom_block_preview_renders_cards_cleanly_without_false_workspace_er
     );
     audit_runtime(&rt).assert_clean("syntax-studio-builtin-fold-preview");
 
-    // 5. Adding a Card preset automatically adds a `:::card` sample and renders it live.
+    // 5. Switching to `builtin-proof` renders cleanly as a single preview card.
+    rt.with_tx(|s, _| {
+        s.windows
+            .get_mut(MAIN_WINDOW_KEY)
+            .unwrap()
+            .syntax_studio
+            .select(StudioSelection::CustomBlock {
+                id: "builtin-proof".to_owned(),
+                fallback_idx: 1,
+            });
+    });
+    rt.settle();
+    assert!(has_live_key(&rt, "syntax-studio-custom-block-0"));
+    assert!(!has_live_key(&rt, "syntax-studio-custom-block-1"));
+    audit_runtime(&rt).assert_clean("syntax-studio-builtin-proof-preview");
+
+    // 6. Adding a Card preset selects it and renders its single-element card live.
     rt.with_tx(|s, _| {
         s.windows
             .get_mut(MAIN_WINDOW_KEY)
@@ -842,14 +872,8 @@ fn builtin_custom_block_preview_renders_cards_cleanly_without_false_workspace_er
             .add_custom_block_preset(CustomBlockPreset::Card);
     });
     rt.settle();
-    assert!(has_live_key(&rt, "syntax-studio-custom-block-2"));
-    assert!(
-        rt.main_win()
-            .syntax_studio
-            .sample_markdown
-            .text
-            .contains(":::card")
-    );
+    assert!(has_live_key(&rt, "syntax-studio-custom-block-0"));
+    assert!(!has_live_key(&rt, "syntax-studio-custom-block-1"));
     audit_runtime(&rt).assert_clean("syntax-studio-card-preset-preview");
 }
 
@@ -877,23 +901,20 @@ fn audit_fixes_builtin_override_scope_disabled_weight_and_synthetic_utf8_preview
         }));
     });
     rt.settle();
-    let sample_prose_texts: Vec<String> = rt
+    let sample_texts: Vec<String> = rt
         .elements()
         .into_iter()
         .filter(|e| {
-            !e.exiting
-                && e.path.contains("/syntax-studio-custom-inline-sample/")
-                && e.text.is_some()
+            !e.exiting && e.path.contains("/syntax-studio-custom-block-0/") && e.text.is_some()
         })
         .filter_map(|e| e.text)
         .collect();
     assert!(
-        sample_prose_texts
-            .iter()
-            .any(|t| t.contains("示例正文包含")),
-        "synthetic block match must not corrupt sample prose: {sample_prose_texts:?}"
+        sample_texts.iter().any(|t| t.contains("定理"))
+            && sample_texts.iter().any(|t| t.contains("示例正文内容")),
+        "synthetic block sample must render UTF-8 Chinese cleanly: {sample_texts:?}"
     );
-    assert!(has_live_key(&rt, "syntax-studio-custom-block-2"));
+    assert!(has_live_key(&rt, "syntax-studio-custom-block-0"));
     audit_runtime(&rt).assert_clean("syntax-studio-synthetic-theorem-utf8");
 
     // 2. Global `builtin-fold` override shows toggle/delete in Global scope, NOT in Workspace scope.

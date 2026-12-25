@@ -6073,15 +6073,36 @@ syntax_studio:
   workspace_disabled_reason:
     en: "Open a workspace folder to edit .pica-syntax.toml"
     zh-CN: "打开工作区文件夹后可编辑 .pica-syntax.toml"
-  mode_label:
-    en: "Editor mode"
-    zh-CN: "编辑模式"
-  mode_visual:
-    en: "Visual"
-    zh-CN: "可视化"
-  mode_file:
-    en: "File (TOML)"
-    zh-CN: "文件 (TOML)"
+  open_config:
+    en: "Open Config File"
+    zh-CN: "打开配置文件"
+  opened_config:
+    en: "Opened %{file}"
+    zh-CN: "已打开配置文件 %{file}"
+  config_file_unavailable:
+    en: "Config file is not backed by disk in this session."
+    zh-CN: "当前会话未绑定磁盘配置文件。"
+  group_typography:
+    en: "Typography"
+    zh-CN: "排版积木"
+  group_container:
+    en: "Container"
+    zh-CN: "容器积木"
+  group_interaction:
+    en: "Interaction & Layout"
+    zh-CN: "交互与布局积木"
+  group_trigger:
+    en: "Trigger & Syntax"
+    zh-CN: "触发与语法积木"
+  preview_syntax_example:
+    en: "Markdown Syntax"
+    zh-CN: "Markdown 写法"
+  preview_rule_disabled:
+    en: "This rule is currently turned off."
+    zh-CN: "当前规则已停用，启用后即可在笔记中生效。"
+  preview_rule_conflict:
+    en: "Fix the syntax conflict on the right to preview this rule."
+    zh-CN: "请先修正右侧语法冲突后再预览渲染效果。"
   narrow_tabs_label:
     en: "Syntax Studio sections"
     zh-CN: "语法工作台分区"
@@ -6112,12 +6133,6 @@ syntax_studio:
   saved_workspace:
     en: "Saved workspace custom rules to .pica-syntax.toml."
     zh-CN: "已保存工作区自定义语法规则到 .pica-syntax.toml。"
-  copied_toml:
-    en: "Copied active scope TOML to clipboard."
-    zh-CN: "已复制当前作用域的 TOML 到剪贴板。"
-  copy_toml:
-    en: "Copy TOML"
-    zh-CN: "复制 TOML"
   guard_switch_to_workspace:
     en: "You have unsaved changes in Global scope. Save or discard before switching to Workspace scope?"
     zh-CN: "当前“全局”作用域有未保存修改。切换到“工作区”作用域前是否保存或放弃？"
@@ -6143,23 +6158,11 @@ syntax_studio:
     en: "Preview source"
     zh-CN: "预览来源"
   preview_showcase:
-    en: "Showcase"
-    zh-CN: "样例文档"
+    en: "Sample"
+    zh-CN: "元素范本"
   preview_active_note:
     en: "Active Note"
     zh-CN: "当前笔记"
-  preview_custom_title:
-    en: "Custom Syntax Live Preview"
-    zh-CN: "自定义语法实时预览"
-  preview_custom_stats:
-    en: "%{inline} inline · %{block} block · %{us} µs"
-    zh-CN: "命中 %{inline} 行内 · %{block} 块级 · %{us} µs"
-  preview_custom_empty:
-    en: "Add an inline or block rule on the right to preview custom syntax rendering live."
-    zh-CN: "在右侧添加行内或块级自定义规则，即可在此实时预览渲染效果。"
-  preview_sample_label:
-    en: "Sample Markdown"
-    zh-CN: "预览样例 Markdown"
   library_title:
     en: "Syntax Library"
     zh-CN: "语法库"
@@ -6220,24 +6223,6 @@ syntax_studio:
   add_columns:
     en: "+ Columns"
     zh-CN: "+ 多栏块"
-  file_title:
-    en: "TOML Configuration"
-    zh-CN: "TOML 配置"
-  file_editor_label:
-    en: "Syntax Studio TOML configuration editor"
-    zh-CN: "语法工作台 TOML 配置编辑器"
-  file_global_preserve_note:
-    en: "Edits only [styles] and [custom_syntax] (plus accent) in settings.toml; all other settings are preserved."
-    zh-CN: "仅编辑 settings.toml 中的 [styles]、[custom_syntax] 与强调色，保留所有其他设置。"
-  file_workspace_note:
-    en: "Edits workspace-local .pica-syntax.toml rules only. Global rules are not written to this file."
-    zh-CN: "仅编辑当前工作区 .pica-syntax.toml 规则，不会将全局规则混写入工作区文件。"
-  visual_file_error_banner:
-    en: "File (TOML) contains an error (%{err}). Fix or revert in File mode before saving."
-    zh-CN: "文件 (TOML) 存在错误（%{err}）。保存前请切换到文件模式修正或撤销。"
-  jump_to_file_mode:
-    en: "Fix in File Mode"
-    zh-CN: "前往文件模式修正"
   checker_blocking_summary:
     en: "%{count} blocking syntax conflict or safety error(s) — fix before saving."
     zh-CN: "检测到 %{count} 项阻断性语法冲突或安全错误，保存前请先修正。"

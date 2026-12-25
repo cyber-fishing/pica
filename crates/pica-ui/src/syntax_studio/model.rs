@@ -13,7 +13,7 @@ use pica_settings::{
     CUSTOM_BLOCK_PADDING_Y_MAX, CUSTOM_BLOCK_RADIUS_MAX, CUSTOM_INLINE_FONT_SCALE_MAX,
     CUSTOM_INLINE_FONT_SCALE_MIN, CUSTOM_INLINE_RADIUS_MAX, CustomSyntaxSettings,
     INLINE_FONT_SCALE_MAX, INLINE_FONT_SCALE_MIN, INLINE_RADIUS_MAX, Settings,
-    SettingsSectionModel as _, StyleSnippet, SyntaxStylesSettings,
+    SettingsSectionModel as _, SyntaxStylesSettings,
 };
 use rune::TextEdit;
 use rune_kit::NumberFieldState;
@@ -31,32 +31,22 @@ pub(crate) enum StudioScope {
     Workspace,
 }
 
-/// Active inspector representation over the single canonical draft.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub(crate) enum StudioViewMode {
-    /// Structured Setting Item controls.
-    #[default]
-    Visual,
-    /// Raw TOML configuration editor backed by the exact Serde schema.
-    File,
-}
-
 /// Active tab when the Studio narrows below [`super::WIDE_STUDIO_MIN_WIDTH`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) enum StudioNarrowTab {
-    /// Spacious document preview stage.
+    /// Single-element live sample or active-note preview stage.
     #[default]
     Preview,
     /// Grouped built-in + custom syntax library.
     Library,
-    /// Current item Visual/File inspector.
+    /// Current item modular 4-block inspector.
     Inspector,
 }
 
 /// Live preview canvas source inside Syntax Studio.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) enum StudioPreviewSource {
-    /// Built-in 15-module + custom syntax interactive showcase.
+    /// Clean 1:1 sample preview for the single selected element.
     #[default]
     Showcase,
     /// User's currently open workspace Markdown note (when available).
@@ -165,31 +155,11 @@ pub(crate) enum PendingStudioGuard {
     CloseStudio,
 }
 
-/// Structured TOML / schema / conflict error surfaced in File mode without
-/// overwriting or discarding the user's raw input.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct StudioFileError {
-    pub message: String,
-    pub line: Option<usize>,
-    pub column: Option<usize>,
-}
-
-impl StudioFileError {
-    #[must_use]
-    pub(crate) fn display_line(&self) -> String {
-        match (self.line, self.column) {
-            (Some(line), Some(col)) => format!("L{line}:{col} — {}", self.message),
-            (Some(line), None) => format!("L{line} — {}", self.message),
-            _ => self.message.clone(),
-        }
-    }
-}
-
-/// Canonical Global File TOML view of `settings.toml`'s syntax/style slice.
+/// Canonical Global syntax/style slice of `settings.toml`.
 ///
-/// Reuses `pica_settings` structs directly (`deny_unknown_fields`, zero second
-/// schema). Saving Global scope patches ONLY these fields onto the committed
-/// [`Settings`], preserving every unrelated field in `settings.toml`.
+/// Reuses `pica_settings` structs directly (zero second schema). Saving Global
+/// scope patches ONLY these fields onto the committed [`Settings`], preserving
+/// every unrelated field in `settings.toml`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct GlobalSyntaxFileDoc {
     pub accent: Option<AccentPalette>,
@@ -207,59 +177,6 @@ impl GlobalSyntaxFileDoc {
         }
     }
 
-    pub(crate) fn to_toml(&self) -> Result<String, String> {
-        let mut sections: Vec<String> = Vec::new();
-        if let Some(accent) = self.accent {
-            sections.push(format!("[appearance]\naccent = \"{}\"", accent.slug()));
-        }
-        if !self.styles.is_empty() {
-            let snippet = StyleSnippet {
-                accent: None,
-                styles: self.styles.clone(),
-            };
-            let styles_toml = snippet.to_toml().map_err(|e| e.to_string())?;
-            let trimmed = styles_toml.trim();
-            if !trimmed.is_empty() {
-                sections.push(trimmed.to_owned());
-            }
-        }
-        if !self.custom_syntax.is_empty() {
-            let raw_rules = self.custom_syntax.to_toml().map_err(|e| e.to_string())?;
-            let mut scoped = String::with_capacity(raw_rules.len() + 64);
-            for line in raw_rules.lines() {
-                if line == "[[inline]]" {
-                    scoped.push_str("[[custom_syntax.inline]]\n");
-                } else if line == "[[block]]" {
-                    scoped.push_str("[[custom_syntax.block]]\n");
-                } else {
-                    scoped.push_str(line);
-                    scoped.push('\n');
-                }
-            }
-            let trimmed = scoped.trim();
-            if !trimmed.is_empty() {
-                sections.push(trimmed.to_owned());
-            }
-        }
-        if sections.is_empty() {
-            Ok(String::new())
-        } else {
-            Ok(format!("{}\n", sections.join("\n\n")))
-        }
-    }
-
-    /// Parses and validates Global File TOML strictly via `pica_settings::Settings::from_toml`
-    /// and `pica_markdown::check_syntax_rules` (zero second parser, zero regex preprocessing).
-    pub(crate) fn from_toml(raw: &str) -> Result<Self, StudioFileError> {
-        let parsed = Settings::from_toml(raw).map_err(|err| plain_file_error(err.to_string()))?;
-        check_rules_blocking(&parsed.custom_syntax)?;
-        Ok(Self {
-            accent: Some(parsed.appearance.accent),
-            styles: parsed.styles,
-            custom_syntax: parsed.custom_syntax,
-        })
-    }
-
     /// Patches ONLY syntax/style fields (and optional accent) onto `base`,
     /// preserving all unrelated `settings.toml` sections intact.
     #[must_use]
@@ -274,35 +191,12 @@ impl GlobalSyntaxFileDoc {
     }
 }
 
-pub(super) fn plain_file_error(message: String) -> StudioFileError {
-    StudioFileError {
-        message,
-        line: None,
-        column: None,
-    }
-}
-
-pub(super) fn check_rules_blocking(rules: &CustomSyntaxRuleSet) -> Result<(), StudioFileError> {
+pub(super) fn check_rules_blocking(rules: &CustomSyntaxRuleSet) -> Result<(), String> {
     let report = check_syntax_rules(rules);
     if let Some(first) = report.errors().next() {
-        return Err(plain_file_error(format!(
-            "[{}] {}",
-            first.rule_id, first.reason
-        )));
+        return Err(format!("[{}] {}", first.rule_id, first.reason));
     }
     Ok(())
-}
-
-/// Parses and validates a workspace `.pica-syntax.toml` strictly via Serde +
-/// `pica_settings` schema validation + `pica_markdown` conflict/safety checker.
-pub(crate) fn parse_workspace_toml(raw: &str) -> Result<CustomSyntaxRuleSet, StudioFileError> {
-    let parsed =
-        CustomSyntaxRuleSet::from_toml(raw).map_err(|err| plain_file_error(err.to_string()))?;
-    parsed
-        .validate()
-        .map_err(|e| plain_file_error(e.to_string()))?;
-    check_rules_blocking(&parsed)?;
-    Ok(parsed)
 }
 
 /// Atomically persists workspace `.pica-syntax.toml` after validating through
@@ -312,7 +206,7 @@ pub(crate) fn save_workspace_rules_atomic(
     rules: &CustomSyntaxRuleSet,
 ) -> Result<(), String> {
     rules.validate().map_err(|e| e.to_string())?;
-    check_rules_blocking(rules).map_err(|e| e.message)?;
+    check_rules_blocking(rules)?;
     let encoded = rules.to_toml().map_err(|e| e.to_string())?;
     let dest = workspace_root.join(WORKSPACE_SYNTAX_FILE);
     static TMP_SEQ: AtomicU64 = AtomicU64::new(1);

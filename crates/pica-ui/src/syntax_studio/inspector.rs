@@ -1,25 +1,29 @@
-//! Right-column 2 — Current Item Inspector: Visual Mode (reusing `#447`
-//! `setting_item::*` & `#516` `ui_kit::*`) and File/TOML Mode (`rune::TextEdit`).
+//! Right-column 2 — Current Item Inspector assembled strictly from the 4
+//! reusable building blocks in [`super::form_style_blocks`] and
+//! [`super::form_custom_blocks`].
 
 use std::rc::Rc;
 
-use rune::{Color, Cursor, El, ScrollSpec, TextEdit, col, el, row, text, text_input};
+use rune::{El, ScrollSpec, col, row, text};
 use rune_kit::ScrollBar as _;
 
+use super::STUDIO_CHECKER_KEY;
 use super::draft::SyntaxStudioState;
-use super::inspector_builtin::builtin_inspector;
-use super::inspector_custom::custom_inline_inspector;
-use super::inspector_custom_block::custom_block_inspector;
-use super::model::{StudioScope, StudioSelection, StudioViewMode};
+use super::form_custom_blocks::{
+    interaction_block_custom_block, trigger_block_custom_block, trigger_block_custom_inline,
+};
+use super::form_style_blocks::{
+    container_block_builtin, container_block_custom_block, container_block_custom_inline,
+    typography_block_builtin, typography_block_custom_inline,
+};
+use super::model::{StudioScope, StudioSelection};
 use super::view::{StudioDispatch, StudioHostAction, StudioLens};
-use super::{STUDIO_CHECKER_KEY, STUDIO_FILE_EDITOR_KEY, STUDIO_FILE_ERROR_KEY};
 use crate::i18n::{tr, tr_fmt};
+use crate::style_customizer::SyntaxStyleTarget;
+use crate::theme::WorkbenchTheme;
+use crate::ui_kit::{Tone, action_chip_tx, notice_banner};
 
-use crate::style_customizer::{COLOR_CHIPS, StyleColorSlot};
-use crate::theme::{WorkbenchTheme, focus_color, resolve_color_spec};
-use crate::ui_kit::{Tone, action_chip_tx, notice_banner, status_badge};
-
-/// Renders the right-most Current Item Inspector column (Visual or File mode).
+/// Renders the right-most Current Item Inspector column using reusable form blocks.
 pub(crate) fn inspector_column<S: 'static>(
     studio: &SyntaxStudioState,
     theme: WorkbenchTheme,
@@ -27,188 +31,9 @@ pub(crate) fn inspector_column<S: 'static>(
     lens: &StudioLens<S>,
     dispatch: &StudioDispatch<S>,
 ) -> El {
-    match studio.view_mode {
-        StudioViewMode::File => file_editor_view(studio, theme, lens, dispatch),
-        StudioViewMode::Visual => {
-            visual_inspector_view(studio, theme, has_workspace, lens, dispatch)
-        }
-    }
-}
-
-fn file_editor_view<S: 'static>(
-    studio: &SyntaxStudioState,
-    theme: WorkbenchTheme,
-    lens: &StudioLens<S>,
-    dispatch: &StudioDispatch<S>,
-) -> El {
-    let (file_name, scope_note) = match studio.scope {
-        StudioScope::Global => (
-            "settings.toml",
-            tr("syntax_studio.file_global_preserve_note"),
-        ),
-        StudioScope::Workspace => (
-            pica_markdown::WORKSPACE_SYNTAX_FILE,
-            tr("syntax_studio.file_workspace_note"),
-        ),
-    };
-
-    let l_edit = Rc::clone(lens);
-    let l_change = Rc::clone(lens);
-    let d_change = Rc::clone(dispatch);
-    let d_copy = Rc::clone(dispatch);
-
-    let editor = text_input(&studio.file_edit, theme.mono_xs)
-        .key(STUDIO_FILE_EDITOR_KEY)
-        .role("textbox")
-        .label(tr("syntax_studio.file_editor_label"))
-        .color(theme.ink)
-        .caret(theme.accent, theme.selection)
-        .w_full()
-        .grow(1.0)
-        .min_h(260.0)
-        .px(12.0)
-        .py(10.0)
-        .fill(theme.canvas)
-        .border(
-            1.0,
-            if studio.file_error.is_some() {
-                theme.error
-            } else {
-                theme.rule.alpha(0.85)
-            },
-        )
-        .radius(7.0)
-        .scroll(ScrollSpec::default())
-        .focus_ring(1.5, 1.0, focus_color(theme))
-        .on_edit(move |host| &mut l_edit(host).file_edit)
-        .on_input_change(move |host, tx| {
-            if l_change(host).on_file_text_changed() {
-                d_change(host, StudioHostAction::PreviewChanged, Some(tx));
-            }
-        });
-
-    let mut body = col()
-        .w_full()
-        .grow(1.0)
-        .min_w(0.0)
-        .min_h(0.0)
-        .px(12.0)
-        .py(10.0)
-        .gap(8.0)
-        .child(
-            text(scope_note)
-                .font(theme.detail)
-                .color(theme.muted)
-                .w_full()
-                .min_w(0.0)
-                .wrap_anywhere(),
-        );
-
-    if let Some(err) = &studio.file_error {
-        body = body.child(
-            notice_banner(
-                STUDIO_FILE_ERROR_KEY,
-                err.display_line(),
-                Tone::Danger,
-                theme,
-            )
-            .role("alert"),
-        );
-    }
-
-    body = body.child(editor);
-
-    col()
-        .key("syntax-studio-inspector-file")
-        .w_full()
-        .h_full()
-        .min_w(0.0)
-        .min_h(0.0)
-        .fill(theme.paper)
-        .child(
-            row()
-                .w_full()
-                .min_w(0.0)
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap(6.0)
-                .px(12.0)
-                .py(9.0)
-                .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.75))
-                .child(
-                    row()
-                        .min_w(0.0)
-                        .shrink_by(1.0)
-                        .items_center()
-                        .gap(6.0)
-                        .child(
-                            text(tr("syntax_studio.file_title"))
-                                .font(theme.label_sm)
-                                .color(theme.ink)
-                                .truncate()
-                                .min_w(0.0),
-                        )
-                        .child(status_badge(file_name, Tone::Subtle, theme)),
-                )
-                .child(action_chip_tx(
-                    "syntax-studio-copy-toml",
-                    tr("syntax_studio.copy_toml"),
-                    Tone::Subtle,
-                    false,
-                    false,
-                    theme,
-                    move |host: &mut S, tx| {
-                        d_copy(host, StudioHostAction::CopyActiveToml, Some(tx));
-                    },
-                )),
-        )
-        .child(body)
-}
-
-fn visual_inspector_view<S: 'static>(
-    studio: &SyntaxStudioState,
-    theme: WorkbenchTheme,
-    has_workspace: bool,
-    lens: &StudioLens<S>,
-    dispatch: &StudioDispatch<S>,
-) -> El {
+    let report = studio.merged_check_report();
     let mut scroll_inner = col().w_full().min_w(0.0).px(12.0).py(12.0).gap(12.0);
 
-    if let Some(err) = &studio.file_error {
-        let l_fix = Rc::clone(lens);
-        scroll_inner = scroll_inner.child(
-            col()
-                .key(STUDIO_FILE_ERROR_KEY)
-                .role("alert")
-                .w_full()
-                .min_w(0.0)
-                .gap(6.0)
-                .child(notice_banner(
-                    "syntax-studio-visual-file-err-banner",
-                    tr_fmt!(
-                        "syntax_studio.visual_file_error_banner",
-                        err => err.display_line();
-                        "File (TOML) has syntax errors."
-                    ),
-                    Tone::Danger,
-                    theme,
-                ))
-                .child(action_chip_tx(
-                    "syntax-studio-jump-fix-toml",
-                    tr("syntax_studio.jump_to_file_mode"),
-                    Tone::Accent,
-                    false,
-                    false,
-                    theme,
-                    move |host: &mut S, _tx| {
-                        l_fix(host).set_view_mode(StudioViewMode::File);
-                    },
-                )),
-        );
-    }
-
-    let report = studio.merged_check_report();
     if !report.is_safe() {
         let count = report.errors().count().to_string();
         scroll_inner = scroll_inner.child(
@@ -228,9 +53,9 @@ fn visual_inspector_view<S: 'static>(
 
     let content = match &studio.selection {
         StudioSelection::Builtin(target) => {
-            builtin_inspector(studio, *target, theme, has_workspace, lens, dispatch)
+            assemble_builtin(studio, *target, theme, has_workspace, lens, dispatch)
         }
-        StudioSelection::CustomInline { id, fallback_idx } => custom_inline_inspector(
+        StudioSelection::CustomInline { id, fallback_idx } => assemble_custom_inline(
             studio,
             id,
             *fallback_idx,
@@ -240,7 +65,7 @@ fn visual_inspector_view<S: 'static>(
             lens,
             dispatch,
         ),
-        StudioSelection::CustomBlock { id, fallback_idx } => custom_block_inspector(
+        StudioSelection::CustomBlock { id, fallback_idx } => assemble_custom_block(
             studio,
             id,
             *fallback_idx,
@@ -281,287 +106,385 @@ fn visual_inspector_view<S: 'static>(
         )
 }
 
-/// Shared color swatch chips + custom HEX input inside a uniform Setting Item shell.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn color_editor_item<S: 'static>(
-    key_prefix: &'static str,
-    title: String,
-    current: Option<&str>,
-    slot: StyleColorSlot,
-    is_border: bool,
-    disabled: bool,
-    disabled_reason: &str,
+fn assemble_builtin<S: 'static>(
     studio: &SyntaxStudioState,
+    target: SyntaxStyleTarget,
+    theme: WorkbenchTheme,
+    has_workspace: bool,
+    lens: &StudioLens<S>,
+    dispatch: &StudioDispatch<S>,
+) -> El {
+    let disabled = studio.scope != StudioScope::Global;
+    let dis_reason = tr("syntax_studio.builtin_global_only_reason");
+    let mut stack = col().w_full().min_w(0.0).gap(10.0);
+
+    if disabled {
+        let l_sw = Rc::clone(lens);
+        stack = stack
+            .child(notice_banner(
+                "syntax-studio-builtin-readonly-note",
+                dis_reason.clone(),
+                Tone::Warning,
+                theme,
+            ))
+            .child(action_chip_tx(
+                "syntax-studio-switch-global-for-builtin",
+                tr("syntax_studio.switch_to_global"),
+                Tone::Accent,
+                false,
+                false,
+                theme,
+                move |host: &mut S, _tx| {
+                    l_sw(host).request_scope_switch(StudioScope::Global, has_workspace);
+                },
+            ));
+    }
+
+    if target == SyntaxStyleTarget::Paragraph {
+        stack = stack.child(
+            text(tr("syntax_studio.typography_stays_in_settings"))
+                .key("syntax-studio-typography-pointer")
+                .font(theme.detail)
+                .color(theme.muted)
+                .w_full()
+                .min_w(0.0)
+                .wrap_anywhere(),
+        );
+    }
+
+    let (l_rst, d_rst) = (Rc::clone(lens), Rc::clone(dispatch));
+    let (l_all, d_all) = (Rc::clone(lens), Rc::clone(dispatch));
+
+    stack
+        .child(typography_block_builtin(
+            studio,
+            target,
+            disabled,
+            &dis_reason,
+            theme,
+            lens,
+            dispatch,
+        ))
+        .child(container_block_builtin(
+            studio,
+            target,
+            disabled,
+            &dis_reason,
+            theme,
+            lens,
+            dispatch,
+        ))
+        .child(
+            row()
+                .w_full()
+                .min_w(0.0)
+                .flex_wrap()
+                .gap(6.0)
+                .pt(6.0)
+                .child(action_chip_tx(
+                    "settings-style-reset-target",
+                    tr("settings.style_reset_one"),
+                    Tone::Subtle,
+                    false,
+                    disabled,
+                    theme,
+                    move |host: &mut S, tx| {
+                        if l_rst(host).reset_selected_builtin_style() {
+                            d_rst(host, StudioHostAction::PreviewChanged, Some(tx));
+                        }
+                    },
+                ))
+                .child(action_chip_tx(
+                    "settings-style-reset-all",
+                    tr("settings.style_reset_all"),
+                    Tone::Subtle,
+                    false,
+                    disabled,
+                    theme,
+                    move |host: &mut S, tx| {
+                        if l_all(host).reset_all_builtin_styles() {
+                            d_all(host, StudioHostAction::PreviewChanged, Some(tx));
+                        }
+                    },
+                )),
+        )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn assemble_custom_inline<S: 'static>(
+    studio: &SyntaxStudioState,
+    rule_id: &str,
+    fallback_idx: usize,
+    report: &pica_markdown::SyntaxCheckReport,
+    theme: WorkbenchTheme,
+    has_workspace: bool,
+    lens: &StudioLens<S>,
+    dispatch: &StudioDispatch<S>,
+) -> El {
+    let Some(rule) = studio.resolve_inline_rule(rule_id, fallback_idx) else {
+        return notice_banner(
+            "syntax-studio-missing-rule",
+            tr("syntax_studio.select_item_hint"),
+            Tone::Subtle,
+            theme,
+        );
+    };
+    let editable = studio
+        .editable_inline_index(rule_id, fallback_idx)
+        .is_some();
+    let color_tooltip = scope_readonly_reason(studio.scope);
+    let mut stack = col()
+        .w_full()
+        .min_w(0.0)
+        .gap(10.0)
+        .child(rule_scope_action_bar(
+            true,
+            &rule.id,
+            editable,
+            studio.scope,
+            has_workspace,
+            theme,
+            lens,
+            dispatch,
+        ));
+    if let Some(first) = report
+        .conflicts
+        .iter()
+        .find(|c| c.rule_id.eq_ignore_ascii_case(&rule.id))
+    {
+        stack = stack.child(
+            notice_banner(
+                "syntax-studio-rule-conflict",
+                first.reason.clone(),
+                Tone::Danger,
+                theme,
+            )
+            .role("alert"),
+        );
+    }
+    stack
+        .child(trigger_block_custom_inline(
+            studio, rule, report, editable, theme, lens, dispatch,
+        ))
+        .child(typography_block_custom_inline(
+            studio,
+            rule,
+            editable,
+            &color_tooltip,
+            theme,
+            lens,
+            dispatch,
+        ))
+        .child(container_block_custom_inline(
+            studio,
+            rule,
+            editable,
+            &color_tooltip,
+            theme,
+            lens,
+            dispatch,
+        ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn assemble_custom_block<S: 'static>(
+    studio: &SyntaxStudioState,
+    rule_id: &str,
+    fallback_idx: usize,
+    report: &pica_markdown::SyntaxCheckReport,
+    theme: WorkbenchTheme,
+    has_workspace: bool,
+    lens: &StudioLens<S>,
+    dispatch: &StudioDispatch<S>,
+) -> El {
+    let Some(rule) = studio.resolve_block_rule(rule_id, fallback_idx) else {
+        return notice_banner(
+            "syntax-studio-missing-rule",
+            tr("syntax_studio.select_item_hint"),
+            Tone::Subtle,
+            theme,
+        );
+    };
+    let editable = studio.editable_block_index(rule_id, fallback_idx).is_some();
+    let is_builtin = SyntaxStudioState::is_builtin_endogenous_block(&rule.id);
+    let color_tooltip = if is_builtin {
+        tr("syntax_studio.builtin_rule_hint")
+    } else {
+        scope_readonly_reason(studio.scope)
+    };
+    let mut stack = col()
+        .w_full()
+        .min_w(0.0)
+        .gap(10.0)
+        .child(rule_scope_action_bar(
+            false,
+            &rule.id,
+            editable,
+            studio.scope,
+            has_workspace,
+            theme,
+            lens,
+            dispatch,
+        ));
+    if let Some(first) = report
+        .conflicts
+        .iter()
+        .find(|c| c.rule_id.eq_ignore_ascii_case(&rule.id))
+    {
+        stack = stack.child(
+            notice_banner(
+                "syntax-studio-rule-conflict",
+                first.reason.clone(),
+                Tone::Danger,
+                theme,
+            )
+            .role("alert"),
+        );
+    }
+    stack
+        .child(trigger_block_custom_block(
+            studio, rule, report, editable, theme, lens, dispatch,
+        ))
+        .child(container_block_custom_block(
+            studio,
+            rule,
+            editable,
+            &color_tooltip,
+            theme,
+            lens,
+            dispatch,
+        ))
+        .child(interaction_block_custom_block(
+            studio, rule, editable, theme, lens, dispatch,
+        ))
+}
+
+fn scope_readonly_reason(scope: StudioScope) -> String {
+    match scope {
+        StudioScope::Workspace => tr("syntax_studio.global_rule_readonly_in_workspace"),
+        StudioScope::Global => tr("syntax_studio.workspace_rule_readonly_in_global"),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rule_scope_action_bar<S: 'static>(
+    is_inline: bool,
+    rule_id: &str,
+    editable: bool,
+    scope: StudioScope,
+    has_workspace: bool,
     theme: WorkbenchTheme,
     lens: &StudioLens<S>,
     dispatch: &StudioDispatch<S>,
 ) -> El {
-    // The palette stays below the last field so changing colors never moves the next label.
-    let (custom, last, selected_slot) = match &studio.selection {
-        StudioSelection::Builtin(target) => (
-            false,
-            if target.inline_ref(&studio.draft_global.styles).is_some() {
-                StyleColorSlot::Background
-            } else {
-                StyleColorSlot::Accent
-            },
-            studio.color_slot,
-        ),
-        StudioSelection::CustomInline { .. } => {
-            (true, StyleColorSlot::Background, studio.color_slot)
-        }
-        StudioSelection::CustomBlock { .. } => (
-            true,
-            StyleColorSlot::Accent,
-            if studio.color_slot == (StyleColorSlot::Foreground, false) {
-                (StyleColorSlot::Background, false)
-            } else {
-                studio.color_slot
-            },
-        ),
-    };
-    let active = selected_slot == (slot, is_border);
-    let show_palette = slot == last;
-    let palette_prefix = match selected_slot {
-        (_, true) => "studio-custom-border",
-        (StyleColorSlot::Foreground, _) => {
-            if custom {
-                "studio-custom-fg"
-            } else {
-                "studio-fg"
-            }
-        }
-        (StyleColorSlot::Background, _) => {
-            if custom {
-                "studio-custom-bg"
-            } else {
-                "studio-bg"
-            }
-        }
-        (StyleColorSlot::Accent, _) => {
-            if custom {
-                "studio-custom-accent"
-            } else {
-                "studio-accent"
-            }
-        }
-    };
-    let value = match selected_slot {
-        (_, true) => &studio.form.hex_border,
-        (StyleColorSlot::Foreground, _) => &studio.form.hex_fg,
-        (StyleColorSlot::Background, _) => &studio.form.hex_bg,
-        (StyleColorSlot::Accent, _) => &studio.form.hex_accent,
-    };
-    let mut swatches = row()
-        .w_full()
-        .min_w(0.0)
-        .flex_wrap()
-        .gap(4.0)
-        .items_center();
-    let mut reset = None;
-    for (token, name_key) in COLOR_CHIPS {
-        if token.is_some() && !show_palette {
-            continue;
-        }
-        let selected = token == Some(value.text.as_str());
-        let (key_prefix, slot, is_border) = if token.is_some() {
-            (palette_prefix, selected_slot.0, selected_slot.1)
-        } else {
-            (key_prefix, slot, is_border)
-        };
-        let swatch = token.and_then(|t| resolve_color_spec(t, theme));
-        let label = tr(name_key);
-        let l = Rc::clone(lens);
-        let d = Rc::clone(dispatch);
-        let tok = token.map(str::to_owned);
-        let slug = token.unwrap_or("default");
-
-        let mut chip = row()
-            .key(format!("{key_prefix}-{slug}"))
-            .role("radio")
-            .help(label.clone())
-            .label(label)
-            .checked(selected)
-            .disabled(disabled)
-            .shrink_by(0.0)
-            .size(26., 26.)
-            .center()
-            .radius(5.0)
-            .fill(if selected {
-                theme.active_tab
-            } else {
-                Color::TRANSPARENT
-            })
-            .border(
-                1.0,
-                if selected {
-                    theme.accent
-                } else {
-                    Color::TRANSPARENT
-                },
-            )
-            .focus_ring(1.5, 1.0, focus_color(theme));
-        if !disabled {
-            chip = chip
-                .focusable(true)
-                .cursor(Cursor::Pointer)
-                .hover(theme.hover)
-                .on_press(move |host: &mut S, tx: &mut rune::Tx| {
-                    if l(host).set_selected_color(slot, is_border, tok.clone()) {
-                        d(host, StudioHostAction::PreviewChanged, Some(tx));
-                    }
-                });
-        }
-        chip = chip.child(match swatch {
-            Some(c) => el().size(18., 18.).radius(9.).fill(c),
-            None => text("↺")
-                .font(theme.detail)
-                .color(theme.muted)
-                .a11y_hidden(),
-        });
-        if token.is_none() {
-            reset = Some(chip.role("button"));
-        } else {
-            swatches = swatches.child(chip);
-        }
-    }
-
-    let edit_ref: &TextEdit = if is_border {
-        &studio.form.hex_border
-    } else {
-        match slot {
-            StyleColorSlot::Foreground => &studio.form.hex_fg,
-            StyleColorSlot::Background => &studio.form.hex_bg,
-            StyleColorSlot::Accent => &studio.form.hex_accent,
-        }
-    };
-    let preview_swatch = current.and_then(|c| resolve_color_spec(c, theme));
-    let l_edit = Rc::clone(lens);
-    let l_chg = Rc::clone(lens);
-    let d_chg = Rc::clone(dispatch);
-    let hex_key = format!(
-        "settings-style-hex-{}",
-        if is_border { "border" } else { slot.slug() }
-    );
-
-    let focus = Rc::clone(lens);
-    let mut hex_input = text_input(edit_ref, theme.mono_xs)
-        .key(hex_key)
-        .role("textbox")
-        .label(title.clone())
-        .placeholder(tr("syntax_studio.inherited"), theme.muted)
-        .single_line()
-        .color(if disabled {
-            theme.muted.alpha(0.65)
-        } else {
-            theme.ink
-        })
-        .caret(theme.accent, theme.selection)
-        .grow(1.0)
-        .min_w(0.0)
-        .px(8.0)
-        .py(4.0)
-        .fill(theme.paper)
-        .radius(5.0)
-        .focus_ring(1.5, 1.0, focus_color(theme));
-    if !disabled {
-        hex_input = hex_input
-            .on_focus_change(move |host: &mut S, focused, _| {
-                if focused {
-                    focus(host).color_slot = (slot, is_border);
-                }
-            })
-            .on_edit(move |host| {
-                let f = &mut l_edit(host).form;
-                if is_border {
-                    &mut f.hex_border
-                } else {
-                    match slot {
-                        StyleColorSlot::Foreground => &mut f.hex_fg,
-                        StyleColorSlot::Background => &mut f.hex_bg,
-                        StyleColorSlot::Accent => &mut f.hex_accent,
-                    }
-                }
-            })
-            .on_input_change(move |host, tx| {
-                if l_chg(host).apply_color_input(slot, is_border) {
-                    d_chg(host, StudioHostAction::PreviewChanged, Some(tx));
-                }
-            });
-    } else {
-        hex_input = hex_input.disabled(true);
-    }
-
-    let select = Rc::clone(lens);
-    let mut pick = row()
-        .key(format!("{key_prefix}-select"))
-        .role("button")
-        .label(title.clone())
-        .disabled(disabled)
-        .items_center()
-        .px(6.)
-        .gap(8.)
-        .h(30.)
-        .w(124.)
-        .radius(6.)
-        .fill(if active && !disabled {
-            theme.accent.alpha(0.10)
-        } else {
-            Color::TRANSPARENT
-        })
-        .child(
-            el().size(16., 16.)
-                .radius(5.)
-                .fill(preview_swatch.unwrap_or(match slot {
-                    StyleColorSlot::Foreground => theme.ink,
-                    StyleColorSlot::Background => theme.paper,
-                    StyleColorSlot::Accent => theme.accent,
-                }))
-                .border(1., theme.rule),
-        )
-        .child(
-            text(title)
-                .font(theme.label_sm)
-                .color(if disabled {
-                    theme.muted.alpha(0.65)
-                } else if active {
-                    theme.accent
-                } else {
-                    theme.ink
-                })
-                .min_w(0.)
-                .truncate(),
-        );
-    if disabled {
-        pick = pick.help(disabled_reason.to_owned());
-    } else {
-        pick = pick
-            .focusable(true)
-            .cursor(Cursor::Pointer)
-            .hover(theme.hover)
-            .focus_ring(1., 1., focus_color(theme))
-            .on_press(move |host: &mut S| select(host).color_slot = (slot, is_border));
-    }
-    let mut control = col().key(key_prefix).w_full().min_w(0.).gap(6.).child(
-        row()
+    let is_builtin = !is_inline && SyntaxStudioState::is_builtin_endogenous_block(rule_id);
+    if editable {
+        let (l_dup, d_dup) = (Rc::clone(lens), Rc::clone(dispatch));
+        let (l_del, d_del) = (Rc::clone(lens), Rc::clone(dispatch));
+        let del_id = rule_id.to_owned();
+        return row()
             .w_full()
-            .min_w(0.)
-            .items_center()
-            .gap(6.)
-            .child(pick)
-            .child(hex_input)
-            .children(reset),
-    );
-    if show_palette {
-        control = control.child(swatches);
-        if let Some(err) = &studio.form.hex_error {
-            control = control.child(
-                text(err.clone())
-                    .font(theme.caption)
-                    .color(theme.error)
-                    .wrap_anywhere(),
-            );
-        }
+            .min_w(0.0)
+            .flex_wrap()
+            .gap(6.0)
+            .child(action_chip_tx(
+                "syntax-studio-duplicate-rule",
+                tr("syntax_studio.duplicate_rule"),
+                Tone::Subtle,
+                false,
+                false,
+                theme,
+                move |host: &mut S, tx| {
+                    if l_dup(host).duplicate_selected_custom_rule() {
+                        d_dup(host, StudioHostAction::PreviewChanged, Some(tx));
+                    }
+                },
+            ))
+            .child(action_chip_tx(
+                "syntax-studio-delete-selected-rule",
+                if is_builtin {
+                    tr("syntax_studio.reset_builtin")
+                } else {
+                    tr("syntax_studio.delete_rule")
+                },
+                if is_builtin {
+                    Tone::Subtle
+                } else {
+                    Tone::Danger
+                },
+                false,
+                false,
+                theme,
+                move |host: &mut S, tx| {
+                    if l_del(host).delete_custom_rule_by_id(is_inline, &del_id) {
+                        d_del(host, StudioHostAction::PreviewChanged, Some(tx));
+                    }
+                },
+            ));
     }
-    control
+
+    if is_builtin {
+        let (l_cust, d_cust) = (Rc::clone(lens), Rc::clone(dispatch));
+        let cust_id = rule_id.to_owned();
+        return col()
+            .w_full()
+            .min_w(0.0)
+            .gap(6.0)
+            .child(notice_banner(
+                "syntax-studio-builtin-rule-note",
+                tr("syntax_studio.builtin_rule_hint"),
+                Tone::Subtle,
+                theme,
+            ))
+            .child(action_chip_tx(
+                "syntax-studio-customize-builtin",
+                tr("syntax_studio.customize_builtin"),
+                Tone::Accent,
+                false,
+                false,
+                theme,
+                move |host: &mut S, tx| {
+                    if l_cust(host).customize_builtin_block(&cust_id) {
+                        d_cust(host, StudioHostAction::PreviewChanged, Some(tx));
+                    }
+                },
+            ));
+    }
+
+    let mut wrap = col().w_full().min_w(0.0).gap(6.0).child(notice_banner(
+        "syntax-studio-rule-readonly-note",
+        scope_readonly_reason(scope),
+        Tone::Warning,
+        theme,
+    ));
+    if scope == StudioScope::Workspace {
+        let (l_ov, d_ov) = (Rc::clone(lens), Rc::clone(dispatch));
+        wrap = wrap.child(action_chip_tx(
+            "syntax-studio-override-in-workspace",
+            tr("syntax_studio.override_in_workspace"),
+            Tone::Accent,
+            false,
+            !has_workspace,
+            theme,
+            move |host: &mut S, tx| {
+                if l_ov(host).override_selected_in_workspace(has_workspace) {
+                    d_ov(host, StudioHostAction::PreviewChanged, Some(tx));
+                }
+            },
+        ));
+    } else if has_workspace {
+        let l_sw = Rc::clone(lens);
+        wrap = wrap.child(action_chip_tx(
+            "syntax-studio-switch-workspace-for-rule",
+            tr("syntax_studio.switch_to_workspace"),
+            Tone::Accent,
+            false,
+            false,
+            theme,
+            move |host: &mut S, _tx| {
+                l_sw(host).request_scope_switch(StudioScope::Workspace, has_workspace);
+            },
+        ));
+    }
+    wrap
 }

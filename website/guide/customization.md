@@ -23,7 +23,7 @@ Pica 的可定制能力建立在「**不破坏排版安全、不拖慢启动、�
 
 ## Syntax Studio 与自定义语法（`.pica-syntax.toml`）
 
-通过 **设置 → 自定义语法 → 打开 Syntax Studio** 可在可视化检查器与 TOML 源码视图之间无缝切换：
+通过 **设置 → 自定义语法 → 打开语法工作台**，可使用模块化四组积木表单（排版 / 容器 / 交互与布局 / 触发与语法）进行单元素实时预览微调，并通过顶部「打开配置文件」快捷入口直接编辑 `settings.toml` 或工作区 `.pica-syntax.toml`：
 
 - **内置语法微调**（全局 `settings.toml`）：针对内置 Markdown 元素（H1–H6、正文、引用、Callout、代码块、表格、公式、加粗、高亮等）与内置 `:::fold` / `:::proof` 规则微调字号倍率、行高、字重、边距与配色，并支持一键恢复默认及对照真实样本文档实时预览。
 - **自定义行内规则、`.pica-lang.toml` 编译器与 `TypesetDocument` IR**：支持在全局或工作区 `.pica-syntax.toml` / `.pica-lang.toml` 中声明行内标记与围栏块，内置六项编译期静态检查、受控 `override_core` 覆写与冲突检测；统一平台无关 `TypesetDocument` IR 支持安全降级至 Pandoc JSON AST 与 Typst。
