@@ -56,10 +56,6 @@ pub(crate) const FILES_WORKSPACE_ROOT_KEY: &str = "files-workspace-root";
 pub(crate) const FILES_NEW_NOTE_KEY: &str = "files-new-note";
 /// Key of the Show/Hide `.gitignore` eye toggle in the toolbar.
 pub(crate) const FILES_GITIGNORE_TOGGLE_KEY: &str = "files-toggle-gitignored";
-/// Key of the Drill-Down / Tree navigation mode toggle button in the toolbar.
-pub(crate) const FILES_NAV_MODE_TOGGLE_KEY: &str = "files-nav-mode-toggle";
-/// Key of the Drill-Down "Up one level" scope back button.
-pub(crate) const FILES_DRILL_UP_KEY: &str = "files-drill-up";
 /// Key of the Workspace Actions overflow menu in the toolbar.
 pub(crate) const FILES_WORKSPACE_MENU_KEY: &str = "files-workspace-menu";
 /// Key of the row/root right-click context menu.
@@ -101,34 +97,6 @@ pub(crate) static ICON_ELLIPSIS: Icon = Icon {
         r#"<circle cx="12.5" cy="8" r="1.15" fill="currentColor"/>"#,
     ),
 };
-
-static ICON_DRILL_MODE: Icon = Icon {
-    name: "pica-files-drill-mode",
-    view: 16.0,
-    body: concat!(
-        r#"<rect x="2" y="2.5" width="12" height="3.2" rx="1" stroke="currentColor"/>"#,
-        r#"<rect x="2" y="7.5" width="12" height="6" rx="1" stroke="currentColor"/>"#,
-    ),
-};
-
-static ICON_TREE_MODE: Icon = Icon {
-    name: "pica-files-tree-mode",
-    view: 16.0,
-    body: concat!(
-        r#"<path d="M3 3H13M6 8H13M6 13H13" stroke="currentColor" stroke-linecap="round"/>"#,
-        r#"<path d="M3 3V13H6" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
-    ),
-};
-
-/// Navigation mode of the Files sidebar panel.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum FilesNavMode {
-    /// Scoped single-level drill-down view (clean, zero nested indentation clutter).
-    DrillDown,
-    /// Classic recursive collapsible directory tree.
-    #[default]
-    Tree,
-}
 
 const FEISHU_NOTE_COMMANDS: [(&str, &str); 5] = [
     (actions::FEISHU_SYNC_ID, "feishu_sync.sync_title"),
@@ -922,12 +890,6 @@ pub(crate) struct FilesPanel {
     drag_destination: Option<(Option<WorkspacePath>, bool)>,
     hover_expand: Option<(WorkspacePath, f64)>,
     error: Option<String>,
-    /// Current navigation layout (`DrillDown` or classic `Tree`).
-    nav_mode: FilesNavMode,
-    /// Active directory focused in [`FilesNavMode::DrillDown`] (`None` = workspace root).
-    focused_dir: Option<WorkspacePath>,
-    /// Cached direct children of `focused_dir` (folders first, then files).
-    scoped_entries: Vec<TreeEntry>,
     /// Bounded stale-while-revalidate H1 / frontmatter title cache (zero I/O in `view()`).
     note_titles: note_titles::NoteTitleCache,
     /// Optional Rune waker waking `poll_all` when background note titles finish loading.

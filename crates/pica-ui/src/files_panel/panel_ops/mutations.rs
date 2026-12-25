@@ -7,7 +7,7 @@ use pica_workspace::{EntryKind, WorkspaceError, WorkspacePath, WorkspaceSession}
 use rune::TextEdit;
 
 use crate::files_panel::{
-    FilesAction, FilesDialog, FilesNavMode, FilesPanel, IncompleteRenameState, MAX_MOVE_FOLDERS,
+    FilesAction, FilesDialog, FilesPanel, IncompleteRenameState, MAX_MOVE_FOLDERS,
     MoveFolderOption, MoveRefusal, SiteReason, import_error, move_plan, move_refusal_message,
     path_error, skipped_import_notice,
 };
@@ -35,9 +35,7 @@ impl FilesPanel {
             Ok(actions) => actions,
             Err(error) => {
                 self.tree.refresh(session);
-                if self.nav_mode == FilesNavMode::DrillDown {
-                    self.reload_scoped_entries(session);
-                }
+                self.refresh_note_titles(session);
                 self.rebuild_row_hidden(session);
                 let msg = path_error("files.move_failed", from, &error);
                 self.error = Some(msg.clone());
@@ -65,9 +63,7 @@ impl FilesPanel {
             self.tree.expand_with_ancestors(dir);
         }
         self.tree.refresh(session);
-        if self.nav_mode == FilesNavMode::DrillDown {
-            self.reload_scoped_entries(session);
-        }
+        self.refresh_note_titles(session);
         self.rebuild_row_hidden(session);
         match outcome {
             Ok(outcome) => {
@@ -146,12 +142,7 @@ impl FilesPanel {
                 self.tree.path_renamed(from, &to, session);
                 self.note_titles.remove(from.as_str());
                 self.note_titles.remove(to.as_str());
-                if self.nav_mode == FilesNavMode::DrillDown {
-                    if let Some(fd) = self.focused_dir.take() {
-                        self.focused_dir = Some(fd.rebase(from, &to).unwrap_or(fd));
-                    }
-                    self.reload_scoped_entries(session);
-                }
+                self.refresh_note_titles(session);
                 self.selected = self
                     .selected
                     .take()

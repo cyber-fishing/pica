@@ -371,6 +371,7 @@ pub(crate) fn workbench_theme_with_override(
     let typography = &settings.typography;
     let scale = typography.font_size / FONT_SIZE_DEFAULT;
     let chrome_scale = scale.clamp(0.85, 1.25);
+    theme.chrome_scale = chrome_scale;
     let scale_style = |base: TextStyle| {
         let size = base.size * chrome_scale;
         let lh = base.line_px() * chrome_scale;

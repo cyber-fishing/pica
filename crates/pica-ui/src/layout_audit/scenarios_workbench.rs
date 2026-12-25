@@ -889,18 +889,18 @@ fn audit_launcher_quick_note_move_modal_drill_down_breadcrumb_and_quick_open_pre
     let rt_launcher = TestRuntime::from_state_strict(welcome, (1280.0, 820.0), false);
     audit_runtime(&rt_launcher).assert_clean("workspace-launcher-light");
 
-    // 2. Empty Workspace Stage + Drill-Down Files Sidebar.
+    // 2. Empty Workspace Stage + Tree Files Sidebar.
     let mut rt_ws = TestRuntime::from_state_strict(
         WorkbenchState::open_for_tests(ws_a.path()).unwrap(),
         (1280.0, 820.0),
         true,
     );
-    audit_runtime(&rt_ws).assert_clean("empty-workspace-stage-drill-down-dark");
+    audit_runtime(&rt_ws).assert_clean("empty-workspace-stage-tree-dark");
 
-    // 3. Drill into subfolder, open note, open Breadcrumb Sibling Popover & Quick Open preview.
+    // 3. Expand subfolder, open note, open Breadcrumb Sibling Popover & Quick Open preview.
     rt_ws.open_navigation();
     rt_ws.click_settle("files-row-10-计算机系统导论");
-    audit_runtime(&rt_ws).assert_clean("files-drill-down-subfolder-dark");
+    audit_runtime(&rt_ws).assert_clean("files-tree-subfolder-dark");
 
     rt_ws.with_tx(|s, tx| {
         let _ = crate::workbench_host::open_workspace_path(s, MAIN_WINDOW_KEY, long_rel, false, tx);

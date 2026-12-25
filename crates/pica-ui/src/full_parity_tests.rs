@@ -1611,21 +1611,16 @@ fn workspace_launcher_single_file_quick_note_move_and_drill_down_navigation_work
             .contains(".pica-assets/")
     );
 
-    // 5. Empty Workspace Stage -> Drill-Down Files Sidebar + Starred + Breadcrumb Siblings.
+    // 5. Empty Workspace Stage -> Tree Files Sidebar + Starred + Breadcrumb Siblings.
     let mut rt_ws = TestRuntime::from_state(
         WorkbenchState::open_for_tests(ws_a.path()).unwrap(),
         (1200.0, 800.0),
         false,
     );
     assert!(rt_ws.has_key("empty-stage-new-note") && rt_ws.has_key("empty-stage-recent-list"));
-    assert_eq!(
-        rt_ws.main_win().sub.files_panel.nav_mode(),
-        crate::files_panel::FilesNavMode::DrillDown
-    );
 
     rt_ws.open_navigation();
     rt_ws.click_frame("files-row-chapters");
-    assert!(rt_ws.has_key(crate::files_panel::FILES_DRILL_UP_KEY));
     assert!(rt_ws.has_key("files-row-chapters%2F01-intro.md"));
     rt_ws.click_frame("files-star-files-row-chapters%2F01-intro.md");
     assert!(
@@ -1658,12 +1653,6 @@ fn workspace_launcher_single_file_quick_note_move_and_drill_down_navigation_work
             .document_path(active_id)
             .map(|p| p.as_str()),
         Some("chapters/02-abi.md")
-    );
-
-    rt_ws.click_frame(crate::files_panel::FILES_NAV_MODE_TOGGLE_KEY);
-    assert_eq!(
-        rt_ws.main_win().sub.files_panel.nav_mode(),
-        crate::files_panel::FilesNavMode::Tree
     );
 }
 

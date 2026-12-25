@@ -109,30 +109,6 @@ pub(in crate::files_panel) fn build_toolbar<S: 'static, E: EditHook<S>, A: Actio
         .build(kit)
         .key(FILES_GITIGNORE_TOGGLE_KEY);
 
-    let ed_nav = hooks.edit.clone();
-    let is_drill = panel.nav_mode == FilesNavMode::DrillDown;
-    let nav_tip = tr(if is_drill {
-        "files.nav_tree"
-    } else {
-        "files.nav_drill_down"
-    });
-    let nav_mode_btn = IconButton::new(if is_drill {
-        &ICON_TREE_MODE
-    } else {
-        &ICON_DRILL_MODE
-    })
-    .variant(IconButtonVariant::GhostMuted)
-    .control_size(ControlSize::Small)
-    .label(nav_tip.clone())
-    .help(nav_tip)
-    .pressed(is_drill)
-    .on_press(move |s: &mut S| {
-        let (p, ws) = ed_nav(s);
-        p.toggle_nav_mode(ws);
-    })
-    .build(kit)
-    .key(FILES_NAV_MODE_TOGGLE_KEY);
-
     let workspace_menu = build_workspace_menu(panel, config, kit, overlays, hooks);
 
     row()
@@ -148,16 +124,14 @@ pub(in crate::files_panel) fn build_toolbar<S: 'static, E: EditHook<S>, A: Actio
             row()
                 .items_center()
                 .gap(2.0)
-                .child(nav_mode_btn)
                 .child(new_note_btn)
                 .child(gitignore_btn)
                 .child(workspace_menu),
         )
 }
 
-/// Sticky scope bar pinned above the scrollable Files list showing the active
-/// target directory, optional Drill-Down `‹ Up` control, and a directly visible
-/// `[▦ Gallery]` button (#543).
+/// Sticky scope bar pinned above the scrollable Files tree showing the active
+/// target directory and a directly visible `[▦ Gallery]` button (#543).
 pub(in crate::files_panel) fn build_scope_bar<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
     panel: &FilesPanel,
     config: &FilesViewConfig,
@@ -174,40 +148,7 @@ pub(in crate::files_panel) fn build_scope_bar<S: 'static, E: EditHook<S>, A: Act
     let gallery_active = config.gallery_active_folder.as_deref() == Some(target_key);
 
     let mut left = row().grow(1.0).min_w(0.0).items_center().gap(5.0);
-    if panel.nav_mode == FilesNavMode::DrillDown && panel.focused_dir.is_some() {
-        let ed_up = hooks.edit.clone();
-        left = left
-            .child(
-                button_base(FILES_DRILL_UP_KEY, tr("files.nav_up"), theme)
-                    .px(5.0)
-                    .h(22.0)
-                    .shrink_by(0.0)
-                    .items_center()
-                    .radius(4.0)
-                    .hover_fill(theme.active_tab)
-                    .on_press(move |s: &mut S| {
-                        let (p, ws) = ed_up(s);
-                        p.drill_up(ws);
-                    })
-                    .child(
-                        text(format!("‹ {}", tr("files.nav_up")))
-                            .font(theme.caption_strong)
-                            .color(theme.ink)
-                            .shrink_by(0.0)
-                            .a11y_hidden(),
-                    ),
-            )
-            .child(
-                text(&target_name)
-                    .key("files-scope-dir-label")
-                    .font(theme.label_sm)
-                    .color(theme.ink)
-                    .truncate()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .help(target_rel.clone().unwrap_or_else(|| target_name.clone())),
-            );
-    } else if target_rel.is_some() {
+    if target_rel.is_some() {
         left = left
             .child(
                 icon(&glyphs::FOLDER, 12.0)
@@ -391,9 +332,7 @@ pub(in crate::files_panel) fn build_tree_region<S: 'static, E: EditHook<S>, A: A
         .filter(|p| panel.tree.row_index(p).is_some())
         .map(row_key);
 
-    let list_el = if panel.nav_mode == FilesNavMode::DrillDown {
-        build_drill_down_list(panel, config, hooks)
-    } else if row_count == 0 {
+    let list_el = if row_count == 0 {
         col()
             .key("files-empty")
             .w_full()
@@ -524,38 +463,19 @@ pub(in crate::files_panel) fn build_tree_region<S: 'static, E: EditHook<S>, A: A
         })
         .on_payload_drop(move |s: &mut S, payload: &DragPayload, _pt, tx| {
             if let Some(dragged) = payload.downcast_ref::<DraggedEntry>().cloned() {
-                drop_hooks.run_actions(s, tx, |p, ws| {
-                    let target = if p.nav_mode == FilesNavMode::DrillDown {
-                        p.focused_dir.clone()
-                    } else {
-                        None
-                    };
-                    p.move_entry(ws, &dragged.path, target.as_ref())
-                });
+                drop_hooks.run_actions(s, tx, |p, ws| p.move_entry(ws, &dragged.path, None));
             }
         })
         .on_drop_hover(move |s: &mut S, over: bool, _tx| {
             let p = ed_ext_hover(s).0;
             if over {
-                let target = if p.nav_mode == FilesNavMode::DrillDown {
-                    p.focused_dir.clone()
-                } else {
-                    None
-                };
-                p.drag_destination = Some((target, true));
+                p.drag_destination = Some((None, true));
             } else {
                 p.drag_destination = None;
             }
         })
         .on_drop_files(move |s: &mut S, files: &[PathBuf], tx| {
-            ext_drop_hooks.run_actions(s, tx, |p, ws| {
-                let target = if p.nav_mode == FilesNavMode::DrillDown {
-                    p.focused_dir.clone()
-                } else {
-                    None
-                };
-                p.import_external(ws, files, target.as_ref())
-            });
+            ext_drop_hooks.run_actions(s, tx, |p, ws| p.import_external(ws, files, None));
         })
         .child(quick_access)
         .child(list_el)

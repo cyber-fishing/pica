@@ -784,12 +784,6 @@ activity:
     zh-CN: "文件夹"
 
 files:
-  nav_drill_down:
-    en: "Drill-down"
-    zh-CN: "层级聚焦"
-  nav_tree:
-    en: "Tree"
-    zh-CN: "目录树"
   nav_up:
     en: "Up"
     zh-CN: "上一级"
@@ -811,9 +805,6 @@ files:
   open_folder_gallery_target:
     en: "Browse %{name} in gallery"
     zh-CN: "在画廊中浏览「%{name}」"
-  empty_folder_hint:
-    en: "This folder has no notes yet."
-    zh-CN: "此目录暂无笔记。"
   move_to_folder:
     en: "Move to Folder…"
     zh-CN: "移动到文件夹…"

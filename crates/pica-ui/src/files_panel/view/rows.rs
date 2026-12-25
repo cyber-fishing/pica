@@ -1,4 +1,4 @@
-//! Quick-access section, drill-down list/rows, and recursive tree row builders.
+//! Quick-access section and recursive tree row builders.
 
 #[allow(unused_imports)]
 use super::super::{panel_ops::*, *};
@@ -135,186 +135,6 @@ pub(in crate::files_panel) fn build_quick_access_section<
     section
 }
 
-pub(in crate::files_panel) fn build_drill_down_list<
-    S: 'static,
-    E: EditHook<S>,
-    A: ActionHook<S>,
->(
-    panel: &FilesPanel,
-    config: &FilesViewConfig,
-    hooks: &PanelHooks<S, E, A>,
-) -> El {
-    let theme = config.theme;
-    let mut container = col()
-        .key(FILES_TREE_LIST_KEY)
-        .w_full()
-        .min_w(0.0)
-        .px(6.0)
-        .py(4.0)
-        .gap(2.0);
-
-    if panel.scoped_entries.is_empty() {
-        return container.child(
-            col()
-                .key("files-empty")
-                .w_full()
-                .min_w(0.0)
-                .px(8.0)
-                .py(18.0)
-                .child(
-                    text(tr("files.empty_folder_hint"))
-                        .font(theme.detail)
-                        .color(theme.muted)
-                        .w_full()
-                        .min_w(0.0)
-                        .wrap_anywhere(),
-                ),
-        );
-    }
-
-    for entry in &panel.scoped_entries {
-        container = container.child(build_drill_down_row(panel, entry, config, hooks));
-    }
-    container
-}
-
-pub(in crate::files_panel) fn build_drill_down_row<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
-    panel: &FilesPanel,
-    entry: &TreeEntry,
-    config: &FilesViewConfig,
-    hooks: &PanelHooks<S, E, A>,
-) -> El {
-    let theme = config.theme;
-    let path = entry.path.clone();
-    let kind = entry.kind;
-    let is_dir = kind == EntryKind::Directory;
-    let rkey = row_key(&path);
-    let vis = entry_row_visual(panel, &path, kind, false, None, 0.88, theme);
-
-    let extracted_title = if kind == EntryKind::Markdown {
-        panel
-            .cached_note_title(path.as_str())
-            .filter(|t| {
-                let stem = Path::new(&entry.name)
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or(&entry.name);
-                !t.eq_ignore_ascii_case(stem)
-            })
-            .map(str::to_owned)
-    } else {
-        None
-    };
-
-    let mut label_col = col().grow(1.0).min_w(0.0).gap(1.0).child(
-        text(extracted_title.as_deref().unwrap_or(&entry.name))
-            .font(theme.tree_row_font(vis.highlighted))
-            .color(vis.name_color)
-            .truncate(),
-    );
-    if extracted_title.is_some() {
-        label_col = label_col.child(
-            text(&entry.name)
-                .font(theme.micro)
-                .color(theme.muted)
-                .truncate(),
-        );
-    }
-
-    let row_label = match extracted_title.as_deref() {
-        Some(title) => format!("{title} {name}", name = entry.name),
-        None => entry.name.clone(),
-    };
-    let mut row_el = row()
-        .key(rkey.clone())
-        .role("treeitem")
-        .label(row_label)
-        .help(path.to_string())
-        .w_full()
-        .min_w(0.0)
-        .min_h(28.0)
-        .px(7.0)
-        .py(4.0)
-        .gap(6.0)
-        .items_center()
-        .radius(6.0)
-        .cursor(Cursor::Pointer)
-        .fill(vis.bg);
-    if !vis.highlighted && !vis.is_selected {
-        row_el = row_el.hover_fill(theme.hover);
-    }
-
-    row_el = row_el
-        .child(
-            icon(vis.entry_icon, 13.5)
-                .color(vis.icon_color)
-                .shrink_by(0.0)
-                .a11y_hidden(),
-        )
-        .child(label_col);
-
-    if !is_dir {
-        row_el = row_el.child(dirty_dot(&rkey, theme, vis.dirty));
-    }
-    if is_dir {
-        row_el = row_el.child(
-            text("›")
-                .font(theme.ui)
-                .color(theme.muted.alpha(0.7))
-                .shrink_by(0.0)
-                .a11y_hidden(),
-        );
-    } else if kind == EntryKind::Markdown {
-        let rel = path.as_str().to_owned();
-        let is_starred = config.pinned_notes.iter().any(|p| p == &rel);
-        row_el = row_el.child(star_toggle_btn(
-            format!("files-star-{rkey}"),
-            rel,
-            is_starred,
-            theme,
-            hooks,
-        ));
-    }
-
-    let (ed_click, act_click, p_click) =
-        (hooks.edit.clone(), hooks.on_action.clone(), path.clone());
-    let (ed_dbl, act_dbl, p_dbl) = (hooks.edit.clone(), hooks.on_action.clone(), path.clone());
-    let (ed_sec, p_sec, gesture) = (hooks.edit.clone(), path, config.open_gesture);
-
-    row_el
-        .on_press(move |s: &mut S, tx: &mut rune::Tx| {
-            tx.focus(FILES_TREE_SCROLL_KEY, false);
-            if is_dir {
-                let (p, ws) = ed_click(s);
-                p.drill_into(Some(p_click.clone()), ws);
-            } else {
-                let rel = p_click.as_str().to_owned();
-                {
-                    let (p, _) = ed_click(s);
-                    p.select_path(&p_click);
-                    p.close_menus();
-                }
-                match gesture {
-                    FileOpenGesture::Preview => act_click(s, FilesAction::PreviewFile(rel), tx),
-                    FileOpenGesture::SingleClick => act_click(s, FilesAction::OpenFile(rel), tx),
-                    FileOpenGesture::DoubleClick => {}
-                }
-            }
-        })
-        .on_double_press(move |s: &mut S, tx: &mut rune::Tx| {
-            if !is_dir {
-                let rel = p_dbl.as_str().to_owned();
-                let (p, _) = ed_dbl(s);
-                p.select_path(&p_dbl);
-                p.close_menus();
-                act_dbl(s, FilesAction::OpenFile(rel), tx);
-            }
-        })
-        .on_secondary_press(move |s: &mut S, point, _tx| {
-            ed_sec(s).0.open_row_context_menu(&p_sec, point);
-        })
-}
-
 pub(in crate::files_panel) fn build_tree_row<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
     panel: &FilesPanel,
     row_data: &FilesTreeRow,
@@ -391,22 +211,26 @@ pub(in crate::files_panel) fn build_tree_row<S: 'static, E: EditHook<S>, A: Acti
             },
             name => row_data.entry.name.clone()
         );
-        button_base("disclosure", disc_label, theme)
-            .size(16.0, 16.0)
-            .center()
-            .radius(4.0)
-            .on_press(move |s: &mut S, tx: &mut rune::Tx| {
-                let (p, ws) = ed_disc(s);
-                p.toggle_directory(&disc_path, ws);
-                tx.focus(FILES_TREE_SCROLL_KEY, false);
-            })
-            .child(
-                icon(&glyphs::CHEVRON_DOWN, 11.0)
-                    .color(theme.muted)
-                    .icon_rotation(if row_data.expanded { 0.0 } else { -FRAC_PI_2 })
-                    .motion(Spring::SNAPPY)
-                    .a11y_hidden(),
-            )
+        button_base(
+            format!("disclosure-{}", row_data.row_key),
+            disc_label,
+            theme,
+        )
+        .size(16.0, 16.0)
+        .center()
+        .radius(4.0)
+        .on_press(move |s: &mut S, tx: &mut rune::Tx| {
+            let (p, ws) = ed_disc(s);
+            p.toggle_directory(&disc_path, ws);
+            tx.focus(FILES_TREE_SCROLL_KEY, false);
+        })
+        .child(
+            icon(&glyphs::CHEVRON_DOWN, 11.0)
+                .color(theme.muted)
+                .icon_rotation(if row_data.expanded { 0.0 } else { -FRAC_PI_2 })
+                .motion(Spring::SNAPPY)
+                .a11y_hidden(),
+        )
     } else {
         el().size(16.0, 16.0).a11y_hidden()
     };

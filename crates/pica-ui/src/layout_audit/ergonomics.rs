@@ -557,6 +557,20 @@ fn chrome_typography_hierarchy_stays_monotonic_across_all_font_sizes() {
                 theme.caption.size,
                 theme.micro.size,
             );
+            assert!(
+                theme.tree_header_font().size >= theme.tree_row_font(true).size
+                    && (theme.tree_row_font(true).size - theme.tree_row_font(false).size).abs()
+                        < f32::EPSILON
+                    && theme.tree_row_font(false).size > theme.micro.size
+                    && theme.tab_label_font(true, false).size > theme.micro.size,
+                "chrome font methods inverted or unscaled at font_size={size} (dark={dark}): \
+                 header={} row_active={} row_inactive={} tab={} micro={}",
+                theme.tree_header_font().size,
+                theme.tree_row_font(true).size,
+                theme.tree_row_font(false).size,
+                theme.tab_label_font(true, false).size,
+                theme.micro.size,
+            );
         }
     }
 }

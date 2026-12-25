@@ -21,7 +21,7 @@ use crate::dock::{DockPane, PaneTab, WindowDock};
 use crate::editor_decorations::AgentDecorationStore;
 use crate::export_panel::ExportPanel;
 use crate::feishu_panel::FeishuHostState;
-use crate::files_panel::{FilesNavMode, FilesPanel};
+use crate::files_panel::FilesPanel;
 use crate::folders::FolderBrowserState;
 use crate::glossary_panel::GlossaryBrowserState;
 use crate::inbox_panel::{INBOX_SIDEBAR_DEFAULT_W, InboxPanel};
@@ -88,11 +88,7 @@ impl WindowSubsystems {
         };
 
         let show_gitignored = session_persistence.show_gitignored;
-        let mut files_panel =
-            FilesPanel::new_with_gitignore(workspace, site_enabled, show_gitignored);
-        if is_workspace {
-            files_panel.set_nav_mode(FilesNavMode::DrillDown, workspace);
-        }
+        let files_panel = FilesPanel::new_with_gitignore(workspace, site_enabled, show_gitignored);
         let mut folder_browser = if isolated {
             FolderBrowserState::new(workspace)
         } else {
