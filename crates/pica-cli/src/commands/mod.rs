@@ -30,6 +30,7 @@ pub(crate) fn open_user_settings_if_allowed() -> SettingsStore {
 pub mod artifact;
 pub mod backup;
 pub mod check;
+mod check_output;
 pub mod clean;
 pub mod comment;
 pub mod control;

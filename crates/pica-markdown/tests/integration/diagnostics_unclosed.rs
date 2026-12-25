@@ -207,6 +207,23 @@ fn the_inserted_fence_copies_the_opener() {
     let text = "- ```\r\n  a";
     let fix = only_fix(text, CodeActionKind::CloseFenceAtEnd).unwrap();
     assert_eq!(apply(text, &fix), "- ```\r\n  a\r\n  ```");
+    // Unclosed `\[` math block must close with `\]`, never `\[` (#621).
+    let bracket_end = "text\n\n\\[\nx^2 + 1\n";
+    let fix = only_fix(bracket_end, CodeActionKind::CloseFenceAtEnd).unwrap();
+    let fixed_end = apply(bracket_end, &fix);
+    assert_eq!(fixed_end, "text\n\n\\[\nx^2 + 1\n\\]\n");
+    assert!(
+        with_code(&fixed_end, DiagnosticCode::Vmd002).is_empty(),
+        "VMD002 persisted after closing \\[ at end: {fixed_end:?}"
+    );
+    let bracket_break = "\\[\nx^2 + 1\n\nafter\n";
+    let fix = only_fix(bracket_break, CodeActionKind::CloseFenceAtBreak).unwrap();
+    let fixed_break = apply(bracket_break, &fix);
+    assert_eq!(fixed_break, "\\[\nx^2 + 1\n\\]\n\nafter\n");
+    assert!(
+        with_code(&fixed_break, DiagnosticCode::Vmd002).is_empty(),
+        "VMD002 persisted after closing \\[ at break: {fixed_break:?}"
+    );
 }
 
 #[test]
