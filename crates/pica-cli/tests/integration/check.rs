@@ -226,3 +226,15 @@ fn check_fix_closes_unclosed_bracket_math_with_closing_bracket_issue_621() {
         "text\n\n\\[\nx^2 + 1\n\\]\n"
     );
 }
+
+#[test]
+fn check_reports_vmd203_for_missing_html_img_src_issue_623() {
+    let dir = workspace(&[("note.md", b"<img src=\"missing.png\">\n")]);
+    let r = run(&["check", "--workspace", s(dir.path()), "--format", "json"]);
+    assert_eq!(r.result.unwrap(), Outcome::Success, "{}", r.stdout);
+    let json: Value = serde_json::from_str(&r.stdout).unwrap();
+    let arr = json.as_array().unwrap();
+    assert_eq!(arr.len(), 1, "{json}");
+    assert_eq!(arr[0]["code"], "VMD203");
+    assert_eq!(arr[0]["path"], "note.md");
+}

@@ -87,6 +87,56 @@ pub fn scan_html_media_attrs(fragment: &str) -> Vec<HtmlMediaAttr> {
     out
 }
 
+/// Scans `fragment` for `<img|video|audio|source>` start tags (`src`/`poster`)
+/// and `<a href>` start tags, returning trimmed attribute spans in source order.
+///
+/// Unlike [`scan_html_media_attrs`], `value_range` is shrunk to exclude leading
+/// and trailing whitespace inside the attribute value so callers can replace
+/// `value_range` directly without altering surrounding quotes or padding.
+/// HTML comments, closing tags, unterminated tags, and empty attribute values
+/// are skipped; when a tag repeats an attribute name, the first wins.
+#[must_use]
+pub fn scan_html_link_attrs(fragment: &str) -> Vec<HtmlMediaAttr> {
+    let mut out = Vec::new();
+    for_each_start_tag(fragment, |tag| {
+        let mut seen_src = false;
+        let mut seen_poster = false;
+        let mut seen_href = false;
+        for attr in &tag.attributes {
+            let slot = match (tag.name.as_str(), attr.name.as_str()) {
+                ("img" | "video" | "audio" | "source", "src") => &mut seen_src,
+                ("img" | "video" | "audio" | "source", "poster") => &mut seen_poster,
+                ("a", "href") => &mut seen_href,
+                _ => continue,
+            };
+            if *slot {
+                continue;
+            }
+            *slot = true;
+            let Some(range) = attr.value.clone() else {
+                continue;
+            };
+            let Some(raw) = fragment.get(range.clone()) else {
+                continue;
+            };
+            let lead = raw.len() - raw.trim_start().len();
+            let trimmed = raw[lead..].trim_end();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let start = range.start + lead;
+            out.push(HtmlMediaAttr {
+                tag_range: tag.range.clone(),
+                tag: tag.name.clone(),
+                attr: attr.name.clone(),
+                value_range: start..(start + trimmed.len()),
+                value: trimmed.to_owned(),
+            });
+        }
+    });
+    out
+}
+
 /// Scans `fragment` for embedded media reference attributes across
 /// `<img|video|audio|source|object|embed>` start tags, including `src`,
 /// `poster`, `data`, `href`, and each URL candidate inside `srcset`.
@@ -231,7 +281,48 @@ fn for_each_start_tag(fragment: &str, mut visit: impl FnMut(&Tag)) {
 
 #[cfg(test)]
 mod tests {
-    use super::{scan_html_img_tags, scan_html_media_attrs, scan_html_media_references};
+    use super::{
+        scan_html_img_tags, scan_html_link_attrs, scan_html_media_attrs, scan_html_media_references,
+    };
+
+    #[test]
+    fn scans_html_link_and_media_attrs_with_trimmed_ranges() {
+        let html = concat!(
+            "<!-- <a href=\"ignored.md\"><img src=\"ignored.png\"> -->",
+            "<A HREF=\"  other.md#sec  \" href=\"dup.md\">go</A>",
+            "<IMG src='pic.png?w=2' src='dup.png'>",
+            "<VIDEO src=clip.mp4 poster=\"cover.png\"></VIDEO>",
+            "<AUDIO src=\"tone.mp3\"></AUDIO>",
+            "<SOURCE src=\"alt.webm\">",
+            "<div href=\"nope.md\" src=\"nope.png\"></div>",
+            "<a href=\"   \"></a>",
+            "中文<a href=\"图.md\">链</a>",
+        );
+        let attrs = scan_html_link_attrs(html);
+        let pairs: Vec<(&str, &str, &str, &str)> = attrs
+            .iter()
+            .map(|a| {
+                (
+                    a.tag.as_str(),
+                    a.attr.as_str(),
+                    a.value.as_str(),
+                    &html[a.value_range.clone()],
+                )
+            })
+            .collect();
+        assert_eq!(
+            pairs,
+            vec![
+                ("a", "href", "other.md#sec", "other.md#sec"),
+                ("img", "src", "pic.png?w=2", "pic.png?w=2"),
+                ("video", "src", "clip.mp4", "clip.mp4"),
+                ("video", "poster", "cover.png", "cover.png"),
+                ("audio", "src", "tone.mp3", "tone.mp3"),
+                ("source", "src", "alt.webm", "alt.webm"),
+                ("a", "href", "图.md", "图.md"),
+            ]
+        );
+    }
 
     #[test]
     fn scans_quoted_unquoted_and_case_insensitive_media_spans() {

@@ -72,7 +72,7 @@ pub use green::{GreenChild, GreenNode, GreenToken, NodeFlags};
 pub use html::{HtmlOptions, RawHtml, UrlPolicy, render_html};
 pub use html_safety::{
     HtmlImageTag, HtmlIssue, HtmlIssueKind, HtmlMediaAttr, is_safe_url, rewrite_html_images,
-    sanitize_html, scan_html, scan_html_img_tags, scan_html_media_attrs,
+    sanitize_html, scan_html, scan_html_img_tags, scan_html_link_attrs, scan_html_media_attrs,
     scan_html_media_references,
 };
 pub use inline::{InlineCacheStats, decode_reference, parse_inline, unescape};
