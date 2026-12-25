@@ -236,6 +236,32 @@ impl<'a> Context<'a> {
         continuation_text(text, &line_segments(self.session, &first))
     }
 
+    /// Returns the continuation prefix contributed by containers whose
+    /// line-start prefix ends at or before the caret. A caret sitting before
+    /// a line's container marker (e.g. column 0 of `- date` or `> second`)
+    /// does not inherit that line's marker prefix.
+    pub(crate) fn continuation_prefix_before_caret(&self) -> String {
+        let own = self.segments();
+        if !own.is_empty() {
+            let before: Vec<Segment> = own
+                .into_iter()
+                .take_while(|segment| segment.range.end <= self.caret)
+                .collect();
+            return continuation_text(self.text(), &before);
+        }
+        if self.caret == self.line.start {
+            return String::new();
+        }
+        let Some(leaf) = self.leaf() else {
+            return String::new();
+        };
+        let text = self.text();
+        let first = text
+            .line_range(row_of(text, leaf.range().start))
+            .unwrap_or(self.line.clone());
+        continuation_text(text, &line_segments(self.session, &first))
+    }
+
     /// Returns `true` when only whitespace follows `prefix_end` on the line.
     pub(crate) fn is_blank_after(&self, prefix_end: BufferOffset) -> bool {
         self.text()

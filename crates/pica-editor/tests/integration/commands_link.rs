@@ -226,3 +226,99 @@ fn html_paste_preserves_crlf_cjk_and_emoji_in_one_undo_step() {
     );
     assert_eq!(editor.render(), "前缀你好🙂\r\n\r\n第二段|");
 }
+
+#[test]
+fn html_paste_keeps_literal_brackets_and_converts_math_and_scripts() {
+    for (html, expected) in [
+        ("<p>[Bug] crash on start</p>", "\\[Bug\\] crash on start"),
+        ("<p>Rust is fast.[1]</p>", "Rust is fast.\\[1\\]"),
+        ("<p>use a[0] and b[i]</p>", "use a\\[0\\] and b\\[i\\]"),
+        (
+            "<table><thead><tr><th>k</th></tr></thead><tbody><tr><td>a[0]</td></tr></tbody></table>",
+            "| k |\n| --- |\n| a\\[0\\] |",
+        ),
+        (
+            r#"<p><span class="katex"><annotation encoding="application/x-tex">E = mc^2</annotation></span></p>"#,
+            "$E = mc^2$",
+        ),
+        (
+            r"<p>inline \(x_1 + x_2\) math</p>",
+            "inline $x_1 + x_2$ math",
+        ),
+        (
+            "<p>10<sup>6</sup> and H<sub>2</sub>O</p>",
+            "10^6^ and H~2~O",
+        ),
+    ] {
+        let mut editor = open("|", false);
+        let tx = paste_html(&editor.session, editor.pane_state(), html)
+            .expect("html_paste ok")
+            .expect("tx");
+        commit_and_check_undo(&mut editor, &tx);
+        let got = editor.session.text().to_string();
+        assert_eq!(got, expected, "html={html:?}");
+        assert!(
+            !got.contains("$$") || html.contains("katex-display"),
+            "unexpected display math for {html:?}: {got:?}"
+        );
+    }
+}
+
+#[test]
+fn cut_and_paste_in_place_preserves_lists_and_blockquotes() {
+    use pica_buffer::{BufferOffset, Selection, SelectionSet, Timestamp};
+    use pica_editor::commands::paste_plain_raw;
+
+    let cases = [
+        // Unordered list: cut full items (`- banana\n- cherry\n`)
+        (
+            "- apple\n- banana\n- cherry\n- date\n",
+            "- banana\n- cherry\n",
+        ),
+        // Unordered list: cut across item boundary without trailing newline
+        ("- apple\n- banana\n- cherry\n", "nana\n- che"),
+        // Unordered list: cut tail + full item + newline
+        ("- apple\n- banana\n- cherry\n", "apple\n- banana\n"),
+        // Ordered list
+        ("1. one\n2. two\n3. three\n", "2. two\n3. three\n"),
+        ("1. one\n2. two\n3. three\n", "ne\n2. tw"),
+        // Task list
+        ("- [ ] a\n- [x] b\n- [ ] c\n", "- [x] b\n"),
+        ("- [ ] a\n- [x] b\n- [ ] c\n", "a\n- [x] b"),
+        // Blockquote
+        ("> first line\n> second line\n", "line\n> second"),
+        ("> first line\n> second line\n", "> first line\n"),
+    ];
+
+    for (doc, snippet) in cases {
+        let mut editor = open(doc, false);
+        let start = doc.find(snippet).expect("snippet in doc");
+        let end = start + snippet.len();
+        let pane_id = editor.pane;
+        editor
+            .session
+            .pane_mut(pane_id)
+            .expect("pane")
+            .set_selections(SelectionSet::single(Selection::new(
+                BufferOffset::new(start),
+                BufferOffset::new(end),
+            )));
+        let cut_tx =
+            pica_editor::commands::backspace(&editor.session, editor.pane_state()).expect("cut tx");
+        editor
+            .session
+            .commit(Some(pane_id), &cut_tx, None, Timestamp::from_millis(1))
+            .expect("commit cut");
+        let paste_tx =
+            paste_plain_raw(&editor.session, editor.pane_state(), snippet).expect("paste tx");
+        editor
+            .session
+            .commit(Some(pane_id), &paste_tx, None, Timestamp::from_millis(2))
+            .expect("commit paste");
+        assert_eq!(
+            editor.session.text().to_string(),
+            doc,
+            "roundtrip failed for snippet={snippet:?} in {doc:?}"
+        );
+    }
+}
