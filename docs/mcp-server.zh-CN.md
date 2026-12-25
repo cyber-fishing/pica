@@ -33,7 +33,7 @@
             直接打开 WorkspaceSession + McpServer（同一套 pica-markdown CST 引擎）
 ```
 
-> 规划中的演进（[#420](https://github.com/cyber-fishing/pica/issues/420)）：增加独立常驻后台 `pica daemon`（桌面关闭时保持索引常热）并补齐 Windows Named Pipe / 本地 Socket IPC。
+> 规划中的演进（[#420](https://github.com/isitlive/pica/issues/420)）：增加独立常驻后台 `pica daemon`（桌面关闭时保持索引常热）并补齐 Windows Named Pipe / 本地 Socket IPC。
 
 ---
 
@@ -82,4 +82,4 @@
 | **媒体库、备份与清理** | `media`, `backup`, `clean` | `.pica-assets` 状态/并行收纳/孤立清理/发布 URL 映射；`pica-sync` 本地/S3/WebDAV 备份还原 GC；工作区空目录安全清理 |
 | **批处理与导出发布** | `check`, `format`, `search`, `export`, `export-site`, `publish-site` | 批量诊断、无损格式化、全文搜索、免 Pandoc 便携 Markdown 与多格式导出、静态站构建与发布 |
 
-> 下一步演进：独立常驻后台与 `--dry-run` / `pica watch`（[#420](https://github.com/cyber-fishing/pica/issues/420)）、`pica glossary` 词库联动（[#424](https://github.com/cyber-fishing/pica/issues/424)）、以及 `pica prompt` / `pica artifact publish` 发布工作流（[#425](https://github.com/cyber-fishing/pica/issues/425)）。
+> 下一步演进：独立常驻后台与 `--dry-run` / `pica watch`（[#420](https://github.com/isitlive/pica/issues/420)）、`pica glossary` 词库联动（[#424](https://github.com/isitlive/pica/issues/424)）、以及 `pica prompt` / `pica artifact publish` 发布工作流（[#425](https://github.com/isitlive/pica/issues/425)）。

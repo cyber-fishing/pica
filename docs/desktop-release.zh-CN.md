@@ -1,6 +1,6 @@
 # Pica 桌面版安装、更新与发布
 
-从 [GitHub Releases](https://github.com/cyber-fishing/pica/releases/latest) 下载与你的系统匹配的安装包。[最新版 v1.1.1 说明](releases/v1.1.1.md) · [首版下载表](releases/v1.0.0.md) 列出了各系统的文件和安装步骤。每个包都包含桌面程序、`pica` 命令行工具和离线导出运行时。
+从 [GitHub Releases](https://github.com/isitlive/pica/releases/latest) 下载与你的系统匹配的安装包。[最新版 v1.1.1 说明](releases/v1.1.1.md) · [首版下载表](releases/v1.0.0.md) 列出了各系统的文件和安装步骤。每个包都包含桌面程序、`pica` 命令行工具和离线导出运行时。
 
 ## 构建与发布
 
@@ -38,7 +38,7 @@ Linux 安装脚本只复制到用户明确选择的绝对路径前缀（默认 `
 
 打开 **设置 → 关于 → 检查更新**，也可以从 macOS 的 Pica 菜单或其他系统的文件菜单进入。开启“启动时检查更新”后，Pica 在首帧显示后异步检查。该选项默认关闭，启动检查最多每 24 小时尝试一次，失败也会退避。用户数据目录中的 `last-update-check` 空文件只用修改时间记录尝试。手动检查不受该间隔限制。
 
-- 只向 [本仓库的稳定版接口](https://api.github.com/repos/cyber-fishing/pica/releases/latest) 请求公开信息，不携带登录令牌、Cookie、笔记或文件路径。请求使用 Pica 版本作为 User-Agent，5 秒超时，不跟随重定向，响应最多 256 KiB。
+- 只向 [本仓库的稳定版接口](https://api.github.com/repos/isitlive/pica/releases/latest) 请求公开信息，不携带登录令牌、Cookie、笔记或文件路径。请求使用 Pica 版本作为 User-Agent，5 秒超时，不跟随重定向，响应最多 256 KiB。
 - 按 SemVer 优先级比较，忽略构建元数据，拒绝草稿、预发布和不匹配的仓库地址。自动检查只有在发现新版本时才提示。
 - 按本机程序的架构和安装方式选择唯一的包。MSI 和 DEB 会在程序旁安装 `pica-installed` 标识，便携版沿用 ZIP 或 tar.gz。缺少匹配包、准确的文件大小或 GitHub 提供的 SHA-256 摘要时只提供版本说明。
 - 用户点击下载并选择文件夹后才开始传输。只接受本仓库确切的下载地址及其一次指向 `release-assets.githubusercontent.com` 的 HTTPS 跳转。单个文件最多 512 MiB，边下载边计算摘要，校验通过才保存到最终文件名。可以取消下载。遇到同名文件会先校验，内容不同则要求改选目录。
@@ -77,17 +77,17 @@ cd Pica-<version>-linux-<arch>
 **方式一：Homebrew Cask（推荐，免 Gatekeeper 弹窗，同步安装 `pica` CLI）**：
 
 ```bash
-brew install --cask cyber-fishing/tap/pica
+brew install --cask isitlive/tap/pica
 # 后续升级
 brew upgrade --cask pica
 ```
 
-Cask 定义托管在 `cyber-fishing/homebrew-tap`（`Casks/pica.rb`），发版流水线支持在配置 `HOMEBREW_TAP_TOKEN` 后通过 `scripts/render_homebrew_cask.py` 自动同步双架构 SHA-256。
+Cask 定义托管在 `isitlive/homebrew-tap`（`Casks/pica.rb`），发版流水线支持在配置 `HOMEBREW_TAP_TOKEN` 后通过 `scripts/render_homebrew_cask.py` 自动同步双架构 SHA-256。
 
 **方式二：零依赖终端一键安装与原地更新（安装与升级共用同一条命令）**：
 
 ```bash
-curl -fsSL https://cyber-fishing.github.io/pica/install-macos.sh | bash
+curl -fsSL https://isitlive.github.io/pica/install-macos.sh | bash
 ```
 
 该脚本（源码见 [scripts/install-macos.sh](../scripts/install-macos.sh)）自动识别 Apple 芯片 / Intel，通过 HTTPS 拉取官方 GitHub Releases 最新稳定版 DMG 并核验 `.sha256` 与 GitHub API digest，校验 `codesign` 完整性后原子替换 `/Applications/Pica.app`（支持 `--dry-run`、`--version vX.Y.Z`、`--uninstall`），并自动将 `pica` CLI 链接至 PATH；由于不经浏览器下载，不会写入 `com.apple.quarantine` 属性，因此无需购买 Apple Developer 证书即可直接打开与升级。

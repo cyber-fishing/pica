@@ -71,11 +71,11 @@ pub fn render_skill_markdown() -> String {
     let _ = writeln!(out);
     let _ = writeln!(
         out,
-        "- **Skill older than installed Pica**: reinstall from {PICA_REPOSITORY_URL} via `npx skills add cyber-fishing/pica` or `pica skill --install <skill-dir>`."
+        "- **Skill older than installed Pica**: reinstall from {PICA_REPOSITORY_URL} via `npx skills add isitlive/pica` or `pica skill --install <skill-dir>`."
     );
     let _ = writeln!(
         out,
-        "- **Installed Pica older than skill (or missing)**: upgrade from {PICA_RELEASES_URL} (macOS: `brew upgrade --cask pica` or `curl -fsSL https://cyber-fishing.github.io/pica/install-macos.sh | bash`)."
+        "- **Installed Pica older than skill (or missing)**: upgrade from {PICA_RELEASES_URL} (macOS: `brew upgrade --cask pica` or `curl -fsSL https://isitlive.github.io/pica/install-macos.sh | bash`)."
     );
     let _ = writeln!(out);
     let _ = writeln!(

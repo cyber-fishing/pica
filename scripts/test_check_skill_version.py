@@ -56,7 +56,7 @@ def write_fixture(
         body_lines.append(f"pica skill --expect-version {skill_expect_version} --json")
     body_lines.extend(
         [
-            "npx skills add cyber-fishing/pica",
+            "npx skills add isitlive/pica",
             "pica skill --install <skill-dir>",
             f"Upgrade from {check_skill_version.EXPECTED_RELEASES_URL}",
         ]
@@ -99,7 +99,7 @@ md = (
     f"repository: {{repo}}\\n"
     "---\\n\\n"
     f"pica skill --expect-version {{ver}} --json\\n"
-    "npx skills add cyber-fishing/pica\\n"
+    "npx skills add isitlive/pica\\n"
     "pica skill --install <skill-dir>\\n"
     f"{{rel}}\\n"
 )

@@ -2,7 +2,7 @@
 """Render a Homebrew Cask definition (`Casks/pica.rb`) from release SHA-256 sidecars.
 
 Stdlib-only helper used both locally and by `.github/workflows/desktop-release.yml`
-to keep `cyber-fishing/homebrew-tap` in sync with GitHub Releases at zero cost.
+to keep `isitlive/homebrew-tap` in sync with GitHub Releases at zero cost.
 
 Usage:
     python3 -I scripts/render_homebrew_cask.py v1.0.4 release-assets/
@@ -34,10 +34,10 @@ def render_cask(version: str, sha_arm64: str, sha_x86_64: str) -> str:
   sha256 arm:   "{sha_arm64}",
          intel: "{sha_x86_64}"
 
-  url "https://github.com/cyber-fishing/pica/releases/download/v#{{version}}/Pica-#{{version}}-#{{arch}}.dmg"
+  url "https://github.com/isitlive/pica/releases/download/v#{{version}}/Pica-#{{version}}-#{{arch}}.dmg"
   name "Pica"
   desc "Local-first native GPU Markdown knowledge workbench & AI Agent CLI control plane"
-  homepage "https://cyber-fishing.github.io/pica/"
+  homepage "https://isitlive.github.io/pica/"
 
   livecheck do
     url :url
@@ -57,12 +57,12 @@ def render_cask(version: str, sha_arm64: str, sha_x86_64: str) -> str:
         must_succeed: false
   end
 
-  uninstall quit: "io.github.cyber-fishing.pica"
+  uninstall quit: "io.github.isitlive.pica"
 
   zap trash: [
     "~/Library/Application Support/Pica",
     "~/Library/Caches/Pica",
-    "~/Library/Preferences/io.github.cyber-fishing.pica.plist",
+    "~/Library/Preferences/io.github.isitlive.pica.plist",
   ]
 end
 '''

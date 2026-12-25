@@ -1,6 +1,6 @@
 # 全链路内存基线与性能优化记录
 
-> 基线更新：2026-12-11（`main` 的 `a2e5b4e`）。后续与 `quiet-md` 的对照基准测试与降内存专项由 [#419](https://github.com/cyber-fishing/pica/issues/419) 跟踪。
+> 基线更新：2026-12-11（`main` 的 `a2e5b4e`）。后续与 `quiet-md` 的对照基准测试与降内存专项由 [#419](https://github.com/isitlive/pica/issues/419) 跟踪。
 
 2026-12-13 的[工作台内存与交互回归](desktop-regression.zh-CN.md)另列 Linux 实际窗口的开库、编辑、图片预览与批量替换数据。本文保留下方无头基线，跨平台对比时请区分 `Pss_Anon`、RSS 和 macOS 的物理占用。
 
@@ -44,13 +44,13 @@ cargo bench -p pica-markdown --bench markdown --locked -- --measurement-time 1 -
 - **渲染与虚拟化（已验证良好）**：`scripts/pica-visual-check.py` 8 场景实测中，4 万字长文档启用 `El::virtual_rows` 后仅需 **~962 布局节点**、静止帧重绘 **0 帧**，增量打字 `< 4 ms`（`layout_and_render` / `perf_tests`）。
 - **真机物理内存偏高（待治理）**：在 MacBook M5（macOS）含媒体会话的 `debug.txt` 报告中，进程物理内存达到 **478.77 MB**。
 
-### 2.2 已定位的 4 项桌面端内存与主线程浪费（归入 [#419](https://github.com/cyber-fishing/pica/issues/419)）
+### 2.2 已定位的 4 项桌面端内存与主线程浪费（归入 [#419](https://github.com/isitlive/pica/issues/419)）
 1. **无用的 `HeightSumTree`**：`pica-editor` 仍为每个 `PaneState` 构建维护 `HeightSumTree`，但 Rune 宿主（`pica-ui`）已全面改用 `El::virtual_rows` + 高度估算，从未读取它。
 2. **数学公式系统字体按工作线程重复加载**：`crates/pica-ui/src/rich_islands/math.rs` 用 `thread_local!` 持有 `SystemFontResolver`，大字体（如 23 MB 的 `Arial Unicode.ttf`）会在多个后台线程重复驻留。
 3. **缺少全进程统一缓存总上限**：图片解码（128 MiB）、公式缓存（48 MiB）、PDF 光栅（64 MiB）、音频缓存（64 MiB）各自独立计费，叠加后缺乏跨模块 LRU 淘汰总红线。
 4. **Mermaid 仍在主线程同步绘制**：`crates/pica-ui/src/rich_islands/mermaid.rs` 在 `view()` 中同步执行图表绘制，尚未移至后台线程。
 
-> **历史数据说明**：2026-11 记录的旧 GPUI 桌面端 RSS（~575–604 MiB）与 `m4_performance` 固定宽度 shaper 数据均来自已归档的 GPUI 版本（`archive/main-gpui`），不再代表当前 Rune 桌面宿主。建立 Rune 桌面端真机基线及与 `quiet-md` 的 10 万 / 100 万字同口径对比测试已排入 [#419](https://github.com/cyber-fishing/pica/issues/419)。
+> **历史数据说明**：2026-11 记录的旧 GPUI 桌面端 RSS（~575–604 MiB）与 `m4_performance` 固定宽度 shaper 数据均来自已归档的 GPUI 版本（`archive/main-gpui`），不再代表当前 Rune 桌面宿主。建立 Rune 桌面端真机基线及与 `quiet-md` 的 10 万 / 100 万字同口径对比测试已排入 [#419](https://github.com/isitlive/pica/issues/419)。
 
 ---
 

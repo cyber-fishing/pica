@@ -46,11 +46,11 @@ fn top_level_skill_command_is_version_pinned_and_matches_aliases() {
     assert!(top_md.starts_with("---\nname: pica\n"));
     assert!(top_md.contains(&format!("version: {version}\n")));
     assert!(top_md.contains(&format!("pica_version: \"={version}\"\n")));
-    assert!(top_md.contains("repository: https://github.com/cyber-fishing/pica\n"));
+    assert!(top_md.contains("repository: https://github.com/isitlive/pica\n"));
     assert!(top_md.contains("skill_fingerprint: \"v"));
-    assert!(top_md.contains("npx skills add cyber-fishing/pica"));
+    assert!(top_md.contains("npx skills add isitlive/pica"));
     assert!(top_md.contains("pica skill --install"));
-    assert!(top_md.contains("https://github.com/cyber-fishing/pica/releases/latest"));
+    assert!(top_md.contains("https://github.com/isitlive/pica/releases/latest"));
     assert!(top_md.contains("pica op test"));
     assert!(top_md.contains("cow_merge"));
 
@@ -65,7 +65,7 @@ fn top_level_skill_command_is_version_pinned_and_matches_aliases() {
     assert_eq!(parsed_skill["pica_version"], format!("={version}"));
     assert_eq!(
         parsed_skill["repository"],
-        "https://github.com/cyber-fishing/pica"
+        "https://github.com/isitlive/pica"
     );
     assert!(
         parsed_skill["skill_fingerprint"]
@@ -95,15 +95,15 @@ fn top_level_skill_command_is_version_pinned_and_matches_aliases() {
     assert_eq!(env_old["error"]["direction"], "skill_outdated");
     assert_eq!(
         env_old["error"]["repository"],
-        "https://github.com/cyber-fishing/pica"
+        "https://github.com/isitlive/pica"
     );
     assert_eq!(
         env_old["error"]["releases_url"],
-        "https://github.com/cyber-fishing/pica/releases/latest"
+        "https://github.com/isitlive/pica/releases/latest"
     );
     assert_eq!(
         env_old["error"]["reinstall_skill"][0],
-        "npx skills add cyber-fishing/pica"
+        "npx skills add isitlive/pica"
     );
     assert_eq!(
         env_old["error"]["reinstall_skill"][1],
@@ -113,7 +113,7 @@ fn top_level_skill_command_is_version_pinned_and_matches_aliases() {
         env_old["error"]["hint"]
             .as_str()
             .unwrap_or("")
-            .contains("npx skills add cyber-fishing/pica")
+            .contains("npx skills add isitlive/pica")
     );
 
     // Binary older than skill produces `binary_outdated` with upgrade guidance.

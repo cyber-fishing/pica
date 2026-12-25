@@ -1,6 +1,6 @@
 # Pica 官方插件与第三方插件体系设计
 
-> 基线：2026-12-11（`main` 的 `a2e5b4e`）。第三方插件架构演进跟踪于 [#422](https://github.com/cyber-fishing/pica/issues/422)。
+> 基线：2026-12-11（`main` 的 `a2e5b4e`）。第三方插件架构演进跟踪于 [#422](https://github.com/isitlive/pica/issues/422)。
 
 ---
 
@@ -40,7 +40,7 @@
 
 ---
 
-## 第二部分：下一代第三方插件体系设计（[#422](https://github.com/cyber-fishing/pica/issues/422)）
+## 第二部分：下一代第三方插件体系设计（[#422](https://github.com/isitlive/pica/issues/422)）
 
 > 完整选型对比、WIT/原生 UI 协议规范、实测微基准与三层架构实现细节请见 [plugin-architecture-design.zh-CN.md](./plugin-architecture-design.zh-CN.md)。
 

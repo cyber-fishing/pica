@@ -23,8 +23,8 @@ import subprocess
 import sys
 from typing import Dict, List, Optional, Sequence, Tuple
 
-EXPECTED_REPOSITORY = "https://github.com/cyber-fishing/pica"
-EXPECTED_RELEASES_URL = "https://github.com/cyber-fishing/pica/releases/latest"
+EXPECTED_REPOSITORY = "https://github.com/isitlive/pica"
+EXPECTED_RELEASES_URL = "https://github.com/isitlive/pica/releases/latest"
 
 SECTION_RE = re.compile(r"^\s*\[([^\]]+)\]\s*(?:#.*)?$")
 VERSION_KV_RE = re.compile(r'^\s*version\s*=\s*"([^"]+)"\s*(?:#.*)?$')
@@ -135,7 +135,7 @@ def check_skill_markdown(
     if require_self_update:
         for needle, desc in (
             (EXPECTED_REPOSITORY, "project repository URL"),
-            ("npx skills add cyber-fishing/pica", "skill reinstall command"),
+            ("npx skills add isitlive/pica", "skill reinstall command"),
             ("pica skill --install", "local binary skill install command"),
             (EXPECTED_RELEASES_URL, "Pica releases upgrade URL"),
         ):

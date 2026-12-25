@@ -17,7 +17,7 @@ hero:
       link: /philosophy
     - theme: alt
       text: GitHub Releases
-      link: https://github.com/cyber-fishing/pica/releases/latest
+      link: https://github.com/isitlive/pica/releases/latest
 
 features:
   - title: 你的笔记，始终是普通 .md 文件
@@ -32,7 +32,7 @@ features:
 
 <div class="pica-install-strip">
   <div class="pica-install-label">macOS 零成本安装 / 更新（Homebrew Cask 或一键脚本，SHA-256 校验，免 Gatekeeper 弹窗）</div>
-  <pre><code>brew install --cask cyber-fishing/tap/pica   # 或：curl -fsSL https://cyber-fishing.github.io/pica/install-macos.sh | bash</code></pre>
+  <pre><code>brew install --cask isitlive/tap/pica   # 或：curl -fsSL https://isitlive.github.io/pica/install-macos.sh | bash</code></pre>
 </div>
 
 <div class="vp-doc" style="max-width: 1152px; margin: 0 auto; padding: 0 24px 64px;">

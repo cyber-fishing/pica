@@ -36,11 +36,11 @@ class CiReportTests(unittest.TestCase):
         title, body = ci_report.render_report(
             workflow_id="daily-ci",
             workflow_name="Daily CI",
-            repo="cyber-fishing/pica",
+            repo="isitlive/pica",
             sha="0123456789abcdef0123456789abcdef01234567",
             ref="main",
             event="schedule",
-            run_url="https://github.com/cyber-fishing/pica/actions/runs/42",
+            run_url="https://github.com/isitlive/pica/actions/runs/42",
             jobs=[
                 ("governance", "success"),
                 ("check-linux", "failure"),

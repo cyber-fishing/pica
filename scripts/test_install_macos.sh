@@ -46,11 +46,11 @@ cat > "${FIXTURES}/release.json" <<EOF
     {
       "name": "Pica-1.0.4-arm64.dmg",
       "digest": "sha256:${DMG_SHA}",
-      "browser_download_url": "https://github.com/cyber-fishing/pica/releases/download/v1.0.4/Pica-1.0.4-arm64.dmg"
+      "browser_download_url": "https://github.com/isitlive/pica/releases/download/v1.0.4/Pica-1.0.4-arm64.dmg"
     },
     {
       "name": "Pica-1.0.4-arm64.dmg.sha256",
-      "browser_download_url": "https://github.com/cyber-fishing/pica/releases/download/v1.0.4/Pica-1.0.4-arm64.dmg.sha256"
+      "browser_download_url": "https://github.com/isitlive/pica/releases/download/v1.0.4/Pica-1.0.4-arm64.dmg.sha256"
     }
   ]
 }

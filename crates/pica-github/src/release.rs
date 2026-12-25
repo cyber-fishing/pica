@@ -19,22 +19,22 @@ use crate::transport;
 
 /// The only metadata endpoint the built-in checker contacts.
 pub const LATEST_RELEASE_URL: &str =
-    "https://api.github.com/repos/cyber-fishing/pica/releases/latest";
+    "https://api.github.com/repos/isitlive/pica/releases/latest";
 /// The repository release page a result may link to.
-pub const RELEASES_URL: &str = "https://github.com/cyber-fishing/pica/releases";
+pub const RELEASES_URL: &str = "https://github.com/isitlive/pica/releases";
 /// Official bilingual documentation website hosted on GitHub Pages.
-pub const DOCS_URL: &str = "https://cyber-fishing.github.io/pica/";
+pub const DOCS_URL: &str = "https://isitlive.github.io/pica/";
 /// Zero-cost macOS install and update command (HTTPS + SHA-256 verified, no browser quarantine).
 pub const MACOS_INSTALL_COMMAND: &str =
-    "curl -fsSL https://cyber-fishing.github.io/pica/install-macos.sh | bash";
-/// Homebrew Cask install command for macOS (`cyber-fishing/homebrew-tap`).
-pub const MACOS_BREW_INSTALL_COMMAND: &str = "brew install --cask cyber-fishing/tap/pica";
+    "curl -fsSL https://isitlive.github.io/pica/install-macos.sh | bash";
+/// Homebrew Cask install command for macOS (`isitlive/homebrew-tap`).
+pub const MACOS_BREW_INSTALL_COMMAND: &str = "brew install --cask isitlive/tap/pica";
 /// Homebrew Cask upgrade command for macOS.
 pub const MACOS_BREW_UPGRADE_COMMAND: &str = "brew upgrade --cask pica";
 
 const MAX_RESPONSE_BYTES: u64 = 256 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
-const RELEASE_URL_PREFIX: &str = "https://github.com/cyber-fishing/pica/releases/tag/";
+const RELEASE_URL_PREFIX: &str = "https://github.com/isitlive/pica/releases/tag/";
 const RELEASE_USER_AGENT: &str = concat!("Pica/", env!("CARGO_PKG_VERSION"));
 
 /// A checked release and its relationship to the running version.
@@ -223,7 +223,7 @@ mod tests {
             "0.1.0",
             &release(
                 "v0.2.0",
-                "https://github.com/cyber-fishing/pica/releases/tag/v0.2.0",
+                "https://github.com/isitlive/pica/releases/tag/v0.2.0",
             ),
         )
         .expect("newer release");
@@ -235,7 +235,7 @@ mod tests {
                 current,
                 &release(
                     "v0.2.0",
-                    "https://github.com/cyber-fishing/pica/releases/tag/v0.2.0",
+                    "https://github.com/isitlive/pica/releases/tag/v0.2.0",
                 ),
             )
             .expect("same or older release");
@@ -245,7 +245,7 @@ mod tests {
 
     #[test]
     fn drafts_prereleases_and_malformed_versions_are_not_stable_updates() {
-        let url = "https://github.com/cyber-fishing/pica/releases/tag/v0.2.0";
+        let url = "https://github.com/isitlive/pica/releases/tag/v0.2.0";
         for flag in ["draft", "prerelease"] {
             let json =
                 format!("{{\"tag_name\":\"v0.2.0\",\"html_url\":\"{url}\",\"{flag}\":true}}");
@@ -269,12 +269,12 @@ mod tests {
     #[test]
     fn release_links_cannot_leave_the_repository_or_inject_controls() {
         for url in [
-            "https://github.com.example.com/cyber-fishing/pica/releases/tag/v2",
-            "https://github.com/cyber-fishing/other/releases/tag/v2",
-            "http://github.com/cyber-fishing/pica/releases/tag/v2",
-            "https://github.com/cyber-fishing/pica/releases/",
-            "https://github.com/cyber-fishing/pica/releases/tag/v2\nhttps://evil.example",
-            "https://github.com/cyber-fishing/pica/releases/tag/v9.9.9",
+            "https://github.com.example.com/isitlive/pica/releases/tag/v2",
+            "https://github.com/isitlive/other/releases/tag/v2",
+            "http://github.com/isitlive/pica/releases/tag/v2",
+            "https://github.com/isitlive/pica/releases/",
+            "https://github.com/isitlive/pica/releases/tag/v2\nhttps://evil.example",
+            "https://github.com/isitlive/pica/releases/tag/v9.9.9",
         ] {
             assert!(
                 matches!(

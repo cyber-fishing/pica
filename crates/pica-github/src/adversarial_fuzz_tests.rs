@@ -110,7 +110,7 @@ fn fuzz_release_evaluate_never_reflects_untrusted_server_body_in_errors() {
         let payloads = [
             format!(r#""{canary}""#),
             format!(
-                r#"{{"tag_name":"v1.2.3","html_url":"https://github.com/cyber-fishing/pica/releases/tag/v1.2.3","draft":"{canary}","prerelease":false,"assets":[]}}"#
+                r#"{{"tag_name":"v1.2.3","html_url":"https://github.com/isitlive/pica/releases/tag/v1.2.3","draft":"{canary}","prerelease":false,"assets":[]}}"#
             ),
             format!(
                 r#"{{"tag_name":123,"html_url":"{canary}","draft":false,"prerelease":false,"assets":[]}}"#

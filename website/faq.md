@@ -7,9 +7,9 @@ Pica 是个人开源项目，当前 macOS 构建使用本地 ad-hoc 签名，尚
 **零成本彻底解决**：改用 Homebrew Cask 或终端一键安装脚本（均强制校验 SHA-256 并免浏览器 quarantine 拦截）：
 
 ```bash
-brew install --cask cyber-fishing/tap/pica
+brew install --cask isitlive/tap/pica
 # 或使用无依赖一键脚本：
-curl -fsSL https://cyber-fishing.github.io/pica/install-macos.sh | bash
+curl -fsSL https://isitlive.github.io/pica/install-macos.sh | bash
 ```
 
 如果你已经手动拖进了 `/Applications/Pica.app` 并在 GitHub Releases 核对过 `.sha256`，也可以在终端执行一次：
@@ -25,7 +25,7 @@ xattr -dr com.apple.quarantine /Applications/Pica.app
 **不会丢任何笔记或设置。** 重新运行同一条命令即可完成原地升级：
 
 ```bash
-curl -fsSL https://cyber-fishing.github.io/pica/install-macos.sh | bash
+curl -fsSL https://isitlive.github.io/pica/install-macos.sh | bash
 ```
 
 - 升级前先在 Pica 中保存文档并完全退出（`⌘Q`）；
@@ -67,7 +67,7 @@ Pica 坚持**绝不污染你的 `.md` 原文**，所有辅助数据全部按职�
 
 ## 遇到排版异常、卡顿或 Bug 怎么反馈？
 
-欢迎直接前往 [cyber-fishing/pica Issues](https://github.com/cyber-fishing/pica/issues) 提交问题，建议附上：
+欢迎直接前往 [isitlive/pica Issues](https://github.com/isitlive/pica/issues) 提交问题，建议附上：
 
 1. `pica --version` 与操作系统/架构（如 macOS arm64 / Windows x64 / Ubuntu 24.04）；
 2. 触发场景（窗口宽度、字号、是否开启深色模式或分屏）与最小可复现 Markdown 片段；

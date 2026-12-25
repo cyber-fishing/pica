@@ -7,13 +7,13 @@
 # `com.apple.quarantine` attributes.
 #
 # Usage:
-#   curl -fsSL https://cyber-fishing.github.io/pica/install-macos.sh | bash
+#   curl -fsSL https://isitlive.github.io/pica/install-macos.sh | bash
 #   bash scripts/install-macos.sh [--version vX.Y.Z] [--app-dir DIR]
 #                                 [--bin-dir DIR] [--no-cli-link]
 #                                 [--force] [--dry-run] [--uninstall]
 set -euo pipefail
 
-REPO="cyber-fishing/pica"
+REPO="isitlive/pica"
 API_BASE="${PICA_GITHUB_API_BASE:-https://api.github.com}"
 DOWNLOAD_BASE="${PICA_RELEASE_DOWNLOAD_BASE:-https://github.com/${REPO}/releases/download}"
 

@@ -1,6 +1,6 @@
 # Pica 强连通状态节点图设计规范（G1–G6 与插件图契约）
 
-> 关联议题：[#563](https://github.com/cyber-fishing/pica/issues/563)、[#565](https://github.com/cyber-fishing/pica/issues/565)  
+> 关联议题：[#563](https://github.com/isitlive/pica/issues/563)、[#565](https://github.com/isitlive/pica/issues/565)  
 > 权威实现：`crates/pica-workbench/src/state_graph/`（零 UI 依赖，Tarjan SCC 验证器 + `G1`–`G6` 运行时引擎 + Mermaid 自动导出 + `TransitionTrace` 轨迹环）
 
 本文定义 Pica 桌面工作台与插件生态的**状态节点图架构契约**：把用户可见界面、允许操作、跳转路径与数据真源读写（`S1`–`S8`）收敛为**可编译校验、可自动出图、可在运行时强制放行并留痕**的单一真相，消除历史高频的组合态串扰、异步竞态死锁与插件旁路写风险。

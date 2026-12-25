@@ -52,14 +52,14 @@
 4. **插件契约漂移守卫**：`python3 -I scripts/check-plugin-contract.py --check`（已接入 `scripts/check.sh`）校验 `plugin-contract.json` 与生成产物（`pica.d.ts`、`plugin_contract_gen.rs`）零漂移及高风险权限约束。
 5. **布局零重叠与性能守卫**：`crates/pica-ui/src/layout_audit/`（几何零重叠/零越界/对比度）+ `crates/pica-ui/src/perf_tests.rs`（大文档虚拟化节点上限与 `live_only` 零重建）+ `scripts/pica-visual-check.py`（12 场景桌面截图、像素极性、交通灯零重叠与零空闲重绘）。
 6. **规范与双向多语言棘轮**：CommonMark 652/652 规范测试（`crates/pica-markdown/tests/spec_html.rs`）与双向 i18n 守卫（`crates/pica-ui/tests/i18n_keys.rs`，同时校验生产代码引用的所有键在 `en` / `zh-CN` 中完整存在，且反向禁止 `crates/pica-workbench/locales/ui.yml` 中残留未被生产代码引用的孤儿键）。
-7. **强连通状态节点图与零漂移守卫**（[#563](https://github.com/cyber-fishing/pica/issues/563)）：`crates/pica-workbench/src/state_graph/` 对 `G1`–`G6` 与第三方插件 `[state_graph]` 强制执行 Tarjan 强连通分量（`scc_count == 1`）与 `S1`–`S8` 数据权限校验，并在单测中逐字守护 `docs/state-graph-design.zh-CN.md` 的自动生成 Mermaid 图零漂移。
+7. **强连通状态节点图与零漂移守卫**（[#563](https://github.com/isitlive/pica/issues/563)）：`crates/pica-workbench/src/state_graph/` 对 `G1`–`G6` 与第三方插件 `[state_graph]` 强制执行 Tarjan 强连通分量（`scc_count == 1`）与 `S1`–`S8` 数据权限校验，并在单测中逐字守护 `docs/state-graph-design.zh-CN.md` 的自动生成 Mermaid 图零漂移。
 
 ---
 
 ## 4. 当前治理议题池
 
 开放中的结构性治理工作与 GitHub Issue 一一对应：
-- **缓存与内存总预算治理**（[#419](https://github.com/cyber-fishing/pica/issues/419)）：移除新 UI 未使用的 `HeightSumTree`、共享公式系统字体、建立全进程缓存上限、将 Mermaid 移出主线程。
-- **跨平台常驻服务与 IPC 治理**（[#420](https://github.com/cyber-fishing/pica/issues/420)）：拆分独立 `pica daemon`、补齐 Windows IPC。
-- **Rune 局部刷新与原生能力治理**（[#421](https://github.com/cyber-fishing/pica/issues/421)）：用 `Tracked`/`region` 消除整窗重建、用 `rune-highlights` 替代少量 C 版 tree-sitter 绑定。
-- **插件接缝解耦**（[#422](https://github.com/cyber-fishing/pica/issues/422)）：把 `pica-ui` 中散落的官方插件条件分支收口到统一注册插槽，并让 CLI 感知 `[plugins]`。
+- **缓存与内存总预算治理**（[#419](https://github.com/isitlive/pica/issues/419)）：移除新 UI 未使用的 `HeightSumTree`、共享公式系统字体、建立全进程缓存上限、将 Mermaid 移出主线程。
+- **跨平台常驻服务与 IPC 治理**（[#420](https://github.com/isitlive/pica/issues/420)）：拆分独立 `pica daemon`、补齐 Windows IPC。
+- **Rune 局部刷新与原生能力治理**（[#421](https://github.com/isitlive/pica/issues/421)）：用 `Tracked`/`region` 消除整窗重建、用 `rune-highlights` 替代少量 C 版 tree-sitter 绑定。
+- **插件接缝解耦**（[#422](https://github.com/isitlive/pica/issues/422)）：把 `pica-ui` 中散落的官方插件条件分支收口到统一注册插槽，并让 CLI 感知 `[plugins]`。

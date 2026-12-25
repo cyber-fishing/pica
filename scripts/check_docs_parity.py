@@ -22,7 +22,7 @@ import re
 import sys
 from typing import List, Optional, Sequence, Tuple
 
-RELEASE_BASE_URL = "https://github.com/cyber-fishing/pica/releases/download"
+RELEASE_BASE_URL = "https://github.com/isitlive/pica/releases/download"
 PACKAGE_SUFFIXES = (
     "arm64.dmg",
     "x86_64.dmg",

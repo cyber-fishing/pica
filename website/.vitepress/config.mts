@@ -41,11 +41,11 @@ export default defineConfig({
     },
 
     socialLinks: [
-      { icon: 'github', link: 'https://github.com/cyber-fishing/pica' },
+      { icon: 'github', link: 'https://github.com/isitlive/pica' },
     ],
 
     editLink: {
-      pattern: 'https://github.com/cyber-fishing/pica/edit/main/website/:path',
+      pattern: 'https://github.com/isitlive/pica/edit/main/website/:path',
       text: '在 GitHub 上编辑此页',
     },
   },
@@ -62,7 +62,7 @@ export default defineConfig({
           { text: '使用指南', link: '/guide/writing' },
           { text: 'AI Agent', link: '/agents/' },
           { text: '架构与隐私', link: '/architecture' },
-          { text: '下载', link: 'https://github.com/cyber-fishing/pica/releases/latest' },
+          { text: '下载', link: 'https://github.com/isitlive/pica/releases/latest' },
         ],
         sidebar: [
           {
@@ -99,7 +99,7 @@ export default defineConfig({
         langMenuLabel: '切换语言',
         footer: {
           message: '基于 Apache-2.0 协议开源 · 零 Electron、零 WebView、零 unsafe 代码',
-          copyright: 'Copyright © cyber-fishing/pica',
+          copyright: 'Copyright © isitlive/pica',
         },
       },
     },
@@ -117,7 +117,7 @@ export default defineConfig({
           { text: 'User Guide', link: '/en/guide/writing' },
           { text: 'AI Agents', link: '/en/agents/' },
           { text: 'Architecture', link: '/en/architecture' },
-          { text: 'Releases', link: 'https://github.com/cyber-fishing/pica/releases/latest' },
+          { text: 'Releases', link: 'https://github.com/isitlive/pica/releases/latest' },
         ],
         sidebar: [
           {
@@ -146,7 +146,7 @@ export default defineConfig({
           },
         ],
         editLink: {
-          pattern: 'https://github.com/cyber-fishing/pica/edit/main/website/:path',
+          pattern: 'https://github.com/isitlive/pica/edit/main/website/:path',
           text: 'Edit this page on GitHub',
         },
         outline: { label: 'On this page', level: [2, 3] },
@@ -154,7 +154,7 @@ export default defineConfig({
         lastUpdated: { text: 'Last updated' },
         footer: {
           message: 'Released under Apache-2.0 · Zero Electron, Zero WebView, Zero unsafe code',
-          copyright: 'Copyright © cyber-fishing/pica',
+          copyright: 'Copyright © isitlive/pica',
         },
       },
     },

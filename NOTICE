@@ -1,7 +1,7 @@
 Pica
-Copyright 2026 cyber-fishing contributors (https://github.com/cyber-fishing/pica)
+Copyright 2026 isitlive contributors (https://github.com/isitlive/pica)
 
-This product includes software developed by cyber-fishing and contributors,
+This product includes software developed by isitlive and contributors,
 licensed under the Apache License, Version 2.0.
 
 Plugin examples under `examples/plugins/` and the plugin contract declarations

@@ -4,7 +4,7 @@ set -euo pipefail
 tag="$1"
 assets="$2"
 version="$(python3 -I -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
-if [[ "$tag" != "v$version" || "$GITHUB_REPOSITORY" != cyber-fishing/pica ]]; then
+if [[ "$tag" != "v$version" || "$GITHUB_REPOSITORY" != isitlive/pica ]]; then
   echo "repository or release tag does not match Pica $version" >&2
   exit 1
 fi

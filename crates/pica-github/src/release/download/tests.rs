@@ -9,7 +9,7 @@ fn package(data: &[u8]) -> ReleasePackage {
     ReleasePackage {
         kind: PackageKind::WindowsZip,
         name: "Pica-1.0.0-windows-x86_64.zip".to_owned(),
-        url: "https://github.com/cyber-fishing/pica/releases/download/v1.0.0/Pica-1.0.0-windows-x86_64.zip".to_owned(),
+        url: "https://github.com/isitlive/pica/releases/download/v1.0.0/Pica-1.0.0-windows-x86_64.zip".to_owned(),
         bytes: data.len() as u64,
         digest: Sha256::digest(data).into(),
     }

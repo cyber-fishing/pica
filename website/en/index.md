@@ -17,7 +17,7 @@ hero:
       link: /en/philosophy
     - theme: alt
       text: GitHub Releases
-      link: https://github.com/cyber-fishing/pica/releases/latest
+      link: https://github.com/isitlive/pica/releases/latest
 
 features:
   - title: Plain .md files remain the single source of truth
@@ -32,7 +32,7 @@ features:
 
 <div class="pica-install-strip">
   <div class="pica-install-label">Zero-cost macOS install & update (Homebrew Cask or one-line script, SHA-256 verified, no Gatekeeper warning)</div>
-  <pre><code>brew install --cask cyber-fishing/tap/pica   # or: curl -fsSL https://cyber-fishing.github.io/pica/install-macos.sh | bash</code></pre>
+  <pre><code>brew install --cask isitlive/tap/pica   # or: curl -fsSL https://isitlive.github.io/pica/install-macos.sh | bash</code></pre>
 </div>
 
 <div class="vp-doc" style="max-width: 1152px; margin: 0 auto; padding: 0 24px 64px;">

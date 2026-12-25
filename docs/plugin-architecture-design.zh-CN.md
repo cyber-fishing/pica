@@ -1,6 +1,6 @@
 # Pica 第三方插件体系选型与协议设计规范
 
-> 关联议题：[#422 第三方插件体系选型与协议设计](https://github.com/cyber-fishing/pica/issues/422)、[#502 纯 Rust `rune-psychoscript` 休眠态外部插件运行时与安全契约](https://github.com/cyber-fishing/pica/issues/502)  
+> 关联议题：[#422 第三方插件体系选型与协议设计](https://github.com/isitlive/pica/issues/422)、[#502 纯 Rust `rune-psychoscript` 休眠态外部插件运行时与安全契约](https://github.com/isitlive/pica/issues/502)  
 > 适用范围：`pica-buffer`、`pica-settings`、`pica-workbench`、`pica-ui`、`pica-cli`  
 > 核心红线：**可量化、休眠态 0 VM 零开销、纯 Rust 零 `unsafe`、绝不引入 WebView、单一 CST 零第二套 Markdown 解析器**
 

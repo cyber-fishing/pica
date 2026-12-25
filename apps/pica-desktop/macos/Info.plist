@@ -4,7 +4,7 @@
 <dict>
   <key>CFBundleName</key><string>Pica</string>
   <key>CFBundleDisplayName</key><string>Pica</string>
-  <key>CFBundleIdentifier</key><string>io.github.cyber-fishing.pica</string>
+  <key>CFBundleIdentifier</key><string>io.github.isitlive.pica</string>
   <key>CFBundleExecutable</key><string>pica-desktop</string>
   <key>CFBundleIconFile</key><string>pica</string>
   <key>CFBundlePackageType</key><string>APPL</string>

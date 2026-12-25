@@ -10,7 +10,7 @@ from pathlib import Path
 WIX = "http://schemas.microsoft.com/wix/2006/wi"
 # This identity must remain stable across releases.
 UPGRADE_CODE = uuid.UUID("2aae3263-db75-4822-bc13-689365a28b82")
-REGISTRY = r"Software\Cyber Fishing\Pica\Installer"
+REGISTRY = r"Software\isitlive\Pica\Installer"
 
 
 def identity(name):
@@ -32,7 +32,7 @@ def generate(root, version, output):
 
     child = ET.SubElement
     wix = ET.Element("Wix", xmlns=WIX)
-    product = child(wix, "Product", Id="*", Name="Pica", Manufacturer="Cyber Fishing",
+    product = child(wix, "Product", Id="*", Name="Pica", Manufacturer="isitlive",
                     Language="1033", Version=version, UpgradeCode=str(UPGRADE_CODE).upper())
     child(product, "Package", InstallerVersion="500", Compressed="yes", InstallScope="perUser")
     child(product, "MajorUpgrade", Schedule="afterInstallInitialize",
@@ -40,7 +40,7 @@ def generate(root, version, output):
     child(product, "MediaTemplate", EmbedCab="yes", CompressionLevel="high")
     child(product, "Icon", Id="Pica.ico", SourceFile=str(root / "pica.ico"))
     child(product, "Property", Id="ARPPRODUCTICON", Value="Pica.ico")
-    child(product, "Property", Id="ARPURLINFOABOUT", Value="https://github.com/cyber-fishing/pica")
+    child(product, "Property", Id="ARPURLINFOABOUT", Value="https://github.com/isitlive/pica")
     child(product, "UIRef", Id="WixUI_Minimal")
     license_text = (root / "LICENSE").read_text(encoding="utf-8")
     escaped = (license_text.replace("\\", r"\\").replace("{", r"\{")

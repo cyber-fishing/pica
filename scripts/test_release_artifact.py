@@ -126,7 +126,7 @@ class ReleaseSetTests(unittest.TestCase):
         self.remote = dict(tag_name=self.tag, draft=True, prerelease=False, assets=[
             dict(name=path.name, state="uploaded", size=path.stat().st_size,
                  digest="sha256:" + release.sha256_of(path),
-                 browser_download_url=f"https://github.com/cyber-fishing/pica/releases/download/{self.tag}/{path.name}")
+                 browser_download_url=f"https://github.com/isitlive/pica/releases/download/{self.tag}/{path.name}")
             for path in self.path.iterdir()
         ])
 

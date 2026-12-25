@@ -1,6 +1,6 @@
 # 核心语法覆盖清单（Covered Grammar Manifest）
 
-本清单与 `crates/pica-markdown/src/custom_syntax/manifest.rs` 中的 `COVERED_GRAMMAR_MANIFEST` 保持机器同步，定义 Pica 两层语法契约（[#594](https://github.com/cyber-fishing/pica/issues/594)）中 Layer 1 的保护范围与配置层叠优先级。
+本清单与 `crates/pica-markdown/src/custom_syntax/manifest.rs` 中的 `COVERED_GRAMMAR_MANIFEST` 保持机器同步，定义 Pica 两层语法契约（[#594](https://github.com/isitlive/pica/issues/594)）中 Layer 1 的保护范围与配置层叠优先级。
 
 ## 配置优先级层（从低到高）
 

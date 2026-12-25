@@ -36,6 +36,6 @@
 - **零 `unsafe` 跨平台承载**：旧版仅 macOS 的 `pica-media-avf` 已彻底删除，整个 Workspace 强制 `unsafe_code = "forbid"`。当前由 Rune 原生 `rune::Player`（视频/流式音频）与 `rune::AudioClipPlayer`（短音频）承载。
 - **交互与防卡死约束**：
   - 键盘支持 `F6` / `Shift+F6` 聚焦可见播放器、`Space` 播放/暂停、方向键调进度/音量、`M` 静音、`Esc` 返回正文；
-  - 播放状态轮询由 `poll_all` 按 30 Hz（失焦 15 Hz）节流推进，**`MediaIslandStore::poll()` 严禁同步调用 `Waker`**（详见 [#417](https://github.com/cyber-fishing/pica/issues/417) 回归测试）；
+  - 播放状态轮询由 `poll_all` 按 30 Hz（失焦 15 Hz）节流推进，**`MediaIslandStore::poll()` 严禁同步调用 `Waker`**（详见 [#417](https://github.com/isitlive/pica/issues/417) 回归测试）；
   - 关闭文档、关闭标签或停用媒体插件时立即停止播放器并释放解码内存。
 - **图片显示尺寸自定义**：支持 `![说明|480](path)`、`![说明|50%](path)` 与 HTML `<img width="...">`。在实时预览中点击图片，在右栏选择 25%、50%、75%、100% 或自适应，也可直接拖动右侧边缘。仅修改当前图片的引用，支持 `Mod+Z` 撤销。调整简写引用式图片时会补全原引用键，确保链接仍指向原资源。

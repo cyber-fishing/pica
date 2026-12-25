@@ -31,7 +31,7 @@ cat > "$tmp/debian/control" <<'CONTROL'
 Source: pica-desktop
 Section: editors
 Priority: optional
-Maintainer: Pica maintainers <cyber-fishing@users.noreply.github.com>
+Maintainer: Pica maintainers <isitlive@users.noreply.github.com>
 
 Package: pica-desktop
 Architecture: amd64
@@ -49,8 +49,8 @@ Version: $version
 Architecture: amd64
 Section: editors
 Priority: optional
-Maintainer: Pica maintainers <cyber-fishing@users.noreply.github.com>
-Homepage: https://github.com/cyber-fishing/pica
+Maintainer: Pica maintainers <isitlive@users.noreply.github.com>
+Homepage: https://github.com/isitlive/pica
 Installed-Size: $(du -sk "$pkg/usr" | cut -f1)
 Depends: $deps, libx11-6, libx11-xcb1, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libfontconfig1, libwayland-client0, libvulkan1
 Recommends: xdg-utils, xdg-desktop-portal, fonts-noto-cjk

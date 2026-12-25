@@ -85,7 +85,7 @@ fn task_1_version_pinned_skill_and_capabilities_discovery() {
     assert_eq!(err_json["error"]["actual"], version);
     assert_eq!(
         err_json["error"]["repository"],
-        "https://github.com/cyber-fishing/pica"
+        "https://github.com/isitlive/pica"
     );
     assert!(
         err_json["error"]["reinstall_skill"]

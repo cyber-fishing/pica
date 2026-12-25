@@ -8,15 +8,15 @@
   <p><em>A local-first Markdown knowledge workbench with native GPU rendering,<br>lossless parsing, and reviewable AI-agent edits — no Electron, Tauri, or WebView.</em></p>
 
   <p>
-    <a href="https://github.com/cyber-fishing/pica/releases"><img src="https://img.shields.io/badge/version-1.1.1-6f42c1" alt="Version 1.1.1"></a>
+    <a href="https://github.com/isitlive/pica/releases"><img src="https://img.shields.io/badge/version-1.1.1-6f42c1" alt="Version 1.1.1"></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="Apache-2.0 license"></a>
     <a href="crates/pica-markdown/tests/spec_html.rs"><img src="https://img.shields.io/badge/CommonMark-652%2F652-success" alt="CommonMark 652/652"></a>
     <a href="Cargo.toml"><img src="https://img.shields.io/badge/unsafe__code-forbid-success" alt="unsafe code forbidden"></a>
   </p>
 
   <p>
-    <a href="https://cyber-fishing.github.io/pica/">中文文档</a> ·
-    <a href="https://cyber-fishing.github.io/pica/en/">English Docs</a> ·
+    <a href="https://isitlive.github.io/pica/">中文文档</a> ·
+    <a href="https://isitlive.github.io/pica/en/">English Docs</a> ·
     <a href="#快速开始">快速开始</a> ·
     <a href="docs/desktop-release.zh-CN.md">安装说明</a> ·
     <a href="docs/feature-status.zh-CN.md">能力状态</a> ·
@@ -107,21 +107,21 @@ Pica 的打包流程支持 macOS（Apple 芯片 / Intel）、Windows x64（MSI /
 
 ```bash
 # 方式一：Homebrew Cask（推荐，安装与升级一步到位）
-brew install --cask cyber-fishing/tap/pica
+brew install --cask isitlive/tap/pica
 # 后续升级：brew upgrade --cask pica
 
 # 方式二：零依赖终端一键脚本
-curl -fsSL https://cyber-fishing.github.io/pica/install-macos.sh | bash
+curl -fsSL https://isitlive.github.io/pica/install-macos.sh | bash
 ```
 
-前往 [Releases](https://github.com/cyber-fishing/pica/releases) 查看全平台安装包；完整文档与安装排障见 [Pica 文档站](https://cyber-fishing.github.io/pica/) 与[桌面端安装指南](docs/desktop-release.zh-CN.md)。
+前往 [Releases](https://github.com/isitlive/pica/releases) 查看全平台安装包；完整文档与安装排障见 [Pica 文档站](https://isitlive.github.io/pica/) 与[桌面端安装指南](docs/desktop-release.zh-CN.md)。
 
 ### 从源码构建
 
 需要 Rust **1.99.1** 或更新版本。
 
 ```bash
-git clone https://github.com/cyber-fishing/pica.git
+git clone https://github.com/isitlive/pica.git
 cd pica
 cargo build --locked --release -p pica-desktop -p pica-cli
 
@@ -170,5 +170,5 @@ Pica 的 19 个 Workspace Crate 保持严格单向依赖。首页只保留最重
 ---
 
 <div align="center">
-  <sub>由 <a href="https://github.com/cyber-fishing">cyber-fishing</a> 构建。笔记留在本地，想法抵达更远的地方。</sub>
+  <sub>由 <a href="https://github.com/isitlive">isitlive</a> 构建。笔记留在本地，想法抵达更远的地方。</sub>
 </div>

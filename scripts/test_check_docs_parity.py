@@ -72,7 +72,7 @@ version = "{version}"
         f"[Latest](releases/v{version}.md)\n`sudo apt install ./Pica-{version}-linux-amd64.deb`\n",
     )
     urls = "\n".join(
-        f"https://github.com/cyber-fishing/pica/releases/download/v{version}/Pica-{version}-{s}"
+        f"https://github.com/isitlive/pica/releases/download/v{version}/Pica-{version}-{s}"
         for s in MOD.PACKAGE_SUFFIXES
     )
     write_utf8_lf(root / "docs" / "releases" / f"v{version}.md", f"# Pica {version}\n{urls}\n")

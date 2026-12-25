@@ -146,7 +146,7 @@ def verify_release(tag, directory, remote=None, state=None):
                 or asset.get("digest") != "sha256:" + digests[name]):
             raise ArtifactError(f"GitHub did not confirm the package bytes: {name}")
         if state == "published":
-            url = f"https://github.com/cyber-fishing/pica/releases/download/{tag}/{name}"
+            url = f"https://github.com/isitlive/pica/releases/download/{tag}/{name}"
             if asset.get("browser_download_url") != url:
                 raise ArtifactError(f"unexpected download URL: {name}")
 

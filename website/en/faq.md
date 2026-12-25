@@ -7,9 +7,9 @@ Pica is an independent open-source project. macOS release builds currently use l
 **Zero-cost fix**: Install via Homebrew Cask or the one-line terminal installer (both verify SHA-256 and avoid browser quarantine):
 
 ```bash
-brew install --cask cyber-fishing/tap/pica
+brew install --cask isitlive/tap/pica
 # Or via the dependency-free script:
-curl -fsSL https://cyber-fishing.github.io/pica/install-macos.sh | bash
+curl -fsSL https://isitlive.github.io/pica/install-macos.sh | bash
 ```
 
 If you already dragged `Pica.app` into `/Applications` manually after verifying its `.sha256` from GitHub Releases, clear quarantine once in Terminal:
@@ -25,7 +25,7 @@ xattr -dr com.apple.quarantine /Applications/Pica.app
 **You will never lose notes or settings.** Run the exact same command again to perform an in-place upgrade:
 
 ```bash
-curl -fsSL https://cyber-fishing.github.io/pica/install-macos.sh | bash
+curl -fsSL https://isitlive.github.io/pica/install-macos.sh | bash
 ```
 
 - Save your work and quit Pica (`⌘Q`) before upgrading.
@@ -67,7 +67,7 @@ Pica **never pollutes your `.md` source files**. All companion metadata lives cl
 
 ## How do I report a layout bug, flicker, or crash?
 
-Please open an issue at [cyber-fishing/pica Issues](https://github.com/cyber-fishing/pica/issues) and include:
+Please open an issue at [isitlive/pica Issues](https://github.com/isitlive/pica/issues) and include:
 
 1. `pica --version` plus your OS and CPU architecture (e.g., macOS arm64, Windows x64, Ubuntu 24.04).
 2. Trigger conditions (window width, font size, light/dark mode, split preview) and a minimal Markdown snippet that reproduces it.

@@ -64,7 +64,7 @@ class FakeClient:
 
 def make_config(**overrides: object) -> disp.DispatchConfig:
     base = dict(
-        repo="cyber-fishing/pica",
+        repo="isitlive/pica",
         workflow="macos-arm-worker.yml",
         mode="ci",
         ref="deadbeef" * 5,
@@ -109,7 +109,7 @@ class MacosArmDispatchTests(unittest.TestCase):
         self.assertEqual(outcome.exit_code, 0)
         self.assertFalse(outcome.fallback)
         self.assertEqual(outcome.arm_status, "success")
-        self.assertEqual(downloaded, [("cyber-fishing/pica", 99, "pica-macos-arm64", "/tmp/out")])
+        self.assertEqual(downloaded, [("isitlive/pica", 99, "pica-macos-arm64", "/tmp/out")])
         self.assertEqual(client.cancelled, [])
 
     def test_queue_timeout_cancels_and_falls_back(self) -> None:

@@ -89,9 +89,9 @@ python3 scripts/pica-visual-check.py --build  # 12 场景桌面渲染、零重�
 
 | 指标 | 目标 | 当前实测与成因 | 跟踪 Issue |
 | --- | --- | --- | --- |
-| Green CST 内存密度 | ≤ 4.0 B/char | **7.718 B/source-byte**（10 MiB 语料 80.9 MB；500 表格 22.78；50 层嵌套 72.55）。根因在于每顶层块固定成本（根 `SumTree` 24.1 MB + 节点头 21.9 MB + packed block 34.9 MB），其中单换行空行块占顶层块数 44.4%（约 18.7 MB）。 | [#419](https://github.com/cyber-fishing/pica/issues/419) |
-| 桌面端真实物理内存与 100 万字对标基准 | 常规笔记 ≤ 180 MB；100 万字输入 P50 ≤ 6 ms | MacBook M5 含媒体会话实测物理内存曾达 **478 MB**；缺少 Rune 版 100 万字及真机对比 `quiet-md` 的完整基线，且存在无用 `HeightSumTree`、公式字体按线程重复加载、缺全进程缓存总上限、Mermaid 同步渲染 4 处热点。 | [#419](https://github.com/cyber-fishing/pica/issues/419) |
-| 极端 2.4 MB 单块连续编辑 | < 16 ms | 已修复 `process_emphasis` 二次遍历（单次编辑 1,791 ms → ~228 ms + 33 ms reparse），桌面层加了 64 KiB 超长单块快速视窗安全阀防卡顿，核心单块增量仍待进一步优化。 | [#419](https://github.com/cyber-fishing/pica/issues/419) |
+| Green CST 内存密度 | ≤ 4.0 B/char | **7.718 B/source-byte**（10 MiB 语料 80.9 MB；500 表格 22.78；50 层嵌套 72.55）。根因在于每顶层块固定成本（根 `SumTree` 24.1 MB + 节点头 21.9 MB + packed block 34.9 MB），其中单换行空行块占顶层块数 44.4%（约 18.7 MB）。 | [#419](https://github.com/isitlive/pica/issues/419) |
+| 桌面端真实物理内存与 100 万字对标基准 | 常规笔记 ≤ 180 MB；100 万字输入 P50 ≤ 6 ms | MacBook M5 含媒体会话实测物理内存曾达 **478 MB**；缺少 Rune 版 100 万字及真机对比 `quiet-md` 的完整基线，且存在无用 `HeightSumTree`、公式字体按线程重复加载、缺全进程缓存总上限、Mermaid 同步渲染 4 处热点。 | [#419](https://github.com/isitlive/pica/issues/419) |
+| 极端 2.4 MB 单块连续编辑 | < 16 ms | 已修复 `process_emphasis` 二次遍历（单次编辑 1,791 ms → ~228 ms + 33 ms reparse），桌面层加了 64 KiB 超长单块快速视窗安全阀防卡顿，核心单块增量仍待进一步优化。 | [#419](https://github.com/isitlive/pica/issues/419) |
 
 ---
 
@@ -101,10 +101,10 @@ python3 scripts/pica-visual-check.py --build  # 12 场景桌面渲染、零重�
 
 | 缺口方向 | 核心问题 | 对应 Issue |
 | --- | --- | --- |
-| **性能与内存** | 对比 `quiet-md` 建基准、压低 CST 到 ≤ 4 B/char、清理无用 `HeightSumTree`、共享公式字体、全进程缓存上限、Mermaid 后台化 | [#419](https://github.com/cyber-fishing/pica/issues/419) |
-| **CLI 与后台常驻** | 独立 `pica daemon`、Windows IPC 管道、统一 `--dry-run`/`--json`、`pica watch` 与已有标签复用 | [#420](https://github.com/cyber-fishing/pica/issues/420) |
-| **Rune 深度能力** | `Tracked`/`region` 局部刷新、`prewarm_gpu`/`on_ready`、PDF 可选复制层 `positioned_text`、`rune-highlights`、原生材质/打印/浮窗 | [#421](https://github.com/cyber-fishing/pica/issues/421) |
-| **插件解耦与生态** | 解耦核心内散落的官方插件分支、让 CLI 感知 `[plugins]`、建立插件指标/后台隔离熔断与三层沙箱协议 | [#422](https://github.com/cyber-fishing/pica/issues/422) |
-| **自定义语法与排版** | 线性时间自定义行内/块语法、保存前冲突检查器、自定义块盒模型与导出可读降级 | [#423](https://github.com/cyber-fishing/pica/issues/423) |
-| **名词解释与词库** | 独立本地词库目录、一键收录记笔记、Agent 日报 `pica glossary` 联动 | [#424](https://github.com/cyber-fishing/pica/issues/424) |
-| **Markdown Artifact 发布** | 设置页自定义 AI 输出提示词模板、`pica prompt` 注入、`pica artifact publish` 发布与修订对比 | [#425](https://github.com/cyber-fishing/pica/issues/425) |
+| **性能与内存** | 对比 `quiet-md` 建基准、压低 CST 到 ≤ 4 B/char、清理无用 `HeightSumTree`、共享公式字体、全进程缓存上限、Mermaid 后台化 | [#419](https://github.com/isitlive/pica/issues/419) |
+| **CLI 与后台常驻** | 独立 `pica daemon`、Windows IPC 管道、统一 `--dry-run`/`--json`、`pica watch` 与已有标签复用 | [#420](https://github.com/isitlive/pica/issues/420) |
+| **Rune 深度能力** | `Tracked`/`region` 局部刷新、`prewarm_gpu`/`on_ready`、PDF 可选复制层 `positioned_text`、`rune-highlights`、原生材质/打印/浮窗 | [#421](https://github.com/isitlive/pica/issues/421) |
+| **插件解耦与生态** | 解耦核心内散落的官方插件分支、让 CLI 感知 `[plugins]`、建立插件指标/后台隔离熔断与三层沙箱协议 | [#422](https://github.com/isitlive/pica/issues/422) |
+| **自定义语法与排版** | 线性时间自定义行内/块语法、保存前冲突检查器、自定义块盒模型与导出可读降级 | [#423](https://github.com/isitlive/pica/issues/423) |
+| **名词解释与词库** | 独立本地词库目录、一键收录记笔记、Agent 日报 `pica glossary` 联动 | [#424](https://github.com/isitlive/pica/issues/424) |
+| **Markdown Artifact 发布** | 设置页自定义 AI 输出提示词模板、`pica prompt` 注入、`pica artifact publish` 发布与修订对比 | [#425](https://github.com/isitlive/pica/issues/425) |

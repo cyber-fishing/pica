@@ -1,6 +1,6 @@
 # Pica 交互控件与语义动作总表（UI Action Matrix）
 
-> **自动生成 · 单一事实源**：本表直接由 `crates/pica-workbench/src/ui_mirror/catalog.rs` 确定性生成，并由 CI 零漂移校验守护（详见 [#598](https://github.com/cyber-fishing/pica/issues/598)）。
+> **自动生成 · 单一事实源**：本表直接由 `crates/pica-workbench/src/ui_mirror/catalog.rs` 确定性生成，并由 CI 零漂移校验守护（详见 [#598](https://github.com/isitlive/pica/issues/598)）。
 
 总计登记 **34** 个核心交互控件，覆盖全部 **8** 个固定区域（`SurfaceRegion`）。
 

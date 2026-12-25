@@ -2,15 +2,15 @@
 name: pica
 version: 1.1.1
 pica_version: "=1.1.1"
-repository: https://github.com/cyber-fishing/pica
+repository: https://github.com/isitlive/pica
 command_count: 34
 skill_fingerprint: "v1.1.1-fc9dc641e7a4f37b"
 description: "Pica v1.1.1 lossless-CST Markdown workbench: Copy-on-Write multi-agent editing, 3-way merge, unified in-editor review, and zero-mutation mock testing."
 ---
 
-# Pica Agent Skill (pinned to Pica v1.1.1 · https://github.com/cyber-fishing/pica)
+# Pica Agent Skill (pinned to Pica v1.1.1 · https://github.com/isitlive/pica)
 
-> **Version binding (`=1.1.1` · `v1.1.1-fc9dc641e7a4f37b` · https://github.com/cyber-fishing/pica):** This skill contract is generated directly by `pica v1.1.1` and is valid **only** for Pica `v1.1.1`.
+> **Version binding (`=1.1.1` · `v1.1.1-fc9dc641e7a4f37b` · https://github.com/isitlive/pica):** This skill contract is generated directly by `pica v1.1.1` and is valid **only** for Pica `v1.1.1`.
 
 ## 0. Mandatory Version Parity Check & Self-Update
 
@@ -18,8 +18,8 @@ description: "Pica v1.1.1 lossless-CST Markdown workbench: Copy-on-Write multi-a
 pica skill --expect-version 1.1.1 --json   # Step 0: fail fast if installed CLI != v1.1.1
 ```
 
-- **Skill older than installed Pica**: reinstall from https://github.com/cyber-fishing/pica via `npx skills add cyber-fishing/pica` or `pica skill --install <skill-dir>`.
-- **Installed Pica older than skill (or missing)**: upgrade from https://github.com/cyber-fishing/pica/releases/latest (macOS: `brew upgrade --cask pica` or `curl -fsSL https://cyber-fishing.github.io/pica/install-macos.sh | bash`).
+- **Skill older than installed Pica**: reinstall from https://github.com/isitlive/pica via `npx skills add isitlive/pica` or `pica skill --install <skill-dir>`.
+- **Installed Pica older than skill (or missing)**: upgrade from https://github.com/isitlive/pica/releases/latest (macOS: `brew upgrade --cask pica` or `curl -fsSL https://isitlive.github.io/pica/install-macos.sh | bash`).
 
 Use Pica through injected semantic operations rather than hand-crafting ad-hoc file mutations or guessing CLI flags.
 

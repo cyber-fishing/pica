@@ -185,7 +185,7 @@ impl CliError {
             obj.insert(
                 "reinstall_skill".to_owned(),
                 serde_json::json!([
-                    "npx skills add cyber-fishing/pica",
+                    "npx skills add isitlive/pica",
                     "pica skill --install <skill-dir>",
                 ]),
             );
@@ -194,7 +194,7 @@ impl CliError {
                 serde_json::json!({
                     "releases_url": PICA_RELEASES_URL,
                     "macos_homebrew": "brew upgrade --cask pica",
-                    "macos_script": "curl -fsSL https://cyber-fishing.github.io/pica/install-macos.sh | bash",
+                    "macos_script": "curl -fsSL https://isitlive.github.io/pica/install-macos.sh | bash",
                 }),
             );
         }
@@ -206,10 +206,10 @@ impl CliError {
 }
 
 /// Canonical GitHub repository URL for Pica.
-pub(crate) const PICA_REPOSITORY_URL: &str = "https://github.com/cyber-fishing/pica";
+pub(crate) const PICA_REPOSITORY_URL: &str = "https://github.com/isitlive/pica";
 
 /// Canonical latest-release download URL for Pica.
-pub(crate) const PICA_RELEASES_URL: &str = "https://github.com/cyber-fishing/pica/releases/latest";
+pub(crate) const PICA_RELEASES_URL: &str = "https://github.com/isitlive/pica/releases/latest";
 
 fn parse_semver_core(raw: &str) -> Option<(u64, u64, u64, bool)> {
     let trimmed = raw.trim().trim_start_matches('=').trim_start_matches('v');
@@ -239,13 +239,13 @@ fn skill_mismatch_direction(expected: &str, actual: &str) -> &'static str {
 fn skill_mismatch_hint(expected: &str, actual: &str) -> String {
     match skill_mismatch_direction(expected, actual) {
         "skill_outdated" => format!(
-            "Your skill (v{expected}) is older than installed Pica v{actual}. Reinstall the skill from {PICA_REPOSITORY_URL} via `npx skills add cyber-fishing/pica` or overwrite locally with `pica skill --install <skill-dir>` (or run `pica skill`)."
+            "Your skill (v{expected}) is older than installed Pica v{actual}. Reinstall the skill from {PICA_REPOSITORY_URL} via `npx skills add isitlive/pica` or overwrite locally with `pica skill --install <skill-dir>` (or run `pica skill`)."
         ),
         "binary_outdated" => format!(
-            "Installed Pica (v{actual}) is older than the skill (v{expected}). Upgrade Pica at {PICA_RELEASES_URL} (macOS: `brew upgrade --cask pica` or `curl -fsSL https://cyber-fishing.github.io/pica/install-macos.sh | bash`), or refresh the skill to match local v{actual} with `pica skill --install <skill-dir>`."
+            "Installed Pica (v{actual}) is older than the skill (v{expected}). Upgrade Pica at {PICA_RELEASES_URL} (macOS: `brew upgrade --cask pica` or `curl -fsSL https://isitlive.github.io/pica/install-macos.sh | bash`), or refresh the skill to match local v{actual} with `pica skill --install <skill-dir>`."
         ),
         _ => format!(
-            "Skill version ({expected}) does not match installed Pica v{actual}. Reinstall the skill from {PICA_REPOSITORY_URL} (`npx skills add cyber-fishing/pica` or `pica skill --install <skill-dir>`) or upgrade Pica at {PICA_RELEASES_URL}."
+            "Skill version ({expected}) does not match installed Pica v{actual}. Reinstall the skill from {PICA_REPOSITORY_URL} (`npx skills add isitlive/pica` or `pica skill --install <skill-dir>`) or upgrade Pica at {PICA_RELEASES_URL}."
         ),
     }
 }
@@ -274,7 +274,7 @@ fn hint_for_code(code: &str) -> Option<String> {
             "Pass `--workspace <DIR>` matching the open workspace, or pass `--headless` for disk-only execution.".to_owned(),
         ),
         "SKILL_VERSION_MISMATCH" => Some(format!(
-            "Reinstall the skill from {PICA_REPOSITORY_URL} (`npx skills add cyber-fishing/pica` or `pica skill --install <skill-dir>`) or upgrade Pica at {PICA_RELEASES_URL}."
+            "Reinstall the skill from {PICA_REPOSITORY_URL} (`npx skills add isitlive/pica` or `pica skill --install <skill-dir>`) or upgrade Pica at {PICA_RELEASES_URL}."
         )),
         "SINGLE_FILE_DISALLOWED" | "PATH_OUTSIDE_WORKSPACE" => Some(
             "Pass `--workspace <DIR>` pointing to a folder workspace containing the note.".to_owned(),

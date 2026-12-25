@@ -39,8 +39,8 @@ class RenderHomebrewCaskTests(unittest.TestCase):
             self.assertIn('run "/usr/bin/xattr"', rb)
             self.assertIn('"{{appdir}}/Pica.app"', rb)
             self.assertIn("must_succeed: false", rb)
-            self.assertIn('uninstall quit: "io.github.cyber-fishing.pica"', rb)
-            self.assertIn("~/Library/Preferences/io.github.cyber-fishing.pica.plist", rb)
+            self.assertIn('uninstall quit: "io.github.isitlive.pica"', rb)
+            self.assertIn("~/Library/Preferences/io.github.isitlive.pica.plist", rb)
             self.assertIn("Pica.app/Contents/MacOS/pica", rb)
             # Ensure none of the deprecated Homebrew 7.x stanzas or legacy plist IDs creep back in.
             self.assertNotIn("verified:", rb)
