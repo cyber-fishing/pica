@@ -402,8 +402,8 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
                 modality_changed = w
                     .input_modality
                     .sync_modifiers(tx.key_modifier_state(), tx.mods());
+                modality_changed |= w.input_modality.on_window_focus(focused);
                 if focused {
-                    w.input_modality.request_os_probe();
                     w.caret_activity_at = now;
                     w.caret_blink_visible = true;
                     if has_ws && w.sub.session_mode.is_workspace() {
@@ -411,7 +411,6 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
                     }
                     tx.wake_at(now + 0.55);
                 } else {
-                    modality_changed |= w.input_modality.sync_shift(false);
                     w.ime_indicator_visible_until = None;
                     w.caret_blink_visible = true;
                     w.file_menu_open = false;

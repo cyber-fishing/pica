@@ -137,7 +137,7 @@ cargo build --locked --release -p pica-desktop -p pica-cli
 
 ## 一套引擎，而不是五套实现
 
-Pica 的 19 个 Workspace Crate 保持严格单向依赖。首页只保留最重要的边界：
+Pica 的 20 个 Workspace Crate 保持严格单向依赖。首页只保留最重要的边界：
 
 | 层 | 模块 | 职责 |
 | --- | --- | --- |
@@ -147,14 +147,14 @@ Pica 的 19 个 Workspace Crate 保持严格单向依赖。首页只保留最重
 | Agent 控制面 | `pica-cli` · `pica-ipc` · `pica-mcp` | CLI、进程间通信与语义事务；`pica-mcp` 不是对外 MCP JSON-RPC 服务端 |
 | 原生桌面 | `pica-ui` · `pica-desktop` | 唯一的 Rune GPU 宿主，直接渲染文档与异步富媒体组件 |
 
-架构约束由测试和脚本机械守护：全 Workspace 禁止 `unsafe`，禁止第二套 Markdown 解析器，增量解析必须与全量解析等价，仅桌面层允许链接 Rune。性能实测与当前未达标项公开记录在[核心契约](docs/core-contract.zh-CN.md)和[内存基线](docs/memory-baseline.zh-CN.md)。
+架构约束由测试和脚本机械守护：除单一隔离的平台输入源叶子 Crate `pica-input-source` 外，其余 19 个 Crate 均强制禁止 `unsafe`；禁止第二套 Markdown 解析器，增量解析必须与全量解析等价，仅桌面层允许链接 Rune。性能实测与当前未达标项公开记录在[核心契约](docs/core-contract.zh-CN.md)和[内存基线](docs/memory-baseline.zh-CN.md)。
 
 ## 文档导航
 
 | 我想了解… | 文档 |
 | --- | --- |
 | 当前有哪些能力、哪些仍有限制 | [能力状态清单](docs/feature-status.zh-CN.md) · [v1.1.0 发布说明](docs/releases/v1.1.0.md) |
-| 整体设计与 19-Crate 依赖边界 | [技术设计索引](docs/README.md) · [系统架构](docs/architecture.zh-CN.md) |
+| 整体设计与 20-Crate 依赖边界 | [技术设计索引](docs/README.md) · [系统架构](docs/architecture.zh-CN.md) |
 | 无损 CST、核心语法覆盖清单与诊断 | [Markdown 前端](docs/markdown-frontend.zh-CN.md) · [核心语法覆盖清单](docs/covered-grammar-manifest.zh-CN.md) |
 | 如何接入终端 Agent | [Pica Skill](skills/pica/SKILL.md) · [命令参考](skills/pica/references/commands.md) |
 | 规范 UI 控件矩阵与自动化审计 | [规范 UI 控件矩阵](docs/ui-action-matrix.zh-CN.md) · [UI 审计指南](docs/ui-audit.zh-CN.md) |

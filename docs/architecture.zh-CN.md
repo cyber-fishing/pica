@@ -1,6 +1,6 @@
 # Pica 系统架构设计
 
-> 基线：2026-12-11（`main` 分支，纯 Rune 桌面宿主 + 19 个单向分层 Crate）。
+> 基线：2026-12-11（`main` 分支，纯 Rune 桌面宿主 + 20 个单向分层 Crate）。
 > 本文是 Pica 端到端技术架构说明，涵盖核心文本与语法引擎、工作区与安全持久化、无 UI 依赖工作台核心、Rune GPU 桌面宿主、统一媒体库、嵌入式去重备份、多格式导出与 CLI-First 控制面。
 
 ---
@@ -14,11 +14,11 @@ Pica 是一个面向长期写作、技术笔记与 AI 协作的本地原生 Mark
 3. **纯粹的笔记目录**：导入的图片、音频与视频统一隐藏收纳在工作区 `.pica-assets/{images,audio,video}/` 并按 SHA-256 唯一溯源；用户看到的目录只剩干净的笔记文件；内置默认开启的 `pica-sync` 内容寻址备份取代繁琐的 Git 面板（网页发布仍在内部走 Git）。
 4. **Rune GPU 原生桌面与克制信息层级**：不使用 Electron、Tauri、WebView 或 GPUI。界面坚持「唯一信息源」原则——紧凑键盘启动器、三层表面层级（窗口壳 / 圆角文档舞台 / 浮层）、单一模式切换（`源码 | 实时预览 | 只读`）、按任务粒度分层的三层通知体系。
 5. **CLI-First，而非强制常驻 MCP**：用单一 `pica` 命令行配合一份 `skills/pica/SKILL.md` 服务脚本与外部 AI Agent；桌面在线时优先直连本地 IPC 操作内存 `Rope`，默认 `inline-review` 行内审阅不污染磁盘，离线自动回退无头 CST 模式。
-6. **编译期强边界与零 `unsafe`**：19 个 Crate 形成严格单向依赖图，全工作区 `unsafe_code = "forbid"`，仅 `pica-ui` 与 `pica-desktop` 链接 Rune，核心与 `pica-workbench` 完全无 UI 依赖、可纯 Rust 无头回归。
+6. **编译期强边界与受控 `unsafe` 隔离**：20 个 Crate 形成严格单向依赖图；除零第三方依赖的平台输入源叶子 Crate `pica-input-source`（仅限 `macos`/`windows` 公开 OS API FFI）外，其余 19 个 Crate 保持 `unsafe_code = "forbid"`，仅 `pica-ui` 与 `pica-desktop` 链接 Rune，核心与 `pica-workbench` 完全无 UI 依赖、可纯 Rust 无头回归。
 
 ---
 
-## 2. 19-Crate 单向分层与数据流
+## 2. 20-Crate 单向分层与数据流
 
 ```text
 用户键盘 / 鼠标 / IME / 触控板                AI Agent / 终端脚本（pica CLI + Skill）
@@ -55,7 +55,7 @@ pica-ui + pica-desktop（唯一 Rune GPU 桌面宿主）
   └─ 三层粒度通知（顶部中上方胶囊 / 右下角长耗时进度与告警 / 紧凑带执行方任务中心）
 ```
 
-### 全部 19 个 Crate 职责速览
+### 全部 20 个 Crate 职责速览
 
 | 分层 | Crate | 职责 |
 | --- | --- | --- |
@@ -73,6 +73,7 @@ pica-ui + pica-desktop（唯一 Rune GPU 桌面宿主）
 | | `pica-ipc` | 本机当前用户 Unix Socket 单实例与 CLI 控制面传输协议（v2，长度前缀 JSON） |
 | | `pica-pdf` | 纯 Rust `hayro` 只读 PDF 解析、页面几何、文本提取与按需光栅化 |
 | | `pica-media` | 基于文件头魔数的图片/SVG/音频/视频类型与尺寸探测、大小上限校验 |
+| | `pica-input-source` | 单一隔离的零依赖原生输入源叶子 Crate（`macOS` TIS / `Windows` IMM32 低延迟感知与跨平台分类） |
 | **语义控制与无 UI 应用层** | `pica-mcp` | 嵌入式语义文档/工作区操作内核（按原序多模态读取、章节/表格/Frontmatter 原子编辑、审阅提案队列与乐观锁） |
 | | `pica-cli` | 统一 `pica` 命令行工具，支持 Live-first IPC、离线无头 CST 回退和通过 `pica-github` 进行版本检查 |
 | | `pica-workbench` | 零 UI 依赖工作台状态（标签、导航历史、16 个官方插件门控、任务注册表与 `TaskActor`、封闭 `ActionRegistry`、`locales/ui.yml` 双语包） |

@@ -1,6 +1,6 @@
 # Pica 架构治理记录
 
-> 基线：2026-12-11（`main` 的 `a2e5b4e`，19 个 Workspace Crate，纯 Rune 桌面宿主）。
+> 基线：2026-12-11（`main` 的 `a2e5b4e`，20 个 Workspace Crate，纯 Rune 桌面宿主）。
 
 本文记录 **Pica 代码库的模块所有权、改动入口速查表与编译期/自动化治理机制**，确保团队与 AI 协作时「每份状态只有一个主人、每类改动只落在一个正确的位置」。
 
@@ -42,8 +42,8 @@
 
 ## 3. 自动化治理防线
 
-1. **依赖图红线**：`scripts/check-boundaries.sh`（调用 `scripts/check-workspace-dependencies.py`）对 19 个 Crate 的完整 Cargo 解析图做检查——零 GPUI、零外部 Markdown 解析器、零 MPL-2.0 传递依赖、仅 `{pica-desktop, pica-ui}` 链接 Rune、新增 Crate 必须在白名单显式登记。
-2. **语言安全与静态检查**：Workspace 级 `unsafe_code = "forbid"`、`missing_docs`、`clippy -D warnings`（生产代码禁止 `unwrap` / `expect` / `panic` / `todo` / `dbg!`），并强制通过 `pica-ui --no-default-features`。
+1. **依赖图红线**：`scripts/check-boundaries.sh`（调用 `scripts/check-workspace-dependencies.py`）对 20 个 Crate 的完整 Cargo 解析图做检查——零 GPUI、零外部 Markdown 解析器、零 MPL-2.0 传递依赖、仅 `{pica-desktop, pica-ui}` 链接 Rune、新增 Crate 必须在白名单显式登记。
+2. **语言安全与静态检查**：除单一隔离的零依赖叶子 Crate `pica-input-source`（`unsafe_code = "deny"`）外，其余 19 个 Crate 保持 `unsafe_code = "forbid"`；全仓启用 `missing_docs`、`clippy -D warnings`（生产代码禁止 `unwrap` / `expect` / `panic` / `todo` / `dbg!`），并强制通过 `pica-ui --no-default-features`。
 3. **代码预算与卫生机械守卫（`scripts/check-file-budget.py` + `scripts/file-budget-ratchet.json`，已接入 `scripts/check.sh`）**：
    - **禁止模块级 `allow(dead_code)`**：扫描 `crates/*/src/**/*.rs` 与 `apps/*/src/**/*.rs`（不含独立测试文件），严禁 `#![allow(dead_code)]` 或挂在 `mod` 声明上的 `#[allow(dead_code)]` / `#[cfg_attr(..., allow(dead_code))]`；对零星局部项级 `allow(dead_code)` 通过 `max_item_allow_dead_code` 实行单调下降棘轮。
    - **生产文件行数棘轮（700 行预算）**：新建生产 `.rs` 文件不得超过 **700 行**（排除 `*_tests.rs` / `tests.rs` / `tests/**` / `layout_audit/**` / `test_support.rs` 等测试文件及 `plugin_contract_gen.rs`、`entities_table.rs` 自动生成表）；存量超标文件在 `scripts/file-budget-ratchet.json` 登记精确上限，只允许下降收敛，禁止膨胀（`--update-ratchet` 默认仅收紧与清理，不放宽）。
