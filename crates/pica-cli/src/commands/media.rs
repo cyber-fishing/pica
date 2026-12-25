@@ -150,15 +150,19 @@ fn run_gc(
             write_line(
                 out,
                 &format!(
-                    "{verb} {} unreferenced media files ({} bytes), kept {} (skipped recent: {}).",
+                    "{verb} {} unreferenced media files ({} bytes), kept {} (skipped recent: {}, skipped changed: {}).",
                     report.removed_files,
                     report.reclaimed_bytes,
                     report.kept_files,
-                    report.skipped_recent
+                    report.skipped_recent,
+                    report.skipped_changed
                 ),
             )?;
             for path in &report.removed_paths {
                 write_line(out, &format!("  - {path}"))?;
+            }
+            for path in &report.skipped_paths {
+                write_line(out, &format!("  ~ skipped (changed): {path}"))?;
             }
         }
     }

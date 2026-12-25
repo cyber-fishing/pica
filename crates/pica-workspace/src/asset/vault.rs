@@ -13,9 +13,14 @@
 //!     └── ledger.json           (unique SHA-256 provenance + optional publish URLs)
 //! ```
 
+mod gc;
 mod ledger;
 
-use std::collections::{BTreeMap, BTreeSet};
+#[cfg(test)]
+pub(super) use self::gc::gc_with_trash;
+pub use self::gc::{MediaGcReport, gc_media_vault, media_gc_due};
+
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -269,23 +274,6 @@ pub struct MediaVaultReport {
     pub items: Vec<VaultAssetStatus>,
 }
 
-/// Summary returned by [`gc_media_vault`].
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MediaGcReport {
-    /// Whether this run only previewed removals without deleting files.
-    pub dry_run: bool,
-    /// Number of orphan files deleted (or eligible in dry-run).
-    pub removed_files: usize,
-    /// Total bytes reclaimed (or reclaimable in dry-run).
-    pub reclaimed_bytes: u64,
-    /// Unreferenced files skipped because they were newer than `min_age_secs`.
-    pub skipped_recent: usize,
-    /// Remaining live media files in the vault.
-    pub kept_files: usize,
-    /// Workspace-relative paths removed (or eligible in dry-run).
-    pub removed_paths: Vec<String>,
-}
-
 /// Scans the workspace's Markdown corpus via the lossless `pica-markdown` CST
 /// (zero regex!) and cross-references every managed file in `vault_dir`
 /// (`images/`, `audio/`, `video/`, plus any legacy top-level media) against
@@ -304,8 +292,14 @@ pub fn scan_media_vault(
     vault_dir: &str,
     open_documents: &[(WorkspacePath, String)],
 ) -> Result<MediaVaultReport, WorkspaceError> {
-    let (report, _unreadable) =
-        scan_media_vault_internal(workspace_root, config, vault_dir, open_documents, true)?;
+    let (report, _unreadable) = scan_media_vault_internal(
+        workspace_root,
+        config,
+        vault_dir,
+        open_documents,
+        true,
+        false,
+    )?;
     Ok(report)
 }
 
@@ -315,6 +309,7 @@ fn scan_media_vault_internal(
     vault_dir: &str,
     open_documents: &[(WorkspacePath, String)],
     update_ledger: bool,
+    rehash_orphans: bool,
 ) -> Result<(MediaVaultReport, Vec<String>), WorkspaceError> {
     let root = std::fs::canonicalize(workspace_root)
         .map_err(|error| WorkspaceError::from_io(workspace_root, error))?;
@@ -373,6 +368,7 @@ fn scan_media_vault_internal(
     // seconds and must not hold up an unrelated paste or import.
     let (ledger, check) = AssetLedger::load_for_update(&vault_abs)?;
     let mut changes = Vec::new();
+    let mut stale_ids = Vec::new();
     disk_files.sort_by(|a, b| a.0.cmp(&b.0));
     let by_path: BTreeMap<_, _> = ledger
         .entries
@@ -381,12 +377,36 @@ fn scan_media_vault_internal(
         .collect();
 
     for (rel_path, abs_path, bytes, modified_secs) in disk_files {
+        let refs: Vec<String> = referenced
+            .remove(&rel_path)
+            .map(|set| set.into_iter().collect())
+            .unwrap_or_default();
+        let is_orphan = refs.is_empty();
+
         let provenance = if let Some(&existing) = by_path.get(rel_path.as_str()) {
             let mut updated = existing.clone();
-            if updated.bytes != bytes {
-                updated.bytes = bytes;
-                if update_ledger {
-                    changes.push(updated.clone());
+            let needs_rehash = updated.bytes != bytes || (rehash_orphans && is_orphan);
+            if needs_rehash {
+                let fresh_id = match hash_file_sha256(&abs_path) {
+                    Ok(digest) => Some(format!("sha256:{digest}")),
+                    Err(err) if rehash_orphans && err.kind() == std::io::ErrorKind::NotFound => {
+                        continue;
+                    }
+                    Err(err) => return Err(WorkspaceError::from_io(&abs_path, err)),
+                };
+                if let Some(fresh_id) = fresh_id {
+                    let id_changed = updated.asset_id != fresh_id;
+                    let bytes_changed = updated.bytes != bytes;
+                    if id_changed {
+                        stale_ids.push(updated.asset_id.clone());
+                        updated.asset_id = fresh_id;
+                    }
+                    if bytes_changed {
+                        updated.bytes = bytes;
+                    }
+                    if update_ledger && (id_changed || bytes_changed) {
+                        changes.push(updated.clone());
+                    }
                 }
             }
             updated
@@ -403,9 +423,7 @@ fn scan_media_vault_internal(
                 imported_at_secs: modified_secs,
                 origin: AssetOrigin::Discovered,
                 original_name: None,
-                first_inserted_in: referenced
-                    .get(&rel_path)
-                    .and_then(|notes| notes.iter().next().cloned()),
+                first_inserted_in: refs.first().cloned(),
                 public_urls: BTreeMap::new(),
             };
             if update_ledger {
@@ -413,12 +431,6 @@ fn scan_media_vault_internal(
             }
             discovered
         };
-
-        let refs: Vec<String> = referenced
-            .remove(&rel_path)
-            .map(|set| set.into_iter().collect())
-            .unwrap_or_default();
-        let is_orphan = refs.is_empty();
 
         report.total_assets += 1;
         report.total_bytes = report.total_bytes.saturating_add(bytes);
@@ -455,144 +467,19 @@ fn scan_media_vault_internal(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut ledger = ledger;
+        for id in stale_ids {
+            ledger.entries.remove(&id);
+        }
         for record in changes {
+            ledger.entries.retain(|id, entry| {
+                entry.relative_path != record.relative_path || id == &record.asset_id
+            });
             ledger.upsert(record);
         }
         check.save(&ledger)?;
     }
 
     Ok((report, unreadable_notes))
-}
-
-/// Garbage-collects unreferenced orphan media files from `vault_dir` that are
-/// older than `min_age_secs`, and compacts `ledger.json` atomically.
-///
-/// - Automatic background GC passes `min_age_secs = DEFAULT_AUTO_GC_GRACE_SECS` (24h).
-/// - User-initiated manual GC passes `min_age_secs = 0` (while still protecting
-///   any assets referenced by unsaved `open_documents`).
-///
-/// # Errors
-///
-/// Returns [`WorkspaceError`] when scanning or removing files fails.
-pub fn gc_media_vault(
-    workspace_root: &Path,
-    config: &WorkspaceConfig,
-    vault_dir: &str,
-    open_documents: &[(WorkspacePath, String)],
-    min_age_secs: u64,
-    dry_run: bool,
-) -> Result<MediaGcReport, WorkspaceError> {
-    gc_with_trash(
-        workspace_root,
-        config,
-        vault_dir,
-        open_documents,
-        min_age_secs,
-        dry_run,
-        |path| trash::delete(path).map_err(std::io::Error::other),
-    )
-}
-
-pub(super) fn gc_with_trash(
-    workspace_root: &Path,
-    config: &WorkspaceConfig,
-    vault_dir: &str,
-    open_documents: &[(WorkspacePath, String)],
-    min_age_secs: u64,
-    dry_run: bool,
-    move_to_trash: impl Fn(&Path) -> std::io::Result<()>,
-) -> Result<MediaGcReport, WorkspaceError> {
-    let (report, unreadable_notes) =
-        scan_media_vault_internal(workspace_root, config, vault_dir, open_documents, !dry_run)?;
-    let root = std::fs::canonicalize(workspace_root)
-        .map_err(|error| WorkspaceError::from_io(workspace_root, error))?;
-    if !unreadable_notes.is_empty() {
-        return Err(WorkspaceError::from_io(
-            root.join(&unreadable_notes[0]),
-            std::io::Error::other(format!(
-                "refusing media vault GC because {} Markdown note(s) could not be read",
-                unreadable_notes.len()
-            )),
-        ));
-    }
-    let vault_path = sandbox::resolve(&root, vault_dir)?;
-    let vault_abs = sandbox::check_real(&root, &vault_path, Path::new(vault_path.as_str()))?;
-    let now_secs = now_unix_secs();
-
-    let mut gc = MediaGcReport {
-        dry_run,
-        ..MediaGcReport::default()
-    };
-    let mut removed_ids = BTreeSet::new();
-
-    for item in &report.items {
-        if !item.referenced_by.is_empty() {
-            gc.kept_files += 1;
-            continue;
-        }
-        let age_secs = now_secs.saturating_sub(item.modified_secs);
-        if min_age_secs > 0 && age_secs < min_age_secs {
-            gc.skipped_recent += 1;
-            gc.kept_files += 1;
-            continue;
-        }
-        if !dry_run {
-            let target_wp = sandbox::resolve(&root, &item.provenance.relative_path)?;
-            let real = sandbox::check_real(&root, &target_wp, Path::new(target_wp.as_str()))?;
-            // Never permanently unlink on a failed Trash operation. A moved
-            // or replaced file must survive a stale background scan.
-            if real != root.join(target_wp.as_str())
-                || !real.starts_with(&vault_abs)
-                || !real.is_file()
-                || !hash_file_sha256(&real).is_ok_and(|digest| {
-                    item.provenance.asset_id.strip_prefix("sha256:") == Some(digest.as_str())
-                })
-            {
-                return Err(WorkspaceError::DiskChanged { path: real });
-            }
-            move_to_trash(&real).map_err(|error| WorkspaceError::from_io(&real, error))?;
-        }
-        removed_ids.insert(item.provenance.asset_id.clone());
-        gc.removed_files += 1;
-        gc.reclaimed_bytes = gc.reclaimed_bytes.saturating_add(item.provenance.bytes);
-        gc.removed_paths.push(item.provenance.relative_path.clone());
-    }
-
-    if !dry_run && vault_abs.is_dir() && !removed_ids.is_empty() {
-        let _guard = ledger_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (mut ledger, check) = AssetLedger::load_for_update(&vault_abs)?;
-        ledger.entries.retain(|id, entry| {
-            !removed_ids.contains(id)
-                || root.join(&entry.relative_path).try_exists().unwrap_or(true)
-        });
-        check.save(&ledger)?;
-    }
-
-    Ok(gc)
-}
-
-/// Cheap startup check. Leave the Markdown corpus untouched if there is
-/// no asset old enough to leave the automatic cleanup grace period.
-///
-/// # Errors
-///
-/// Returns a workspace error if the vault directory cannot be resolved.
-pub fn media_gc_due(
-    workspace_root: &Path,
-    vault_dir: &str,
-    min_age_secs: u64,
-) -> Result<bool, WorkspaceError> {
-    let root = std::fs::canonicalize(workspace_root)
-        .map_err(|err| WorkspaceError::from_io(workspace_root, err))?;
-    let vault = sandbox::resolve(&root, vault_dir)?;
-    let dir = sandbox::check_real(&root, &vault, Path::new(vault.as_str()))?;
-    let now = now_unix_secs();
-    Ok(dir == root.join(vault.as_str())
-        && visit_vault_files(&root, &dir, &mut |_, _, _, modified| {
-            now.saturating_sub(modified) >= min_age_secs
-        }))
 }
 
 /// Stop at the first entry for which the visitor returns true.

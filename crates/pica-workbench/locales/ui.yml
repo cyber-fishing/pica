@@ -6075,9 +6075,18 @@ media_vault:
   gc_toast_cleaned:
     en: "Cleaned %{count} unreferenced media files (reclaimed %{size})."
     zh-CN: "已清理 %{count} 个未引用媒体文件，释放 %{size}。"
+  gc_toast_partial:
+    en: "Cleaned %{count} unreferenced media files (%{size}); skipped %{skipped} file(s) modified during cleanup."
+    zh-CN: "已清理 %{count} 个未引用媒体文件（释放 %{size}），跳过 %{skipped} 个清理期间变更的文件。"
+  gc_toast_skipped_only:
+    en: "Skipped %{skipped} media file(s) that changed on disk during cleanup. Try again once syncing finishes."
+    zh-CN: "跳过 %{skipped} 个清理期间在磁盘上发生变更的文件，请在同步完成后重试。"
   gc_toast_none:
     en: "Media vault is already clean — no unreferenced files found."
     zh-CN: "媒体资源库很干净，没有未引用的媒体文件。"
+  gc_toast_failed:
+    en: "Media cleanup failed: %{detail}"
+    zh-CN: "清理未使用媒体失败：%{detail}"
   kind_images:
     en: "Images (images/)"
     zh-CN: "图片（images/）"
