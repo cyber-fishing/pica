@@ -15,9 +15,7 @@ use crate::input_modality_probe::{
 };
 use crate::state::WorkbenchRead as _;
 use crate::test_support::TestWorkbench;
-use crate::view::{
-    EDITOR_CARET, EDITOR_CARET_MODALITY, EDITOR_CARET_TOP_CAP, EDITOR_IME_CORNER_KEY, EDITOR_KEY,
-};
+use crate::view::{EDITOR_CARET, EDITOR_CARET_MODALITY, EDITOR_IME_CORNER_KEY, EDITOR_KEY};
 
 #[test]
 fn preedit_caret_resolution_tracks_growing_pinyin_even_with_zero_cursor() {
@@ -183,20 +181,35 @@ fn pinyin_preedit_advances_caret_with_zero_cursor_and_renders_visible_modality_b
                 .and_then(|e| e.text)
         };
 
-    // Initial state on focus renders thickened caret (2.6pt) with steady readable `EN` bottom flag
-    // and status-bar modality readout (zero horizontal reflow!).
+    let assert_above_and_centered = |rt: &crate::test_support::TestRuntime, stage: &str| {
+        let caret = rt.element_rect(EDITOR_CARET);
+        let badge = rt.element_rect(EDITOR_CARET_MODALITY);
+        assert!(
+            badge[1] < caret[1] && badge[1] + badge[3] <= caret[1] + 1.5,
+            "{stage}: modality badge must sit strictly above caret (never below): caret={caret:?}, badge={badge:?}"
+        );
+        let caret_cx = caret[0] + caret[2] * 0.5;
+        assert!(
+            ((badge[0] + badge[2] * 0.5) - caret_cx).abs() < 0.5,
+            "{stage}: modality badge must stay centered horizontally on caret shaft: caret={caret:?}, badge={badge:?}"
+        );
+        assert!(
+            !rt.has_key("editor-caret-top-cap"),
+            "{stage}: legacy separate top-cap element must not exist"
+        );
+    };
+
+    // Initial state on focus renders thickened caret (2.6pt) with steady readable `en` badge
+    // above the caret shaft and status-bar modality readout (zero horizontal reflow!).
     let init_caret = rt.element_rect(EDITOR_CARET);
-    let init_top = rt.element_rect(EDITOR_CARET_TOP_CAP);
-    let init_bot = rt.element_rect(EDITOR_CARET_MODALITY);
     assert_eq!(
         rt.element(EDITOR_CARET_MODALITY).label.as_deref(),
         Some("en")
     );
     assert_eq!(
         caret_text_in(&rt, EDITOR_CARET_MODALITY).as_deref(),
-        Some("EN")
+        Some("en")
     );
-    assert_eq!(caret_text_in(&rt, EDITOR_CARET_TOP_CAP), None);
     assert_eq!(
         rt.element("status-input-modality").text.as_deref(),
         Some("en")
@@ -205,22 +218,13 @@ fn pinyin_preedit_advances_caret_with_zero_cursor_and_renders_visible_modality_b
         (init_caret[2] - 2.6).abs() < 0.05,
         "en caret={init_caret:?}"
     );
-    assert!(
-        init_top[1] < init_caret[1] && init_bot[1] + init_bot[3] > init_caret[1] + init_caret[3],
-        "top/bottom tabs must cap the top and bottom tips of the caret shaft: caret={init_caret:?}, top={init_top:?}, bot={init_bot:?}"
-    );
-    let caret_cx = init_caret[0] + init_caret[2] * 0.5;
-    assert!(
-        ((init_top[0] + init_top[2] * 0.5) - caret_cx).abs() < 0.5
-            && ((init_bot[0] + init_bot[2] * 0.5) - caret_cx).abs() < 0.5,
-        "top/bottom tabs must stay centered horizontally on the caret shaft"
-    );
+    assert_above_and_centered(&rt, "initial-en");
 
     let x_before = init_caret[0];
 
     // Step 1: OS IME emits `Some((0, 0))` while Pinyin grows (`n` -> `ni'hao` -> `ni'hao'shi'jie`).
     // Caret MUST move forward on every keystroke instead of staying frozen on the left,
-    // and bottom badge collapses to a sleek anchor bar so it never crowds Pinyin text!
+    // and the above-caret badge collapses to a sleek cap so it never crowds Pinyin text!
     rt.ime(Ime::Preedit("n".to_owned(), Some((0, 0)), Vec::new()));
     rt.step();
     let x_n = rt.element_rect(EDITOR_CARET)[0];
@@ -235,8 +239,9 @@ fn pinyin_preedit_advances_caret_with_zero_cursor_and_renders_visible_modality_b
     assert_eq!(caret_text_in(&rt, EDITOR_CARET_MODALITY), None);
     assert!(
         rt.element_rect(EDITOR_CARET_MODALITY)[3] < 5.0,
-        "composing bottom tab must collapse into slim non-crowding anchor bar"
+        "composing above-caret cap must collapse into slim non-crowding bar"
     );
+    assert_above_and_centered(&rt, "composing-n");
 
     rt.ime(Ime::Preedit(
         "ni'hao".to_owned(),
@@ -262,7 +267,7 @@ fn pinyin_preedit_advances_caret_with_zero_cursor_and_renders_visible_modality_b
         "caret must keep advancing as Pinyin segments grow: nihao={x_nihao}, long={x_long}"
     );
 
-    // Step 2: Uppercase Pinyin raises readable `⇧` top flag while keeping bottom anchor slim.
+    // Step 2: Uppercase Pinyin shows readable `⇧A` above the caret.
     rt.ime(Ime::Preedit("Pica".to_owned(), Some((4, 4)), Vec::new()));
     rt.step();
     assert_eq!(
@@ -270,15 +275,12 @@ fn pinyin_preedit_advances_caret_with_zero_cursor_and_renders_visible_modality_b
         Some("⇧A")
     );
     assert_eq!(
-        caret_text_in(&rt, EDITOR_CARET_TOP_CAP).as_deref(),
-        Some("⇧")
+        caret_text_in(&rt, EDITOR_CARET_MODALITY).as_deref(),
+        Some("⇧A")
     );
-    assert!(
-        rt.element_rect(EDITOR_CARET_TOP_CAP)[2] > init_top[2] + 5.0,
-        "uppercase Pinyin must expand top indicator flag for visible `⇧`"
-    );
+    assert_above_and_centered(&rt, "composing-upper");
 
-    // Step 3: Commit Chinese text -> replaces Pinyin cleanly and displays solid accent `拼` flag.
+    // Step 3: Commit Chinese text -> replaces Pinyin cleanly and displays solid accent `拼` badge above caret.
     rt.ime(Ime::Commit("你好世界".to_owned()));
     rt.step();
     rt.settle();
@@ -301,20 +303,14 @@ fn pinyin_preedit_advances_caret_with_zero_cursor_and_renders_visible_modality_b
         rt.element("status-input-modality").text.as_deref(),
         Some("拼")
     );
-    let py_top = rt.element_rect(EDITOR_CARET_TOP_CAP);
-    let py_bot = rt.element_rect(EDITOR_CARET_MODALITY);
+    let py_badge = rt.element_rect(EDITOR_CARET_MODALITY);
     assert!(
-        py_bot[2] >= 14.0 && py_bot[3] >= 11.0,
-        "CJK bottom flag must stay readable: py={py_bot:?}"
+        py_badge[2] >= 15.0 && py_badge[3] >= 11.0,
+        "CJK above-caret badge must stay readable: py={py_badge:?}"
     );
-    let py_cx = caret_rect[0] + caret_rect[2] * 0.5;
-    assert!(
-        ((py_top[0] + py_top[2] * 0.5) - py_cx).abs() < 0.5
-            && ((py_bot[0] + py_bot[2] * 0.5) - py_cx).abs() < 0.5,
-        "CJK top/bottom flags must stay horizontally centered on caret shaft"
-    );
+    assert_above_and_centered(&rt, "pinyin");
 
-    // Step 4: Physical Shift press raises readable `⇧` top flag (`拼⇧`) without leaf jitter.
+    // Step 4: Physical Shift press shows readable `拼⇧` above the caret without leaf jitter.
     let leaf_key = rt
         .elements()
         .into_iter()
@@ -333,10 +329,11 @@ fn pinyin_preedit_advances_caret_with_zero_cursor_and_renders_visible_modality_b
         Some("拼⇧")
     );
     assert_eq!(
-        caret_text_in(&rt, EDITOR_CARET_TOP_CAP).as_deref(),
-        Some("⇧")
+        caret_text_in(&rt, EDITOR_CARET_MODALITY).as_deref(),
+        Some("拼⇧")
     );
-    assert!(rt.element_rect(EDITOR_CARET_TOP_CAP)[2] > py_top[2] + 5.0);
+    assert!(rt.element_rect(EDITOR_CARET_MODALITY)[2] > py_badge[2] + 5.0);
+    assert_above_and_centered(&rt, "pinyin-shift");
     assert_eq!(rt.element_rect(&leaf_key), leaf_rect_before);
     rt.physical_input(PhysicalInput::Modifiers(Mods::default()));
     rt.step();
@@ -344,10 +341,13 @@ fn pinyin_preedit_advances_caret_with_zero_cursor_and_renders_visible_modality_b
         rt.element(EDITOR_CARET_MODALITY).label.as_deref(),
         Some("拼")
     );
-    assert_eq!(caret_text_in(&rt, EDITOR_CARET_TOP_CAP), None);
+    assert_eq!(
+        caret_text_in(&rt, EDITOR_CARET_MODALITY).as_deref(),
+        Some("拼")
+    );
 
-    // Step 5: Direct ASCII keystroke switches bottom flag back to `EN`; Caps Lock
-    // raises readable `A` top flag (`14.0x12.0pt`) and 3.0pt caret bar without shifting the leaf!
+    // Step 5: Direct ASCII keystroke switches above-caret badge back to `en`; Caps Lock
+    // expands to `CAPS` (`28.0x12.0pt`) and 3.0pt caret bar without shifting the leaf!
     rt.key(KeyEvent::from(Key::Text("a".to_owned())));
     rt.step();
     assert_eq!(
@@ -356,7 +356,7 @@ fn pinyin_preedit_advances_caret_with_zero_cursor_and_renders_visible_modality_b
     );
     assert_eq!(
         caret_text_in(&rt, EDITOR_CARET_MODALITY).as_deref(),
-        Some("EN")
+        Some("en")
     );
     assert_eq!(rt.element_rect(&leaf_key)[1], leaf_rect_before[1]);
 
@@ -370,18 +370,19 @@ fn pinyin_preedit_advances_caret_with_zero_cursor_and_renders_visible_modality_b
         Some("CAPS")
     );
     assert_eq!(
-        caret_text_in(&rt, EDITOR_CARET_TOP_CAP).as_deref(),
-        Some("A")
+        caret_text_in(&rt, EDITOR_CARET_MODALITY).as_deref(),
+        Some("CAPS")
     );
     assert_eq!(
         rt.element("status-input-modality").text.as_deref(),
         Some("CAPS")
     );
-    let caps_top_rect = rt.element_rect(EDITOR_CARET_TOP_CAP);
+    let caps_badge_rect = rt.element_rect(EDITOR_CARET_MODALITY);
     assert!(
-        (caps_top_rect[2] - 14.0).abs() < 0.05 && (caps_top_rect[3] - 12.0).abs() < 0.05,
-        "Caps Lock top flag must expand to 14.0x12.0pt: {caps_top_rect:?}"
+        (caps_badge_rect[2] - 28.0).abs() < 0.05 && (caps_badge_rect[3] - 12.0).abs() < 0.05,
+        "Caps Lock above-caret badge must expand to 28.0x12.0pt: {caps_badge_rect:?}"
     );
+    assert_above_and_centered(&rt, "caps");
     assert!(
         (rt.element_rect(EDITOR_CARET)[2] - 3.0).abs() < 0.05,
         "Caps Lock caret width must expand to 3.0pt"
@@ -464,14 +465,13 @@ fn ime_indicator_preferences_control_off_on_switch_always_caret_corner_and_blur(
     rt.click(EDITOR_KEY);
     rt.settle();
 
-    // Default: Always + Caret shows caret flags and hides corner badge.
+    // Default: Always + Caret shows unified above-caret badge and hides corner badge.
     assert!(rt.has_key(EDITOR_CARET));
     assert!(rt.has_key(EDITOR_CARET_MODALITY));
-    assert!(rt.has_key(EDITOR_CARET_TOP_CAP));
     assert!(!rt.has_key(EDITOR_IME_CORNER_KEY));
     crate::layout_audit::audit_runtime(&rt).assert_clean("ime-582-always-caret");
 
-    // Mode::Off hides both caret flags and corner badge while keeping the caret itself.
+    // Mode::Off hides both caret badge and corner badge while keeping the caret itself.
     rt.with_tx(|s, _| {
         let w = s.windows.get_mut(crate::state::MAIN_WINDOW_KEY).unwrap();
         w.settings_panel
@@ -480,7 +480,6 @@ fn ime_indicator_preferences_control_off_on_switch_always_caret_corner_and_blur(
     rt.settle();
     assert!(rt.has_key(EDITOR_CARET));
     assert!(!rt.has_key(EDITOR_CARET_MODALITY));
-    assert!(!rt.has_key(EDITOR_CARET_TOP_CAP));
     assert!(!rt.has_key(EDITOR_IME_CORNER_KEY));
     crate::layout_audit::audit_runtime(&rt).assert_clean("ime-582-off");
 

@@ -79,7 +79,6 @@ use crate::document::range_touches_reveal;
 
 pub(crate) const EDITOR_KEY: &str = "editor";
 pub(crate) const EDITOR_CARET: &str = "editor-caret";
-pub(crate) const EDITOR_CARET_TOP_CAP: &str = "editor-caret-top-cap";
 pub(crate) const EDITOR_CARET_MODALITY: &str = "editor-caret-modality";
 pub(crate) const EDITOR_IME_CORNER_KEY: &str = "editor-ime-corner-indicator";
 pub(crate) const SELECTION_MARK: &str = "document-selection-start";

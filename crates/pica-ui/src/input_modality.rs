@@ -123,66 +123,26 @@ impl CaretModality {
         }
     }
 
-    /// Compact glyph rendered inside the top caret flag for active case states
-    /// (`"A"` for Caps Lock, `"⇧"` for Shift / uppercase Pinyin, `None` for lowercase).
+    /// Unified above-caret indicator badge dimensions `(width, height)` for the
+    /// active input method and letter-case state (`None` composing -> slim accent
+    /// cap; idle/uppercase -> non-clipping readable pill above the caret).
     #[must_use]
-    pub(crate) const fn top_badge_label(self) -> Option<&'static str> {
-        if self.is_caps_lock() {
-            Some("A")
-        } else if self.is_shift_or_upper_preedit() {
-            Some("⇧")
-        } else {
-            None
-        }
-    }
-
-    /// Compact glyph rendered inside the bottom caret flag for the active input method
-    /// (`"EN"`, `"拼"`, `"双"`, `"五"`, `"Rm"`, `"注"`, `"仓"`, `"中"`, `"あ"`, `"한"`).
-    /// Hidden while actively composing Pinyin so it never crowds preedit or OS candidates.
-    #[must_use]
-    pub(crate) const fn bottom_badge_label(self) -> Option<&'static str> {
-        if self.composing {
-            return None;
-        }
-        Some(match self.effective_method() {
-            InputMethodKind::Unknown | InputMethodKind::English => "EN",
-            InputMethodKind::Pinyin => "拼",
-            InputMethodKind::Shuangpin => "双",
-            InputMethodKind::Wubi => "五",
-            InputMethodKind::Rime => "Rm",
-            InputMethodKind::Zhuyin => "注",
-            InputMethodKind::Cangjie => "仓",
-            InputMethodKind::ChineseOther => "中",
-            InputMethodKind::Japanese => "あ",
-            InputMethodKind::Korean => "한",
-        })
-    }
-
-    /// Top indicator flag dimensions `(width, height)` encoding live letter-case state
-    /// (`Lower` -> subtle cap, `Shift` / `CapsLock` -> steady readable glyph flag).
-    #[must_use]
-    pub(crate) const fn top_cap_size(self) -> (f32, f32) {
-        if self.is_caps_lock() {
-            (14.0, 12.0)
-        } else if self.is_shift_or_upper_preedit() {
-            (13.0, 11.5)
-        } else {
-            (5.2, 2.2)
-        }
-    }
-
-    /// Bottom indicator flag dimensions `(width, height)` encoding active input method
-    /// (`English` -> crisp outlined `EN` flag, `CJK` -> solid accent glyph flag,
-    /// `Composing` -> sleek solid anchor bar).
-    #[must_use]
-    pub(crate) const fn bottom_cap_size(self) -> (f32, f32) {
-        if self.composing {
-            return (10.0, 3.6);
-        }
-        match self.effective_method() {
-            InputMethodKind::Unknown | InputMethodKind::English => (19.0, 11.5),
-            InputMethodKind::Rime => (19.0, 12.0),
-            _ => (15.0, 12.0),
+    pub(crate) fn above_badge_size(self) -> (f32, f32) {
+        match self.tag_label() {
+            None => (10.0, 3.0),
+            Some("A") => (14.0, 12.0),
+            Some("拼" | "双" | "五" | "注" | "仓" | "中" | "あ" | "한") => (16.0, 12.0),
+            Some("en" | "EN") => (19.0, 12.0),
+            Some("⇧A") => (22.0, 12.0),
+            Some("拼⇧" | "双⇧" | "五⇧" | "注⇧" | "仓⇧" | "中⇧" | "あ⇧" | "한⇧") => {
+                (24.0, 12.0)
+            }
+            Some("CAPS" | "Rime") => (28.0, 12.0),
+            Some("拼·A" | "双·A" | "五·A" | "注·A" | "仓·A" | "中·A" | "あ·A" | "한·A") => {
+                (30.0, 12.0)
+            }
+            Some("Rime⇧" | "Rime·A") => (38.0, 12.0),
+            Some(_) => (28.0, 12.0),
         }
     }
 

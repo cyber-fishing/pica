@@ -69,7 +69,6 @@ fn is_scrollbar_part(el: &ElementInfo) -> bool {
 fn is_caret_overlay(el: &ElementInfo) -> bool {
     let k = key_of(el);
     k == crate::view::EDITOR_CARET
-        || k == crate::view::EDITOR_CARET_TOP_CAP
         || k == crate::view::EDITOR_CARET_MODALITY
         || k == "editor-caret-slot"
         || el.path.contains("/editor-caret-slot/")

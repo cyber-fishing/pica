@@ -12,9 +12,7 @@ use crate::input_modality::CaretModality;
 use crate::layout_engine::DocumentStyleSheet;
 use crate::theme::WorkbenchTheme;
 use crate::view::inline_html::{baseline_offset_for_style, script_font_size};
-use crate::view::{
-    EDITOR_CARET, EDITOR_CARET_MODALITY, EDITOR_CARET_TOP_CAP, EDITOR_IME_CORNER_KEY,
-};
+use crate::view::{EDITOR_CARET, EDITOR_CARET_MODALITY, EDITOR_IME_CORNER_KEY};
 
 /// Caret mount, blink, and input-method modality state for the active editor pane.
 #[derive(Clone)]
@@ -128,15 +126,16 @@ pub(crate) fn editor_ime_corner_badge(
     )
 }
 
-/// Builds a zero-advance keyed inline slot containing a Windows Text Cursor
-/// Indicator–style thickened vertical caret bar with centered top and bottom
-/// geometric indicator tabs:
-/// - **Top tab (`EDITOR_CARET_TOP_CAP`)**: case state (`Lower`, `Shift`, `CapsLock`).
-/// - **Bottom tab (`EDITOR_CARET_MODALITY`)**: input method (`English` vs `CJK/IME`
-///   vs active `Composing`), carrying the semantic status label for a11y/tests.
+/// Builds a zero-advance keyed inline slot containing a thickened vertical caret
+/// bar with a single unified **above-caret** modality/case badge
+/// (`EDITOR_CARET_MODALITY`):
+/// - Idle: displays both input method and case (`en`, `EN`, `CAPS`, `拼`, `拼⇧`,
+///   `拼·A`, `双`, `五`, `Rime`, ...).
+/// - Composing: collapses to a slim accent cap above the caret during lowercase
+///   Pinyin, or shows `⇧A` / `A` when uppercase Pinyin / Caps Lock is active.
 ///
-/// Both tabs fuse directly onto the shaft tips inside the natural inter-line
-/// leading so neighboring characters are never covered or shifted horizontally.
+/// The space beneath the caret stays completely clear so it never collides with
+/// macOS 14+ native below-caret input-source pills or IME candidate popups.
 pub(crate) fn caret_slot(
     theme: WorkbenchTheme,
     font: TextStyle,
@@ -206,46 +205,19 @@ pub(super) fn caret_slot_with_offset(
         return (slot, wrapper);
     }
 
-    let (top_w, top_h) = modality.top_cap_size();
-    let top_x = offset_xy[0] - (top_w - caret_w) * 0.5;
-    let top_y = top_offset - top_h + 1.0;
-    let top_cap = if let Some(top_label) = modality.top_badge_label() {
-        let badge_font = TextStyle::new(8.5, 700.0).lh(10.0).mono();
-        row()
-            .key(EDITOR_CARET_TOP_CAP)
-            .no_scroll_anchor()
-            .motion(rune::Spring::NONE)
-            .size(top_w, top_h)
-            .pin(Some(top_x), Some(top_y), None, None)
-            .center()
-            .radius(3.0)
-            .fill(theme.strong)
-            .child(
-                text(top_label)
-                    .font(badge_font)
-                    .color(theme.paper)
-                    .single_line()
-                    .a11y_hidden(),
-            )
-            .a11y_hidden()
-    } else {
-        el().key(EDITOR_CARET_TOP_CAP)
-            .no_scroll_anchor()
-            .motion(rune::Spring::NONE)
-            .size(top_w, top_h)
-            .pin(Some(top_x), Some(top_y), None, None)
-            .radius(top_h * 0.5)
-            .fill(fill)
-            .live_fill(live_fill)
-            .a11y_hidden()
-    };
-
-    let (bot_w, bot_h) = modality.bottom_cap_size();
-    let bot_x = offset_xy[0] - (bot_w - caret_w) * 0.5;
-    let bot_y = top_offset + caret_h - 1.0;
-    let bot_cap = if let Some(bot_label) = modality.bottom_badge_label() {
-        let is_cjk = modality.is_cjk();
-        let (badge_fill, badge_ink, badge_font) = if is_cjk {
+    let (badge_w, badge_h) = modality.above_badge_size();
+    let badge_x = offset_xy[0] - (badge_w - caret_w) * 0.5;
+    let badge_y = top_offset - badge_h + 1.0;
+    let badge = if let Some(badge_label) = modality.tag_label() {
+        let uppercase_state = modality.is_caps_lock() || modality.is_shift_or_upper_preedit();
+        let (badge_fill, badge_ink, badge_font) = if uppercase_state {
+            let font = if modality.is_cjk() && !modality.composing {
+                TextStyle::new(8.0, 700.0).lh(10.0)
+            } else {
+                TextStyle::new(8.0, 700.0).lh(10.0).mono()
+            };
+            (theme.strong, theme.paper, font)
+        } else if modality.is_cjk() {
             let fg = if theme.dark {
                 theme.sunken
             } else {
@@ -264,13 +236,13 @@ pub(super) fn caret_slot_with_offset(
             .label(modality.status_label())
             .no_scroll_anchor()
             .motion(rune::Spring::NONE)
-            .size(bot_w, bot_h)
-            .pin(Some(bot_x), Some(bot_y), None, None)
+            .size(badge_w, badge_h)
+            .pin(Some(badge_x), Some(badge_y), None, None)
             .center()
             .radius(2.5)
             .fill(badge_fill)
             .child(
-                text(bot_label)
+                text(badge_label)
                     .font(badge_font)
                     .color(badge_ink)
                     .single_line()
@@ -282,9 +254,9 @@ pub(super) fn caret_slot_with_offset(
             .label(modality.status_label())
             .no_scroll_anchor()
             .motion(rune::Spring::NONE)
-            .size(bot_w, bot_h)
-            .pin(Some(bot_x), Some(bot_y), None, None)
-            .radius(bot_h * 0.5)
+            .size(badge_w, badge_h)
+            .pin(Some(badge_x), Some(badge_y), None, None)
+            .radius(badge_h * 0.5)
             .fill(theme.accent)
             .a11y_hidden()
     };
@@ -295,8 +267,7 @@ pub(super) fn caret_slot_with_offset(
         .motion(rune::Spring::NONE)
         .size(0.0, slot_h)
         .child(bar)
-        .child(top_cap)
-        .child(bot_cap)
+        .child(badge)
         .a11y_hidden();
     (slot, wrapper)
 }
