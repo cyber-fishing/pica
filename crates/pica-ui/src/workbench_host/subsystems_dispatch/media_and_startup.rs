@@ -27,12 +27,7 @@ use crate::workbench_host::{
 pub(crate) fn open_insert_media_dialog(state: &mut WorkbenchState, window_key: &str, tx: &mut Tx) {
     let can_insert = state
         .with_window(window_key, |w| {
-            let enabled = w
-                .settings_panel
-                .applied_settings()
-                .plugins
-                .enabled(plugin_ids::NOTE_MEDIA);
-            let editable_md = w.pane.tabs().active().is_some_and(|id| {
+            w.pane.tabs().active().is_some_and(|id| {
                 let is_md = state
                     .workspace
                     .document_path(id)
@@ -42,8 +37,7 @@ pub(crate) fn open_insert_media_dialog(state: &mut WorkbenchState, window_key: &
                     .and_then(|pane_id| state.workspace.document(id)?.pane(pane_id))
                     .is_some_and(|pane| !pane.projection().is_read_only());
                 is_md && editable_pane
-            });
-            enabled && editable_md
+            })
         })
         .unwrap_or(false);
     if !can_insert {
@@ -100,12 +94,11 @@ fn handle_editor_media_import(
                 return None;
             }
             let doc_path = state.workspace.document_path(doc_id)?.clone();
-            let applied = w.settings_panel.applied_settings();
             Some((
                 doc_id,
                 pane_id,
                 doc_path,
-                applied.plugins.enabled(plugin_ids::NOTE_MEDIA),
+                true,
                 matches!(w.sub.session_mode, WindowSessionMode::SingleFile { .. }),
             ))
         })

@@ -789,14 +789,6 @@ pub(crate) fn status_bar_section(
                 .plugins
                 .enabled(pica_workbench::plugins::ids::FEISHU)
                 .hash(&mut h);
-            props
-                .plugins
-                .enabled(pica_workbench::plugins::ids::MARKDOWN_CHECKS)
-                .hash(&mut h);
-            props
-                .plugins
-                .enabled(pica_workbench::plugins::ids::AGENT_REVIEW)
-                .hash(&mut h);
             props.problem_count.hash(&mut h);
             props.review_pending_count.hash(&mut h);
             props.agent_read_only.hash(&mut h);

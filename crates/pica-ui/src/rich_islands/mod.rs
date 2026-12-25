@@ -28,6 +28,9 @@ pub(crate) use frontmatter::{
     FrontmatterCard, FrontmatterFormatKind, FrontmatterToggleError, frontmatter_card_view,
     inspect_frontmatter, set_frontmatter_draft,
 };
+#[cfg(all(test, feature = "syntax-highlighting"))]
+#[allow(unused_imports)]
+pub(crate) use highlight::HighlightCacheStats;
 #[allow(unused_imports)]
 pub(crate) use highlight::{
     BufferScopeSpan, CodeKey, CodeSegment, CodeSource, HighlightError, HighlightSlot,
@@ -35,7 +38,7 @@ pub(crate) use highlight::{
 };
 #[cfg(test)]
 #[allow(unused_imports)]
-pub(crate) use highlight::{HighlightCacheStats, code_body_range, highlight_sync};
+pub(crate) use highlight::{code_body_range, highlight_sync};
 #[allow(unused_imports)]
 pub(crate) use math::{
     HeadingPiece, InlineMathSpan, MAX_SOURCE_BYTES as MAX_MATH_SOURCE_BYTES,
@@ -84,8 +87,6 @@ pub(crate) use table::{
 pub(crate) use table::{apply_table_op, table_island_view, table_island_view_configured};
 
 use rune::Waker;
-
-use crate::plugins::PluginTransition;
 
 /// Unified hub bundling all async and theme-aware rich editor island stores
 /// under one shared process-wide [`RichIslandMemoryBudget`] (default 160 MiB).
@@ -250,23 +251,6 @@ impl RichIslandHub {
     pub(crate) fn sync_theme_epoch(&self, epoch: u64) {
         self.math.sync_epoch(epoch);
         self.mermaid.sync_epoch(epoch);
-    }
-
-    /// Applies runtime plugin teardown effects immediately when official
-    /// plugins are toggled in settings.
-    pub(crate) fn apply_plugin_transition(&self, transition: &PluginTransition) {
-        if transition.clear_math_cache {
-            self.math.clear();
-        }
-        if transition.clear_mermaid_cache {
-            self.mermaid.clear();
-        }
-        if transition.clear_syntax_cache {
-            self.highlight.clear();
-        }
-        if transition.stop_media_players {
-            self.media.stop_all_players();
-        }
     }
 
     /// Releases per-window media tracking when a window closes.

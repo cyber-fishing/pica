@@ -128,11 +128,7 @@ pub(in crate::view) fn make_table_callbacks(
         s.active_doc_id(key) == Some(doc_id)
             && s.windows.get(key).is_some_and(|w| {
                 w.active_pane_id(doc_id) == Some(pane_id)
-                    && (!controls
-                        || (!crate::workbench_chrome::actions::focused(w)
-                            && w.settings_panel.with_applied(|settings| {
-                                settings.plugins.enabled(plugin_ids::TABLE_OPERATIONS)
-                            })))
+                    && (!controls || !crate::workbench_chrome::actions::focused(w))
             })
             && s.workspace.document(doc_id).is_some_and(|doc| {
                 doc.revision() == revision

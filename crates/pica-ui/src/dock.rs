@@ -364,25 +364,6 @@ impl WindowDock {
         closed
     }
 
-    /// Closes all PDF tabs across every pane (when `pdf_reader` plugin is disabled).
-    pub(crate) fn close_all_pdf_tabs(&mut self) -> usize {
-        let mut count = 0;
-        for pane in self.panes.values_mut() {
-            let pdfs: Vec<PaneTab> = pane
-                .ordered_tabs()
-                .into_iter()
-                .filter(|(_, tab)| matches!(tab, PaneTab::Pdf(_)))
-                .map(|(_, tab)| tab.clone())
-                .collect();
-            for tab in pdfs {
-                if pane.close_tab(&tab) {
-                    count += 1;
-                }
-            }
-        }
-        count
-    }
-
     /// Moves a tab from `from_pane` into `to_pane`.
     pub(crate) fn move_tab(
         &mut self,
@@ -558,6 +539,6 @@ mod tests {
         assert!(pane.is_preview(&pdf));
         assert!(pane.keep_preview(&pdf));
         assert!(!pane.is_preview(&pdf));
-        assert_eq!(dock.close_all_pdf_tabs(), 1);
+        assert!(pane.close_tab(&pdf));
     }
 }

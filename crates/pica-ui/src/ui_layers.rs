@@ -302,7 +302,6 @@ pub(crate) fn resolve_window_popover_unblocked(window: &WindowState) -> Option<A
 
 fn resolve_window_popover(window: &WindowState) -> Option<ActivePopoverLayer> {
     let sub = &window.sub;
-    let plugins = &window.settings_panel.applied_settings().plugins;
     let doc_surface = effective_surface(window) == ActiveSurface::Document;
     let active_doc = window.active_document_id();
 
@@ -334,7 +333,6 @@ fn resolve_window_popover(window: &WindowState) -> Option<ActivePopoverLayer> {
         return Some(ActivePopoverLayer::Spell);
     }
     if doc_surface
-        && plugins.enabled(plugin_ids::MARKDOWN_CHECKS)
         && let Some(popover) = &sub.quickfix_popover
         && active_doc == Some(popover.doc_id)
         && sub.problems.active_doc_id() == Some(popover.doc_id)

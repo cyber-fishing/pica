@@ -88,7 +88,6 @@ fn is_batch_mode(args: &ExportArgs) -> bool {
 ///
 /// Returns a usage, read, decode, output, or [`pica_export::ExportError`] failure.
 pub fn run(args: &ExportArgs, out: &mut dyn Write) -> Result<Outcome, CliError> {
-    super::plugins::ensure_plugin_allowed("document_export")?;
     if !args.all && args.inputs.is_empty() {
         return Err(CliError::Usage(
             "provide one or more input paths, or pass --all with --workspace <DIR>".to_owned(),

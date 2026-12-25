@@ -96,7 +96,7 @@ impl WindowSubsystems {
         folder_browser.set_open_gesture(settings.files.open_gesture);
 
         let mut problems = ProblemsState::new();
-        problems.set_enabled(is_workspace && settings.plugins.enabled(plugin_ids::MARKDOWN_CHECKS));
+        problems.set_enabled(is_workspace);
 
         let sync_panel = SyncPanelState::new(&root, isolated || !is_workspace);
 
@@ -454,38 +454,6 @@ impl WindowSubsystems {
         for &plugin_id in &transition.disabled {
             self.tasks.retire_plugin(plugin_id);
         }
-        if transition.is_disabled(plugin_ids::PDF_READER) {
-            self.pdf_tabs.clear();
-            let _ = self.dock.close_all_pdf_tabs();
-            if matches!(self.active_surface, ActiveSurface::Pdf(_)) {
-                self.active_surface = ActiveSurface::Document;
-            }
-        }
-        if transition.is_disabled(plugin_ids::MEDIA_PREVIEW) {
-            for res in self.resource_tabs.values_mut() {
-                res.set_media_preview_enabled(false);
-            }
-        } else if transition.is_enabled(plugin_ids::MEDIA_PREVIEW) {
-            for res in self.resource_tabs.values_mut() {
-                res.set_media_preview_enabled(true);
-            }
-        }
-        if transition.is_disabled(plugin_ids::MARKDOWN_CHECKS) {
-            self.problems.stop_checks();
-            self.quickfix_popover = None;
-            if self.active_surface == ActiveSurface::Problems {
-                self.active_surface = ActiveSurface::Document;
-            }
-        } else if transition.is_enabled(plugin_ids::MARKDOWN_CHECKS) {
-            let allow = self.session_mode.is_workspace();
-            self.problems.set_enabled(allow);
-            if allow {
-                self.problems.recompute_active_rows(workspace);
-            }
-        }
-        if transition.is_disabled(plugin_ids::DOCUMENT_EXPORT) {
-            self.export_panel.retire();
-        }
         if transition.is_disabled(plugin_ids::SITE_PUBLISHING) {
             self.site_export.retire();
             self.site_visibility.close();
@@ -498,12 +466,6 @@ impl WindowSubsystems {
         }
         if transition.is_disabled(plugin_ids::FEISHU) {
             self.feishu.disable_plugin();
-        }
-        if transition.is_disabled(plugin_ids::TABLE_OPERATIONS) {
-            self.table_menu.close();
-        }
-        if transition.is_disabled(plugin_ids::MERMAID) {
-            self.mermaid_zoom.clear();
         }
         self.files_panel.sync_from_session(
             workspace,

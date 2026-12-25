@@ -81,11 +81,7 @@ pub(super) fn mount_tab_context_menu_overlay(
     let all_tabs = pane.map_or_else(Vec::new, crate::dock::DockPane::all_tabs);
     let can_reopen = !window.sub.dock.closed.is_empty();
     let can_split = window.sub.dock.can_split() && !tab.is_singleton();
-    let export_enabled = window
-        .settings_panel
-        .applied_settings()
-        .plugins
-        .enabled(plugin_ids::DOCUMENT_EXPORT);
+    let export_enabled = true;
 
     let (file_rel, abs_path, md_doc_id) = match tab {
         crate::dock::PaneTab::Document(id) => {

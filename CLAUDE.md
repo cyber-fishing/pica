@@ -8,7 +8,7 @@ Pica is a native, local-first Markdown knowledge workbench built in Rust on **Ru
 
 - A **Buffer-First** core: immutable Copy-on-Write `Rope` (`pica-buffer`), a single lossless incremental Green/Red CST (`pica-markdown`), and shared `DocumentSession` / per-pane `PaneState` (`pica-editor`).
 - A pure local folder workspace (`pica-workspace`) with a unified hidden media vault (`.pica-assets/{images,audio,video}/` + `ledger.json`), atomic saves, and embedded content-addressed backup/sync (`pica-sync`, replacing the old user-facing Git panel).
-- A UI-framework-free application state core (`pica-workbench`) owning tabs, splits, navigation history, Task Registry with explicit `TaskActor` provenance, 18 official plugins, i18n (`locales/ui.yml`), and action metadata.
+- A UI-framework-free application state core (`pica-workbench`) owning tabs, splits, navigation history, Task Registry with explicit `TaskActor` provenance, 6 official plugins, i18n (`locales/ui.yml`), and action metadata.
 - A **Rune GPU desktop workbench** (`pica-ui` + `pica-desktop`) featuring a compact keyboard-first Launcher (`560×500`, Quick Note Inbox, Recent Workspaces, Single-File mode), 3-mode viewing (`源码 | 实时预览 | 只读`), `DocumentStyleSheet` anti-overlap layout engine + Style Studio, `El::virtual_rows` virtualization, async rich islands (RaTeX math, `rune-mermaid`, local media/SVG, `rune-highlights`, 2D tables, `hayro` PDF), and a 3-tier granularity notification & compact Task Center hierarchy.
 - A **CLI-First control plane** (`pica-cli` → `pica-ipc` local Unix socket → desktop `LiveWorkspace`, with automatic headless CST fallback and `skills/pica/SKILL.md`), defaulting to `inline-review` mode so agent edits stay in live memory with inline Keep/Revert controls until accepted.
 
@@ -22,7 +22,7 @@ Design docs live in `docs/` (Chinese-first) and are normative. Read the relevant
 - `docs/markdown-frontend.zh-CN.md` — `pica-markdown` lossless lexer, `DialectFlags` (CommonMark 652/652 + GFM + Pica extensions incl. `highlight` & `glossary`), incremental Green/Red CST, diagnostics, and fuzzing.
 - `docs/mcp-server.zh-CN.md` — `pica-workspace`, CLI-first control plane (`pica-cli` + `pica-ipc`), embedded `pica-mcp` semantic command engine, 4 write modes (`read-only` / `inline-review` / `review-required` / `auto-apply`), multimodal reading, and structured search.
 - `docs/managed-assets.zh-CN.md` — Shipped `.pica-assets/{images,audio,video}/` media vault, `ledger.json` provenance, parallel CST consolidation (`media.collect`), orphan GC, portable Markdown export, and `pica-sync` backup.
-- `docs/plugin-system.zh-CN.md` — 18 official bundled plugins in `pica-workbench` (`backup_sync`, `github`, `github_manager` default-on; `ai_prompts` opt-in) and third-party sandboxed plugin roadmap (`#422`).
+- `docs/plugin-system.zh-CN.md` — 6 official bundled plugins in `pica-workbench` (`backup_sync`, `github`, `github_manager` default-on; `site_publishing`, `feishu`, `ai_prompts` opt-in) and third-party sandboxed plugin roadmap (`#422`).
 - `docs/architecture-governance.zh-CN.md` — Per-crate state ownership, "where to change what" entry-point map, and mechanical guards.
 - `docs/state-graph-design.zh-CN.md` — Canonical strongly-connected state-node graphs (`G1`–`G6`, Tarjan `SCC == 1`, `S1`–`S8` store permissions, third-party plugin `[state_graph]` contract, and `pica state-graph` CLI).
 - `docs/feature-status.zh-CN.md` — User-facing capability ledger (linked from Settings → About). Update whenever user-visible capability changes.
@@ -33,7 +33,7 @@ Design docs live in `docs/` (Chinese-first) and are normative. Read the relevant
 | Area | Contract |
 | --- | --- |
 | **Desktop UI (`pica-ui`)** | Rune `5829e585` (`default-features = false`, first-party `rune-gpu`/`rune-window`/`rune-font`/`rune-audio`/`rune-hunspell`, zero MPL-2.0, zero `[patch.crates-io]`), `rune-kit-core` (`default-features = false`), `rune-mermaid`, optional `rune-highlights`, and `rune-psychoscript` pinned to one revision; zero GPUI anywhere; only `{pica-desktop, pica-ui}` link Rune; never use `rune::TextEdit` or external Markdown parsers for document bodies |
-| **Application core (`pica-workbench`)** | Zero UI framework deps; owns tabs, splits, navigation history, Task Registry + `TaskActor`, 18 official plugins, closed `ActionRegistry`, and single i18n pack `crates/pica-workbench/locales/ui.yml` (checked by `crates/pica-ui/tests/i18n_keys.rs`) |
+| **Application core (`pica-workbench`)** | Zero UI framework deps; owns tabs, splits, navigation history, Task Registry + `TaskActor`, 6 official plugins, closed `ActionRegistry`, and single i18n pack `crates/pica-workbench/locales/ui.yml` (checked by `crates/pica-ui/tests/i18n_keys.rs`) |
 | **PDF (`pica-pdf`)** | Read-only workspace resource (pure Rust `hayro`); never enters `Rope` |
 | **Media (`pica-media`)** | Content-sniffed embeds (`![alt](path)`), `VMD203` on mismatch, Rune `ImageCache`/`Player`/`AudioClipPlayer`; workspace enforces `unsafe_code = "forbid"` |
 | **Export (`pica-export`)** | Non-Markdown export uses only the bundled Pandoc/Typst runtime (zero runtime download); portable Markdown export is pure Rust CST |
@@ -154,7 +154,7 @@ leaf crates (zero UI deps):                            │                  ▼
                                                        ▼
 pica-lark       = Feishu sync on buffer + editor + markdown
 pica-cli        = `pica` CLI control plane & workspace tools over headless crates + pica-ipc + pica-sync
-pica-workbench  = UI-framework-free application state, 18 official plugins, i18n, actions, TaskActor
+pica-workbench  = UI-framework-free application state, 6 official plugins, i18n, actions, TaskActor
 pica-ui         = sole Rune GPU desktop host (Launcher, Shell, Style Studio, direct doc + islands)
 pica-desktop    = thin desktop binary entry over pica-ui
 ```

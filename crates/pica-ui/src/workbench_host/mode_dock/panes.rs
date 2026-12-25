@@ -1,6 +1,5 @@
 //! Splitting duplicates an independent view. Only dragging moves a tab.
 
-use pica_workbench::plugins::ids as plugin_ids;
 use rune::Tx;
 
 use super::dock_tabs::{attach_document_in_slot, close_split_pane_unchecked};
@@ -180,13 +179,8 @@ pub(crate) fn split_tab_right(
         PaneTab::Resource(path) => {
             let root = state.workspace.root().to_path_buf();
             let ws_cfg = *state.workspace.config();
-            let media_enabled = w
-                .settings_panel
-                .applied_settings()
-                .plugins
-                .enabled(plugin_ids::MEDIA_PREVIEW);
             w.sub
-                .split_resource_to_slot(new_slot, root, ws_cfg, path.clone(), media_enabled);
+                .split_resource_to_slot(new_slot, root, ws_cfg, path.clone(), true);
         }
         _ => {}
     }

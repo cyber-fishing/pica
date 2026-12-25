@@ -1,6 +1,6 @@
 //! Bundled official plugin catalog for Pica.
 //!
-//! The canonical 18-entry [`OFFICIAL_PLUGINS`] table lives in
+//! The canonical 6-entry [`OFFICIAL_PLUGINS`] table lives in
 //! [`pica_settings::official_plugins`] so `pica-workbench`, `pica-ui`, and
 //! `pica-cli` consume one single source of truth with zero cross-crate drift.
 //! This module re-exports the catalog and validates its localization keys and
@@ -19,7 +19,7 @@ mod tests {
 
     #[test]
     fn all_official_plugins_have_valid_unique_ids_actions_and_keys() {
-        assert_eq!(OFFICIAL_PLUGINS.len(), 18);
+        assert_eq!(OFFICIAL_PLUGINS.len(), 6);
         let mut seen_ids = std::collections::BTreeSet::new();
         for plugin in OFFICIAL_PLUGINS {
             assert!(
@@ -86,14 +86,12 @@ mod tests {
     fn gating_respects_all_plugins_off_contract() {
         let off = PluginSettings::new();
         assert!(panel_available(WorkbenchPanel::Files, &off));
-        assert!(!panel_available(WorkbenchPanel::Search, &off));
         assert!(!panel_available(WorkbenchPanel::Publish, &off));
         assert!(action_available(crate::actions::OPEN_SETTINGS_ID, &off));
-        assert!(!action_available(crate::actions::EXPORT_DOCUMENT_ID, &off));
+        assert!(!action_available(crate::actions::SITE_PUBLISH_ID, &off));
 
         let on = all_plugins_enabled();
-        assert!(panel_available(WorkbenchPanel::Search, &on));
         assert!(panel_available(WorkbenchPanel::Publish, &on));
-        assert!(action_available(crate::actions::EXPORT_DOCUMENT_ID, &on));
+        assert!(action_available(crate::actions::SITE_PUBLISH_ID, &on));
     }
 }

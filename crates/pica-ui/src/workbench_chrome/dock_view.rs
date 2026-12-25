@@ -320,14 +320,9 @@ pub(super) fn render_surface(
                     && !window.search_open
                 {
                     let compact_actions = estimated_pane_width(window, pane_slot) < 560.0;
-                    let formatter_enabled = window
-                        .settings_panel
-                        .applied_settings()
-                        .plugins
-                        .enabled(plugin_ids::FORMATTER);
                     let is_read_only = matches!(proj, pica_editor::ProjectionPolicy::Reading);
                     let mut right_tools = row().shrink_by(0.0).items_center().gap(4.0);
-                    if formatter_enabled && !is_read_only {
+                    if !is_read_only {
                         let fmt_label = tr("shell.format_short");
                         let fmt_shortcut = if cfg!(target_os = "macos") {
                             "⌥⇧F"

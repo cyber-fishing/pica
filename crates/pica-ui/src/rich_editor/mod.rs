@@ -369,10 +369,7 @@ pub(crate) fn open_rich_editor_in_window(
     if pane.projection() != ProjectionPolicy::LiveWysiwyg {
         return false;
     }
-    let plugins = &window.settings_panel.applied_settings().plugins;
-    let math_enabled = plugins.enabled(pica_workbench::plugins::ids::MATH_PREVIEW);
-    let mermaid_enabled = plugins.enabled(pica_workbench::plugins::ids::MERMAID);
-    let media_enabled = plugins.enabled(pica_workbench::plugins::ids::NOTE_MEDIA);
+    let (math_enabled, mermaid_enabled, media_enabled) = (true, true, true);
     let doc_rel = workspace
         .document_path(doc_id)
         .map_or_else(String::new, |p| p.as_str().to_owned());

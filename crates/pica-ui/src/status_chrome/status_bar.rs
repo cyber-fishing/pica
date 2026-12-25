@@ -3,7 +3,7 @@
 use pica_buffer::{BufferOffset, Rope};
 use pica_media::MediaKind;
 use pica_settings::PluginSettings;
-use pica_workbench::plugins::ids::{AGENT_REVIEW, FEISHU, MARKDOWN_CHECKS};
+use pica_workbench::plugins::ids::FEISHU;
 use pica_workbench::tasks::TaskId;
 use pica_workbench::{LineColumn, NoticeSeverity, line_column};
 use pica_workspace::DocumentId;
@@ -326,7 +326,7 @@ pub(crate) fn status_bar_view<S: 'static>(
         );
     }
 
-    if props.plugins.enabled(MARKDOWN_CHECKS) && (!writing || props.problem_count > 0) {
+    if !writing || props.problem_count > 0 {
         let summary = count_summary(
             &tr("status.workspace_problems"),
             props.problem_count,
@@ -346,7 +346,7 @@ pub(crate) fn status_bar_view<S: 'static>(
         ));
     }
 
-    if props.plugins.enabled(AGENT_REVIEW) && (!writing || props.review_pending_count > 0) {
+    if !writing || props.review_pending_count > 0 {
         let summary = count_summary(
             &tr("status.agent_review"),
             props.review_pending_count,

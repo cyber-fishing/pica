@@ -870,6 +870,9 @@ impl LiveMonkeyEnv {
             }
             MonkeyOp::PasteClipboard => {
                 self.rt.press(cmd_key('v'));
+                for req in self.rt.take_paste_requests() {
+                    let _ = self.rt.complete_paste(req.id, None);
+                }
             }
             MonkeyOp::FormatDocument => {
                 self.rt.with_tx(|s, tx| {
@@ -1078,11 +1081,24 @@ impl LiveMonkeyEnv {
             }
             MonkeyOp::AgentCliDocWrite(tag) => {
                 let mut res_err: Option<String> = None;
-                let rev = self
-                    .walk_doc_id()
-                    .and_then(|id| self.rt.state.workspace.document(id))
-                    .map_or(0, |d| d.revision().get());
-                let end = text_before.len();
+                let rev = if self.shadow.agent_read_only_locked {
+                    0
+                } else {
+                    self.rt
+                        .state
+                        .workspace
+                        .mcp_mut()
+                        .execute_command(
+                            "monkey-agent",
+                            "doc_read",
+                            serde_json::json!({ "path": WALK_DOC }),
+                            None,
+                        )
+                        .ok()
+                        .and_then(|v| v["revision"].as_u64())
+                        .unwrap_or(0)
+                };
+                let end = self.walk_text().len();
                 let args = serde_json::json!({
                     "path": WALK_DOC,
                     "expected_revision": rev,
@@ -1560,25 +1576,40 @@ fn run_coverage_guided_seed(
             ILLEGAL_WRITE_OPS[rng.next_usize(ILLEGAL_WRITE_OPS.len())]
         } else {
             let target_graph = rng.next_usize(6);
-            let blocking = env.rt.main_win().has_blocking_overlay();
-            let g2_peel = target_graph == 1 && blocking && rng.next_bool();
+            let win = env.rt.main_win();
+            let blocking = win.has_blocking_overlay();
+            let floating_open = status["nodes"]["g2"] != "BaseSurface";
+            let settings_open = win.settings_panel.is_open();
+            let studio_open = win.syntax_studio.is_open();
+            let g2_peel = target_graph == 1 && blocking && floating_open && rng.next_bool();
+            let g1_exit_surface = target_graph == 0
+                && !floating_open
+                && (settings_open || studio_open)
+                && rng.next_bool();
             let mask: Vec<u64> = ALL_OPS
                 .iter()
                 .map(|cand| {
                     let in_graph = match target_graph {
-                        0 => matches!(
-                            cand,
-                            MonkeyOp::SetProjectionLive
-                                | MonkeyOp::SetProjectionRaw
-                                | MonkeyOp::SetProjectionReading
-                                | MonkeyOp::OpenTasksSurface
-                                | MonkeyOp::ToggleSettings
-                                | MonkeyOp::OpenSyntaxStudio
-                                | MonkeyOp::ReturnToWalkDoc
-                                | MonkeyOp::SwitchToOtherDoc
-                                | MonkeyOp::SplitOrFocusPane
-                                | MonkeyOp::CloseAndReopenActiveTab
-                        ),
+                        0 => {
+                            if g1_exit_surface {
+                                (settings_open && matches!(cand, MonkeyOp::ToggleSettings))
+                                    || (studio_open && matches!(cand, MonkeyOp::PressEscape))
+                            } else {
+                                matches!(
+                                    cand,
+                                    MonkeyOp::SetProjectionLive
+                                        | MonkeyOp::SetProjectionRaw
+                                        | MonkeyOp::SetProjectionReading
+                                        | MonkeyOp::OpenTasksSurface
+                                        | MonkeyOp::ToggleSettings
+                                        | MonkeyOp::OpenSyntaxStudio
+                                        | MonkeyOp::ReturnToWalkDoc
+                                        | MonkeyOp::SwitchToOtherDoc
+                                        | MonkeyOp::SplitOrFocusPane
+                                        | MonkeyOp::CloseAndReopenActiveTab
+                                )
+                            }
+                        }
                         1 => {
                             if g2_peel {
                                 matches!(cand, MonkeyOp::PressEscape | MonkeyOp::PeelToSafeBase)

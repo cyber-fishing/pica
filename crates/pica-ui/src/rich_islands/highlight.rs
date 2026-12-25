@@ -118,7 +118,7 @@ pub(crate) enum HighlightSlot {
 }
 
 /// Snapshot of [`HighlightStore`] cache counters.
-#[cfg(test)]
+#[cfg(all(test, feature = "syntax-highlighting"))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct HighlightCacheStats {
     /// Jobs currently in flight.
@@ -578,7 +578,7 @@ impl HighlightStore {
     }
 
     /// Returns cache statistics.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "syntax-highlighting"))]
     #[must_use]
     pub(crate) fn stats(&self) -> HighlightCacheStats {
         let mut inner = lock(&self.inner);

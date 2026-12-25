@@ -433,8 +433,7 @@ pub(super) fn poll_visible_media_and_math(
     tx: &mut Tx,
 ) -> bool {
     let mut changed = false;
-    let note_media_enabled = applied.plugins.enabled(plugin_ids::NOTE_MEDIA);
-    let math_enabled = applied.plugins.enabled(plugin_ids::MATH_PREVIEW);
+    let (note_media_enabled, math_enabled) = (true, true);
     let preview = ctx.window.syntax_studio.is_open()
         && ctx.window.syntax_studio.preview_source
             == crate::syntax_studio::StudioPreviewSource::ActiveNote;

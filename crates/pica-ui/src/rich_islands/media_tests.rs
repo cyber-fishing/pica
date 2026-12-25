@@ -181,9 +181,9 @@ fn audio_clip_embed_loads_plays_seeks_mutes_and_handles_keyboard_shortcuts() {
         MediaKeyOutcome::Ignored
     );
 
-    // stop_all_players pauses & rewinds cleanly.
+    // clear stops active players & rewinds cleanly.
     player.play();
-    store.stop_all_players();
+    store.clear();
     assert!(!player.is_playing());
     assert_eq!(player.position(), Duration::ZERO);
 }
@@ -610,7 +610,6 @@ fn boot_media_workbench(
         .with_file("note.md", note_src)
         .with_binary_files(files)
         .unwatched()
-        .enable_plugin(pica_workbench::plugins::ids::NOTE_MEDIA)
         .open_markdown("note.md")
         .projection(projection)
         .into_state();

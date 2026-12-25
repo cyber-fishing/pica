@@ -8,7 +8,7 @@ mod tests;
 use crate::workbench_chrome::agent::{self, Excerpt};
 use pica_editor::ProjectionPolicy;
 use pica_media::MediaKind;
-use pica_workbench::{actions::WORKSPACE_SEARCH_ID, plugins::ids as plugin_ids};
+use pica_workbench::actions::WORKSPACE_SEARCH_ID;
 use rune::{El, col, el, row, text};
 
 use crate::i18n::tr;
@@ -146,12 +146,6 @@ pub(crate) fn context_controls(
     let prepare = |source| agent::prepare(&wk, id, target.revision, sel, source, theme);
     if live
         && let Some(ref img) = ctx.image
-        && state
-            .window
-            .settings_panel
-            .applied_settings()
-            .plugins
-            .enabled(plugin_ids::NOTE_MEDIA)
         && !matches!(
             host.app
                 .islands
@@ -219,15 +213,7 @@ pub(crate) fn context_controls(
             theme,
         ));
     }
-    if live
-        && ctx.table
-        && state
-            .window
-            .settings_panel
-            .applied_settings()
-            .plugins
-            .enabled(plugin_ids::TABLE_OPERATIONS)
-    {
+    if live && ctx.table {
         kind = Some("desk.table");
         block = block.children(objects::table(target, state, &wk, sel.start(), theme));
     }

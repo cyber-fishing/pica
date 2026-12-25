@@ -29,7 +29,6 @@ pub fn run(
     input: &mut dyn BufRead,
     out: &mut dyn Write,
 ) -> Result<Outcome, CliError> {
-    super::plugins::ensure_plugin_allowed("formatter")?;
     let level = parse_format_level(args.level).map_err(CliError::Usage)?;
     let mut base_options = match level {
         FormatLevel::Strict => FormatOptions::strict(),

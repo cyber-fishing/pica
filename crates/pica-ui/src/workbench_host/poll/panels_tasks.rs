@@ -120,7 +120,7 @@ pub(super) fn emit_export_terminal(
     sub: &mut WindowSubsystems,
     deferred_toasts: &mut Vec<ToastItem>,
     kind: TaskKind,
-    plugin: &'static str,
+    scope: TaskScope,
     completion: Completion,
     toast: crate::ui_kit::RevealToast,
 ) {
@@ -134,7 +134,7 @@ pub(super) fn emit_export_terminal(
     let tok = take_tracked_task(&mut sub.tracked_tasks, kind).unwrap_or_else(|| {
         sub.tasks.begin_with_actor(
             kind,
-            TaskScope::Plugin(plugin),
+            scope,
             pica_workbench::tasks::TaskActor::Exporter,
             toast.message.clone(),
         )
@@ -194,7 +194,7 @@ pub(super) fn sync_all_tracked_tasks(window: &mut crate::state::WindowState) {
     let specs = [
         (
             TaskKind::Export,
-            TaskScope::Plugin(plugin_ids::DOCUMENT_EXPORT),
+            TaskScope::Workspace,
             TaskActor::Exporter,
             window.sub.export_panel.is_running(),
             "menu.export",
@@ -234,7 +234,7 @@ pub(super) fn sync_all_tracked_tasks(window: &mut crate::state::WindowState) {
         ),
         (
             TaskKind::Check,
-            TaskScope::Plugin(plugin_ids::MARKDOWN_CHECKS),
+            TaskScope::Workspace,
             TaskActor::Core,
             window.sub.problems.is_scanning(),
             "status.workspace_problems",
@@ -317,7 +317,7 @@ pub(super) fn poll_panels_exports_and_tasks(
             &mut ctx.window.sub,
             &mut deferred.toasts,
             TaskKind::Export,
-            plugin_ids::DOCUMENT_EXPORT,
+            TaskScope::Workspace,
             completion,
             toast,
         );
@@ -336,7 +336,7 @@ pub(super) fn poll_panels_exports_and_tasks(
             &mut ctx.window.sub,
             &mut deferred.toasts,
             TaskKind::SiteExport,
-            plugin_ids::SITE_PUBLISHING,
+            TaskScope::Plugin(plugin_ids::SITE_PUBLISHING),
             completion,
             toast,
         );

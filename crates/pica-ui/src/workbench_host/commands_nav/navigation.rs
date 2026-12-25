@@ -2,7 +2,6 @@
 
 use pica_buffer::TextSource as _;
 use pica_settings::RecentKind;
-use pica_workbench::plugins::ids as plugin_ids;
 use pica_workspace::WorkspacePath;
 use rune::Tx;
 
@@ -94,7 +93,6 @@ pub(in crate::workbench_host) fn open_workspace_path_inner(
         );
         return Ok(());
     }
-    let applied = state.applied_settings(window_key);
 
     if resolved.is_markdown()
         || state
@@ -114,7 +112,7 @@ pub(in crate::workbench_host) fn open_workspace_path_inner(
         );
     }
 
-    let pdf = resolved.is_pdf() && applied.plugins.enabled(plugin_ids::PDF_READER);
+    let pdf = resolved.is_pdf();
     let tab = if pdf {
         PaneTab::Pdf(resolved.clone())
     } else {
@@ -173,7 +171,7 @@ pub(in crate::workbench_host) fn open_workspace_path_inner(
     // Standalone image, audio, video, or unsupported binary resource.
     let root = state.workspace.root().to_path_buf();
     let ws_cfg = *state.workspace.config();
-    let media_enabled = applied.plugins.enabled(plugin_ids::MEDIA_PREVIEW);
+    let media_enabled = true;
     let res_focus_key = state.with_window_ctx(window_key, |ctx| {
         let waker = ctx.window.sub.waker.clone();
         let tab = ctx

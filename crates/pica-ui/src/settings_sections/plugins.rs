@@ -16,8 +16,8 @@ use super::plugins_doctor_ui::{
 };
 use super::{SettingsSection, section_block, small_button};
 
-/// Builds the Plugins section with bundled plugins in 5 categories plus
-/// expandable configuration cards for Feishu and Note Media.
+/// Builds the Plugins section with bundled plugins in 3 categories plus
+/// expandable configuration card for Feishu.
 /// (MCP UI entry points are intentionally omitted in favor of the local `pica` CLI control plane.)
 pub(crate) fn plugins_section<S: 'static>(
     panel: &SettingsPanel,
@@ -56,7 +56,7 @@ pub(crate) fn plugins_section<S: 'static>(
             let plugin_desc = tr(plugin.description_key);
             let enabled = panel.draft().plugins.enabled(id);
             let toggle_lens = Rc::clone(&lens);
-            let has_config = matches!(id, plugin_ids::FEISHU | plugin_ids::NOTE_MEDIA);
+            let has_config = id == plugin_ids::FEISHU;
             let expanded = panel.expanded_plugin() == Some(id);
 
             let mut right = row().items_center().gap(6.0);
@@ -147,26 +147,8 @@ pub(crate) fn plugins_section<S: 'static>(
                         .child(right),
                 );
 
-            if expanded && enabled {
-                match id {
-                    plugin_ids::FEISHU => {
-                        card = card.child(feishu_config_card(panel, theme, Rc::clone(&lens)));
-                    }
-                    plugin_ids::NOTE_MEDIA => {
-                        let hint = tr_fmt!(
-                            "settings.note_media_assets_hint",
-                            dir => pica_workspace::MANAGED_MEDIA_DIR;
-                            "Media files are managed automatically."
-                        );
-                        card = card.child(
-                            text(hint)
-                                .font(theme.detail)
-                                .color(theme.muted)
-                                .wrap_anywhere(),
-                        );
-                    }
-                    _ => {}
-                }
+            if expanded && enabled && id == plugin_ids::FEISHU {
+                card = card.child(feishu_config_card(panel, theme, Rc::clone(&lens)));
             }
             block = block.child(card);
         }

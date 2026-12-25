@@ -54,14 +54,6 @@ pub(crate) fn follow_document_link(
             }
         }
         LinkAction::OpenPdf { path, page } => {
-            let pdf_enabled = state
-                .applied_settings(window_key)
-                .plugins
-                .enabled(plugin_ids::PDF_READER);
-            if !pdf_enabled {
-                let _ = open_workspace_path(state, window_key, path.as_str(), false, tx);
-                return;
-            }
             state.with_window_mut(window_key, |window| {
                 if window.sub.active_surface == ActiveSurface::Document
                     && window.sub.dock.panes.len() == 1
@@ -169,13 +161,6 @@ pub(crate) fn cycle_embedded_media_player(
     let Some(ctx) = state.window_ctx(window_key) else {
         return false;
     };
-    if !ctx
-        .applied_settings()
-        .plugins
-        .enabled(plugin_ids::NOTE_MEDIA)
-    {
-        return false;
-    }
     let Some(id) = ctx.window.active_document_id() else {
         return false;
     };

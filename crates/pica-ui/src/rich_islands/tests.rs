@@ -1,17 +1,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::fs;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use pica_buffer::{BufferMetadata, BufferOffset, Revision, Rope, Selection, SelectionSet};
-use pica_editor::DocumentSession;
+use pica_buffer::{BufferOffset, Revision};
 use pica_workbench::render_queue::Slot;
-use pica_workspace::{WorkspaceConfig, WorkspaceSession};
 
 use super::*;
-use crate::plugins::{PluginTransition, ids};
-use crate::test_support::{minimal_wav_bytes as wav_bytes, wait_until};
+use crate::test_support::wait_until;
 use crate::theme::WorkbenchTheme;
 
 fn settle_hub(hub: &RichIslandHub) {
@@ -95,84 +91,4 @@ fn hub_shared_memory_budget_coordinates_eviction_and_idle_release() {
     assert_eq!(hub.budget.total_bytes(), 0);
     assert_eq!(hub.math.resident_bytes(), 0);
     assert_eq!(hub.mermaid.resident_bytes(), 0);
-}
-
-#[test]
-fn hub_apply_plugin_transition_targets_only_disabled_subsystems() {
-    let hub = RichIslandHub::new_for_test();
-    let theme = WorkbenchTheme::new(false);
-
-    // Populate Mermaid, Math, Highlight, and an active playing WAV audio embed.
-    let math_key = MathKey::new("E = mc^2", true, 18.0, theme.ink, 1.0);
-    let _ = hub.math.lookup(&math_key);
-    let _ = hub
-        .mermaid
-        .render_card("hub-t", "flowchart LR\n  X --> Y", theme, 640.0);
-    let code = CodeSource::from_plain("let x = 1;", BufferOffset::ZERO).unwrap();
-    let _ = hub.highlight.lookup(&code, "rust", Revision::new(1));
-
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("ws");
-    fs::create_dir(&root).unwrap();
-    fs::write(root.join("note.md"), "# note\n").unwrap();
-    fs::write(root.join("sound.wav"), wav_bytes(8_000, 32_000)).unwrap();
-    let ws = WorkspaceSession::open(&root, WorkspaceConfig::default()).unwrap();
-    let note = ws.resolve("note.md").unwrap();
-    let media = ws.media_files(&note);
-    let src = "![voice](sound.wav)\n";
-    let mut doc = DocumentSession::new(
-        Rope::from(src),
-        BufferMetadata::default(),
-        WorkspaceConfig::default().dialect,
-    );
-    let pane = doc.attach_pane();
-    doc.pane_mut(pane)
-        .unwrap()
-        .set_selections(SelectionSet::single(Selection::caret(BufferOffset::new(
-            src.len(),
-        ))));
-    let embeds = detect_media_embeds(&doc, doc.pane(pane).unwrap());
-    hub.media.sync_media(
-        "win",
-        "note.md",
-        doc.revision(),
-        &media,
-        &embeds,
-        IMAGE_BOX_POINTS,
-    );
-
-    settle_hub(&hub);
-    assert_eq!(hub.mermaid.cached_len(), 1);
-    let player = hub.media.player("note.md", "sound.wav").unwrap();
-    player.play();
-    assert!(player.is_playing());
-
-    // Disabling only Mermaid and Media leaves Math and Highlight intact.
-    let before = pica_workbench::plugins::all_plugins_enabled();
-    let mut after = before.clone();
-    after.set_enabled(ids::MERMAID, false);
-    after.set_enabled(ids::MEDIA_PREVIEW, false);
-    let diff = PluginTransition::compute(&before, &after);
-    hub.apply_plugin_transition(&diff);
-
-    assert_eq!(hub.mermaid.cached_len(), 0);
-    assert!(
-        !player.is_playing(),
-        "media plugin disable must stop active players"
-    );
-    assert!(matches!(hub.math.lookup(&math_key), Slot::Ready(_)));
-    #[cfg(feature = "syntax-highlighting")]
-    assert_eq!(hub.highlight.stats().ready, 1);
-
-    // Now disable Math and Code Highlighting.
-    let mut after_more = after.clone();
-    after_more.set_enabled(ids::MATH_PREVIEW, false);
-    after_more.set_enabled(ids::CODE_HIGHLIGHTING, false);
-    let diff2 = PluginTransition::compute(&after, &after_more);
-    hub.apply_plugin_transition(&diff2);
-    assert!(matches!(hub.math.lookup(&math_key), Slot::Pending));
-    assert_eq!(hub.highlight.stats().ready, 0);
-
-    // Clean up background work from the re-triggered lookup.
-    hub.clear_all();
 }

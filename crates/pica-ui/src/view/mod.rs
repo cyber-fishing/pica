@@ -17,7 +17,6 @@ use pica_editor::{
     Container, FindHighlights, LeafKind, ListMarker, ProjectionPolicy, RunStyle, TableView,
     ViewportProjection,
 };
-use pica_workbench::plugins::ids as plugin_ids;
 use pica_workspace::DocumentId;
 use rune::{Color, Cursor, Cx, El, ScrollSpec, Shadow, Span, TextStyle, col, el, memo, row, text};
 use rune_kit::ScrollBar as _;

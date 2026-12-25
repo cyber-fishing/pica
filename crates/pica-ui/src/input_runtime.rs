@@ -1044,7 +1044,6 @@ fn format_document_all_four_entrypoints_do_not_jump_back_to_offscreen_caret() {
     ] {
         let mut rt = TestWorkbench::new()
             .with_file("note.md", &body)
-            .enable_plugin(pica_workbench::plugins::ids::FORMATTER)
             .open_markdown("note.md")
             .boot((900.0, 650.0), true);
         rt.focus_editor();
@@ -1132,7 +1131,6 @@ fn format_document_preserves_first_visible_non_blank_anchor_when_edits_occur_abo
         for policy in [ProjectionPolicy::RawSource, ProjectionPolicy::LiveWysiwyg] {
             let mut rt = TestWorkbench::new()
                 .with_file("note.md", &body)
-                .enable_plugin(pica_workbench::plugins::ids::FORMATTER)
                 .open_markdown("note.md")
                 .projection(policy)
                 .boot((900.0, 650.0), true);

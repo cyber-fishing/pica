@@ -211,13 +211,6 @@ impl ExportPanel {
         self.pending_overwrite = None;
     }
 
-    /// Retires the panel when `document_export` is disabled, cancelling active work.
-    pub(crate) fn retire(&mut self) {
-        self.retired = true;
-        self.close();
-        self.state.cancel();
-    }
-
     /// Points the panel at another active tab without disturbing a running export.
     pub(crate) fn set_target(&mut self, target: TargetState) {
         if self.target == target {

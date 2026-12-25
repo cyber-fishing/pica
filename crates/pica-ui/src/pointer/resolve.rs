@@ -7,7 +7,6 @@ use std::sync::Arc;
 
 use pica_buffer::{BufferOffset, TextSource as _};
 use pica_editor::{ProjectionPolicy, ViewportProjection};
-use pica_workbench::plugins::ids as plugin_ids;
 use rune::Picked;
 
 use crate::pointer_autoscroll::{is_opaque_above_leaf, split_pane_prefix};
@@ -70,8 +69,7 @@ pub(super) fn resolve_ready_inline_math<S: WindowHost>(
         return Vec::new();
     }
     let policy = view.projection().unwrap_or(ProjectionPolicy::RawSource);
-    let applied = view.window.settings_panel.applied_settings();
-    if !policy.is_rendered() || !applied.plugins.enabled(plugin_ids::MATH_PREVIEW) {
+    if !policy.is_rendered() {
         return Vec::new();
     }
     let Some(block_idx) = (match leaf_hit {

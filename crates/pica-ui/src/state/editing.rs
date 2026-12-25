@@ -313,18 +313,9 @@ impl WindowViewMut<'_> {
         self.format_document_with_tx(None)
     }
 
-    /// Formats the active Markdown document when the `formatter` plugin is enabled,
-    /// scheduling top-center micro-toast auto-dismiss immediately when `tx` is supplied.
+    /// Formats the active Markdown document, scheduling top-center micro-toast
+    /// auto-dismiss immediately when `tx` is supplied.
     pub fn format_document_with_tx(&mut self, tx: Option<&mut rune::Tx>) -> bool {
-        let enabled = self
-            .window
-            .settings_panel
-            .applied_settings()
-            .plugins
-            .enabled(pica_workbench::plugins::ids::FORMATTER);
-        if !enabled {
-            return false;
-        }
         let Some(doc_id) = self.active_document() else {
             return false;
         };
@@ -372,18 +363,9 @@ impl WindowViewMut<'_> {
         changed
     }
 
-    /// Toggles the frontmatter `draft` flag when `workspace_tools` is enabled.
+    /// Toggles the frontmatter `draft` flag.
     pub fn toggle_frontmatter_draft(&mut self) -> bool {
         if self.is_read_only() {
-            return false;
-        }
-        let enabled = self
-            .window
-            .settings_panel
-            .applied_settings()
-            .plugins
-            .enabled(pica_workbench::plugins::ids::WORKSPACE_TOOLS);
-        if !enabled {
             return false;
         }
         let Some(id) = self.active_document() else {
@@ -451,12 +433,6 @@ impl WindowViewMut<'_> {
         self.ime_cancel();
         let pane_id = self.window.active_pane_id(id)?;
         let is_markdown = self.document_path(id).is_none_or(|path| path.is_markdown());
-        let note_media_enabled = self
-            .window
-            .settings_panel
-            .applied_settings()
-            .plugins
-            .enabled(pica_workbench::plugins::ids::NOTE_MEDIA);
         let outcome = {
             let (document, pane) = self.document_and_pane(id)?;
             if plain_only {
@@ -467,7 +443,7 @@ impl WindowViewMut<'_> {
                     pane,
                     pane.projection(),
                     is_markdown,
-                    note_media_enabled,
+                    true,
                     content,
                 )
             }

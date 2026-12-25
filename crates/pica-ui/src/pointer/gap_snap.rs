@@ -210,13 +210,7 @@ pub(super) fn snap_gap_hit<S: WindowHost>(
                                     return false;
                                 };
                                 let last_idx = doc.syntax().top_level_count().saturating_sub(1);
-                                let plugins = &w.window.settings_panel.applied_settings().plugins;
-                                let math =
-                                    plugins.enabled(pica_workbench::plugins::ids::MATH_PREVIEW);
-                                let mermaid =
-                                    plugins.enabled(pica_workbench::plugins::ids::MERMAID);
-                                let media =
-                                    plugins.enabled(pica_workbench::plugins::ids::NOTE_MEDIA);
+                                let (math, mermaid, media) = (true, true, true);
                                 let Some(br) = doc.syntax().top_level_range(block) else {
                                     return false;
                                 };

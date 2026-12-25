@@ -123,24 +123,18 @@ pub(crate) fn handle_pasted_png(
         );
         return;
     }
-    let applied = state.window.settings_panel.applied_settings();
-    if applied
-        .plugins
-        .enabled(pica_workbench::plugins::ids::NOTE_MEDIA)
-        && let Some(track) = state.workspace.document_mut(doc_id).and_then(|doc| {
-            let sel = doc.pane(pane_id)?.selections().clone();
-            Some(doc.track(sel))
-        })
-        && let Err(err) = state.window.sub.media_import.import_png_bytes(
-            state.workspace,
-            doc_id,
-            pane_id,
-            doc_path,
-            pica_workspace::MANAGED_MEDIA_DIR,
-            track,
-            png_bytes,
-        )
-    {
+    if let Some(track) = state.workspace.document_mut(doc_id).and_then(|doc| {
+        let sel = doc.pane(pane_id)?.selections().clone();
+        Some(doc.track(sel))
+    }) && let Err(err) = state.window.sub.media_import.import_png_bytes(
+        state.workspace,
+        doc_id,
+        pane_id,
+        doc_path,
+        pica_workspace::MANAGED_MEDIA_DIR,
+        track,
+        png_bytes,
+    ) {
         state
             .window
             .sub
