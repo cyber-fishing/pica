@@ -1,14 +1,11 @@
 //! End-to-end integration tests for #543 (directly visible sidebar & location-bar
-//! Gallery entry, explicit Gallery vs remembered view, Tree/DrillDown navigation)
+//! Gallery entry, explicit Gallery vs remembered view, Tree navigation)
 //! and #544 (unified sidebar/gallery/document navigation, selection, Back/Forward
 //! multi-step round-trip, rename/delete identity, and split-pane isolation).
 
 use rune::Key;
 
-use crate::files_panel::{
-    FILES_DRILL_UP_KEY, FILES_NAV_MODE_TOGGLE_KEY, FILES_SIDEBAR_GALLERY_KEY,
-    FILES_TREE_SCROLL_KEY, FilesNavMode,
-};
+use crate::files_panel::{FILES_SIDEBAR_GALLERY_KEY, FILES_TREE_SCROLL_KEY};
 use crate::folders::{
     FOLDER_BACK_KEY, FOLDER_BROWSER_KEY, FOLDER_FORWARD_KEY, FOLDER_GALLERY_SCROLL_KEY,
     FOLDER_NEW_NOTE_KEY, FOLDER_SORT_KEY, FolderSort, FolderViewMode,
@@ -55,7 +52,10 @@ fn issue_543_sidebar_and_location_gallery_entries_always_visible_and_force_galle
     //    `files-sidebar-gallery` is always directly visible without hover or right-click.
     rt.with_tx(|s, _| {
         s.with_window_ctx(MAIN_WINDOW_KEY, |ctx| {
-            ctx.window.sub.files_panel.drill_into(None, ctx.workspace);
+            ctx.window
+                .sub
+                .files_panel
+                .sync_active_folder(None, ctx.workspace);
         });
     });
     rt.settle();
@@ -72,7 +72,7 @@ fn issue_543_sidebar_and_location_gallery_entries_always_visible_and_force_galle
             ctx.window
                 .sub
                 .files_panel
-                .drill_into(Some(deep_dir.clone()), ctx.workspace);
+                .sync_active_folder(Some(&deep_dir), ctx.workspace);
         });
     });
     rt.settle();
@@ -92,7 +92,7 @@ fn issue_543_sidebar_and_location_gallery_entries_always_visible_and_force_galle
             ctx.window
                 .sub
                 .files_panel
-                .drill_into(Some(course_dir.clone()), ctx.workspace);
+                .sync_active_folder(Some(&course_dir), ctx.workspace);
         });
     });
     rt.settle();
@@ -181,7 +181,7 @@ fn issue_543_sidebar_and_location_gallery_entries_always_visible_and_force_galle
             ctx.window
                 .sub
                 .files_panel
-                .drill_into(Some(empty_dir.clone()), ctx.workspace);
+                .sync_active_folder(Some(&empty_dir), ctx.workspace);
         });
     });
     rt.settle();
@@ -189,8 +189,7 @@ fn issue_543_sidebar_and_location_gallery_entries_always_visible_and_force_galle
     assert_eq!(rt.main_win().sub.folder_browser.folder, "空目录");
     assert!(rt.has_key(FOLDER_NEW_NOTE_KEY));
 
-    // 4. Tree mode Enter on a directory opens the folder page (matching click), while
-    //    DrillDown Enter only drills inside the sidebar leaving the editor untouched.
+    // 4. Tree mode Enter on a directory opens the folder page (matching click).
     rt.with_tx(|s, tx| {
         let _ = crate::workbench_host::open_workspace_path(
             s,
@@ -201,8 +200,6 @@ fn issue_543_sidebar_and_location_gallery_entries_always_visible_and_force_galle
         );
     });
     rt.settle();
-    rt.click_settle(FILES_NAV_MODE_TOGGLE_KEY);
-    assert_eq!(rt.main_win().sub.files_panel.nav_mode(), FilesNavMode::Tree);
     rt.with_tx(|s, tx| {
         let course = s.workspace.resolve("课程").expect("course");
         s.with_window_ctx(MAIN_WINDOW_KEY, |ctx| {
@@ -265,14 +262,13 @@ fn issue_544_unified_navigation_roundtrip_sidebar_isolation_and_renames() {
         "expected draft suffix, got: {draft_text:?}"
     );
 
-    rt.click_settle(FILES_DRILL_UP_KEY);
     let materials_dir = rt.state.workspace.resolve("资料").expect("materials");
     rt.with_tx(|s, _| {
         s.with_window_ctx(MAIN_WINDOW_KEY, |ctx| {
             ctx.window
                 .sub
                 .files_panel
-                .drill_into(Some(materials_dir.clone()), ctx.workspace);
+                .sync_active_folder(Some(&materials_dir), ctx.workspace);
         });
     });
     rt.settle();
@@ -281,7 +277,8 @@ fn issue_544_unified_navigation_roundtrip_sidebar_isolation_and_renames() {
         rt.main_win()
             .sub
             .files_panel
-            .focused_dir()
+            .target_gallery_dir()
+            .as_ref()
             .map(|p| p.as_str()),
         Some("资料")
     );

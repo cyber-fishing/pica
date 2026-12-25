@@ -1,12 +1,12 @@
-//! Pointer clicks, context menus, hover-expand, and Tree/DrillDown keyboard navigation.
+//! Pointer clicks, context menus, hover-expand, and Tree keyboard navigation.
 
 use pica_settings::FileOpenGesture;
 use pica_workspace::{EntryKind, WorkspacePath, WorkspaceSession};
 use rune::{Key, KeyEvent, Mods, PointerPress, TextEdit};
 
 use crate::files_panel::{
-    ContextMenuState, FilesAction, FilesNavMode, FilesPanel, Nav, nav_down, nav_end, nav_home,
-    nav_left, nav_right, nav_up, row_key,
+    ContextMenuState, FilesAction, FilesPanel, Nav, nav_down, nav_end, nav_home, nav_left,
+    nav_right, nav_up,
 };
 
 impl FilesPanel {
@@ -90,13 +90,8 @@ impl FilesPanel {
         });
     }
 
-    /// Opens the right-click context menu on blank space (focused directory or workspace root).
+    /// Opens the right-click context menu on blank space (workspace root).
     pub(crate) fn open_root_context_menu(&mut self, point: PointerPress) {
-        let dir = if self.nav_mode == FilesNavMode::DrillDown {
-            self.focused_dir.clone()
-        } else {
-            None
-        };
         self.selected = None;
         self.selected_kind = None;
         self.workspace_menu_open = false;
@@ -104,7 +99,7 @@ impl FilesPanel {
             point,
             entry: None,
             entry_kind: None,
-            directory: dir,
+            directory: None,
         });
     }
 
@@ -138,10 +133,6 @@ impl FilesPanel {
             && (event.mods.cmd || event.mods.ctrl)
             && !event.mods.alt
             && !event.mods.shift;
-
-        if self.nav_mode == FilesNavMode::DrillDown {
-            return self.handle_key_drill_down(event, plain, mod_backspace, gesture, session);
-        }
 
         match &event.key {
             Key::Up if plain => self.step_nav(
@@ -191,150 +182,6 @@ impl FilesPanel {
             {
                 if let Some(path) = self.selected_visible_path() {
                     self.start_delete(path);
-                    (true, Vec::new(), None)
-                } else {
-                    (false, Vec::new(), None)
-                }
-            }
-            Key::Escape if plain => {
-                if self.context_menu.is_some() || self.workspace_menu_open || self.error.is_some() {
-                    self.close_menus();
-                    self.error = None;
-                    (true, Vec::new(), None)
-                } else {
-                    (false, Vec::new(), None)
-                }
-            }
-            _ => (false, Vec::new(), None),
-        }
-    }
-
-    fn handle_key_drill_down(
-        &mut self,
-        event: &KeyEvent,
-        plain: bool,
-        mod_backspace: bool,
-        gesture: FileOpenGesture,
-        session: &WorkspaceSession,
-    ) -> (bool, Vec<FilesAction>, Option<String>) {
-        let cur_idx = self.selected.as_ref().and_then(|sel| {
-            self.scoped_entries
-                .iter()
-                .position(|entry| &entry.path == sel)
-        });
-        let select_scoped =
-            |this: &mut Self, idx: usize| -> (bool, Vec<FilesAction>, Option<String>) {
-                let Some(entry) = this.scoped_entries.get(idx).cloned() else {
-                    return (false, Vec::new(), None);
-                };
-                this.selected = Some(entry.path.clone());
-                this.selected_kind = Some(entry.kind);
-                this.close_menus();
-                let rk = row_key(&entry.path);
-                let mut actions = Vec::new();
-                if gesture == FileOpenGesture::Preview && entry.kind != EntryKind::Directory {
-                    actions.push(FilesAction::PreviewFile(entry.path.as_str().to_owned()));
-                }
-                (true, actions, Some(rk))
-            };
-
-        match &event.key {
-            Key::Up if plain => {
-                if self.scoped_entries.is_empty() {
-                    return (false, Vec::new(), None);
-                }
-                let next = match cur_idx {
-                    Some(i) => i.saturating_sub(1),
-                    None => self.scoped_entries.len() - 1,
-                };
-                select_scoped(self, next)
-            }
-            Key::Down if plain => {
-                if self.scoped_entries.is_empty() {
-                    return (false, Vec::new(), None);
-                }
-                let next = match cur_idx {
-                    Some(i) => (i + 1).min(self.scoped_entries.len() - 1),
-                    None => 0,
-                };
-                select_scoped(self, next)
-            }
-            Key::Home if plain => {
-                if self.scoped_entries.is_empty() {
-                    (false, Vec::new(), None)
-                } else {
-                    select_scoped(self, 0)
-                }
-            }
-            Key::End if plain => {
-                if self.scoped_entries.is_empty() {
-                    (false, Vec::new(), None)
-                } else {
-                    select_scoped(self, self.scoped_entries.len() - 1)
-                }
-            }
-            Key::Right if plain => {
-                if let Some(idx) = cur_idx
-                    && let Some(entry) = self.scoped_entries.get(idx).cloned()
-                    && entry.kind == EntryKind::Directory
-                {
-                    self.drill_into(Some(entry.path), session);
-                    if let Some(first) = self.scoped_entries.first().cloned() {
-                        self.selected = Some(first.path.clone());
-                        self.selected_kind = Some(first.kind);
-                        return (true, Vec::new(), Some(row_key(&first.path)));
-                    }
-                    return (true, Vec::new(), None);
-                }
-                (false, Vec::new(), None)
-            }
-            Key::Left | Key::Backspace if plain && !mod_backspace => {
-                if let Some(prev_dir) = self.focused_dir.clone() {
-                    self.drill_up(session);
-                    self.selected = Some(prev_dir.clone());
-                    self.selected_kind = Some(EntryKind::Directory);
-                    (true, Vec::new(), Some(row_key(&prev_dir)))
-                } else {
-                    (false, Vec::new(), None)
-                }
-            }
-            Key::Enter if plain => {
-                if let Some(idx) = cur_idx
-                    && let Some(entry) = self.scoped_entries.get(idx).cloned()
-                {
-                    if entry.kind == EntryKind::Directory {
-                        self.drill_into(Some(entry.path), session);
-                        if let Some(first) = self.scoped_entries.first().cloned() {
-                            self.selected = Some(first.path.clone());
-                            self.selected_kind = Some(first.kind);
-                        }
-                        (true, Vec::new(), None)
-                    } else {
-                        (
-                            true,
-                            vec![FilesAction::OpenFile(entry.path.as_str().to_owned())],
-                            None,
-                        )
-                    }
-                } else {
-                    (false, Vec::new(), None)
-                }
-            }
-            Key::Function(2) if plain => {
-                if self.selected.is_some() || self.active.is_some() {
-                    self.start_rename_selected();
-                    (true, Vec::new(), None)
-                } else {
-                    (false, Vec::new(), None)
-                }
-            }
-            Key::Delete | Key::Backspace
-                if (event.key == Key::Delete && plain) || mod_backspace =>
-            {
-                if let Some(idx) = cur_idx
-                    && let Some(entry) = self.scoped_entries.get(idx).cloned()
-                {
-                    self.start_delete(entry.path);
                     (true, Vec::new(), None)
                 } else {
                     (false, Vec::new(), None)

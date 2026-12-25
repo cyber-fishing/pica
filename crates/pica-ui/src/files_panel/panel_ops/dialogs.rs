@@ -5,10 +5,9 @@ use rune::TextEdit;
 
 use super::mutations::collect_move_folders;
 use crate::files_panel::{
-    CreateDialogState, CreateKind, DeleteDialogState, FilesAction, FilesDialog, FilesNavMode,
-    FilesPanel, MoveDialogState, RenameDialogState, create_error, join_name,
-    markdown_extension_warning, move_refusal_message, path_error, rename_selection,
-    validated_entry_name, validated_name,
+    CreateDialogState, CreateKind, DeleteDialogState, FilesAction, FilesDialog, FilesPanel,
+    MoveDialogState, RenameDialogState, create_error, join_name, markdown_extension_warning,
+    move_refusal_message, path_error, rename_selection, validated_entry_name, validated_name,
 };
 use crate::i18n::tr;
 
@@ -27,15 +26,14 @@ impl FilesPanel {
         }));
     }
 
-    /// Opens the Create modal dialog using the current tree selection or focused drill-down folder.
+    /// Opens the Create modal dialog using the current tree selection.
     pub(crate) fn start_create_in_selection(&mut self, kind: CreateKind) {
         self.start_create(kind, self.creation_directory());
     }
 
     pub(crate) fn creation_directory(&self) -> Option<WorkspacePath> {
-        match (self.nav_mode, self.selected_kind) {
-            (FilesNavMode::DrillDown, _) => self.focused_dir.clone(),
-            (_, Some(EntryKind::Directory)) => self.selected.clone(),
+        match self.selected_kind {
+            Some(EntryKind::Directory) => self.selected.clone(),
             _ => self.selected.as_ref()?.parent(),
         }
     }
@@ -74,9 +72,7 @@ impl FilesPanel {
             self.tree.expand(path.clone());
         }
         self.tree.refresh(session);
-        if self.nav_mode == FilesNavMode::DrillDown {
-            self.reload_scoped_entries(session);
-        }
+        self.refresh_note_titles(session);
         self.selected = Some(path.clone());
         self.selected_kind = Some(match create.kind {
             CreateKind::Directory => EntryKind::Directory,
@@ -188,9 +184,7 @@ impl FilesPanel {
             Ok(actions) => actions,
             Err(error) => {
                 self.tree.refresh(session);
-                if self.nav_mode == FilesNavMode::DrillDown {
-                    self.reload_scoped_entries(session);
-                }
+                self.refresh_note_titles(session);
                 self.rebuild_row_hidden(session);
                 let msg = path_error("files.move_failed", &pending.from, &error);
                 self.error = Some(msg.clone());
@@ -308,9 +302,7 @@ impl FilesPanel {
                 self.close_dialog();
                 self.tree.refresh(session);
                 self.note_titles.remove(delete.path.as_str());
-                if self.nav_mode == FilesNavMode::DrillDown {
-                    self.reload_scoped_entries(session);
-                }
+                self.refresh_note_titles(session);
                 self.reload_site_marks(session);
                 self.sync_open_documents(session);
                 self.rebuild_row_hidden(session);

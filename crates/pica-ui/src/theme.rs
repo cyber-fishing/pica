@@ -192,6 +192,8 @@ pub(crate) struct TabChromeColors {
 pub(crate) struct WorkbenchTheme {
     /// Whether dark surfaces are active.
     pub dark: bool,
+    /// Scale factor applied to chrome typography (`font_size / FONT_SIZE_DEFAULT`, clamped).
+    pub chrome_scale: f32,
     /// Window background, behind the tabs and page.
     pub canvas: Color,
     /// Uninterrupted document surface.
@@ -293,6 +295,7 @@ impl WorkbenchTheme {
         if dark {
             Self {
                 dark: true,
+                chrome_scale: 1.0,
                 canvas: oklch(0.212, 0.008, 255.0),
                 paper: oklch(0.255, 0.010, 255.0),
                 raised: oklch(0.262, 0.007, 255.0),
@@ -332,6 +335,7 @@ impl WorkbenchTheme {
         } else {
             Self {
                 dark: false,
+                chrome_scale: 1.0,
                 canvas: oklch(0.958, 0.004, 255.0),
                 paper: oklch(1.000, 0.000, 255.0),
                 raised: oklch(0.998, 0.001, 255.0),
@@ -432,9 +436,6 @@ impl WorkbenchTheme {
     }
 
     /// Recessed tonal tray surface for the window titlebar and split-pane tab strips.
-    ///
-    /// Sits slightly deeper than `canvas` so borderless inactive and active tab pills
-    /// establish a clean three-step lightness elevation without needing borders or accent bars.
     #[must_use]
     pub(crate) fn titlebar_bg(self) -> Color {
         if self.dark {
@@ -447,20 +448,22 @@ impl WorkbenchTheme {
     /// Compact, calm typography for window titlebar and split-pane tab titles.
     #[must_use]
     pub(crate) fn tab_label_font(self, active: bool, is_preview: bool) -> TextStyle {
-        let base = TextStyle::new(11.5, if active { 520.0 } else { 420.0 }).lh(15.0);
+        let s = self.chrome_scale;
+        let base = TextStyle::new(11.5 * s, if active { 520.0 } else { 420.0 }).lh(15.0 * s);
         if is_preview { base.italic() } else { base }
     }
 
     /// Compact typography for left-sidebar file and folder tree rows.
     #[must_use]
     pub(crate) fn tree_row_font(self, active: bool) -> TextStyle {
-        TextStyle::new(11.5, if active { 500.0 } else { 420.0 }).lh(15.0)
+        let s = self.chrome_scale;
+        TextStyle::new(11.5 * s, if active { 500.0 } else { 420.0 }).lh(15.0 * s)
     }
 
     /// Compact typography for the left-sidebar workspace root header.
     #[must_use]
     pub(crate) fn tree_header_font(self) -> TextStyle {
-        TextStyle::new(12.0, 520.0).lh(16.0)
+        TextStyle::new(12.0 * self.chrome_scale, 520.0).lh(16.0 * self.chrome_scale)
     }
 
     /// Calm, flat matte `(track_fill, thumb_fill)` tokens for [`pica_switch`],
@@ -1191,11 +1194,10 @@ mod tests {
 
     #[test]
     fn parse_hex_color_rejects_multibyte_utf8_without_panicking() {
-        assert_eq!(parse_hex_color("#中"), None);
-        assert_eq!(parse_hex_color("#中文"), None);
-        assert_eq!(parse_hex_color("#a中"), None);
-        assert!(parse_hex_color("#f0a").is_some());
-        assert!(parse_hex_color("#ff00aa").is_some());
+        for bad in ["#中", "#中文", "#a中"] {
+            assert_eq!(parse_hex_color(bad), None);
+        }
+        assert!(parse_hex_color("#f0a").is_some() && parse_hex_color("#ff00aa").is_some());
     }
 
     #[test]
@@ -1208,10 +1210,6 @@ mod tests {
             rune::Span::new(code_start, code_end).mono(),
         ];
         let styles = super::cjk_punctuation_span_styles(sample, &spans, None);
-        assert_eq!(
-            styles.len(),
-            4,
-            "expected 4 fullwidth punctuation clusters outside inline code (`（`, `），`, `（`, `）。`)"
-        );
+        assert_eq!(styles.len(), 4);
     }
 }

@@ -1219,8 +1219,8 @@ fn issue_540_save_keeps_sidebar_rows_document_viewport_and_autosave_toasts_stabl
     let r2_before = rt.element_rect(&row2_key);
     let r3_before = rt.element_rect(&row3_key);
     assert!(
-        r2_before[3] > 32.0,
-        "expected double-line row for 02.md (# 第二节), got height {}",
+        (r2_before[3] - 25.0).abs() <= 0.5,
+        "expected single-line tree row for 02.md, got height {}",
         r2_before[3]
     );
 
