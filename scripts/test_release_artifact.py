@@ -270,6 +270,17 @@ class DesktopWorkflowTests(unittest.TestCase):
         self.assertIn(".sha256", release_uploads[0])
         self.assertIn("if-no-files-found: error", release_uploads[0])
 
+    def test_release_publish_jobs_guard_against_transitive_skips(self):
+        root = Path(__file__).resolve().parents[1]
+        workflow = (root / ".github/workflows/desktop-release.yml").read_text(encoding="utf-8")
+        jobs = self._job_sections(workflow)
+        publish_text = "\n".join(jobs["publish-release"])
+        self.assertIn("always()", publish_text)
+        self.assertIn("needs.verify-release.result == 'success'", publish_text)
+        tap_text = "\n".join(jobs["update-homebrew-tap"])
+        self.assertIn("always()", tap_text)
+        self.assertIn("needs.publish-release.result == 'success'", tap_text)
+
     def test_ci_workflow_uses_daily_and_release_triggers_with_issue_report(self):
         root = Path(__file__).resolve().parents[1]
         ci_text = (root / ".github/workflows/ci.yml").read_text(encoding="utf-8")

@@ -396,7 +396,7 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.repository == 'cyber-fishing/pica'
+    if: always() && needs.verify-release.result == 'success' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.repository == 'cyber-fishing/pica'
     needs: verify-release
     runs-on: ubuntu-latest
     permissions:
@@ -416,7 +416,7 @@ jobs:
 
   update-homebrew-tap:
     name: Update Homebrew Tap Cask
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.repository == 'cyber-fishing/pica'
+    if: always() && needs.publish-release.result == 'success' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.repository == 'cyber-fishing/pica'
     needs: publish-release
     runs-on: ubuntu-latest
     steps:
