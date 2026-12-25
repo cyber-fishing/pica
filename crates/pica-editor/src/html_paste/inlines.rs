@@ -130,6 +130,8 @@ pub(super) fn render_inline(
             "em" | "i" | "cite" => wrap_inline(node, "*", depth + 1, in_cell, in_heading),
             "del" | "s" | "strike" => wrap_inline(node, "~~", depth + 1, in_cell, in_heading),
             "mark" => wrap_inline(node, "==", depth + 1, in_cell, in_heading),
+            "sup" => wrap_script_inline(node, "^", depth + 1, in_cell, in_heading),
+            "sub" => wrap_script_inline(node, "~", depth + 1, in_cell, in_heading),
             "code" | "kbd" | "samp" => Ok(inline_code(&text_content(node, depth + 1)?)),
             "span" if has_class(node, "math") && has_class(node, "inline") => Ok(
                 math_think::format_inline_math(&text_content(node, depth + 1)?),
@@ -204,6 +206,21 @@ fn wrap_inline(
 ) -> Result<String, HtmlPasteError> {
     let content = render_inline_children_mode(node, depth + 1, in_cell, in_heading)?;
     if content.trim().is_empty() {
+        return Ok(content);
+    }
+    Ok(wrap_text(&content, marker))
+}
+
+fn wrap_script_inline(
+    node: &Handle,
+    marker: &str,
+    depth: usize,
+    in_cell: bool,
+    in_heading: bool,
+) -> Result<String, HtmlPasteError> {
+    let content = render_inline_children_mode(node, depth + 1, in_cell, in_heading)?;
+    let trimmed = content.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) || trimmed.contains(marker) {
         return Ok(content);
     }
     Ok(wrap_text(&content, marker))

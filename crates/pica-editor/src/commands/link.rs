@@ -2,7 +2,9 @@
 
 use std::ops::Range;
 
-use pica_buffer::{Bias, BufferOffset, Selection, SelectionSet, TextEdit, Transaction, UndoPolicy};
+use pica_buffer::{
+    Bias, BufferOffset, Selection, SelectionSet, TextEdit, TextSource, Transaction, UndoPolicy,
+};
 use pica_markdown::{RedNode, SyntaxKind};
 
 use super::context::{Context, single_selection, snap_selections, snapped_selections};
@@ -266,8 +268,15 @@ fn paste_at_inner(
     };
     let text = line_ending.normalize(&normalized_lf);
     let (edits, after) = replace_each(&selections, |selection| {
-        let prefix = Context::new(session, selection.start()).continuation_prefix();
-        prefix_lines(&text, line_ending.as_str(), &prefix)
+        let ctx = Context::new(session, selection.start());
+        let prefix = ctx.continuation_prefix_before_caret();
+        let in_literal = literal_block_at(session, selection.start());
+        let end_line_end = session
+            .text()
+            .line_range(super::context::row_of(session.text(), selection.end()))
+            .map_or(selection.end(), |line| line.end);
+        let after_sel = session.text().slice(selection.end()..end_line_end);
+        prefix_lines(&text, line_ending.as_str(), &prefix, in_literal, &after_sel)
     });
     if let Some(selection) = single_selection(&selections) {
         stays_in_block(session, &edits, selection)?;
@@ -301,7 +310,16 @@ pub fn paste_html(
     if markdown.is_empty() {
         return Ok(None);
     }
-    Ok(paste(session, pane, &markdown))
+    // `html_to_markdown` already converted KaTeX/MathJax/GitHub math and `\(...\)`
+    // and escaped literal `[` / `]` as `\[` / `\]`; skip plain-text LaTeX
+    // normalization so escaped brackets never turn into `$$` blocks (#616).
+    Ok(paste_at_inner(
+        session,
+        pane,
+        pane.selections(),
+        &markdown,
+        false,
+    ))
 }
 
 fn literal_selection(session: &DocumentSession, selection: &Selection) -> bool {
@@ -327,10 +345,31 @@ fn literal_selection(session: &DocumentSession, selection: &Selection) -> bool {
         })
 }
 
+fn literal_block_at(session: &DocumentSession, offset: pica_buffer::BufferOffset) -> bool {
+    Context::new(session, offset).leaf().is_some_and(|leaf| {
+        matches!(
+            leaf.kind(),
+            SyntaxKind::FencedCodeBlock
+                | SyntaxKind::IndentedCodeBlock
+                | SyntaxKind::MathBlock
+                | SyntaxKind::HtmlBlock
+        )
+    })
+}
+
 /// Starts every line of `text` after the first with `prefix`. A blank line
 /// that is not the last gets the prefix without trailing whitespace, so a
-/// quote keeps its `>` without a dangling space.
-fn prefix_lines(text: &str, eol: &str, prefix: &str) -> String {
+/// quote keeps its `>` without a dangling space. Outside literal blocks, lines
+/// that already carry the matching container marker/indentation are left as-is
+/// so cutting and pasting Markdown inside lists or blockquotes never nests or
+/// doubles markers (#617).
+fn prefix_lines(
+    text: &str,
+    eol: &str,
+    prefix: &str,
+    in_literal_block: bool,
+    after_selection: &str,
+) -> String {
     if prefix.is_empty() {
         return text.to_owned();
     }
@@ -341,15 +380,73 @@ fn prefix_lines(text: &str, eol: &str, prefix: &str) -> String {
     }
     while let Some(line) = lines.next() {
         out.push_str(eol);
-        let blank_inside = line.is_empty() && lines.peek().is_some();
-        out.push_str(if blank_inside {
-            prefix.trim_end()
-        } else {
-            prefix
-        });
+        let is_last = lines.peek().is_none();
+        let blank_inside = line.is_empty() && !is_last;
+        if blank_inside {
+            out.push_str(prefix.trim_end());
+        } else if !in_literal_block && is_last && line.is_empty() {
+            if after_selection.is_empty() || !already_has_container_prefix(after_selection, prefix)
+            {
+                out.push_str(prefix);
+            }
+        } else if in_literal_block || !already_has_container_prefix(line, prefix) {
+            out.push_str(prefix);
+        }
         out.push_str(line);
     }
     out
+}
+
+fn already_has_container_prefix(target: &str, prefix: &str) -> bool {
+    let mut t = target;
+    let mut p = prefix;
+    while !p.is_empty() {
+        let p_trim = p.trim_start_matches(' ');
+        let p_lead_spaces = p.len() - p_trim.len();
+        if let Some(after_p_gt) = p_trim.strip_prefix('>') {
+            let t_trim = t.trim_start_matches(' ');
+            let t_lead_spaces = t.len() - t_trim.len();
+            if t_lead_spaces > p_lead_spaces + 3 {
+                return false;
+            }
+            let Some(after_t_gt) = t_trim.strip_prefix('>') else {
+                return false;
+            };
+            // Advance `p` past `>` and any single optional space (keeping extra
+            // spaces that belong to a nested list column).
+            p = after_p_gt.strip_prefix(' ').unwrap_or(after_p_gt);
+            t = after_t_gt.strip_prefix(' ').unwrap_or(after_t_gt);
+            continue;
+        }
+        // Remaining `p` is pure indentation spaces for list item continuation.
+        if t.starts_with(p) {
+            return true;
+        }
+        return starts_with_list_marker_within(t, p.len());
+    }
+    true
+}
+
+fn starts_with_list_marker_within(line: &str, max_indent: usize) -> bool {
+    let trimmed = line.trim_start_matches(' ');
+    let indent = line.len() - trimmed.len();
+    if indent >= max_indent {
+        return false;
+    }
+    let bytes = trimmed.as_bytes();
+    if let Some(&first) = bytes.first()
+        && matches!(first, b'-' | b'*' | b'+')
+    {
+        return matches!(bytes.get(1), None | Some(b' ' | b'\t'));
+    }
+    let digits = bytes.iter().take_while(|b| b.is_ascii_digit()).count();
+    if (1..=9).contains(&digits)
+        && let Some(&delim) = bytes.get(digits)
+        && matches!(delim, b'.' | b')')
+    {
+        return matches!(bytes.get(digits + 1), None | Some(b' ' | b'\t'));
+    }
+    false
 }
 
 /// Returns `Some` unless the caret was in a code or math block inside a
