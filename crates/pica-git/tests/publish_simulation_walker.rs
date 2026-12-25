@@ -22,8 +22,8 @@ use pica_git::{
 struct SplitMix64(u64);
 
 impl SplitMix64 {
-    const fn new(seed: u64) -> Self {
-        Self(seed)
+    fn new(seed: u64) -> Self {
+        Self((seed) ^ env_seed_salt())
     }
 
     fn next_u64(&mut self) -> u64 {
@@ -655,4 +655,17 @@ fn hostile_symlink_manifest_on_remote_is_rejected_before_reading_or_deleting() {
         clone_entry.join("docs/precious.txt").is_file(),
         "BUG: tree::apply followed symlink .pica-published and deleted docs/precious.txt BEFORE rejecting the symlink!"
     );
+}
+
+fn env_seed_salt() -> u64 {
+    std::env::var("PICA_SEED")
+        .ok()
+        .and_then(|s| {
+            let t = s.trim();
+            t.strip_prefix("0x")
+                .or_else(|| t.strip_prefix("0X"))
+                .and_then(|h| u64::from_str_radix(h, 16).ok())
+                .or_else(|| t.parse::<u64>().ok())
+        })
+        .unwrap_or(0)
 }

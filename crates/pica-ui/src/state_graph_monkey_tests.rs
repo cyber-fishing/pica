@@ -107,6 +107,10 @@ enum MonkeyOp {
     PointerDragEdgeStart,
     PointerRelease,
     CaretMotion(u8),
+    CopySelection,
+    CutSelection,
+    PasteClipboard,
+    FormatDocument,
     // G4: Real Disk Save, External Disk Conflict, Multi-Window & Cold Crash Recovery
     SaveActiveDoc,
     StagedOpenLargeFileAndInterrupt(u8),
@@ -129,7 +133,7 @@ enum MonkeyOp {
     PeelToSafeBase,
 }
 
-const ALL_OPS: [MonkeyOp; 45] = [
+const ALL_OPS: [MonkeyOp; 49] = [
     MonkeyOp::SetProjectionLive,
     MonkeyOp::SetProjectionRaw,
     MonkeyOp::SetProjectionReading,
@@ -159,6 +163,10 @@ const ALL_OPS: [MonkeyOp; 45] = [
     MonkeyOp::PointerDragEdgeStart,
     MonkeyOp::PointerRelease,
     MonkeyOp::CaretMotion(0),
+    MonkeyOp::CopySelection,
+    MonkeyOp::CutSelection,
+    MonkeyOp::PasteClipboard,
+    MonkeyOp::FormatDocument,
     MonkeyOp::SaveActiveDoc,
     MonkeyOp::StagedOpenLargeFileAndInterrupt(0),
     MonkeyOp::FaultExternalDiskEdit(0),
@@ -245,6 +253,10 @@ fn op_label(op: MonkeyOp) -> &'static str {
         MonkeyOp::PointerDragEdgeStart => "PointerDragEdgeStart",
         MonkeyOp::PointerRelease => "PointerRelease",
         MonkeyOp::CaretMotion(_) => "CaretMotion",
+        MonkeyOp::CopySelection => "CopySelection",
+        MonkeyOp::CutSelection => "CutSelection",
+        MonkeyOp::PasteClipboard => "PasteClipboard",
+        MonkeyOp::FormatDocument => "FormatDocument",
         MonkeyOp::SaveActiveDoc => "SaveActiveDoc",
         MonkeyOp::StagedOpenLargeFileAndInterrupt(_) => "StagedOpenLargeFileAndInterrupt",
         MonkeyOp::FaultExternalDiskEdit(_) => "FaultExternalDiskEdit",
@@ -849,6 +861,21 @@ impl LiveMonkeyEnv {
                     _ => Key::End,
                 };
                 self.rt.press_key(key);
+            }
+            MonkeyOp::CopySelection => {
+                self.rt.press(cmd_key('c'));
+            }
+            MonkeyOp::CutSelection => {
+                self.rt.press(cmd_key('x'));
+            }
+            MonkeyOp::PasteClipboard => {
+                self.rt.press(cmd_key('v'));
+            }
+            MonkeyOp::FormatDocument => {
+                self.rt.with_tx(|s, tx| {
+                    let _ =
+                        crate::commands::execute(s, tx, crate::commands::CommandId::FormatDocument);
+                });
             }
             MonkeyOp::SaveActiveDoc => {
                 self.rt.with_tx(|s, tx| {
@@ -1582,6 +1609,10 @@ fn run_coverage_guided_seed(
                                 | MonkeyOp::PointerDragEdgeStart
                                 | MonkeyOp::PointerRelease
                                 | MonkeyOp::CaretMotion(_)
+                                | MonkeyOp::CopySelection
+                                | MonkeyOp::CutSelection
+                                | MonkeyOp::PasteClipboard
+                                | MonkeyOp::FormatDocument
                         ),
                         3 => matches!(
                             cand,
@@ -1681,13 +1712,23 @@ fn layer3_layer4_layer5_multi_seed_scc_shadow_monkey_preserves_all_invariants() 
     let mut total_aux_ops = 0usize;
     let mut total_corrupt_checks = 0usize;
 
+    let salt = std::env::var("PICA_SEED")
+        .ok()
+        .and_then(|s| {
+            let t = s.trim();
+            t.strip_prefix("0x")
+                .or_else(|| t.strip_prefix("0X"))
+                .and_then(|h| u64::from_str_radix(h, 16).ok())
+                .or_else(|| t.parse::<u64>().ok())
+        })
+        .unwrap_or(0);
     for seed in [
         0x5730_0001u64,
         0x5730_0002u64,
         0x5730_0003u64,
         0x5730_0004u64,
     ] {
-        let (shadow, _) = run_coverage_guided_seed(seed, 160, &mut scheduler);
+        let (shadow, _) = run_coverage_guided_seed(seed ^ salt, 160, &mut scheduler);
         all_g1.extend(shadow.seen_g1);
         all_g2.extend(shadow.seen_g2);
         all_g3.extend(shadow.seen_g3);
@@ -1993,8 +2034,15 @@ fn layer4_targeted_deep_compound_fault_and_crash_recovery_repro_sequence() {
 #[ignore = "long-running stress harness driven by PICA_MONKEY_SEED / PICA_MONKEY_STEPS"]
 fn scc_monkey_stress_from_env() {
     let seed = std::env::var("PICA_MONKEY_SEED")
+        .or_else(|_| std::env::var("PICA_SEED"))
         .ok()
-        .and_then(|s| s.parse::<u64>().ok())
+        .and_then(|s| {
+            let t = s.trim();
+            t.strip_prefix("0x")
+                .or_else(|| t.strip_prefix("0X"))
+                .and_then(|h| u64::from_str_radix(h, 16).ok())
+                .or_else(|| t.parse::<u64>().ok())
+        })
         .unwrap_or(0xDEAD_BEEF_0573u64);
     let steps = std::env::var("PICA_MONKEY_STEPS")
         .ok()

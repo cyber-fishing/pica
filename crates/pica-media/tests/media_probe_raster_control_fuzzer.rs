@@ -26,7 +26,7 @@ struct Rng(u64);
 
 impl Rng {
     fn new(seed: u64) -> Self {
-        Self(seed ^ 0x517C_C1B7_2722_0A95)
+        Self((seed ^ 0x517C_C1B7_2722_0A95) ^ env_seed_salt())
     }
 
     fn next_u64(&mut self) -> u64 {
@@ -466,4 +466,17 @@ fn fuzz_copy_hashed_chunked_budget_and_cancel() {
         assert!(matches!(err, CopyError::Cancelled));
         assert!(sink_buf.is_empty());
     }
+}
+
+fn env_seed_salt() -> u64 {
+    std::env::var("PICA_SEED")
+        .ok()
+        .and_then(|s| {
+            let t = s.trim();
+            t.strip_prefix("0x")
+                .or_else(|| t.strip_prefix("0X"))
+                .and_then(|h| u64::from_str_radix(h, 16).ok())
+                .or_else(|| t.parse::<u64>().ok())
+        })
+        .unwrap_or(0)
 }

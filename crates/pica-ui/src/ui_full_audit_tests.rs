@@ -215,6 +215,10 @@ enum UiAuditOp {
     ResizeWide,
     ToggleTheme,
     ToggleLocale,
+    // Editing & clipboard content-invariant ops (#624)
+    CopySelection,
+    CutAndPasteInPlace,
+    FormatDocument,
     // Unwind
     PressEscape,
     PeelAllOverlays,
@@ -270,6 +274,9 @@ impl UiAuditOp {
         Self::ResizeWide,
         Self::ToggleTheme,
         Self::ToggleLocale,
+        Self::CopySelection,
+        Self::CutAndPasteInPlace,
+        Self::FormatDocument,
         Self::PressEscape,
         Self::PeelAllOverlays,
     ];
@@ -767,6 +774,19 @@ impl FullUiHarness {
                 });
                 self.rt.focus_editor();
                 self.rt.ime_frame(rune::Ime::Commit("/".to_owned()));
+            }
+            UiAuditOp::CopySelection => {
+                self.rt.press(crate::test_support::cmd_key('c'));
+            }
+            UiAuditOp::CutAndPasteInPlace => {
+                self.rt.press(crate::test_support::cmd_key('x'));
+                self.rt.press(crate::test_support::cmd_key('v'));
+            }
+            UiAuditOp::FormatDocument => {
+                self.rt.update(|s, tx| {
+                    let _ =
+                        crate::commands::execute(s, tx, crate::commands::CommandId::FormatDocument);
+                });
             }
             UiAuditOp::ToggleSectionFold => {
                 self.ensure_on_guide_live();
@@ -1304,6 +1324,19 @@ fn full_ui_overlay_collision_matrix_enforces_single_layer() {
     assert!(popovers.is_empty());
 }
 
+fn env_seed_salt() -> u64 {
+    std::env::var("PICA_SEED")
+        .ok()
+        .and_then(|s| {
+            let t = s.trim();
+            t.strip_prefix("0x")
+                .or_else(|| t.strip_prefix("0X"))
+                .and_then(|h| u64::from_str_radix(h, 16).ok())
+                .or_else(|| t.parse::<u64>().ok())
+        })
+        .unwrap_or(0)
+}
+
 #[test]
 fn model_based_stateful_ui_explorer_pr_gate() {
     let mut total_ops = BTreeSet::new();
@@ -1311,9 +1344,10 @@ fn model_based_stateful_ui_explorer_pr_gate() {
     let mut total_modals = BTreeSet::new();
     let mut total_popovers = BTreeSet::new();
     let mut total_viewports = BTreeSet::new();
+    let salt = env_seed_salt();
 
     for seed in [0xA11D_0001u64, 0xA11D_0002u64, 0xA11D_0003u64] {
-        let h = run_explorer_seed(seed, 35);
+        let h = run_explorer_seed(seed ^ salt, 35);
         total_ops.extend(h.seen_ops);
         total_surfaces.extend(h.seen_surfaces);
         total_modals.extend(h.seen_modals);
@@ -1355,8 +1389,9 @@ fn model_based_stateful_ui_explorer_nightly() {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(100);
+    let salt = env_seed_salt();
     for i in 0..seeds {
-        let seed = 0xB11D_0000u64 + i as u64;
+        let seed = (0xB11D_0000u64 + i as u64) ^ salt;
         let _ = run_explorer_seed(seed, steps);
     }
 }

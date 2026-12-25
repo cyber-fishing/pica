@@ -27,8 +27,8 @@ use pica_workspace::{
 struct SplitMix64(u64);
 
 impl SplitMix64 {
-    const fn new(seed: u64) -> Self {
-        Self(seed)
+    fn new(seed: u64) -> Self {
+        Self((seed) ^ env_seed_salt())
     }
 
     fn next_u64(&mut self) -> u64 {
@@ -1093,4 +1093,17 @@ fn multi_seed_handoff_media_fault_simulation_preserves_rollback_dedup_and_zero_b
 
     assert_eq!(op_hits.len(), HandoffOp::ALL.len());
     assert_eq!(probe_hits.len(), HandoffIllegalProbe::ALL.len());
+}
+
+fn env_seed_salt() -> u64 {
+    std::env::var("PICA_SEED")
+        .ok()
+        .and_then(|s| {
+            let t = s.trim();
+            t.strip_prefix("0x")
+                .or_else(|| t.strip_prefix("0X"))
+                .and_then(|h| u64::from_str_radix(h, 16).ok())
+                .or_else(|| t.parse::<u64>().ok())
+        })
+        .unwrap_or(0)
 }

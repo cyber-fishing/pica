@@ -27,7 +27,7 @@ struct Rng(u64);
 
 impl Rng {
     fn new(seed: u64) -> Self {
-        Self(seed ^ 0x6175_7468_F00D_1234)
+        Self((seed ^ 0x6175_7468_F00D_1234) ^ env_seed_salt())
     }
 
     fn next_u64(&mut self) -> u64 {
@@ -379,4 +379,17 @@ fn fuzz_publish_cache_symlink_case_git_and_newline_manifest_injection() {
             "site containing newline filename must be rejected, got {res:?}"
         );
     }
+}
+
+fn env_seed_salt() -> u64 {
+    std::env::var("PICA_SEED")
+        .ok()
+        .and_then(|s| {
+            let t = s.trim();
+            t.strip_prefix("0x")
+                .or_else(|| t.strip_prefix("0X"))
+                .and_then(|h| u64::from_str_radix(h, 16).ok())
+                .or_else(|| t.parse::<u64>().ok())
+        })
+        .unwrap_or(0)
 }

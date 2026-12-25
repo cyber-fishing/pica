@@ -4,6 +4,7 @@
 
 mod common;
 
+mod content_invariants_props;
 mod disk;
 mod dry_run;
 mod embedded;

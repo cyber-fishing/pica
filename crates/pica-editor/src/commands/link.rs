@@ -211,7 +211,26 @@ pub fn paste_plain_raw(
     pane: &PaneState,
     clipboard: &str,
 ) -> Option<Transaction> {
-    paste_at_inner(session, pane, pane.selections(), clipboard, false)
+    if pane.marked_range().is_some() || clipboard.is_empty() {
+        return None;
+    }
+    let selections = snap_selections(session, pane.selections());
+    if selections
+        .iter()
+        .all(|selection| super::typing::cell_containing(session, selection).is_some())
+    {
+        return super::typing::insert_text(session, pane, clipboard);
+    }
+    let primary = selections.primary();
+    let line_ending = Context::new(session, primary.start()).line_ending();
+    let text = line_ending.normalize(clipboard);
+    let (edits, after) = replace_each(&selections, |_| text.clone());
+    if let Some(selection) = single_selection(&selections)
+        && stays_in_block(session, &edits, selection).is_none()
+    {
+        return paste_at_inner(session, pane, pane.selections(), clipboard, false);
+    }
+    finish(edits, after, UndoPolicy::Boundary)
 }
 
 /// Pastes over an explicit selection set captured by an asynchronous operation.
