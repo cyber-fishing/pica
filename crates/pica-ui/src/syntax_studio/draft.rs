@@ -16,7 +16,7 @@ use super::model::{
 };
 use crate::style_customizer::SyntaxStyleTarget;
 
-const DEFAULT_CUSTOM_SAMPLE: &str = "示例正文包含 @@重点标记@@、**粗体**、$a^2 + b^2$ 与 `@@代码内跳过@@`。\n\n:::fold 展开详情\n折叠块中的正文，含 @@子重点@@。\n:::\n\n:::card 信息卡片\n自定义排版块内容，支持多栏与导出降级。\n:::\n\n:::columns 双栏对比\n左栏说明内容。\n---\n右栏补充内容。\n:::";
+const DEFAULT_CUSTOM_SAMPLE: &str = "示例正文包含 **粗体**、$a^2 + b^2$ 与 `代码片段`。\n\n:::fold 展开详情\n折叠块中的正文，支持 **粗体**、行内公式 $E = mc^2$ 与列表。\n:::\n\n:::proof 定理证明\n由定义直接展开即可得证。\n:::";
 
 /// Single per-window state owner for the independent Syntax Studio.
 pub(crate) struct SyntaxStudioState {
@@ -98,6 +98,15 @@ impl SyntaxStudioState {
             &self.baseline_global.styles
         } else {
             &self.draft_global.styles
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn preview_global_custom_syntax(&self) -> &pica_markdown::CustomSyntaxRuleSet {
+        if self.comparing && self.scope == StudioScope::Global {
+            &self.baseline_global.custom_syntax
+        } else {
+            &self.draft_global.custom_syntax
         }
     }
     pub(crate) const fn is_open(&self) -> bool {
@@ -539,6 +548,39 @@ impl SyntaxStudioState {
         self.reconcile_selection_after_edit();
         self.sync_file_from_active_draft();
         self.sync_form_from_selection();
+    }
+
+    pub(crate) fn ensure_sample_contains(&mut self, needle: &str, snippet: &str) {
+        if self.sample_markdown.text.contains(needle) {
+            return;
+        }
+        let mut next = self.sample_markdown.text.trim_end().to_owned();
+        if !next.is_empty() {
+            next.push_str("\n\n");
+        }
+        next.push_str(snippet);
+        self.sample_markdown = TextEdit::new(next);
+    }
+
+    pub(crate) fn ensure_sample_for_block_preset(
+        &mut self,
+        preset: super::model::CustomBlockPreset,
+    ) {
+        let (needle, snippet) = match preset {
+            super::model::CustomBlockPreset::Fold => (
+                ":::fold",
+                ":::fold 展开详情\n折叠块中的正文，支持 **粗体** 与公式。\n:::",
+            ),
+            super::model::CustomBlockPreset::Card => (
+                ":::card",
+                ":::card 信息卡片\n自定义排版块内容，支持圆角、边框与导出降级。\n:::",
+            ),
+            super::model::CustomBlockPreset::Columns => (
+                ":::columns",
+                ":::columns 双栏对比\n左栏说明内容。\n---\n右栏补充内容。\n:::",
+            ),
+        };
+        self.ensure_sample_contains(needle, snippet);
     }
 }
 

@@ -67,7 +67,7 @@ slots = ["command.palette"]
         .filter(|p| p["layer"] == "official")
         .collect();
     assert_eq!(official.len(), pica_settings::OFFICIAL_PLUGINS.len());
-    assert_eq!(official.len(), 17);
+    assert_eq!(official.len(), 18);
     let gh_manager = official
         .iter()
         .find(|p| p["id"] == "github_manager")

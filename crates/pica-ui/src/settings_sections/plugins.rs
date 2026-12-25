@@ -74,6 +74,20 @@ pub(crate) fn plugins_section<S: 'static>(
                     },
                 ));
             }
+            if id == plugin_ids::AI_PROMPTS && enabled {
+                let open_prompts_lens = Rc::clone(&lens);
+                right = right.child(small_button(
+                    "settings-plugin-open-ai-prompts".to_owned(),
+                    tr("settings.plugin_open_ai_prompts_settings"),
+                    theme,
+                    move |host, tx| {
+                        let panel = open_prompts_lens(host);
+                        panel.clear_search();
+                        panel.set_active_section(SettingsSection::AiPrompts);
+                        tx.scroll_to_instant(crate::settings::SETTINGS_BODY_KEY, 0.0, 0.0);
+                    },
+                ));
+            }
             if has_config && enabled {
                 let expand_lens = Rc::clone(&lens);
                 right = right.child(small_button(

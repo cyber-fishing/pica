@@ -86,6 +86,7 @@ impl SyntaxStudioState {
             id,
             fallback_idx: idx,
         };
+        self.ensure_sample_contains("@@", "示例行内标记：@@重点标记@@ 与 `@@代码内跳过@@`。");
         self.error_message = None;
         self.status_message = None;
         self.sync_file_from_active_draft();
@@ -103,6 +104,7 @@ impl SyntaxStudioState {
             id,
             fallback_idx: idx,
         };
+        self.ensure_sample_for_block_preset(preset);
         self.error_message = None;
         self.status_message = None;
         self.sync_file_from_active_draft();

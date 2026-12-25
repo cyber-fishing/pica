@@ -766,3 +766,180 @@ fn bilingual_wide_1440_narrow_680_responsive_tabs_and_keyboard_audit() {
         );
     }
 }
+
+#[test]
+fn builtin_custom_block_preview_renders_cards_cleanly_without_false_workspace_error() {
+    let _locale = crate::i18n::with_test_locale(crate::i18n::SIMPLIFIED_CHINESE);
+    let mut rt = TestWorkbench::new()
+        .unwatched()
+        .with_file("demo.md", SAMPLE_NOTE)
+        .open_markdown("demo.md")
+        .with_settings(|s| s.general.language = Language::SimplifiedChinese)
+        .live()
+        .boot_strict((1440.0, 900.0), true);
+
+    rt.with_tx(|s, tx| {
+        open_syntax_studio(s, MAIN_WINDOW_KEY, StudioLaunchTarget::Default, Some(tx));
+        let st = &mut s.windows.get_mut(MAIN_WINDOW_KEY).unwrap().syntax_studio;
+        st.preview_source = super::StudioPreviewSource::Showcase;
+        st.select(StudioSelection::CustomBlock {
+            id: "builtin-fold".to_owned(),
+            fallback_idx: 0,
+        });
+    });
+    rt.settle();
+
+    // 1. Both built-in blocks (`:::fold`, `:::proof`) render real preview cards.
+    assert!(has_live_key(&rt, "syntax-studio-custom-block-0"));
+    assert!(has_live_key(&rt, "syntax-studio-custom-block-1"));
+
+    // 2. No false empty-rules banner or raw unparsed fence markers in preview elements.
+    for el in rt.elements() {
+        if el.exiting || el.role == "textbox" {
+            continue;
+        }
+        if let Some(txt) = el.text.as_deref() {
+            assert!(
+                !txt.contains("在右侧添加行内或块级自定义规则"),
+                "unexpected empty custom rules banner: {txt}"
+            );
+            assert!(
+                !txt.contains(":::card") && !txt.contains(":::columns"),
+                "raw unmatched fence leaked into preview: {txt}"
+            );
+            assert!(
+                !txt.contains("该规则归属工作区 .pica-syntax.toml"),
+                "built-in rule in Global scope showed false workspace readonly reason: {txt}"
+            );
+        }
+    }
+
+    // 3. Built-in rule banner and customize action render once at top of inspector.
+    assert!(has_live_key(&rt, "syntax-studio-builtin-rule-note"));
+    assert!(has_live_key(&rt, "syntax-studio-customize-builtin"));
+
+    // 4. Header controls and preview toolbar stay cleanly on single horizontal rows.
+    let r_scope = live_element(&rt, "syntax-studio-scope-0").rect;
+    let r_mode = live_element(&rt, "syntax-studio-view-mode-0").rect;
+    assert!(
+        (r_scope[1] - r_mode[1]).abs() < 2.0,
+        "header segments wrapped unexpectedly: scope={r_scope:?}, mode={r_mode:?}"
+    );
+    let r_src = live_element(&rt, "syntax-studio-preview-source-0").rect;
+    let r_paper = live_element(&rt, "studio-paper").rect;
+    assert!(
+        (r_src[1] - r_paper[1]).abs() < 2.0,
+        "preview toolbar wrapped unexpectedly: src={r_src:?}, paper={r_paper:?}"
+    );
+    audit_runtime(&rt).assert_clean("syntax-studio-builtin-fold-preview");
+
+    // 5. Adding a Card preset automatically adds a `:::card` sample and renders it live.
+    rt.with_tx(|s, _| {
+        s.windows
+            .get_mut(MAIN_WINDOW_KEY)
+            .unwrap()
+            .syntax_studio
+            .add_custom_block_preset(CustomBlockPreset::Card);
+    });
+    rt.settle();
+    assert!(has_live_key(&rt, "syntax-studio-custom-block-2"));
+    assert!(
+        rt.main_win()
+            .syntax_studio
+            .sample_markdown
+            .text
+            .contains(":::card")
+    );
+    audit_runtime(&rt).assert_clean("syntax-studio-card-preset-preview");
+}
+
+#[test]
+fn audit_fixes_builtin_override_scope_disabled_weight_and_synthetic_utf8_preview() {
+    let _locale = crate::i18n::with_test_locale(crate::i18n::SIMPLIFIED_CHINESE);
+    let mut rt = TestWorkbench::new()
+        .unwatched()
+        .with_file("demo.md", SAMPLE_NOTE)
+        .open_markdown("demo.md")
+        .with_settings(|s| s.general.language = Language::SimplifiedChinese)
+        .live()
+        .boot_strict((1440.0, 900.0), true);
+
+    // 1. Renaming a block rule's `fence_type` to a keyword absent from multi-byte Chinese
+    //    `sample_markdown` must NOT panic or slice sample prose with foreign byte ranges.
+    rt.with_tx(|s, tx| {
+        open_syntax_studio(s, MAIN_WINDOW_KEY, StudioLaunchTarget::Default, Some(tx));
+        let st = &mut s.windows.get_mut(MAIN_WINDOW_KEY).unwrap().syntax_studio;
+        st.preview_source = super::StudioPreviewSource::Showcase;
+        st.add_custom_block_preset(CustomBlockPreset::Card);
+        assert!(st.mutate_selected_block(|r| {
+            r.fence_type = "theorem".to_owned();
+            r.name = "定理".to_owned();
+        }));
+    });
+    rt.settle();
+    let sample_prose_texts: Vec<String> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| {
+            !e.exiting
+                && e.path.contains("/syntax-studio-custom-inline-sample/")
+                && e.text.is_some()
+        })
+        .filter_map(|e| e.text)
+        .collect();
+    assert!(
+        sample_prose_texts
+            .iter()
+            .any(|t| t.contains("示例正文包含")),
+        "synthetic block match must not corrupt sample prose: {sample_prose_texts:?}"
+    );
+    assert!(has_live_key(&rt, "syntax-studio-custom-block-2"));
+    audit_runtime(&rt).assert_clean("syntax-studio-synthetic-theorem-utf8");
+
+    // 2. Global `builtin-fold` override shows toggle/delete in Global scope, NOT in Workspace scope.
+    rt.with_tx(|s, _| {
+        let st = &mut s.windows.get_mut(MAIN_WINDOW_KEY).unwrap().syntax_studio;
+        assert!(st.customize_builtin_block("builtin-fold"));
+    });
+    rt.settle();
+    assert!(has_live_key(&rt, "syntax-studio-toggle-block-builtin-fold"));
+    assert!(has_live_key(&rt, "syntax-studio-delete-block-builtin-fold"));
+
+    rt.with_tx(|s, _| {
+        let st = &mut s.windows.get_mut(MAIN_WINDOW_KEY).unwrap().syntax_studio;
+        st.apply_scope_switch_unchecked(StudioScope::Workspace);
+        st.select(StudioSelection::Builtin(SyntaxStyleTarget::H1));
+    });
+    rt.settle();
+    assert!(!has_live_key(
+        &rt,
+        "syntax-studio-toggle-block-builtin-fold"
+    ));
+    assert!(!has_live_key(
+        &rt,
+        "syntax-studio-delete-block-builtin-fold"
+    ));
+
+    // 3. Built-in block weight options are genuinely disabled in Workspace scope.
+    assert!(
+        live_element(&rt, "studio-builtin-weight-0").disabled,
+        "weight radio buttons must be disabled when built-in style is read-only in Workspace scope"
+    );
+
+    // 4. Built-in inline switches do not spam duplicate disabled-reason banners below each control.
+    rt.with_tx(|s, _| {
+        s.windows
+            .get_mut(MAIN_WINDOW_KEY)
+            .unwrap()
+            .syntax_studio
+            .select(StudioSelection::Builtin(SyntaxStyleTarget::Strong));
+    });
+    rt.settle();
+    assert!(!has_live_key(&rt, "studio-inline-italic-disabled-reason"));
+    assert!(!has_live_key(
+        &rt,
+        "studio-inline-underline-disabled-reason"
+    ));
+    assert!(has_live_key(&rt, "syntax-studio-builtin-readonly-note"));
+    audit_runtime(&rt).assert_clean("syntax-studio-workspace-readonly-builtin");
+}

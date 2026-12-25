@@ -1,6 +1,6 @@
 //! Bundled official plugin catalog for Pica.
 //!
-//! The canonical 17-entry [`OFFICIAL_PLUGINS`] table lives in
+//! The canonical 18-entry [`OFFICIAL_PLUGINS`] table lives in
 //! [`pica_settings::official_plugins`] so `pica-workbench`, `pica-ui`, and
 //! `pica-cli` consume one single source of truth with zero cross-crate drift.
 //! This module re-exports the catalog and validates its localization keys and
@@ -19,7 +19,7 @@ mod tests {
 
     #[test]
     fn all_official_plugins_have_valid_unique_ids_actions_and_keys() {
-        assert_eq!(OFFICIAL_PLUGINS.len(), 17);
+        assert_eq!(OFFICIAL_PLUGINS.len(), 18);
         let mut seen_ids = std::collections::BTreeSet::new();
         for plugin in OFFICIAL_PLUGINS {
             assert!(

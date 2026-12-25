@@ -1,6 +1,6 @@
 //! Official plugin activation tracking and teardown coordination for `pica-ui`.
 //!
-//! All 17 bundled official plugins live in [`pica_workbench::plugins`]. Toggling a
+//! All 18 bundled official plugins live in [`pica_workbench::plugins`]. Toggling a
 //! plugin at runtime takes effect immediately without restarting the app:
 //! disabled plugins close owned pages, fall back hidden sidebar panels to Files,
 //! retire plugin tasks, and stop plugin renderers/services.

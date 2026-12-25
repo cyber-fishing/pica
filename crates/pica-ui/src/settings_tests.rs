@@ -494,6 +494,7 @@ fn all_settings_aggregate_page_is_removed_in_en_and_zh_and_search_stays_single_s
         let mut rt = runtime(panel("main", &session));
 
         assert!(!has_live_key(&rt, "settings-nav-all"));
+        assert!(!has_live_key(&rt, "settings-nav-ai-prompts"));
         for el in rt.elements() {
             if let Some(txt) = el.text.as_deref() {
                 assert!(
@@ -516,7 +517,7 @@ fn all_settings_aggregate_page_is_removed_in_en_and_zh_and_search_stays_single_s
             ("settings-nav-editor", "settings-card-editor"),
             ("settings-nav-files", "settings-card-files"),
             ("settings-nav-typography", "settings-card-typography"),
-            ("settings-nav-ai-prompts", "settings-card-ai-prompts"),
+            ("settings-nav-plugins", "settings-card-plugins"),
         ] {
             rt.click(nav_key);
             settle(&mut rt);
@@ -576,6 +577,63 @@ fn disabled_backup_section_falls_back_deterministically_to_general() {
 
     let rt = runtime(p);
     assert!(!has_live_key(&rt, "settings-nav-backup"));
+    assert_eq!(
+        mounted_section_cards(&rt),
+        vec!["settings-card-general".to_owned()]
+    );
+}
+
+#[test]
+fn ai_prompts_plugin_defaults_off_and_gates_settings_section() {
+    let session = session();
+    let mut p = panel("main", &session);
+
+    // Defaults to OFF and deep-linking falls back deterministically to General.
+    assert!(
+        !p.draft()
+            .plugins
+            .enabled(pica_workbench::plugins::ids::AI_PROMPTS)
+    );
+    p.set_active_section(SettingsSection::AiPrompts);
+    assert_eq!(p.active_section(), SettingsSection::General);
+    let mut rt = runtime(p);
+    assert!(!has_live_key(&rt, "settings-nav-ai-prompts"));
+
+    // Enabling ai_prompts exposes the nav item and Plugins quick-jump button.
+    assert!(
+        rt.state
+            .panel
+            .set_plugin_enabled(pica_workbench::plugins::ids::AI_PROMPTS, true)
+    );
+    rt.state.panel.set_active_section(SettingsSection::Plugins);
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(has_live_key(&rt, "settings-nav-ai-prompts"));
+
+    rt.state.panel.search_edit().replace_text("ai_prompts");
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(has_live_key(&rt, "settings-plugin-open-ai-prompts"));
+
+    rt.click("settings-plugin-open-ai-prompts");
+    settle(&mut rt);
+    assert!(rt.state.panel.search_query().is_empty());
+    assert_eq!(rt.state.panel.active_section(), SettingsSection::AiPrompts);
+    assert_eq!(
+        mounted_section_cards(&rt),
+        vec!["settings-card-ai-prompts".to_owned()]
+    );
+
+    // Disabling ai_prompts while viewing AiPrompts falls back cleanly to General.
+    assert!(
+        rt.state
+            .panel
+            .set_plugin_enabled(pica_workbench::plugins::ids::AI_PROMPTS, false)
+    );
+    rt.invalidate();
+    settle(&mut rt);
+    assert_eq!(rt.state.panel.active_section(), SettingsSection::General);
+    assert!(!has_live_key(&rt, "settings-nav-ai-prompts"));
     assert_eq!(
         mounted_section_cards(&rt),
         vec!["settings-card-general".to_owned()]

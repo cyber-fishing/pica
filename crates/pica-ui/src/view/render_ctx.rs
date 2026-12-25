@@ -180,13 +180,19 @@ impl SharedDocMeta {
             proposal_sig,
         );
         let ws_glossary = &state.window.sub.workspace_glossary;
-        let ws_custom_rules = if state.window.syntax_studio.is_open() {
-            &state.window.syntax_studio.draft_workspace
+        let (global_custom_rules, ws_custom_rules) = if state.window.syntax_studio.is_open() {
+            (
+                state.window.syntax_studio.preview_global_custom_syntax(),
+                &state.window.syntax_studio.draft_workspace,
+            )
         } else {
-            &state.window.sub.workspace_custom_syntax
+            (
+                &applied.custom_syntax,
+                &state.window.sub.workspace_custom_syntax,
+            )
         };
         let effective_custom_rules =
-            crate::custom_syntax::effective_custom_syntax(&applied.custom_syntax, ws_custom_rules);
+            crate::custom_syntax::effective_custom_syntax(global_custom_rules, ws_custom_rules);
         let custom_rules_sig = effective_custom_rules.signature();
         let ws_glossary_epoch = state.window.sub.glossary_epoch as usize;
         let pane_id_opt = state.window.pane_id_for_slot(pane_slot, id);

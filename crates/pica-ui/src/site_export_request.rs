@@ -76,7 +76,11 @@ impl SiteExportRequest {
             timeout: SITE_EXPORT_TIMEOUT,
             note_css: self.note_css.clone(),
             custom_syntax: pica_export::load_workspace_custom_syntax(r, &self.custom_syntax)
-                .unwrap_or_else(|_| self.custom_syntax.active_safe_subset()),
+                .unwrap_or_else(|_| {
+                    self.custom_syntax
+                        .with_builtin_defaults()
+                        .active_safe_subset()
+                }),
             workspace_glossary: pica_workspace::GlossaryVault::load(r, None).to_entries(),
             glossary_mode: pica_export::GlossaryExportMode::default(),
         })

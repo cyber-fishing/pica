@@ -191,7 +191,7 @@ mod tests {
             .job(&pica_export::CancelToken::new())
             .unwrap();
         assert_eq!(job.note_css, "h1 { color: #c00; }");
-        assert_eq!(job.custom_syntax, custom_syntax);
+        assert_eq!(job.custom_syntax, custom_syntax.with_builtin_defaults());
     }
 
     #[test]

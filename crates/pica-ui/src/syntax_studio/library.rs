@@ -63,12 +63,8 @@ pub(crate) fn library_column<S: 'static>(
         .min_w(0.)
         .min_h(0.)
         .child(
-            row()
-                .w_full()
-                .min_w(0.)
-                .px(8.)
-                .py(9.)
-                .child(super::view::choices(
+            row().w_full().min_w(0.).px(8.).py(9.).child(
+                super::view::choices(
                     "studio-library",
                     tr("syntax_studio.library_title"),
                     &labels,
@@ -76,7 +72,9 @@ pub(crate) fn library_column<S: 'static>(
                     false,
                     theme,
                     move |host: &mut S, idx, _| l(host).extras_open = idx == 1,
-                )),
+                )
+                .w_full(),
+            ),
         )
         .child(content)
 }
@@ -343,23 +341,10 @@ fn custom_rule_row<S: 'static>(
         }
         _ => false,
     };
-    let editable_in_scope = match studio.scope {
-        StudioScope::Global => {
-            matches!(
-                entry.provenance,
-                RuleProvenance::Global
-                    | RuleProvenance::WorkspaceOverride
-                    | RuleProvenance::BuiltinOverride
-            )
-        }
-        StudioScope::Workspace => {
-            matches!(
-                entry.provenance,
-                RuleProvenance::Workspace
-                    | RuleProvenance::WorkspaceOverride
-                    | RuleProvenance::BuiltinOverride
-            )
-        }
+    let editable_in_scope = if entry.is_inline {
+        studio.editable_inline_index(&entry.id, idx).is_some()
+    } else {
+        studio.editable_block_index(&entry.id, idx).is_some()
     };
     let display_name = if entry.name.trim().is_empty() {
         entry.id.clone()

@@ -51,7 +51,8 @@ pub(super) fn custom_inline_inspector<S: 'static>(
     let editable = studio
         .editable_inline_index(rule_id, fallback_idx)
         .is_some();
-    let dis_reason = scope_readonly_reason(studio.scope);
+    let dis_reason = String::new();
+    let color_tooltip = scope_readonly_reason(studio.scope);
 
     let mut stack = col().w_full().min_w(0.0).gap(10.0);
     stack = stack.child(rule_scope_action_bar(
@@ -250,7 +251,7 @@ pub(super) fn custom_inline_inspector<S: 'static>(
             StyleColorSlot::Foreground,
             false,
             !editable,
-            &dis_reason,
+            &color_tooltip,
             studio,
             theme,
             lens,
@@ -263,7 +264,7 @@ pub(super) fn custom_inline_inspector<S: 'static>(
             StyleColorSlot::Background,
             false,
             !editable,
-            &dis_reason,
+            &color_tooltip,
             studio,
             theme,
             lens,

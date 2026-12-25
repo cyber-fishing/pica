@@ -1543,13 +1543,16 @@ fn audit_settings_unified_items_bilingual_narrow_and_long_text() {
             SettingsSection::AiPrompts,
         ] {
             rt.with_tx(|s, _| {
-                s.windows
-                    .get_mut(MAIN_WINDOW_KEY)
-                    .unwrap()
-                    .settings_panel
-                    .set_active_section(section);
+                let p = &mut s.windows.get_mut(MAIN_WINDOW_KEY).unwrap().settings_panel;
+                if section == SettingsSection::AiPrompts {
+                    p.set_plugin_enabled(pica_workbench::plugins::ids::AI_PROMPTS, true);
+                }
+                p.set_active_section(section);
             });
             rt.settle();
+            if section == SettingsSection::AiPrompts {
+                assert!(rt.has_key("settings-card-ai-prompts"));
+            }
             audit_runtime(&rt).assert_clean(&format!("settings-{tag}-{section:?}"));
         }
 

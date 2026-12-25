@@ -44,7 +44,7 @@ Workspace（19 个 Crate）的依赖方向由 [`scripts/check-boundaries.sh`](sc
 | `pica-workspace`（工作区 / 文件树 / 搜索 / 媒体库 / 空目录清理） | `DocumentRegistry` 规范路径去重、`.gitignore` 过滤、全局搜索内存优先、`.pica-assets` 分类入库 / 并行收纳 / CST 孤立清理、空目录保护清单、重命名更新相对链接 |
 | `pica-sync`（本地 / S3 / WebDAV 内容寻址备份） | 内容寻址去重、增量快照与恢复、可选加密与密钥隔离、孤立块 GC、网络/路径失败不损原工作区 |
 | `pica-cli` / `pica-ipc` / `pica-mcp`（CLI 控制面与语义引擎） | Live-first 本地 IPC 与无头自动回退、`--json` 输出、`expected_revision` 冲突拒绝、路径沙箱、`read-only` / `inline-review` / `review-required` / `auto-apply`、多模态按原序阅读与结构化检索 |
-| `pica-workbench`（无 UI 工作台核心） | 纯状态转换、17 个官方插件启停门控（`backup_sync` 默认开启）、`TaskActor` 与任务清理生命周期、i18n 键全覆盖、零 Rune 依赖 |
+| `pica-workbench`（无 UI 工作台核心） | 纯状态转换、18 个官方插件启停门控（`backup_sync`、`github`、`github_manager` 默认开启）、`TaskActor` 与任务清理生命周期、i18n 键全覆盖、零 Rune 依赖 |
 | `pica-export` / `pica-publish` / `pica-git` / `pica-github` | CST → Pandoc JSON AST、随包运行时校验与两阶段 PDF、免 Pandoc 便携 Markdown 导出（`--assets-dir`）、静态站缓存与隐藏范围、内部 Git 推送安全与凭据不落盘、稳定版本检查（`pica-github::release`） |
 | `pica-lark`（飞书同步） | fake CLI 参数数组与环境白名单、版本快照、三方合并、原子恢复存储与单事务 Rope 集成 |
 | `pica-pdf` / `pica-media` | 多页与旋转页几何、内容探测与大小上限、三端打包解包冒烟 |

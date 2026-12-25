@@ -20,7 +20,7 @@ use super::preview_blocks::{
     build_rich_paragraph_preview, build_table_preview,
 };
 use super::view::{StudioLens, StudioViewConfig};
-use crate::custom_syntax::{render_custom_block_card_rich, render_custom_inline_text};
+use crate::custom_syntax::{render_custom_block_card_rich, render_markdown_snippet};
 use crate::i18n::{tr, tr_fmt};
 use crate::layout_engine::DocumentStyleSheet;
 use crate::style_customizer::SyntaxStyleTarget;
@@ -181,20 +181,26 @@ fn builtin_and_custom_showcase<S: 'static>(
 ) -> El {
     let sheet =
         DocumentStyleSheet::resolve(cfg.theme, cfg.base_typography, studio.preview_styles());
-    let builtin_card = builtin_document_card(studio, cfg, &sheet, lens);
-    let custom_card = custom_syntax_preview_card(studio, cfg, &sheet, lens);
-
     let custom_first = matches!(
         studio.selection,
         StudioSelection::CustomInline { .. } | StudioSelection::CustomBlock { .. }
     );
+    let builtin_card = builtin_document_card(studio, cfg, &sheet, lens);
+    let custom_card = custom_syntax_preview_card(studio, cfg, &sheet, lens, custom_first);
+
     let mut stack = col()
         .key("settings-syntax-live-preview")
         .w_full()
         .min_w(0.0)
         .gap(16.0);
     if custom_first {
-        stack = stack.child(custom_card).child(builtin_card);
+        let divider_builtin = col()
+            .w_full()
+            .min_w(0.0)
+            .pt(16.0)
+            .border_sides([1.0, 0.0, 0.0, 0.0], cfg.theme.rule)
+            .child(builtin_card);
+        stack = stack.child(custom_card).child(divider_builtin);
     } else {
         stack = stack.child(builtin_card).child(custom_card);
     }
@@ -360,9 +366,10 @@ fn custom_syntax_preview_card<S: 'static>(
     cfg: &StudioViewConfig<'_>,
     sheet: &DocumentStyleSheet,
     lens: &StudioLens<S>,
+    custom_first: bool,
 ) -> El {
     let theme = cfg.theme;
-    let merged = studio.merged_custom_rules();
+    let merged = studio.merged_custom_rules().with_builtin_defaults();
     let safe_rules = merged.active_safe_subset();
     let compiled = CompiledSyntaxRules::compile(&safe_rules);
 
@@ -372,16 +379,8 @@ fn custom_syntax_preview_card<S: 'static>(
     let tree = SyntaxTree::parse(&rope, DialectFlags::pica());
     let protected = collect_protected_ranges(&tree, &rope);
     let inline_hits = compiled.scan_inline(sample_text, 0, &protected);
-    let block_hits = compiled.scan_blocks(&tree, &rope);
+    let mut block_hits = compiled.scan_blocks(&tree, &rope);
     let elapsed_us = t0.elapsed().as_micros();
-
-    let stats_line = tr_fmt!(
-        "syntax_studio.preview_custom_stats",
-        inline => inline_hits.len().to_string(),
-        block => block_hits.len().to_string(),
-        us => elapsed_us.to_string();
-        "Matched inline/block rules"
-    );
 
     let selected_inline_id = match &studio.selection {
         StudioSelection::CustomInline { id, .. } => Some(id.as_str()),
@@ -392,8 +391,57 @@ fn custom_syntax_preview_card<S: 'static>(
         _ => None,
     };
 
-    // Prose outside fenced custom blocks (so inline rules are immediately visible).
+    // Extract prose ONLY from real matches scanned against `sample_text` so a
+    // synthetic fallback block below can never slice `sample_text` with foreign byte offsets.
     let prose_preview = extract_sample_prose(sample_text, &block_hits);
+
+    // Synthesize a live sample match if the currently selected enabled block rule
+    // does not yet appear in `sample_markdown` (e.g. after renaming `fence_type`).
+    if let Some(sel_id) = selected_block_id
+        && !block_hits
+            .iter()
+            .any(|m| m.effective_rule.id.eq_ignore_ascii_case(sel_id))
+        && let Some(rule) = safe_rules
+            .block
+            .iter()
+            .find(|r| r.enabled && r.id.eq_ignore_ascii_case(sel_id))
+    {
+        let fence = rule.fence_type.trim();
+        let title = if rule.name.trim().is_empty() {
+            fence
+        } else {
+            rule.name.trim()
+        };
+        let synth_src = match rule.kind {
+            pica_markdown::CustomBlockKind::Directive => format!(":::{fence} 示例指令\n"),
+            pica_markdown::CustomBlockKind::Fenced => {
+                format!(
+                    ":::{fence} {title}\n示例内容，支持 **粗体** 与行内公式 $a^2 + b^2$。\n:::\n"
+                )
+            }
+        };
+        let synth_rope = Rope::from(synth_src.as_str());
+        let synth_tree = SyntaxTree::parse(&synth_rope, DialectFlags::pica());
+        let synth_hits = compiled.scan_blocks(&synth_tree, &synth_rope);
+        if let Some(mut hit) = synth_hits
+            .into_iter()
+            .find(|m| m.effective_rule.id.eq_ignore_ascii_case(sel_id))
+        {
+            hit.start_block_index = usize::MAX;
+            block_hits.push(hit);
+        }
+    }
+
+    let stats_line = tr_fmt!(
+        "syntax_studio.preview_custom_stats",
+        inline => inline_hits.len().to_string(),
+        block => block_hits.len().to_string(),
+        us => elapsed_us.to_string();
+        "Matched inline/block rules"
+    );
+
+    // Prose outside fenced custom blocks (so inline rules and Markdown render cleanly).
+    let math_ctx = cfg.math_store.map(|m| (m, cfg.scale));
     let mut rendered = col().w_full().min_w(0.0).gap(10.0);
 
     if !prose_preview.trim().is_empty() {
@@ -403,16 +451,21 @@ fn custom_syntax_preview_card<S: 'static>(
             .min_w(0.0)
             .px(12.0)
             .py(10.0)
-            .fill(theme.sunken);
+            .radius(8.0)
+            .fill(theme.sunken)
+            .border(1.0, theme.rule.alpha(0.45));
         if selected_inline_id.is_some() {
             prose_box = prose_box.outline(1.5, 2.0, theme.accent.alpha(0.75));
         }
-        prose_box = prose_box.child(render_custom_inline_text(
+        prose_box = prose_box.child(render_markdown_snippet::<S>(
             &prose_preview,
-            &compiled,
+            Some(&compiled),
             sheet.paragraph.font,
             sheet.paragraph.color,
             theme,
+            sheet,
+            math_ctx,
+            None,
         ));
         rendered = rendered.child(prose_box);
     }
@@ -428,7 +481,6 @@ fn custom_syntax_preview_card<S: 'static>(
         );
     }
 
-    let math_ctx = cfg.math_store.map(|m| (m, cfg.scale));
     let avail = (cfg.avail_width - 100.0).clamp(240.0, 680.0);
     for (idx, matched) in block_hits.iter().enumerate() {
         let default_collapsed = matched.effective_rule.default_collapsed.unwrap_or(false);
@@ -503,65 +555,73 @@ fn custom_syntax_preview_card<S: 'static>(
         .focus_ring(1.5, 1.0, focus_color(theme))
         .on_edit(move |host| &mut l_edit(host).sample_markdown);
 
-    col()
+    let mut card = col()
         .key("syntax-studio-custom-preview")
         .w_full()
         .min_w(0.0)
-        .pt(16.0)
-        .gap(10.0)
-        .border_sides([1.0, 0.0, 0.0, 0.0], theme.rule)
-        .child(
-            row()
-                .w_full()
-                .min_w(0.0)
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap(8.0)
-                .child(
-                    text(tr("syntax_studio.preview_custom_title"))
-                        .font(theme.label_sm)
-                        .color(theme.ink)
-                        .truncate()
-                        .min_w(0.0),
-                )
-                .child(
-                    text(stats_line)
-                        .font(theme.mono_xs)
-                        .color(theme.muted)
-                        .truncate()
-                        .min_w(0.0),
-                ),
-        )
-        .child(rendered)
-        .child(
-            col()
-                .w_full()
-                .min_w(0.0)
-                .gap(4.0)
-                .pt(4.0)
-                .border_sides([1.0, 0.0, 0.0, 0.0], theme.rule.alpha(0.45))
-                .child(
-                    text(tr("syntax_studio.preview_sample_label"))
-                        .font(theme.micro)
-                        .color(theme.muted)
-                        .w_full()
-                        .min_w(0.0)
-                        .wrap_anywhere(),
-                )
-                .child(sample_editor),
-        )
+        .gap(10.0);
+    if !custom_first {
+        card = card.pt(16.0).border_sides([1.0, 0.0, 0.0, 0.0], theme.rule);
+    }
+    card.child(
+        row()
+            .w_full()
+            .min_w(0.0)
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(8.0)
+            .child(
+                text(tr("syntax_studio.preview_custom_title"))
+                    .font(theme.label_sm)
+                    .color(theme.ink)
+                    .truncate()
+                    .min_w(0.0),
+            )
+            .child(
+                text(stats_line)
+                    .font(theme.mono_xs)
+                    .color(theme.muted)
+                    .truncate()
+                    .min_w(0.0),
+            ),
+    )
+    .child(rendered)
+    .child(
+        col()
+            .w_full()
+            .min_w(0.0)
+            .gap(4.0)
+            .pt(4.0)
+            .border_sides([1.0, 0.0, 0.0, 0.0], theme.rule.alpha(0.45))
+            .child(
+                text(tr("syntax_studio.preview_sample_label"))
+                    .font(theme.micro)
+                    .color(theme.muted)
+                    .w_full()
+                    .min_w(0.0)
+                    .wrap_anywhere(),
+            )
+            .child(sample_editor),
+    )
 }
 
 fn extract_sample_prose(sample: &str, blocks: &[pica_markdown::CustomBlockMatch]) -> String {
     if blocks.is_empty() {
         return sample.to_owned();
     }
+    let floor = |idx: usize| -> usize {
+        let mut i = idx.min(sample.len());
+        while i > 0 && !sample.is_char_boundary(i) {
+            i -= 1;
+        }
+        i
+    };
     let mut out = String::new();
     let mut cursor = 0_usize;
     for b in blocks {
-        let start = b.byte_range.start.min(sample.len());
-        let end = b.byte_range.end.min(sample.len());
+        let start = floor(b.byte_range.start);
+        let end = floor(b.byte_range.end);
         if start > cursor {
             let chunk = sample[cursor..start].trim();
             if !chunk.is_empty() {

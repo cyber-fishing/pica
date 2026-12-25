@@ -528,7 +528,6 @@ pub(super) fn choices_with_disabled<S: 'static>(
         .role("radiogroup")
         .label(label)
         .disabled(disable_all)
-        .w_full()
         .gap(2.)
         .items_center()
         .flex_wrap()

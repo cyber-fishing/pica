@@ -52,7 +52,16 @@ pub(super) fn custom_block_inspector<S: 'static>(
         );
     };
     let editable = studio.editable_block_index(rule_id, fallback_idx).is_some();
-    let dis_reason = scope_readonly_reason(studio.scope);
+    let is_builtin = SyntaxStudioState::is_builtin_endogenous_block(&rule.id);
+    // `rule_scope_action_bar` renders the single authoritative read-only/built-in
+    // banner at the top of the inspector; keep per-field inline reasons empty so
+    // they never spam below every control.
+    let dis_reason = String::new();
+    let color_tooltip = if is_builtin {
+        tr("syntax_studio.builtin_rule_hint")
+    } else {
+        scope_readonly_reason(studio.scope)
+    };
 
     let mut stack = col().w_full().min_w(0.0).gap(10.0);
     stack = stack.child(rule_scope_action_bar(
@@ -141,7 +150,7 @@ pub(super) fn custom_block_inspector<S: 'static>(
 
     let default_collapsed_disabled = !editable || !collapsible;
     let default_collapsed_reason = if !editable {
-        dis_reason.clone()
+        String::new()
     } else {
         tr("syntax_studio.requires_collapsible")
     };
@@ -233,7 +242,7 @@ pub(super) fn custom_block_inspector<S: 'static>(
             StyleColorSlot::Background,
             false,
             !editable,
-            &dis_reason,
+            &color_tooltip,
             studio,
             theme,
             lens,
@@ -246,7 +255,7 @@ pub(super) fn custom_block_inspector<S: 'static>(
             StyleColorSlot::Foreground,
             true,
             !editable,
-            &dis_reason,
+            &color_tooltip,
             studio,
             theme,
             lens,
@@ -259,7 +268,7 @@ pub(super) fn custom_block_inspector<S: 'static>(
             StyleColorSlot::Accent,
             false,
             !editable,
-            &dis_reason,
+            &color_tooltip,
             studio,
             theme,
             lens,

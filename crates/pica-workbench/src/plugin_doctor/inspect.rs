@@ -40,7 +40,7 @@ pub fn run_plugin_doctor(
             .then(|| ExportRuntime::installed().status())
     });
 
-    // 1. Official bundled plugins (17 canonical entries).
+    // 1. Official bundled plugins (18 canonical entries).
     for desc in OFFICIAL_PLUGINS {
         let enabled = desc.enabled(settings);
         let contributions = map_official_contributions(desc.id, desc.contributions);

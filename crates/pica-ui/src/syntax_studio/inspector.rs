@@ -451,7 +451,11 @@ pub(super) fn color_editor_item<S: 'static>(
         .label(title.clone())
         .placeholder(tr("syntax_studio.inherited"), theme.muted)
         .single_line()
-        .color(theme.ink)
+        .color(if disabled {
+            theme.muted.alpha(0.65)
+        } else {
+            theme.ink
+        })
         .caret(theme.accent, theme.selection)
         .grow(1.0)
         .min_w(0.0)
@@ -500,7 +504,7 @@ pub(super) fn color_editor_item<S: 'static>(
         .h(30.)
         .w(124.)
         .radius(6.)
-        .fill(if active {
+        .fill(if active && !disabled {
             theme.accent.alpha(0.10)
         } else {
             Color::TRANSPARENT
@@ -518,7 +522,13 @@ pub(super) fn color_editor_item<S: 'static>(
         .child(
             text(title)
                 .font(theme.label_sm)
-                .color(if active { theme.accent } else { theme.ink })
+                .color(if disabled {
+                    theme.muted.alpha(0.65)
+                } else if active {
+                    theme.accent
+                } else {
+                    theme.ink
+                })
                 .min_w(0.)
                 .truncate(),
         );

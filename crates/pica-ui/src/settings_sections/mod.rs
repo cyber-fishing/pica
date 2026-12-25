@@ -52,7 +52,7 @@ pub(crate) enum SettingsSection {
     Backup,
     /// Bundled Pandoc / Typst export runtime health and publish status.
     Export,
-    /// Configurable AI Markdown publish templates and writing prompts.
+    /// Configurable AI Markdown publish templates and writing prompts (contributed when `ai_prompts` plugin is enabled).
     AiPrompts,
     /// Customizable action keybindings (`rune_kit::ShortcutRecorder`).
     Keybindings,
@@ -128,6 +128,7 @@ impl SettingsSection {
     pub(crate) fn is_visible_for(self, plugins: &pica_settings::PluginSettings) -> bool {
         match self {
             Self::Backup => plugins.enabled(plugin_ids::BACKUP_SYNC),
+            Self::AiPrompts => plugins.enabled(plugin_ids::AI_PROMPTS),
             _ => true,
         }
     }
@@ -229,6 +230,7 @@ impl SettingsSection {
         let aliases = match plugin.id {
             plugin_ids::FEISHU => "lark 飞书",
             plugin_ids::AGENT_REVIEW => "审阅",
+            plugin_ids::AI_PROMPTS => "ai prompt template 模板 提示词 发布",
             plugin_ids::MERMAID => "图表",
             plugin_ids::MATH_PREVIEW => "公式",
             plugin_ids::NOTE_MEDIA | plugin_ids::MEDIA_PREVIEW => "媒体",

@@ -61,7 +61,9 @@ pub fn load_workspace_custom_syntax(
             ));
         }
     };
-    Ok(CustomSyntaxRuleSet::merge(global, &workspace_rules).active_safe_subset())
+    Ok(CustomSyntaxRuleSet::merge(global, &workspace_rules)
+        .with_builtin_defaults()
+        .active_safe_subset())
 }
 
 /// Validates request parameters, discovers notes, checks output safety and

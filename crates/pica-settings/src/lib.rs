@@ -14,7 +14,7 @@ mod glossary;
 mod guard;
 mod keybindings;
 mod model;
-/// Single-source catalog of the 17 official bundled plugins.
+/// Single-source catalog of the 18 official bundled plugins.
 pub mod official_plugins;
 /// Layer 0 declarative TOML extension pack schema, actions, and discovery.
 pub mod packs;

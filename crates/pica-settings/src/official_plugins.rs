@@ -1,4 +1,4 @@
-//! Single-source catalog of Pica's 17 official bundled plugins shared by
+//! Single-source catalog of Pica's 18 official bundled plugins shared by
 //! `pica-workbench`, `pica-ui`, and `pica-cli`.
 //!
 //! Every plugin ID matches the persisted key in [`crate::PluginSettings`], and
@@ -18,7 +18,7 @@ pub enum PluginCategory {
     Publishing,
     /// GitHub account, backup/sync, and Feishu online document sync.
     Connections,
-    /// Live MCP server and Agent Review Center.
+    /// Agent Review Center and AI Publish Templates.
     Agents,
 }
 
@@ -108,11 +108,13 @@ pub mod ids {
     pub const GITHUB_MANAGER: &str = "github_manager";
     /// Agent Review Center and live edit highlights.
     pub const AGENT_REVIEW: &str = "agent_review";
+    /// AI Markdown publish templates and writing prompts (`pica prompt` / `pica artifact`).
+    pub const AI_PROMPTS: &str = "ai_prompts";
     /// Workspace search, outline, frontmatter card, and draft toggle.
     pub const WORKSPACE_TOOLS: &str = "workspace_tools";
 }
 
-/// Unified contribution point slots shared by all 17 official built-in plugins
+/// Unified contribution point slots shared by all 18 official built-in plugins
 /// and Layer 1 third-party sandbox plugins.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ContributionPoint {
@@ -167,7 +169,7 @@ impl PluginDescriptor {
     }
 }
 
-/// Complete canonical catalog of all 17 bundled official plugins.
+/// Complete canonical catalog of all 18 bundled official plugins.
 pub const OFFICIAL_PLUGINS: &[PluginDescriptor] = &[
     PluginDescriptor {
         id: ids::FORMATTER,
@@ -416,6 +418,18 @@ pub const OFFICIAL_PLUGINS: &[PluginDescriptor] = &[
         actions: &[],
         contributions: &[ContributionPoint::SidebarPanel],
     },
+    PluginDescriptor {
+        id: ids::AI_PROMPTS,
+        title_key: "settings.plugin_ai_prompts",
+        description_key: "settings.plugin_ai_prompts_description",
+        cli_description: "AI Markdown publish templates and writing prompts for Pica CLI",
+        category: PluginCategory::Agents,
+        use_hint_key: "settings.plugin_ai_prompts_use",
+        default_enabled: false,
+        panels: &[],
+        actions: &[],
+        contributions: &[ContributionPoint::SettingsSection],
+    },
 ];
 
 /// Finds a bundled official plugin descriptor by its stable ID.
@@ -428,7 +442,7 @@ pub fn plugin_by_id(id: &str) -> Option<&'static PluginDescriptor> {
 /// exists in `settings.toml`.
 ///
 /// Official plugins use [`PluginDescriptor::default_enabled`] (`backup_sync`,
-/// `github` and `github_manager` are `true`; the other 14 default to `false`). External packs, actions, and
+/// `github` and `github_manager` are `true`; the other 15 default to `false`). External packs, actions, and
 /// third-party plugins always default to `false` until explicitly enabled by
 /// the user.
 #[must_use]
@@ -474,8 +488,8 @@ mod tests {
     use std::collections::BTreeSet;
 
     #[test]
-    fn official_catalog_has_17_unique_entries_and_the_default_on_set() {
-        assert_eq!(OFFICIAL_PLUGINS.len(), 17);
+    fn official_catalog_has_18_unique_entries_and_the_default_on_set() {
+        assert_eq!(OFFICIAL_PLUGINS.len(), 18);
         let mut seen = BTreeSet::new();
         for plugin in OFFICIAL_PLUGINS {
             assert!(seen.insert(plugin.id), "duplicate id {}", plugin.id);

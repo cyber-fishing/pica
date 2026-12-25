@@ -32,6 +32,7 @@ pub(super) fn builtin_inspector<S: 'static>(
 ) -> El {
     let disabled = studio.scope != StudioScope::Global;
     let dis_reason = tr("syntax_studio.builtin_global_only_reason");
+    let field_dis_reason = String::new();
     let mut stack = col().w_full().min_w(0.0).gap(10.0);
 
     if disabled {
@@ -117,7 +118,11 @@ pub(super) fn builtin_inspector<S: 'static>(
                     .child(
                         text(tr("settings.style_weight"))
                             .font(theme.label_sm)
-                            .color(theme.ink),
+                            .color(if disabled {
+                                theme.muted.alpha(0.65)
+                            } else {
+                                theme.ink
+                            }),
                     )
                     .child(super::view::choices_with_disabled(
                         "studio-builtin-weight",
@@ -182,7 +187,7 @@ pub(super) fn builtin_inspector<S: 'static>(
             .child(boolean_item(
                 SettingItemMeta::new("studio-inline-italic", tr("settings.style_italic"))
                     .disabled(disabled)
-                    .disabled_reason(dis_reason.clone()),
+                    .disabled_reason(field_dis_reason.clone()),
                 i.italic.unwrap_or(target == SyntaxStyleTarget::Emphasis),
                 theme,
                 {
@@ -206,7 +211,7 @@ pub(super) fn builtin_inspector<S: 'static>(
                     tr("syntax_studio.field_underline"),
                 )
                 .disabled(disabled)
-                .disabled_reason(dis_reason.clone()),
+                .disabled_reason(field_dis_reason.clone()),
                 i.underline.unwrap_or(target == SyntaxStyleTarget::Link),
                 theme,
                 {
@@ -280,33 +285,35 @@ pub(super) fn builtin_inspector<S: 'static>(
                     .child(
                         text(tr("settings.style_weight"))
                             .font(theme.label_sm)
-                            .color(theme.ink),
+                            .color(if disabled {
+                                theme.muted.alpha(0.65)
+                            } else {
+                                theme.ink
+                            }),
                     )
-                    .child(
-                        super::view::choices(
-                            "studio-builtin-weight",
-                            tr("settings.style_weight"),
-                            &weight_labels,
-                            weight_idx,
-                            false,
-                            theme,
-                            {
-                                let l = Rc::clone(lens);
-                                let d = Rc::clone(dispatch);
-                                move |host: &mut S, idx, tx| {
-                                    let w = WEIGHT_VALUES.get(idx).copied().flatten();
-                                    if l(host).update_styles(|s| {
-                                        if let Some(blk) = target.block_mut(s) {
-                                            blk.weight = w;
-                                        }
-                                    }) {
-                                        d(host, StudioHostAction::PreviewChanged, Some(tx));
+                    .child(super::view::choices_with_disabled(
+                        "studio-builtin-weight",
+                        tr("settings.style_weight"),
+                        &weight_labels,
+                        weight_idx,
+                        false,
+                        disabled,
+                        theme,
+                        {
+                            let l = Rc::clone(lens);
+                            let d = Rc::clone(dispatch);
+                            move |host: &mut S, idx, tx| {
+                                let w = WEIGHT_VALUES.get(idx).copied().flatten();
+                                if l(host).update_styles(|s| {
+                                    if let Some(blk) = target.block_mut(s) {
+                                        blk.weight = w;
                                     }
+                                }) {
+                                    d(host, StudioHostAction::PreviewChanged, Some(tx));
                                 }
-                            },
-                        )
-                        .disabled(disabled),
-                    ),
+                            }
+                        },
+                    )),
             )
             .child(builtin_num_row(
                 "studio-block-scale",
@@ -623,7 +630,11 @@ fn builtin_num_row<S: 'static>(
                     text(title)
                         .w(80.)
                         .font(theme.label_sm)
-                        .color(theme.ink)
+                        .color(if disabled {
+                            theme.muted.alpha(0.65)
+                        } else {
+                            theme.ink
+                        })
                         .wrap_anywhere(),
                 )
                 .child(row().min_w(0.).grow(1.).child(slider))
