@@ -197,3 +197,32 @@ fn missing_file_is_a_runtime_error() {
     let r = run(&["check", "--workspace", s(dir.path()), "nope.md"]);
     assert!(r.result.is_err());
 }
+
+#[test]
+fn check_fix_pads_short_table_with_trailing_space_and_fixes_other_files_issue_622() {
+    let dir = workspace(&[
+        ("bad.md", b"| a | b |\n|---|---|\n| 1 | \n"),
+        ("ok.md", b"hello \n"),
+    ]);
+    let r = run(&["check", "--fix", "--workspace", s(dir.path())]);
+    assert_eq!(r.result.unwrap(), Outcome::Success, "{}", r.stdout);
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("bad.md")).unwrap(),
+        "| a | b |\n|---|---|\n| 1 | |\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("ok.md")).unwrap(),
+        "hello\n"
+    );
+}
+
+#[test]
+fn check_fix_closes_unclosed_bracket_math_with_closing_bracket_issue_621() {
+    let dir = workspace(&[("math.md", b"text\n\n\\[\nx^2 + 1\n")]);
+    let r = run(&["check", "--fix", "--workspace", s(dir.path()), "math.md"]);
+    assert_eq!(r.result.unwrap(), Outcome::Success, "{}", r.stdout);
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("math.md")).unwrap(),
+        "text\n\n\\[\nx^2 + 1\n\\]\n"
+    );
+}

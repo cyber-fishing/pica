@@ -100,7 +100,12 @@ pub(super) fn analyse<S: TextSource + ?Sized>(
         Some(range) => ctx.source.slice(range.clone()).into_owned(),
         None => ctx.first_line_ending.unwrap_or("\n").to_owned(),
     };
-    let closing = format!("{}{indent}{fence}", continuation_prefix(ctx.source, block));
+    let closer = if fence == "\\[" {
+        "\\]"
+    } else {
+        fence.as_str()
+    };
+    let closing = format!("{}{indent}{closer}", continuation_prefix(ctx.source, block));
 
     let mut fixes = Vec::new();
     let break_at = elements.iter().find_map(|element| match element {

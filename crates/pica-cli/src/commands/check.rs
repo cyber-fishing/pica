@@ -2,53 +2,25 @@
 //! `--rule`, `--severity`, `--fix`, `--fix-dry-run`, and enriched JSON output.
 
 use std::io::{BufRead, Read as _, Write};
-use std::ops::Range;
 
-use pica_buffer::{BufferMetadata, BufferOffset, Rope, TextSource, Timestamp, Transaction};
+use pica_buffer::{BufferMetadata, Timestamp, Transaction};
 use pica_editor::DocumentSession;
-use pica_markdown::{
-    BlockIndex, CodeActionKind, Diagnostic, DiagnosticSet, DiagnosticSeverity, DialectFlags,
-    LintConfig, diagnostics_with_lints,
-};
-use pica_mcp::verify_support::{
-    block_ref_for_diagnostic, line_column_of, matches_filters, parse_severity, resolve_block_ref,
-    snippet_for_span, suggested_edit_json,
-};
+use pica_markdown::{DiagnosticSeverity, DialectFlags, LintConfig, diagnostics_with_lints};
+use pica_mcp::verify_support::{parse_severity, resolve_block_ref};
 use pica_workspace::{
     WorkspaceConfig, WorkspaceError, WorkspacePath, WorkspaceSession, safe_workspace_fix_edits,
 };
-use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::Outcome;
+use super::check_output::{
+    Finding, collect_findings, edits_to_hunks, emit_findings, filter_set, live_item_matches,
+    normalize_live_arg,
+};
 use super::control::emit_stale_ref_value;
 use crate::cli::{CheckArgs, ControlConnArgs, OutputFormat};
 use crate::error::CliError;
 use crate::output::{escape_control, write_json, write_json_pretty, write_line};
-
-/// A byte range.
-#[derive(Serialize)]
-struct RangeOut {
-    start: usize,
-    end: usize,
-}
-
-/// One diagnostic as printed (preserves legacy fields and adds `#595` agent fields).
-#[derive(Serialize)]
-struct Finding {
-    path: String,
-    code: String,
-    severity: DiagnosticSeverity,
-    message: String,
-    range: RangeOut,
-    line: u32,
-    column: usize,
-    fixes: Vec<CodeActionKind>,
-    block_ref: Option<String>,
-    can_auto_fix: bool,
-    suggested_edit: Option<Value>,
-    snippet: String,
-}
 
 /// Checks files on disk, stdin, or running Pica desktop live buffers.
 ///
@@ -267,6 +239,7 @@ fn run_live(
         };
 
         let mut changes = Vec::new();
+        let mut skipped_files: Vec<Value> = Vec::new();
         let mut total_edits = 0usize;
         for rel in &target_paths {
             let mut payload = json!({
@@ -303,6 +276,20 @@ fn run_live(
                     }));
                 }
                 Err(CliError::CommandFailed { ref code, .. }) if code == "QUICKFIX_NOT_FOUND" => {}
+                Err(CliError::CommandFailed {
+                    ref code,
+                    ref message,
+                }) if code == "INVALID_EDIT" => {
+                    eprintln!(
+                        "pica: skipped {}: {}",
+                        escape_control(rel),
+                        escape_control(message)
+                    );
+                    skipped_files.push(json!({
+                        "path": rel,
+                        "reason": message,
+                    }));
+                }
                 Err(err) => return Err(err),
             }
         }
@@ -313,6 +300,7 @@ fn run_live(
             "fixed_files": changes.len(),
             "fixed_count": total_edits,
             "changes": changes,
+            "skipped": skipped_files,
         });
         if json_mode {
             write_json_pretty(out, &payload)?;
@@ -424,6 +412,7 @@ fn run_disk_fix(
     min_severity: Option<DiagnosticSeverity>,
 ) -> Result<Outcome, CliError> {
     let mut changes: Vec<Value> = Vec::new();
+    let mut skipped_files: Vec<Value> = Vec::new();
     let mut remaining: Vec<Finding> = Vec::new();
     let mut fixed_files = 0usize;
     let mut fixed_count = 0usize;
@@ -452,8 +441,27 @@ fn run_disk_fix(
             }
         };
         let filtered = filter_set(&set, block_span.as_ref(), &args.rules, min_severity);
-        let edits =
-            safe_workspace_fix_edits(&filtered).map_err(|err| CliError::Usage(err.to_string()))?;
+        let edits = match safe_workspace_fix_edits(&filtered) {
+            Ok(edits) => edits,
+            Err(err) => {
+                let reason = err.to_string();
+                eprintln!(
+                    "pica: skipped {}: {}",
+                    escape_control(path.as_str()),
+                    escape_control(&reason)
+                );
+                skipped_files.push(json!({
+                    "path": path.as_str(),
+                    "reason": reason,
+                }));
+                let after_filtered = filter_set(&set, None, &args.rules, min_severity);
+                if let Some(doc) = session.document(id) {
+                    remaining.extend(collect_findings(path.as_str(), doc, &after_filtered));
+                }
+                session.close_document(id);
+                continue;
+            }
+        };
         if !edits.is_empty() {
             let hunks = {
                 let doc = session
@@ -501,6 +509,7 @@ fn run_disk_fix(
                 "fixed_files": fixed_files,
                 "fixed_count": fixed_count,
                 "changes": changes,
+                "skipped": skipped_files,
                 "remaining_problems": remaining.len(),
                 "findings": remaining,
             }),
@@ -524,7 +533,9 @@ fn run_disk_fix(
         && remaining
             .iter()
             .any(|f| f.severity == DiagnosticSeverity::Error);
-    Ok(if failed {
+    Ok(if !skipped_files.is_empty() {
+        Outcome::Skipped
+    } else if failed {
         Outcome::Problems
     } else {
         Outcome::Success
@@ -562,132 +573,4 @@ fn check_file(
     }
     session.close_document(id);
     Ok(stale_out)
-}
-
-fn filter_set(
-    set: &DiagnosticSet,
-    block_span: Option<&Range<BufferOffset>>,
-    rules: &[String],
-    min_severity: Option<DiagnosticSeverity>,
-) -> DiagnosticSet {
-    set.iter()
-        .filter(|diag| matches_filters(diag, block_span, rules, min_severity))
-        .cloned()
-        .collect()
-}
-
-fn collect_findings(path: &str, document: &DocumentSession, set: &DiagnosticSet) -> Vec<Finding> {
-    let text = document.text();
-    let blocks = BlockIndex::build(document.syntax(), text);
-    set.iter()
-        .map(|diag| to_finding(path, text, &blocks, diag))
-        .collect()
-}
-
-fn to_finding(path: &str, text: &Rope, blocks: &BlockIndex, diagnostic: &Diagnostic) -> Finding {
-    let (line, column) = line_column_of(text, diagnostic.span.start);
-    let block_ref = block_ref_for_diagnostic(blocks, diagnostic);
-    let can_auto_fix = diagnostic
-        .fixes
-        .iter()
-        .any(|fix| fix.is_preferred && !fix.edits.is_empty());
-    let suggested_edit = suggested_edit_json(text, diagnostic);
-    let snippet = snippet_for_span(text, &diagnostic.span);
-    Finding {
-        path: path.to_owned(),
-        code: diagnostic.rule_code().to_owned(),
-        severity: diagnostic.severity,
-        message: diagnostic.fallback_message.clone(),
-        range: RangeOut {
-            start: diagnostic.span.start.get(),
-            end: diagnostic.span.end.get(),
-        },
-        line,
-        column,
-        fixes: diagnostic.fixes.iter().map(|fix| fix.kind).collect(),
-        block_ref,
-        can_auto_fix,
-        suggested_edit,
-        snippet,
-    }
-}
-
-fn edits_to_hunks(text: &Rope, edits: &[pica_buffer::TextEdit]) -> Vec<Value> {
-    edits
-        .iter()
-        .map(|edit| {
-            json!({
-                "start": edit.range.start.get(),
-                "end": edit.range.end.get(),
-                "before": text.slice(edit.range.clone()).into_owned(),
-                "after": edit.replacement,
-            })
-        })
-        .collect()
-}
-
-fn emit_findings(
-    findings: &[Finding],
-    json_mode: bool,
-    out: &mut dyn Write,
-) -> Result<(), CliError> {
-    if json_mode {
-        write_json(out, &findings)?;
-    } else {
-        for finding in findings {
-            write_line(
-                out,
-                &format!(
-                    "{}:{}:{}: {}[{}]: {}",
-                    escape_control(&finding.path),
-                    finding.line,
-                    finding.column,
-                    severity_name(finding.severity),
-                    finding.code,
-                    finding.message
-                ),
-            )?;
-        }
-    }
-    Ok(())
-}
-
-fn live_item_matches(
-    item: &Value,
-    rules: &[String],
-    min_severity: Option<DiagnosticSeverity>,
-) -> bool {
-    if !rules.is_empty() {
-        let code = item.get("code").and_then(Value::as_str).unwrap_or("");
-        if !rules.iter().any(|r| r.eq_ignore_ascii_case(code)) {
-            return false;
-        }
-    }
-    if let Some(min) = min_severity {
-        let sev_str = item
-            .get("severity")
-            .and_then(Value::as_str)
-            .unwrap_or("info");
-        if let Ok(sev) = parse_severity(sev_str)
-            && sev > min
-        {
-            return false;
-        }
-    }
-    true
-}
-
-fn normalize_live_arg(ws: &std::path::Path, raw: &std::path::Path) -> String {
-    if let Ok(rel) = raw.strip_prefix(ws) {
-        return rel.to_string_lossy().replace('\\', "/");
-    }
-    raw.to_string_lossy().replace('\\', "/")
-}
-
-fn severity_name(severity: DiagnosticSeverity) -> &'static str {
-    match severity {
-        DiagnosticSeverity::Error => "error",
-        DiagnosticSeverity::Warning => "warning",
-        DiagnosticSeverity::Info => "info",
-    }
 }

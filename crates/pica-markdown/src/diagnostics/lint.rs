@@ -365,8 +365,18 @@ fn preferred_edits(
 
     let mut out: Vec<TextEdit> = Vec::with_capacity(edits.len());
     for edit in edits {
-        if let Some(previous) = out.last() {
+        if let Some(previous) = out.last_mut() {
             if previous.range == edit.range && previous.replacement == edit.replacement {
+                continue;
+            }
+            if edit.range.start == previous.range.start
+                && edit.range.start == edit.range.end
+                && previous.replacement.is_empty()
+                && !edit.replacement.is_empty()
+            {
+                // Merge a zero-width insertion at the start of a pure deletion
+                // (e.g. `VMD104` padding `" |"` before `VML001` trailing space).
+                previous.replacement = edit.replacement;
                 continue;
             }
             if edit.range.start < previous.range.end {

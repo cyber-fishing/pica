@@ -217,3 +217,16 @@ fn invalid_configuration_values_are_explicit_errors() {
         );
     }
 }
+
+#[test]
+fn table_padding_merges_with_trailing_space_deletion_issue_622() {
+    let text = "| a | b |\n|---|---|\n| 1 | \n";
+    let tree = SyntaxTree::parse(text, DialectFlags::pica());
+    let set = diagnostics_with_lints(&tree, text, &LintConfig::default());
+    let edits =
+        pica_markdown::preferred_diagnostic_edits(&set).expect("compatible insert + delete");
+    let fixed = apply_edits(text, &edits);
+    assert_eq!(fixed, "| a | b |\n|---|---|\n| 1 | |\n");
+    let after_tree = SyntaxTree::parse(&fixed, DialectFlags::pica());
+    assert!(diagnostics_with_lints(&after_tree, &fixed, &LintConfig::default()).is_empty());
+}
