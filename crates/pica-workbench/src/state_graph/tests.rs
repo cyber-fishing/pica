@@ -308,8 +308,22 @@ fn host_write_gate_blocks_readonly_non_doc_and_modals_with_trace() {
         )
         .is_ok()
     );
-    assert_eq!(trace.len(), 3);
+    let non_doc_err = check_doc_write_allowed(
+        HostWriteContext {
+            surface_is_document: false,
+            projection_read_only: false,
+            overlays: ActiveOverlaySet::empty(),
+        },
+        "plugin:demo.writer",
+        "commit_tx",
+        Some(&mut trace),
+    )
+    .unwrap_err();
+    assert!(non_doc_err.contains("not a document"));
+
+    assert_eq!(trace.len(), 4);
     let diag = trace.format_diagnostics(10);
+    assert!(diag.contains("DENIED(active surface is not a document)"));
     assert!(diag.contains("DENIED(document is in read-only mode)"));
     assert!(diag.contains("DENIED(blocking overlay active)"));
     assert!(diag.contains("write:S1"));
