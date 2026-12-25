@@ -16,10 +16,7 @@ impl WindowViewMut<'_> {
     /// byte zero would reveal the metadata source and edit its opening fence.
     /// Explicit navigation and session restores apply their own selections later.
     pub(crate) fn initialize_body_caret(&mut self, id: DocumentId, pane_id: PaneId) {
-        if self.window.settings_panel.with_applied(|s| {
-            s.plugins
-                .enabled(pica_workbench::plugins::ids::WORKSPACE_TOOLS)
-        }) && let Some(doc) = self.workspace.document_mut(id)
+        if let Some(doc) = self.workspace.document_mut(id)
             && let Some(start) = crate::rich_islands::frontmatter::body_start(doc)
             && let Some(pane) = doc.pane_mut(pane_id)
             && pane.projection() == pica_editor::ProjectionPolicy::LiveWysiwyg

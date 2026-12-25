@@ -619,7 +619,7 @@ use {
     pica_buffer::{BufferOffset, Rope},
     pica_media::MediaKind,
     pica_settings::PluginSettings,
-    pica_workbench::plugins::ids::{AGENT_REVIEW, FEISHU, MARKDOWN_CHECKS},
+    pica_workbench::plugins::ids::FEISHU,
     pica_workbench::tasks::{Completion, Phase, Scope, TaskKind},
     pica_workbench::{NoticeDraft, NoticeKind, NoticeSeverity},
     pica_workspace::DocumentId,

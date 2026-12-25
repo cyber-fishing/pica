@@ -54,10 +54,7 @@ pub(in crate::files_panel) fn build_context_menu<S: 'static, E: EditHook<S>, A: 
                     tr("files.open_new_window"),
                     FilesAction::OpenNewWindow(entry_str.clone()),
                 ));
-            if config.plugins.enabled(plugin_ids::MEDIA_PREVIEW)
-                && entry_kind == Some(EntryKind::Other)
-                && is_media_playback_extension(&entry)
-            {
+            if entry_kind == Some(EntryKind::Other) && is_media_playback_extension(&entry) {
                 menu = menu.item(hooks.action_item(
                     tr("files.play_media"),
                     FilesAction::PlayMedia(entry_str.clone()),
@@ -91,7 +88,7 @@ pub(in crate::files_panel) fn build_context_menu<S: 'static, E: EditHook<S>, A: 
             );
         }
 
-        if config.plugins.enabled(plugin_ids::DOCUMENT_EXPORT) && entry.is_markdown() {
+        if entry.is_markdown() {
             menu = menu.separator().item(hooks.action_item(
                 tr("menu.export"),
                 FilesAction::ExportFile(entry_str.clone()),

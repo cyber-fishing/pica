@@ -435,11 +435,6 @@ impl MermaidZoomMap {
     pub(crate) fn len(&self) -> usize {
         self.states.len()
     }
-
-    /// Clears all stored diagram zoom viewports.
-    pub(crate) fn clear(&mut self) {
-        self.states.clear();
-    }
 }
 
 /// Collects the buffer start offsets of every Mermaid `FencedCodeBlock` in `syntax`.

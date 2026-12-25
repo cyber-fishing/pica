@@ -161,12 +161,11 @@ fn disabling_official_plugins_updates_activity_bar_and_closes_owned_surfaces() {
     let mut rt = boot_parity((1280.0, 800.0));
 
     rt.open_navigation();
-    rt.click_frame(STATUS_PROBLEMS_KEY);
-    assert_eq!(rt.main_win().sub.active_surface, ActiveSurface::Problems);
+    rt.click_frame(ACTIVITY_PUBLISH_KEY);
+    assert_eq!(rt.main_win().sub.sidebar_tab, SidebarTab::Publish);
 
     {
         let p = &mut rt.main_win_mut().settings_panel;
-        p.set_plugin_enabled(plugin_ids::MARKDOWN_CHECKS, false);
         p.set_plugin_enabled(plugin_ids::SITE_PUBLISHING, false);
         assert!(p.save());
     }
@@ -174,8 +173,7 @@ fn disabling_official_plugins_updates_activity_bar_and_closes_owned_surfaces() {
     rt.step();
     rt.settle();
 
-    assert_eq!(rt.main_win().sub.active_surface, ActiveSurface::Document);
-    assert!(!rt.has_key(STATUS_PROBLEMS_KEY));
+    assert_eq!(rt.main_win().sub.sidebar_tab, SidebarTab::Files);
     assert!(!rt.has_key(ACTIVITY_PUBLISH_KEY));
 
     rt.click_frame(ACTIVITY_SETTINGS_KEY);
@@ -1461,14 +1459,6 @@ fn save_uses_compact_corner_badge_without_bottom_bar_and_non_save_pill_is_dismis
     rt.click_frame(crate::status_chrome::TOP_CENTER_TOAST_KEY);
     assert!(!rt.has_key(crate::status_chrome::TOP_CENTER_TOAST_KEY) && rt.state.status().is_none());
 
-    assert!(!rt.has_key("format-doc-btn"));
-    rt.with_tx(|s, _| {
-        s.windows
-            .get_mut(MAIN_WINDOW_KEY)
-            .unwrap()
-            .settings_panel
-            .set_plugin_enabled(plugin_ids::FORMATTER, true);
-    });
     assert!(rt.has_key("format-doc-btn"));
     rt.click_frame("format-doc-btn");
     assert!(rt.has_key(crate::status_chrome::TOP_CENTER_TOAST_KEY));
@@ -2005,16 +1995,7 @@ fn pdf_split_panes_have_independent_state_unique_keys_visibility_and_session_res
 
     // Session capture & restore preserves BOTH split panes' independent page & zoom.
     let captured = crate::workbench_host::capture_session_state(&rt.state, MAIN_WINDOW_KEY);
-    let mut restored_state = WorkbenchState::open_for_tests(&root).unwrap();
-    {
-        let p = &mut restored_state
-            .windows
-            .get_mut(MAIN_WINDOW_KEY)
-            .unwrap()
-            .settings_panel;
-        p.set_plugin_enabled(plugin_ids::PDF_READER, true);
-        assert!(p.save());
-    }
+    let restored_state = WorkbenchState::open_for_tests(&root).unwrap();
     let mut rt_restored = TestRuntime::from_state(restored_state, (1280.0, 800.0), false);
     rt_restored.with_tx(|s, tx| {
         crate::workbench_host::restore_session_state(s, MAIN_WINDOW_KEY, &captured, tx)
@@ -2123,7 +2104,6 @@ fn mermaid_zoom_state_cleans_up_on_close_reopen_split_detach_preview_and_edit() 
             ("diagram.md", mermaid_doc),
             ("other.md", "# Other\n\nPlain note.\n"),
         ])
-        .enable_plugin(plugin_ids::CODE_HIGHLIGHTING)
         .boot((1280.0, 800.0), false);
 
     rt.with_tx(|s, tx| {
@@ -2258,7 +2238,6 @@ fn highlight_owner_cancellation_in_workbench_split_rapid_edits_and_plugin_toggle
             ),
             ("doc_b.md", "# B\n\n```rust\nfn beta() -> i32 { 2 }\n```\n"),
         ])
-        .enable_plugin(plugin_ids::CODE_HIGHLIGHTING)
         .boot((1280.0, 800.0), false);
 
     rt.with_tx(|s, tx| {
@@ -2303,12 +2282,7 @@ fn highlight_owner_cancellation_in_workbench_split_rapid_edits_and_plugin_toggle
     let _ = rt.state.app.islands.highlight.poll();
     assert!(rt.state.app.islands.highlight.stats().ready >= 2);
 
-    let transition = crate::plugins::PluginTransition {
-        disabled: vec![plugin_ids::CODE_HIGHLIGHTING],
-        clear_syntax_cache: true,
-        ..Default::default()
-    };
-    rt.state.app.islands.apply_plugin_transition(&transition);
+    rt.state.app.islands.highlight.clear();
     assert_eq!(rt.state.app.islands.highlight.stats().ready, 0);
     assert_eq!(rt.state.app.islands.highlight.stats().pending, 0);
 }

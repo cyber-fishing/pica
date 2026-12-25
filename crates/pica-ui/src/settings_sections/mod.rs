@@ -229,11 +229,7 @@ impl SettingsSection {
     fn matches_plugin(query: &str, plugin: &PluginDescriptor) -> bool {
         let aliases = match plugin.id {
             plugin_ids::FEISHU => "lark 飞书",
-            plugin_ids::AGENT_REVIEW => "审阅",
             plugin_ids::AI_PROMPTS => "ai prompt template 模板 提示词 发布",
-            plugin_ids::MERMAID => "图表",
-            plugin_ids::MATH_PREVIEW => "公式",
-            plugin_ids::NOTE_MEDIA | plugin_ids::MEDIA_PREVIEW => "媒体",
             plugin_ids::BACKUP_SYNC => "备份 同步",
             _ => "",
         };

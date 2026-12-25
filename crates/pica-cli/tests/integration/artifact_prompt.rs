@@ -37,8 +37,6 @@ fn prompt_list_and_show_reflect_custom_templates_and_active_plugins() {
 
     let mut store = SettingsStore::load(config_dir.path().join("settings.toml"));
     let mut settings = Settings::default();
-    settings.plugins.set_enabled("math_preview", true);
-    settings.plugins.set_enabled("mermaid", true);
     settings.ai_prompts.upsert(PromptTemplate {
         id: "weekly-digest".to_owned(),
         name: "每周精选".to_owned(),

@@ -32,7 +32,6 @@ pub fn run(
     input: &mut dyn BufRead,
     out: &mut dyn Write,
 ) -> Result<Outcome, CliError> {
-    super::plugins::ensure_plugin_allowed("markdown_checks")?;
     let json_mode = args.json || args.format == OutputFormat::Json;
     let min_severity = args
         .severity

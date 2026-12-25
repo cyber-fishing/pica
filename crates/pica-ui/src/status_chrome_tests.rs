@@ -1,7 +1,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use pica_workbench::plugins::ids::{DOCUMENT_EXPORT, SITE_PUBLISHING};
+use pica_workbench::plugins::ids::SITE_PUBLISHING;
 use pica_workspace::WorkspaceSession;
 use rune::{Cx, Env, Key, KeyEvent, Mods, PathAction, PathRequest, Runtime};
 use rune_kit::root;
@@ -126,11 +126,7 @@ fn plugin_retirement_cancels_running_and_finishes_waiting_tasks_only_for_that_pl
         )
         .expect("run");
 
-    let exp_run = host.begin(
-        TaskKind::Export,
-        Scope::Plugin(DOCUMENT_EXPORT),
-        "Export PDF",
-    );
+    let exp_run = host.begin(TaskKind::Export, Scope::Workspace, "Export PDF");
     let ec = Rc::clone(&exp_cancelled);
     let exp_run = host
         .enter(
@@ -468,8 +464,6 @@ fn status_bar_renders_compact_wide_popovers_and_clipboard_details_in_headless_ru
     }
 
     let mut plugins = PluginSettings::new();
-    plugins.set_enabled(MARKDOWN_CHECKS, true);
-    plugins.set_enabled(AGENT_REVIEW, true);
     plugins.set_enabled(FEISHU, true);
 
     let rope = Rope::from("第一行\n你好😀世界");

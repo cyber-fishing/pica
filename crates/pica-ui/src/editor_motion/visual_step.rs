@@ -188,10 +188,7 @@ pub(super) fn prepare_visual<S: WindowHost>(
     let theme = crate::settings_host::applied_theme(view, system_dark);
     let sheet = crate::settings_host::applied_stylesheet(view, system_dark);
     let scale = view.window.display_scale.max(1.0);
-    let math_enabled = view.window.settings_panel.with_applied(|s| {
-        s.plugins
-            .enabled(pica_workbench::plugins::ids::MATH_PREVIEW)
-    });
+    let math_enabled = true;
     let block_count = document.syntax().top_level_count();
     let key_prefix = view.window.active_pane_key_prefix();
     let collapsed_sections =
@@ -592,10 +589,7 @@ pub(super) fn next_seek_neighbour<S: WindowHost>(
     let reveal = crate::document::effective_reveal_ranges(pane, policy, None);
     let vp = ViewportProjection::new(text, document.syntax(), policy, &reveal, None);
     let block_count = document.syntax().top_level_count();
-    let math_enabled = view.window.settings_panel.with_applied(|s| {
-        s.plugins
-            .enabled(pica_workbench::plugins::ids::MATH_PREVIEW)
-    });
+    let math_enabled = true;
     let system_dark = view.window.last_system_dark.get();
     let theme = crate::settings_host::applied_theme(&view, system_dark);
     let sheet = crate::settings_host::applied_stylesheet(&view, system_dark);

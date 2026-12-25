@@ -352,7 +352,7 @@ pub(super) fn fast_hash_bytes(bytes: &[u8]) -> u64 {
 }
 
 /// The outline section: tracks the active document and renders inline LaTeX math
-/// inside headings using the active document's canonical CST when `MATH_PREVIEW` is on.
+/// inside headings using the active document's canonical CST.
 pub(crate) fn outline_section(
     host: &WorkbenchState,
     state: &WindowView<'_>,
@@ -360,8 +360,7 @@ pub(crate) fn outline_section(
     window_key: &str,
 ) -> El {
     let outline = state.window.search_host.outline();
-    let applied = state.window.settings_panel.applied_settings();
-    let math_enabled = applied.plugins.enabled(plugin_ids::MATH_PREVIEW);
+    let math_enabled = true;
     let dark = crate::settings::resolved_dark(
         crate::settings_host::applied_theme_preference(state),
         cx.system_dark(),

@@ -17,13 +17,8 @@ use crate::state::{WindowViewMut, WorkbenchRead as _};
 
 use super::{atomic_rich_block_range_at, open_rich_editor_in_window};
 
-fn plugin_flags(state: &WindowViewMut<'_>) -> (bool, bool, bool) {
-    let plugins = &state.window.settings_panel.applied_settings().plugins;
-    (
-        plugins.enabled(pica_workbench::plugins::ids::MATH_PREVIEW),
-        plugins.enabled(pica_workbench::plugins::ids::MERMAID),
-        plugins.enabled(pica_workbench::plugins::ids::NOTE_MEDIA),
-    )
+fn plugin_flags(_state: &WindowViewMut<'_>) -> (bool, bool, bool) {
+    (true, true, true)
 }
 
 fn trailing_line_break_end(rope: &pica_buffer::Rope, end: BufferOffset) -> BufferOffset {
@@ -216,10 +211,7 @@ pub(crate) fn effective_doc_reveal(
         return Vec::new();
     }
     let frozen = window.pointer_reveal_frozen.as_deref();
-    let plugins = &window.settings_panel.applied_settings().plugins;
-    let math_enabled = plugins.enabled(pica_workbench::plugins::ids::MATH_PREVIEW);
-    let mermaid_enabled = plugins.enabled(pica_workbench::plugins::ids::MERMAID);
-    let note_media_enabled = plugins.enabled(pica_workbench::plugins::ids::NOTE_MEDIA);
+    let (math_enabled, mermaid_enabled, note_media_enabled) = (true, true, true);
     let mut reveal = crate::document::effective_reveal_ranges(pane, projection, frozen);
     if projection != ProjectionPolicy::LiveWysiwyg || reveal.is_empty() {
         return reveal;

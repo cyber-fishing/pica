@@ -31,7 +31,7 @@ Pica 定位为 **纯本地、高性能原生 Markdown 工作台 + CLI-First AI �
 pica-workbench               pica-export / pica-publish     pica-sync / pica-lark
   (零 UI 依赖应用核心)          - IR / CST → Pandoc / Typst    - 内容寻址本地/S3/WebDAV
   - 标签/分屏/历史/审阅           → 随包 Pandoc / Typst          自动与手动去重备份
-  - 18 个官方插件门控 & doctor   - 免 Pandoc 便携 Markdown      - 飞书原生 .md / Docx
+  - 6 个官方插件门控 & doctor    - 免 Pandoc 便携 Markdown      - 飞书原生 .md / Docx
   - ui_mirror & 任务注册表       - 静态站构建与内部 Git 发布       三方合并同步
   - ActionRegistry & i18n
         │
@@ -64,7 +64,7 @@ pica-ui + pica-desktop（唯一 Rune GPU 桌面宿主）
 5. [Agent 审阅与多角色审批协议](mcp-reviewer-protocol.zh-CN.md) — `inline-review`、提案队列与多角色审批契约。
 6. [统一媒体库与嵌入式备份设计](managed-assets.zh-CN.md) — `.pica-assets` 分类收纳、`ledger.json` 溯源、孤立清理与 `pica-sync` 备份同步。
 7. [独立媒体与资源查看器设计](media-resources.zh-CN.md) — 非 Markdown 文本、图片、音视频与二进制资源的统一打开路由。
-8. [官方插件与第三方插件体系设计](plugin-system.zh-CN.md) — 18 个内置官方插件机制与三层沙箱插件体系（含 `plugin_doctor` 体检）；深层协议见 [插件架构设计](plugin-architecture-design.zh-CN.md)。
+8. [官方插件与第三方插件体系设计](plugin-system.zh-CN.md) — 6 个内置官方插件机制与三层沙箱插件体系（含 `plugin_doctor` 体检）；深层协议见 [插件架构设计](plugin-architecture-design.zh-CN.md)。
 9. [可共享配置的 Markdown Linter](markdown-lint.zh-CN.md) — `.pica-lint.toml`、`VML001–VML003` 规则与安全修复。
 10. [静态站点导出与发布](static-site-export.zh-CN.md) — `pica export-site`、渲染缓存、隐藏范围与内部 Git / GitHub Pages 发布。
 11. [随包导出运行时](export-runtime.zh-CN.md) — 随包 Pandoc / Typst / Noto Sans SC 的清单固定、打包与验收。

@@ -380,13 +380,7 @@ pub fn map_official_contributions(
             out.push(kind);
         }
     };
-    if plugin_id == plugin_ids::FORMATTER {
-        push_unique(ContributionKind::Formatter);
-    }
-    if matches!(
-        plugin_id,
-        plugin_ids::DOCUMENT_EXPORT | plugin_ids::SITE_PUBLISHING
-    ) {
+    if plugin_id == plugin_ids::SITE_PUBLISHING {
         push_unique(ContributionKind::Export);
     }
     for point in points {

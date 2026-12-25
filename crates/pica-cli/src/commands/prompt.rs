@@ -41,9 +41,9 @@ impl ActiveSyntaxFeatures {
                 || dir.join(pica_workspace::LEGACY_GLOSSARY_FILE).is_file()
         });
         Self {
-            math_preview: settings.plugins.enabled("math_preview"),
-            mermaid: settings.plugins.enabled("mermaid"),
-            markdown_checks: settings.plugins.enabled("markdown_checks"),
+            math_preview: true,
+            mermaid: true,
+            markdown_checks: true,
             asset_directory: settings.files.asset_directory.clone(),
             workspace_glossary_present,
         }

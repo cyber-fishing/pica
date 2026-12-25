@@ -189,7 +189,6 @@ pub(crate) fn enable_all_plugins(state: &mut WorkbenchState) {
         )
     };
     if let Some(transition) = transition {
-        state.app.islands.apply_plugin_transition(&transition);
         state.app.github.set_site_publishing_enabled(
             applied
                 .plugins
@@ -285,11 +284,6 @@ impl TestWorkbench {
 
     pub(crate) fn enable_all_plugins(mut self) -> Self {
         self.enable_plugins = true;
-        self
-    }
-
-    pub(crate) fn enable_plugin(mut self, id: &'static str) -> Self {
-        self.plugin_ids.push(id);
         self
     }
 
@@ -470,7 +464,6 @@ fn apply_workbench_settings(
         applied
     };
     if let Some(transition) = transition {
-        state.app.islands.apply_plugin_transition(&transition);
         state.app.github.set_site_publishing_enabled(
             applied
                 .plugins

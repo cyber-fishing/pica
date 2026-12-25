@@ -6,7 +6,6 @@ use std::rc::Rc;
 
 use pica_buffer::BufferOffset;
 use pica_editor::{FindHighlights, ProjectionPolicy};
-use pica_workbench::plugins::ids as plugin_ids;
 use pica_workspace::DocumentId;
 
 use crate::layout_engine::{DocumentStyleSheet, ResolvedPageRail};
@@ -132,7 +131,6 @@ impl SharedDocMeta {
         reveal: &[Range<BufferOffset>],
     ) -> Self {
         let applied = state.window.settings_panel.applied_settings();
-        let plugins = &applied.plugins;
         let is_live = policy.is_rendered();
         let is_read_only = policy.is_read_only();
         let typography = crate::settings_host::applied_typography(state);
@@ -272,11 +270,7 @@ impl SharedDocMeta {
             custom_syntax_sig,
         ) = if is_live {
             if let Some(m) = cached_meta {
-                let (mb, ms) = if plugins.enabled(plugin_ids::MATH_PREVIEW) {
-                    (m.math_block_numbers, m.math_num_sig)
-                } else {
-                    (std::rc::Rc::new(std::collections::BTreeMap::new()), 0)
-                };
+                let (mb, ms) = (m.math_block_numbers, m.math_num_sig);
                 (
                     m.glossary,
                     m.glossary_base_sig,
@@ -296,11 +290,7 @@ impl SharedDocMeta {
                     ws_glossary,
                 );
                 let g_sig = compute_glossary_signature(&g);
-                let mb = if plugins.enabled(plugin_ids::MATH_PREVIEW) {
-                    collect_math_block_numbers(document.text(), document.syntax())
-                } else {
-                    std::collections::BTreeMap::new()
-                };
+                let mb = collect_math_block_numbers(document.text(), document.syntax());
                 let mut m_sig = mb.len() as u64;
                 for (k, v) in &mb {
                     m_sig = m_sig.wrapping_mul(0x0100_0000_01b3).wrapping_add(*k as u64);
@@ -374,7 +364,7 @@ impl SharedDocMeta {
         let doc_path = state.document_path(id).cloned();
         let doc_rel = doc_path.as_ref().map_or("", |p| p.as_str()).to_owned();
 
-        let frontmatter = if is_live && plugins.enabled(plugin_ids::WORKSPACE_TOOLS) {
+        let frontmatter = if is_live {
             pane_id_opt.and_then(|pid| {
                 available_frontmatter(
                     state,
@@ -408,7 +398,7 @@ impl SharedDocMeta {
         } else {
             page_rail.content_w
         };
-        let highlight_enabled = crate::plugins::syntax_highlighting_active(plugins);
+        let highlight_enabled = crate::plugins::syntax_highlighting_active();
         if highlight_enabled {
             host.app
                 .islands
@@ -504,16 +494,15 @@ impl SharedDocMeta {
             custom_syntax_sig,
             doc_path,
             doc_rel,
-            note_media_enabled: is_live && plugins.enabled(plugin_ids::NOTE_MEDIA),
+            note_media_enabled: is_live,
             frontmatter,
-            math_enabled: is_live && plugins.enabled(plugin_ids::MATH_PREVIEW),
-            mermaid_enabled: is_live && plugins.enabled(plugin_ids::MERMAID),
+            math_enabled: is_live,
+            mermaid_enabled: is_live,
             highlight_enabled,
             table_ops_enabled: !is_read_only
                 && state.window.pane.tabs().active() == Some(id)
                 && state.window.active_pane_id(id) == pane_id_opt
-                && !crate::workbench_chrome::actions::focused(state.window)
-                && plugins.enabled(plugin_ids::TABLE_OPERATIONS),
+                && !crate::workbench_chrome::actions::focused(state.window),
             avail_width,
             page_rail,
             theme_epoch: state.window.sub.theme_epoch,
@@ -559,14 +548,7 @@ impl<'a> BlockRenderCtx<'a> {
         scale: f32,
         shared: &'a SharedDocMeta,
     ) -> Self {
-        let active_diags = if state.window.sub.problems.active_doc_id() == Some(id)
-            && state
-                .window
-                .settings_panel
-                .applied_settings()
-                .plugins
-                .enabled(plugin_ids::MARKDOWN_CHECKS)
-        {
+        let active_diags = if state.window.sub.problems.active_doc_id() == Some(id) {
             state.window.sub.problems.active_rows()
         } else {
             &[]

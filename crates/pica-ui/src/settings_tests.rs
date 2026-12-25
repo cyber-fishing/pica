@@ -262,7 +262,7 @@ fn stale_recorders_and_hidden_filters_do_not_capture_navigation() {
     p.set_active_section(SettingsSection::Keybindings);
     p.recorder_state_mut("editor.format_document").begin();
     assert!(p.is_recording_shortcut());
-    p.search_edit().replace_text("mermaid");
+    p.search_edit().replace_text("feishu");
     p.sync_active_section_for_search();
     assert!(!p.is_recording_shortcut());
     assert_eq!(p.effective_section(), Some(SettingsSection::Plugins));
@@ -319,9 +319,9 @@ fn settings_filters_apply_all_terms_to_the_same_visible_row() {
     let mut rt = runtime(panel("main", &session()));
     for (query, show, hide) in [
         (
-            "插件 MERMAID",
-            "settings-plugin-card-mermaid",
-            "settings-plugin-card-formatter",
+            "插件 FEISHU",
+            "settings-plugin-card-feishu",
+            "settings-plugin-card-github",
         ),
         (
             "快捷键 format_document",

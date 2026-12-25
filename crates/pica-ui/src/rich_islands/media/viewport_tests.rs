@@ -10,7 +10,6 @@ fn note(source: &str) -> TestWorkbench {
     TestWorkbench::new()
         .with_file("note.md", source)
         .unwatched()
-        .enable_plugin(pica_workbench::plugins::ids::NOTE_MEDIA)
         .open_markdown("note.md")
         .projection(ProjectionPolicy::Reading)
 }

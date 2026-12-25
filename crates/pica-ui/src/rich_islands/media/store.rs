@@ -644,15 +644,6 @@ impl MediaIslandStore {
         changed
     }
 
-    /// Stops every active embedded audio and video player immediately (used when media
-    /// plugins are disabled or the workspace closes).
-    pub(crate) fn stop_all_players(&self) {
-        let inner = lock(&self.shared.inner);
-        for entry in inner.slots.values() {
-            entry.state.stop_if_player();
-        }
-    }
-
     /// Stops every active player and clears all cached slots, wanted sets, and revisions.
     pub(crate) fn clear(&self) {
         {

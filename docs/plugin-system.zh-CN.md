@@ -4,35 +4,24 @@
 
 ---
 
-## 第一部分：当前已落地的 17 个官方内置插件
+## 第一部分：当前保留的 6 个官方内置插件
 
 ### 1. 注册位置与默认策略
-所有官方插件在无 UI 依赖的 `crates/pica-workbench/src/plugins.rs`（`OFFICIAL_PLUGINS`）集中声明，配置持久化在 `settings.toml` 的 `[plugins]` 下：
+12 项核心写作与阅读能力（格式化、代码高亮、Mermaid、公式、表格操作、Markdown 诊断、PDF 阅读器、媒体预览、笔记媒体、工作区搜索与大纲、单篇导出、统一行内审阅）已提升为常开内建能力。以下 6 个可选/外部集成插件在 `crates/pica-settings/src/official_plugins.rs`（`OFFICIAL_PLUGINS`，由 `pica-workbench` 统一重导出）集中声明，配置持久化在 `settings.toml` 的 `[plugins]` 下（旧配置中的已退役键名仍兼容往返）：
 
 - **默认开启（3 个）**：`backup_sync`（嵌入式本地/S3/WebDAV 内容寻址去重备份，直接呈现在「设置 → 备份与同步」）、`github`（账号入口）与 `github_manager`（GitHub 管理中心，依赖账号入口）。用户已明确开关过的插件保持原选择。
-- **默认关闭（14 个）**：由用户在「设置 → 官方插件」按需一键启停，停用时 `PluginTransition`（`crates/pica-ui/src/plugins.rs`）立即回收对应缓存、关闭专属页面并停止媒体播放器，无需重启软件。
+- **默认关闭（3 个）**：`site_publishing`、`feishu` 与 `ai_prompts`，由用户在「设置 → 官方插件」按需一键启停。
 
-### 2. 17 个官方插件分组清单
+### 2. 6 个官方插件分组清单
 
 | 分组 | 插件 ID | 职责 |
 | --- | --- | --- |
-| **写作增强** | `formatter` | 基于同一 CST 的无损文档格式化（`Shift+Alt+F`） |
-| | `code_highlighting` | 围栏代码块后台语法高亮 |
-| | `mermaid` | 原生 GPU 矢量 Mermaid 流程图渲染与缩放 |
-| | `math_preview` | RaTeX 行内/块级数学公式渲染、自动编号与实时悬浮预览 |
-| | `table_operations` | 2D GFM 表格行列增删与对齐操作菜单 |
-| | `markdown_checks` | 工作区 Markdown 诊断波浪线、问题页与 QuickFix |
-| **浏览与资源** | `pdf_reader` | 纯 Rust `hayro` 只读 PDF 分屏阅读与 `#page=N` 跳转 |
-| | `media_preview` | 独立图片缩放与音视频播放标签页 |
-| | `note_media` | 笔记内插图/音视频、媒体库收纳与孤立清理工具 |
-| | `workspace_tools` | 跨文件全文搜索、大纲面板与工作区维护工具 |
-| **导出与发布** | `document_export` | 桌面多格式单篇导出面板（含随包 Pandoc/Typst 与便携 Markdown） |
-| | `site_publishing` | 静态站点构建、本地预览、发布范围隐藏与内部 Git / GitHub 文档站发布 |
+| **发布** | `site_publishing` | 静态站点构建、本地预览、发布范围隐藏与内部 Git / GitHub 文档站发布 |
 | **备份与外部连接** | `backup_sync` *(默认开启)* | `pica-sync` 内容寻址本地/S3/WebDAV 备份与定时快照 |
 | | `github` *(默认开启)* | GitHub 设备码登录、仓库创建与发布凭据桥 |
 | | `github_manager` *(默认开启)* | GitHub 管理中心：备份笔记、仓库文件与已发布站点 |
 | | `feishu` | 飞书原生 `.md` 与在线 Docx 双向三方合并同步 |
-| **Agent 协作** | `agent_review` | Agent 审阅中心与提案队列界面 |
+| **Agent 协作** | `ai_prompts` | AI Markdown 发布模板与写作提示词 |
 
 ### 3. 待还清的内部插件债务（归入 `#422`）
 - 当前 `pica-ui` 部分视图仍直接持有插件状态并手写 `if plugin_enabled(...)` 分支，后续应收口到统一的能力注册插槽；

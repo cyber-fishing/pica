@@ -2344,66 +2344,18 @@ settings:
   section_plugins_description:
     en: "Choose which bundled plugins to enable."
     zh-CN: "按需启用随 Pica 提供的插件。"
-  plugin_document_export:
-    en: "Document Export"
-    zh-CN: "文档导出"
-  plugin_document_export_description:
-    en: "Export the current Markdown document to PDF, HTML, or other formats."
-    zh-CN: "将当前 Markdown 文档导出为 PDF、HTML 等格式。"
   plugin_site_publishing:
     en: "Website Publishing"
     zh-CN: "站点发布"
   plugin_site_publishing_description:
     en: "Export, preview, and publish your workspace as a website."
     zh-CN: "将工作区导出、预览或发布为网站。"
-  plugin_math_preview:
-    en: "Formula Preview"
-    zh-CN: "公式预览"
-  plugin_math_preview_description:
-    en: "Typeset inline and block equations."
-    zh-CN: "排版行内公式和独立公式。"
-  plugin_table_operations:
-    en: "Table Operations"
-    zh-CN: "表格操作"
-  plugin_table_operations_description:
-    en: "Insert and delete rows or columns, and change column alignment in Live tables."
-    zh-CN: "在实时表格中增删行列和调整列对齐。"
-  plugin_markdown_checks:
-    en: "Markdown Checks and Fixes"
-    zh-CN: "Markdown 检查与修复"
-  plugin_markdown_checks_description:
-    en: "Check Markdown in the editor and across the workspace, and apply fixes."
-    zh-CN: "检查当前文档和工作区的 Markdown，并应用修复。"
-  plugin_pdf_reader:
-    en: "PDF Reader"
-    zh-CN: "PDF 阅读器"
-  plugin_pdf_reader_description:
-    en: "Read, search, and link to local PDF pages."
-    zh-CN: "阅读、搜索本地 PDF 并链接到指定页。"
   plugin_feishu:
     en: "Feishu Sync"
     zh-CN: "飞书同步"
   plugin_feishu_description:
     en: "Import Feishu documents and sync linked notes."
     zh-CN: "导入飞书文档，同步已关联的笔记。"
-  plugin_formatter:
-    en: "Markdown Formatter"
-    zh-CN: "Markdown 格式化"
-  plugin_formatter_description:
-    en: "Format the current note in one undoable edit."
-    zh-CN: "格式化当前笔记，整次修改可以一步撤销。"
-  plugin_code_highlighting:
-    en: "Code Highlighting"
-    zh-CN: "代码高亮"
-  plugin_code_highlighting_description:
-    en: "Color keywords, strings, and comments by language."
-    zh-CN: "按编程语言为关键字、字符串和注释着色。"
-  plugin_note_media:
-    en: "Note Media"
-    zh-CN: "笔记媒体"
-  plugin_note_media_description:
-    en: "Play media in notes and import images, audio, and video."
-    zh-CN: "在笔记内播放音视频并导入图片和音视频。"
   plugin_github:
     en: "GitHub"
     zh-CN: "GitHub"
@@ -2431,12 +2383,6 @@ settings:
   plugin_github_manager_description:
     en: "Manage published GitHub docs sites, public and private repository files, protected local/remote sync overwrites, and Git branches"
     zh-CN: "管理已发布的 GitHub 文档站、公开与私有仓库文件、受保护的本地/远程覆盖同步以及 Git 分支合并"
-  plugin_agent_review:
-    en: "Agent Review"
-    zh-CN: "Agent 审阅"
-  plugin_agent_review_description:
-    en: "Inspect and decide changes proposed by agents."
-    zh-CN: "查看 Agent 提案并决定是否接受。"
   plugin_ai_prompts:
     en: "AI Publish Templates"
     zh-CN: "AI 发布模板与提示词"
@@ -2446,18 +2392,6 @@ settings:
   plugin_open_ai_prompts_settings:
     en: "Configure templates"
     zh-CN: "前往配置"
-  plugin_workspace_tools:
-    en: "Workspace Tools"
-    zh-CN: "工作区工具"
-  plugin_workspace_tools_description:
-    en: "Browse outlines, search across files, and edit note metadata."
-    zh-CN: "浏览大纲、跨文件搜索及编辑笔记元数据。"
-  plugins_category_writing:
-    en: "Writing and checks"
-    zh-CN: "写作与检查"
-  plugins_category_browse:
-    en: "Browsing and resources"
-    zh-CN: "浏览与资源"
   plugins_category_publishing:
     en: "Export and publishing"
     zh-CN: "导出与发布"
@@ -2473,57 +2407,21 @@ settings:
   plugin_hide_settings:
     en: "Hide settings"
     zh-CN: "收起设置"
-  plugin_formatter_use:
-    en: "Editor toolbar or Edit menu"
-    zh-CN: "编辑器工具栏或「编辑」菜单"
-  plugin_code_highlighting_use:
-    en: "Code blocks in Live and Source"
-    zh-CN: "Live 和源码模式的代码块"
-  plugin_mermaid_use:
-    en: "Mermaid blocks in Live"
-    zh-CN: "Live 模式的 Mermaid 围栏"
   plugin_feishu_use:
     en: "File tree menu and linked-note status"
     zh-CN: "文件树菜单及已关联笔记的状态栏"
-  plugin_pdf_reader_use:
-    en: "Open a PDF from the file tree"
-    zh-CN: "从文件树打开 PDF"
-  plugin_document_export_use:
-    en: "Editor toolbar or File menu"
-    zh-CN: "编辑器工具栏或「文件」菜单"
   plugin_site_publishing_use:
     en: "Publish panel or workspace menu"
     zh-CN: "发布面板或工作区菜单"
-  plugin_math_preview_use:
-    en: "Live view and Outline"
-    zh-CN: "Live 模式和大纲"
-  plugin_media_preview_use:
-    en: "Open a media file from the file tree"
-    zh-CN: "从文件树打开媒体文件"
-  plugin_table_operations_use:
-    en: "Choose a table cell in Live"
-    zh-CN: "在 Live 模式选择一个表格单元格"
-  plugin_markdown_checks_use:
-    en: "Problems in the status bar"
-    zh-CN: "状态栏中的「问题」"
-  plugin_note_media_use:
-    en: "Media in notes or Insert Image or Media in the Edit menu"
-    zh-CN: "笔记内的媒体，或「编辑 → 插入图片或媒体」"
   plugin_github_use:
     en: "Account button at the bottom of the sidebar"
     zh-CN: "左侧底部的账号按钮"
   plugin_github_manager_use:
     en: "Click the GitHub avatar in the Activity Bar and choose \"GitHub Manager…\" (requires the GitHub Account plugin)"
     zh-CN: "点击活动栏中的 GitHub 头像并选择「GitHub 管理中心…」（需同时开启 GitHub 账号插件）"
-  plugin_agent_review_use:
-    en: "Agent Review in the status bar"
-    zh-CN: "状态栏中的「Agent 审阅」"
   plugin_ai_prompts_use:
     en: "Settings → AI Publish Templates"
     zh-CN: "设置 → AI 发布模板与提示词"
-  plugin_workspace_tools_use:
-    en: "Outline and Search in the sidebar"
-    zh-CN: "左侧的大纲和搜索"
   plugins_layer0_title:
     en: "Layer 0 Declarative Packs"
     zh-CN: "第 0 层：声明式配置包（TOML）"
@@ -2575,21 +2473,9 @@ settings:
   unsaved_auto_save_hint:
     en: "Unsaved changes · Closing tab saves automatically"
     zh-CN: "有未保存更改 · 关闭标签页时自动保存"
-  plugin_media_preview:
-    en: "Media Preview"
-    zh-CN: "媒体预览"
-  plugin_media_preview_description:
-    en: "Open images, audio, and video in workspace tabs."
-    zh-CN: "在工作区标签页中预览图片、音频和视频。"
   plugin_enable_media_preview:
     en: "Enable Media Preview in Settings → Official Plugins to preview this file."
     zh-CN: "在「设置 → 官方插件」启用媒体预览后即可预览此文件。"
-  plugin_mermaid:
-    en: "Mermaid Diagrams"
-    zh-CN: "Mermaid 图表"
-  plugin_mermaid_description:
-    en: "Preview flowcharts and other Mermaid diagrams."
-    zh-CN: "预览流程图和其他 Mermaid 图表。"
   feishu_cli_path:
     en: "Lark CLI executable"
     zh-CN: "Lark CLI 可执行文件"
@@ -2998,9 +2884,6 @@ settings:
   cli_control_plane_note:
     en: "In Terminal, run pica --version to see your version or pica update --json to check GitHub."
     zh-CN: "也可以在终端运行 pica --version 查看本机版本，或用 pica update --json 检查更新。"
-  note_media_assets_hint:
-    en: "Media files are managed automatically under “%{dir}” (images / audio / video); customize the target folder when exporting."
-    zh-CN: "媒体资源已由 “%{dir}” 统一分类管理（images / audio / video）；导出 Markdown 时可自定义媒体目录。"
   kb_hint:
     en: "Search by command or shortcut. Click a binding to change it. Esc cancels and Backspace clears."
     zh-CN: "可以按操作名称或按键组合搜索。点按快捷键即可修改，Esc 取消，Backspace 清除。"

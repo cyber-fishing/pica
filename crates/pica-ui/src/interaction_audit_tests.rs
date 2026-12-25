@@ -91,9 +91,10 @@ pub(crate) fn assert_docs_unchanged(
     }
 }
 
-/// Internal local sub-element keys emitted by `rune-kit` widgets inside their
-/// own keyed parents (unique by `ElementInfo.path`, intentionally shared across
-/// sibling widget instances).
+/// Internal local sub-element keys emitted by `rune-kit` widgets and
+/// path-scoped local subkeys (such as `math-raster-px`) inside uniquely keyed
+/// parent containers (unique by `ElementInfo.path`, intentionally shared across
+/// sibling instances; `opts.unique_paths` still enforces full path uniqueness).
 const RUNE_KIT_LOCAL_SUBKEYS: &[&str] = &[
     "bar",
     "badge",
@@ -115,8 +116,10 @@ const RUNE_KIT_LOCAL_SUBKEYS: &[&str] = &[
     "input",
     "knob",
     "label",
+    "math-raster-px",
     "placeholder",
     "prefix",
+    "preview-controls",
     "press-hover",
     "press-strip",
     "scroll-bar",

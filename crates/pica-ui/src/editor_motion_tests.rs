@@ -1022,12 +1022,6 @@ fn visual_motion_maps_inline_math_rendered_bytes_to_exact_source_offsets() {
     let source =
         "### 顶部对齐到后缀正文位置\n前缀 $x$ 后缀正文\n# 分隔标题\n前 $x$ 中 $y+z$ 尾🙂\n";
     let (_temp, mut state, id) = workspace(source);
-    {
-        let w = state.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
-        w.settings_panel
-            .set_plugin_enabled(pica_workbench::plugins::ids::MATH_PREVIEW, true);
-        assert!(w.settings_panel.save());
-    }
     state.set_projection(ProjectionPolicy::LiveWysiwyg);
 
     // Pre-warm inline math `$x$` and `$y+z$` into `MathStore` synchronously so

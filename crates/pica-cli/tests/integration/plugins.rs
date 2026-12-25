@@ -67,7 +67,7 @@ slots = ["command.palette"]
         .filter(|p| p["layer"] == "official")
         .collect();
     assert_eq!(official.len(), pica_settings::OFFICIAL_PLUGINS.len());
-    assert_eq!(official.len(), 18);
+    assert_eq!(official.len(), 6);
     let gh_manager = official
         .iter()
         .find(|p| p["id"] == "github_manager")
@@ -142,8 +142,8 @@ fn cli_respects_explicit_plugin_disable_and_re_enable_from_settings_toml() {
     let cfg = tempfile::tempdir().unwrap();
     let ws = workspace(&[("note.md", b"#   Messy Heading\n")]);
 
-    // Disable `formatter` via `pica plugins disable`.
-    let disable = run(&[
+    // Legacy retired core key `formatter = false` must NOT block built-in `pica format`.
+    let disable_legacy = run(&[
         "plugins",
         "--config-dir",
         s(cfg.path()),
@@ -151,50 +151,69 @@ fn cli_respects_explicit_plugin_disable_and_re_enable_from_settings_toml() {
         "disable",
         "formatter",
     ]);
-    assert_eq!(disable.result.unwrap(), Outcome::Success);
-    let disabled_json: Value = serde_json::from_str(&disable.stdout).unwrap();
-    assert_eq!(disabled_json["id"], "formatter");
-    assert_eq!(disabled_json["enabled"], false);
-
-    // Running `pica format` with `PICA_CONFIG_DIR` pointing at that settings.toml
-    // must honor `[plugins].formatter = false`.
-    let blocked = Command::new(env!("CARGO_BIN_EXE_pica"))
+    assert_eq!(disable_legacy.result.unwrap(), Outcome::Success);
+    let legacy_fmt = Command::new(env!("CARGO_BIN_EXE_pica"))
         .env("PICA_CONFIG_DIR", cfg.path())
         .args(["format", "--workspace", s(ws.path()), "note.md"])
         .output()
         .unwrap();
-    assert!(!blocked.status.success(), "disabled formatter must fail");
+    assert!(
+        legacy_fmt.status.success(),
+        "promoted built-in formatter must ignore legacy formatter=false, stderr: {}",
+        String::from_utf8_lossy(&legacy_fmt.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&legacy_fmt.stdout),
+        "# Messy Heading\n"
+    );
+
+    // Disable genuine optional plugin `site_publishing` via `pica plugins disable`.
+    let disable = run(&[
+        "plugins",
+        "--config-dir",
+        s(cfg.path()),
+        "--json",
+        "disable",
+        "site_publishing",
+    ]);
+    assert_eq!(disable.result.unwrap(), Outcome::Success);
+    let disabled_json: Value = serde_json::from_str(&disable.stdout).unwrap();
+    assert_eq!(disabled_json["id"], "site_publishing");
+    assert_eq!(disabled_json["enabled"], false);
+
+    // Running `pica export-site` with `PICA_CONFIG_DIR` pointing at that settings.toml
+    // must honor `[plugins].site_publishing = false`.
+    let blocked = Command::new(env!("CARGO_BIN_EXE_pica"))
+        .env("PICA_CONFIG_DIR", cfg.path())
+        .args([
+            "export-site",
+            "--workspace",
+            s(ws.path()),
+            "--output",
+            s(&ws.path().join("_site")),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        !blocked.status.success(),
+        "disabled site_publishing must fail"
+    );
     let stderr = String::from_utf8_lossy(&blocked.stderr);
     assert!(
-        stderr.contains("formatter") && stderr.contains("pica plugins enable formatter"),
+        stderr.contains("site_publishing")
+            && stderr.contains("pica plugins enable site_publishing"),
         "expected actionable plugin error, got: {stderr}"
     );
 
-    // Re-enable `formatter` via `pica plugins enable`.
+    // Re-enable `site_publishing` via `pica plugins enable`.
     let enable = run(&[
         "plugins",
         "--config-dir",
         s(cfg.path()),
         "enable",
-        "formatter",
+        "site_publishing",
     ]);
     assert_eq!(enable.result.unwrap(), Outcome::Success);
-
-    // Now `pica format` succeeds cleanly.
-    let allowed = Command::new(env!("CARGO_BIN_EXE_pica"))
-        .env("PICA_CONFIG_DIR", cfg.path())
-        .args(["format", "--workspace", s(ws.path()), "note.md"])
-        .output()
-        .unwrap();
-    assert!(
-        allowed.status.success(),
-        "re-enabled formatter should succeed, stderr: {}",
-        String::from_utf8_lossy(&allowed.stderr)
-    );
-    assert_eq!(
-        String::from_utf8_lossy(&allowed.stdout),
-        "# Messy Heading\n"
-    );
 }
 
 #[test]
@@ -203,19 +222,19 @@ fn plugins_enable_and_disable_dry_run_do_not_mutate_settings_toml() {
     let settings_path = cfg.path().join("settings.toml");
     assert!(!settings_path.exists());
 
-    // 1. Dry-run enabling an official plugin that defaults to disabled (`mermaid`).
+    // 1. Dry-run enabling an official plugin that defaults to disabled (`feishu`).
     let enable_dry = run(&[
         "plugins",
         "--config-dir",
         s(cfg.path()),
         "enable",
-        "mermaid",
+        "feishu",
         "--dry-run",
         "--json",
     ]);
     assert_eq!(enable_dry.result.unwrap(), Outcome::Success);
     let enable_v: Value = serde_json::from_str(&enable_dry.stdout).unwrap();
-    assert_eq!(enable_v["id"], "mermaid");
+    assert_eq!(enable_v["id"], "feishu");
     assert_eq!(enable_v["previous_enabled"], false);
     assert_eq!(enable_v["enabled"], true);
     assert_eq!(enable_v["changed"], true);
@@ -256,7 +275,7 @@ fn plugins_enable_and_disable_dry_run_do_not_mutate_settings_toml() {
         "--config-dir",
         s(cfg.path()),
         "enable",
-        "mermaid",
+        "feishu",
         "--json",
     ]);
     assert_eq!(real_enable.result.unwrap(), Outcome::Success);
@@ -270,7 +289,7 @@ fn plugins_enable_and_disable_dry_run_do_not_mutate_settings_toml() {
         "--config-dir",
         s(cfg.path()),
         "disable",
-        "mermaid",
+        "feishu",
         "--dry-run",
         "--json",
     ]);

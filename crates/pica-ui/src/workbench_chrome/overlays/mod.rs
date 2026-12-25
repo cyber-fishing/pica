@@ -308,8 +308,7 @@ pub(crate) fn mount_overlays(
         );
     }
 
-    let plugins = &window.settings_panel.applied_settings().plugins;
-    // 10. Diagnostic QuickFix Popover (`markdown_checks` plugin)
+    // 10. Diagnostic QuickFix Popover
     if active_popover == Some(ActivePopoverLayer::QuickFix)
         && let Some(popover) = &window.sub.quickfix_popover
         && let Some(row) = window
@@ -434,9 +433,7 @@ pub(crate) fn mount_overlays(
         && let Some(popover) = &window.sub.definition_popover
     {
         let expected_doc = popover.doc_id;
-        let math_opt = plugins
-            .enabled(plugin_ids::MATH_PREVIEW)
-            .then_some((&state.app.islands.math, window.display_scale.max(1.0)));
+        let math_opt = Some((&state.app.islands.math, window.display_scale.max(1.0)));
         let k_dismiss = wk.clone();
         overlays.push(
             crate::definitions::definition_popover_view::<WorkbenchState>(

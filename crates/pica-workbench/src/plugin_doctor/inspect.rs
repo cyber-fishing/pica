@@ -2,7 +2,6 @@
 
 use std::path::Path;
 
-use pica_export::{ExportRuntime, RuntimeStatus};
 use pica_settings::{
     ExternalPluginManifest, ExternalPluginSource, OFFICIAL_PLUGINS, PluginSettings,
     discover_external_plugins, discover_pack_manifests,
@@ -12,7 +11,6 @@ use crate::plugin_host::{PluginHealthSeverity, PluginRuntimeStatus};
 use crate::plugin_security::{
     ApprovalReason, ManifestPermissionRequest, PluginApprovalStore, TrustDecision, hash_plugin_dir,
 };
-use crate::plugins::ids as plugin_ids;
 use crate::state_graph::plugin_graph::validate_plugin_manifest_graph;
 
 use super::{
@@ -35,46 +33,20 @@ pub fn run_plugin_doctor(
     let mut entries = Vec::new();
     let mut discovery_issues = Vec::new();
 
-    let export_status = live.export_runtime_status.clone().or_else(|| {
-        live.probe_external_runtimes
-            .then(|| ExportRuntime::installed().status())
-    });
-
-    // 1. Official bundled plugins (18 canonical entries).
+    // 1. Official bundled plugins (6 canonical entries).
     for desc in OFFICIAL_PLUGINS {
         let enabled = desc.enabled(settings);
         let contributions = map_official_contributions(desc.id, desc.contributions);
-        let mut checks = vec![DoctorCheckFinding {
+        let checks = vec![DoctorCheckFinding {
             check: "manifest",
             severity: DoctorHealth::Healthy,
             message: "bundled official catalog descriptor valid".to_owned(),
         }];
-        let mut health = if enabled {
+        let health = if enabled {
             DoctorHealth::Healthy
         } else {
             DoctorHealth::Disabled
         };
-
-        if enabled
-            && desc.id == plugin_ids::DOCUMENT_EXPORT
-            && let Some(status) = &export_status
-        {
-            match status {
-                RuntimeStatus::Ready(_) => checks.push(DoctorCheckFinding {
-                    check: "runtime",
-                    severity: DoctorHealth::Healthy,
-                    message: "Pandoc/Typst export runtime verified".to_owned(),
-                }),
-                other => {
-                    health = DoctorHealth::Warning;
-                    checks.push(DoctorCheckFinding {
-                        check: "runtime",
-                        severity: DoctorHealth::Warning,
-                        message: format!("export runtime unavailable: {other:?}"),
-                    });
-                }
-            }
-        }
 
         entries.push(PluginDoctorEntry {
             id: desc.id.to_owned(),

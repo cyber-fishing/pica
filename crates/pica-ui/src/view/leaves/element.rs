@@ -569,7 +569,15 @@ pub(in crate::view) fn leaf_element(
     } else {
         element
     };
-    if !leaf_diags.is_empty()
+    let chip_diags: Vec<_> = if matches!(leaf.kind, LeafKind::Blank) {
+        Vec::new()
+    } else {
+        leaf_diags
+            .iter()
+            .filter(|(_, _, _, code, _)| !code.starts_with("VML"))
+            .collect()
+    };
+    if !chip_diags.is_empty()
         && let Some(wkey) = window_key
     {
         let mut diag_row = row()
@@ -579,8 +587,9 @@ pub(in crate::view) fn leaf_element(
             .flex_wrap()
             .gap(6.0)
             .items_center()
-            .pt(3.0);
-        for &(diag_idx, ref _diag_range, severity, code, ref msg) in leaf_diags {
+            .pt(3.0)
+            .no_scroll_anchor();
+        for &(diag_idx, ref _diag_range, severity, code, ref msg) in chip_diags {
             let anchor = format!("diag-squiggle-{leaf_k}-{diag_idx}");
             let anchor_cb = anchor.clone();
             let wkey_cb = wkey.to_owned();

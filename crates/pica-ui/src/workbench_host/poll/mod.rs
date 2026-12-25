@@ -609,7 +609,6 @@ pub(super) fn apply_deferred_transitions_and_actions(
 ) {
     if let Some(transition) = deferred.plugin_transition {
         let applied = state.applied_settings(window_key);
-        state.app.islands.apply_plugin_transition(&transition);
         state
             .app
             .github

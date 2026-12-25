@@ -676,9 +676,9 @@ fn settings_commands_and_escape_stay_in_the_active_tab() {
     rt.press(command(','));
     rt.settle();
     assert!(rt.element("settings-search").focused);
-    rt.press_key(Key::Text("mermaid".into()));
+    rt.press_key(Key::Text("feishu".into()));
     rt.settle();
-    assert!(rt.has_key("settings-plugin-card-mermaid"));
+    assert!(rt.has_key("settings-plugin-card-feishu"));
     rt.press_key(Key::Escape);
     rt.settle();
     assert!(rt.has_key("settings-nav-appearance"));

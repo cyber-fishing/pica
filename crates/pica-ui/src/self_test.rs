@@ -164,7 +164,7 @@ fn run_phase_one(ws_dir: &Path, cfg_file: &Path) -> Result<usize, String> {
     let mut next_settings = state.settings_session().borrow().settings().clone();
     next_settings
         .plugins
-        .set_enabled(plugin_ids::MATH_PREVIEW, true);
+        .set_enabled(plugin_ids::SITE_PUBLISHING, true);
     next_settings.typography.font_size = 17.0;
     state
         .settings_session()
@@ -233,8 +233,8 @@ fn run_phase_two(ws_dir: &Path, cfg_file: &Path) -> Result<usize, String> {
             loaded_settings.typography.font_size
         ));
     }
-    if !loaded_settings.plugins.enabled(plugin_ids::MATH_PREVIEW) {
-        return Err("[phase2] persisted math_preview plugin setting was lost".to_owned());
+    if !loaded_settings.plugins.enabled(plugin_ids::SITE_PUBLISHING) {
+        return Err("[phase2] persisted site_publishing plugin setting was lost".to_owned());
     }
 
     let mut state = WorkbenchState::open_with_settings_for_tests(ws_dir, settings_session)
