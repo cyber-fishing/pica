@@ -8,7 +8,7 @@
   <p><em>A local-first Markdown knowledge workbench with native GPU rendering,<br>lossless parsing, and reviewable AI-agent edits — no Electron, Tauri, or WebView.</em></p>
 
   <p>
-    <a href="https://github.com/isitlive/pica/releases"><img src="https://img.shields.io/badge/version-1.1.2-6f42c1" alt="Version 1.1.2"></a>
+    <a href="https://github.com/isitlive/pica/releases"><img src="https://img.shields.io/badge/version-1.1.3-6f42c1" alt="Version 1.1.3"></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="Apache-2.0 license"></a>
     <a href="crates/pica-markdown/tests/spec_html.rs"><img src="https://img.shields.io/badge/CommonMark-652%2F652-success" alt="CommonMark 652/652"></a>
     <a href="Cargo.toml"><img src="https://img.shields.io/badge/unsafe__code-forbid-success" alt="unsafe code forbidden"></a>
@@ -153,7 +153,7 @@ Pica 的 20 个 Workspace Crate 保持严格单向依赖。首页只保留最重
 
 | 我想了解… | 文档 |
 | --- | --- |
-| 当前有哪些能力、哪些仍有限制 | [能力状态清单](docs/feature-status.zh-CN.md) · [v1.1.0 发布说明](docs/releases/v1.1.0.md) |
+| 当前有哪些能力、哪些仍有限制 | [能力状态清单](docs/feature-status.zh-CN.md) · [v1.1.3 发布说明](docs/releases/v1.1.3.md) |
 | 整体设计与 20-Crate 依赖边界 | [技术设计索引](docs/README.md) · [系统架构](docs/architecture.zh-CN.md) |
 | 无损 CST、核心语法覆盖清单与诊断 | [Markdown 前端](docs/markdown-frontend.zh-CN.md) · [核心语法覆盖清单](docs/covered-grammar-manifest.zh-CN.md) |
 | 如何接入终端 Agent | [Pica Skill](skills/pica/SKILL.md) · [命令参考](skills/pica/references/commands.md) |
