@@ -163,3 +163,25 @@ fn repeated_targets_keep_each_span_separate_and_do_not_confuse_images_with_links
         1
     );
 }
+
+#[test]
+fn html_img_and_anchor_targets_emit_vmd203_when_missing_issue_623() {
+    let root = tempfile::tempdir().unwrap();
+    let doc = concat!(
+        "<img src=\"assets/a%20b.png\">\n",
+        "<img src=\"assets/missing.png\">\n",
+        "<a href=\"../index.md#top\">ok</a>\n",
+        "<a href=\"missing.md\">missing</a>\n",
+        "<img src=\"https://example.com/a.png\">\n",
+        "<img src=\"data:image/png;base64,AAAA\">\n",
+        "<a href=\"#anchor\">local</a>\n",
+    );
+    let (workspace, id) = open(root.path(), doc);
+    let set = workspace.diagnostics_with_resources(id);
+    let missing: Vec<&str> = set
+        .iter()
+        .filter(|d| d.code == DiagnosticCode::Vmd203)
+        .map(|d| &doc[d.span.start.get()..d.span.end.get()])
+        .collect();
+    assert_eq!(missing, vec!["assets/missing.png", "missing.md"], "{set:?}");
+}

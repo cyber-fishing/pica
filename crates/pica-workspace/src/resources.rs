@@ -12,10 +12,12 @@ use pica_buffer::{BufferOffset, Revision, Rope, TextSource};
 use pica_markdown::cst::{child_of_kind, has_token, link_target, text_without_prefixes};
 use pica_markdown::{
     Diagnostic, DiagnosticCode, DiagnosticSet, LintConfig, RedNode, SyntaxKind, SyntaxTree,
-    TokenKind, decode_reference, diagnostics_with_lints_cancellable, unescape,
+    TokenKind, diagnostics_with_lints_cancellable, unescape,
 };
 
 use crate::embedded;
+use crate::resources_targets::raw_suffix;
+pub(crate) use crate::resources_targets::visit_written_targets;
 
 use crate::media::{MediaProbeError, MediaProber};
 use crate::path::WorkspacePath;
@@ -220,41 +222,36 @@ impl AnalysisSnapshot {
         let mut images = HashMap::new();
         let mut findings = Vec::new();
         let mut deps = std::collections::BTreeSet::new();
-        visit_destinations(
-            &self.syntax,
-            &self.text,
-            cancel,
-            DestinationScope::Written,
-            |node, dest, embed| {
-                if !is_local(&dest) {
-                    return;
-                }
-                if let Ok(Some(resolved)) = resolve_target(&self.document, &dest) {
-                    deps.insert(resolved);
-                }
-                let cache = if embed { &mut images } else { &mut links };
-                let probe = || check_target(&self.root, &self.config, &self.document, &dest, embed);
-                let issue = if let Some(hit) = cache.get(&dest) {
-                    hit
-                } else if cache.len() < 512 && dest.len() <= 512 {
-                    cache.entry(dest.clone()).or_insert_with(probe)
-                } else {
-                    &probe()
-                };
-                if let Some((issue, message)) = issue {
-                    findings.push(Diagnostic::new(
-                        DiagnosticCode::Vmd203,
-                        node.range(),
-                        owning(node),
-                        vec![
-                            ("target".to_owned(), dest),
-                            ("issue".to_owned(), (*issue).to_owned()),
-                        ],
-                        message.clone(),
-                    ));
-                }
-            },
-        );
+        visit_written_targets(&self.syntax, &self.text, cancel, |target, owner, embed| {
+            let dest = target.destination;
+            if !is_local(&dest) {
+                return;
+            }
+            if let Ok(Some(resolved)) = resolve_target(&self.document, &dest) {
+                deps.insert(resolved);
+            }
+            let cache = if embed { &mut images } else { &mut links };
+            let probe = || check_target(&self.root, &self.config, &self.document, &dest, embed);
+            let issue = if let Some(hit) = cache.get(&dest) {
+                hit
+            } else if cache.len() < 512 && dest.len() <= 512 {
+                cache.entry(dest.clone()).or_insert_with(probe)
+            } else {
+                &probe()
+            };
+            if let Some((issue, message)) = issue {
+                findings.push(Diagnostic::new(
+                    DiagnosticCode::Vmd203,
+                    target.span,
+                    owner,
+                    vec![
+                        ("target".to_owned(), dest),
+                        ("issue".to_owned(), (*issue).to_owned()),
+                    ],
+                    message.clone(),
+                ));
+            }
+        });
         (
             embedded.into_iter().chain(findings).collect(),
             deps.into_iter().collect(),
@@ -390,7 +387,7 @@ impl Target {
         } else {
             (written, span.clone())
         };
-        let raw_suffix = raw_suffix(&raw).to_owned();
+        let raw_suffix = raw_suffix(&raw, false).to_owned();
         Self {
             destination: decoded,
             raw,
@@ -401,53 +398,7 @@ impl Target {
     }
 }
 
-/// Finds the source token that decodes to the first query/fragment delimiter.
-/// Keeping that token verbatim preserves backslash escapes and entities such as
-/// `&#35;` without confusing the `#` inside the entity spelling for a delimiter.
-fn raw_suffix(raw: &str) -> &str {
-    let mut at = 0;
-    while let Some(character) = raw.get(at..).and_then(|rest| rest.chars().next()) {
-        let start = at;
-        let is_delimiter = match character {
-            '\\' if raw
-                .as_bytes()
-                .get(at + 1)
-                .is_some_and(u8::is_ascii_punctuation) =>
-            {
-                let next = raw.as_bytes()[at + 1];
-                at += 2;
-                matches!(next, b'#' | b'?')
-            }
-            '&' => {
-                let reference = raw[at..]
-                    .bytes()
-                    .take(40)
-                    .position(|byte| byte == b';')
-                    .and_then(|offset| {
-                        let end = at + offset + 1;
-                        decode_reference(&raw[at..end]).map(|decoded| (end, decoded))
-                    });
-                if let Some((end, decoded)) = reference {
-                    at = end;
-                    decoded.starts_with(['#', '?'])
-                } else {
-                    at += 1;
-                    false
-                }
-            }
-            _ => {
-                at += character.len_utf8();
-                matches!(character, '#' | '?')
-            }
-        };
-        if is_delimiter {
-            return &raw[start..];
-        }
-    }
-    ""
-}
-
-fn owning(node: &RedNode) -> Range<BufferOffset> {
+pub(crate) fn owning(node: &RedNode) -> Range<BufferOffset> {
     node.ancestors()
         .find(|node| {
             node.parent()

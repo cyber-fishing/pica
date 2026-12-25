@@ -10,9 +10,7 @@ use serde_json::{Map, Value};
 
 use crate::changes::{FileChanges, is_within};
 use crate::path::WorkspacePath;
-use crate::resources::{
-    DestinationScope, Target, TargetPathError, is_local, resolve_target, visit_destinations,
-};
+use crate::resources::{Target, TargetPathError, is_local, resolve_target, visit_written_targets};
 use crate::sandbox;
 use crate::scan::{ScanCancel, ScanProgress};
 use crate::snapshot::{SnapshotDocument, WorkspaceSnapshot};
@@ -253,18 +251,11 @@ pub(crate) fn index_document_with_cancel(
     let path = document.path.clone();
     let mut links = Vec::new();
     let mut statuses = HashMap::new();
-    visit_destinations(
-        &syntax,
-        &document.text,
-        cancel,
-        DestinationScope::Written,
-        |node, dest, _| {
-            if is_local(&dest) {
-                let target = Target::written(&document.text, node, dest);
-                links.push(index_link(&snapshot.root, &path, target, &mut statuses));
-            }
-        },
-    );
+    visit_written_targets(&syntax, &document.text, cancel, |target, _, _| {
+        if is_local(&target.destination) {
+            links.push(index_link(&snapshot.root, &path, target, &mut statuses));
+        }
+    });
     if cancel.is_cancelled() {
         return None;
     }

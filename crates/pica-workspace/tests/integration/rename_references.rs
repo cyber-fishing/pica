@@ -233,3 +233,81 @@ fn disk_change_after_planning_is_refused_before_rename() {
     assert!(root.path().join("old.md").exists());
     assert!(!root.path().join("new.md").exists());
 }
+
+#[test]
+fn html_img_video_and_anchor_paths_follow_file_and_folder_renames_issue_623() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join("assets")).unwrap();
+    std::fs::create_dir_all(root.path().join("notes")).unwrap();
+    std::fs::write(root.path().join("assets/pic.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+    std::fs::write(root.path().join("assets/cover.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+    std::fs::write(root.path().join("assets/clip.mp4"), b"MP4").unwrap();
+    std::fs::write(root.path().join("other.md"), "other\n").unwrap();
+    std::fs::write(
+        root.path().join("index.md"),
+        concat!(
+            "inline <img src=\"assets/pic.png\" alt=\"a\"> and ",
+            "<img src='./assets/pic.png?w=200#hero'> and ",
+            "<a href=\"other.md#sec\">go</a>\n\n",
+            "<div>\n",
+            "  <img src=\"assets/pic.png\">\n",
+            "  <video src=\"assets/clip.mp4\" poster=\"assets/cover.png\"></video>\n",
+            "</div>\n\n",
+            "<!-- <img src=\"assets/pic.png\"><a href=\"other.md\">x</a> -->\n\n",
+            "`<img src=\"assets/pic.png\">`\n\n",
+            "```html\n<img src=\"assets/pic.png\">\n<a href=\"other.md\">x</a>\n```\n",
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        root.path().join("mover.md"),
+        "<img src=\"assets/pic.png\">\n<a href=\"other.md?view=1#top\">other</a>\n",
+    )
+    .unwrap();
+
+    let mut ws = workspace(root.path());
+    let old_pic = resolve(&ws, "assets/pic.png");
+    let new_pic = resolve(&ws, "assets/renamed pic.png");
+    ws.rename_with_references(&old_pic, &new_pic).unwrap();
+
+    let old_other = resolve(&ws, "other.md");
+    let new_other = resolve(&ws, "renamed.md");
+    ws.rename_with_references(&old_other, &new_other).unwrap();
+
+    let index_after = std::fs::read_to_string(root.path().join("index.md")).unwrap();
+    assert_eq!(
+        index_after,
+        concat!(
+            "inline <img src=\"assets/renamed%20pic.png\" alt=\"a\"> and ",
+            "<img src='assets/renamed%20pic.png?w=200#hero'> and ",
+            "<a href=\"renamed.md#sec\">go</a>\n\n",
+            "<div>\n",
+            "  <img src=\"assets/renamed%20pic.png\">\n",
+            "  <video src=\"assets/clip.mp4\" poster=\"assets/cover.png\"></video>\n",
+            "</div>\n\n",
+            "<!-- <img src=\"assets/pic.png\"><a href=\"other.md\">x</a> -->\n\n",
+            "`<img src=\"assets/pic.png\">`\n\n",
+            "```html\n<img src=\"assets/pic.png\">\n<a href=\"other.md\">x</a>\n```\n",
+        )
+    );
+
+    let old_mover = resolve(&ws, "mover.md");
+    let new_mover = resolve(&ws, "notes/mover.md");
+    ws.rename_with_references(&old_mover, &new_mover).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(root.path().join("notes/mover.md")).unwrap(),
+        "<img src=\"../assets/renamed%20pic.png\">\n<a href=\"../renamed.md?view=1#top\">other</a>\n"
+    );
+
+    let old_dir = resolve(&ws, "assets");
+    let new_dir = resolve(&ws, "media/images");
+    ws.rename_with_references(&old_dir, &new_dir).unwrap();
+    let index_final = std::fs::read_to_string(root.path().join("index.md")).unwrap();
+    assert!(index_final.contains("src=\"media/images/renamed%20pic.png\""));
+    assert!(index_final.contains("src=\"media/images/clip.mp4\""));
+    assert!(index_final.contains("poster=\"media/images/cover.png\""));
+    assert_eq!(
+        std::fs::read_to_string(root.path().join("notes/mover.md")).unwrap(),
+        "<img src=\"../media/images/renamed%20pic.png\">\n<a href=\"../renamed.md?view=1#top\">other</a>\n"
+    );
+}

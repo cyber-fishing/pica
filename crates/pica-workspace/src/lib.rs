@@ -33,6 +33,7 @@ mod registry;
 mod rename;
 mod resource;
 mod resources;
+mod resources_targets;
 mod sandbox;
 mod save;
 mod scan;
