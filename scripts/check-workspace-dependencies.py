@@ -21,6 +21,7 @@ PRODUCTION = {
     "pica-export": {"pica-buffer", "pica-markdown", "pica-media", "pica-workspace"},
     "pica-git": set(),
     "pica-github": set(),
+    "pica-input-source": set(),
     "pica-ipc": set(),
     "pica-lark": {"pica-buffer", "pica-editor", "pica-markdown"},
     "pica-markdown": {"pica-buffer"},
@@ -34,8 +35,8 @@ PRODUCTION = {
     "pica-publish": {"pica-export", "pica-git", "pica-settings", "pica-workspace"},
     "pica-ui": {
         "pica-buffer", "pica-editor", "pica-export", "pica-git", "pica-github",
-        "pica-ipc", "pica-lark", "pica-markdown", "pica-mcp", "pica-media",
-        "pica-pdf", "pica-publish", "pica-settings", "pica-sync",
+        "pica-input-source", "pica-ipc", "pica-lark", "pica-markdown", "pica-mcp",
+        "pica-media", "pica-pdf", "pica-publish", "pica-settings", "pica-sync",
         "pica-workbench", "pica-workspace",
     },
     "pica-settings": {"pica-markdown"},
@@ -184,7 +185,7 @@ def main():
         print(f"FAIL  {error}", file=sys.stderr)
     if errors:
         print(
-            "      - remediation: keep the 19-crate one-way DAG in `scripts/check-workspace-dependencies.py`, "
+            "      - remediation: keep the 20-crate one-way DAG in `scripts/check-workspace-dependencies.py`, "
             "link Rune only from `{pica-desktop, pica-ui}`, avoid external Markdown parsers / MPL-2.0 / GPUI, "
             "and obtain explicit human approval before expanding `PRODUCTION` edges.",
             file=sys.stderr,

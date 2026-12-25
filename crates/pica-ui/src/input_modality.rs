@@ -13,12 +13,17 @@
 //!   IME sends a default `cursor = Some((0, 0))` while typing.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use rune::{Color, KeyModifierState, Span, Waker};
 
 use crate::async_slot::TaskSlot;
 pub(crate) use crate::input_modality_probe::{
-    InputMethodKind, OsInputSource, ProbeResult, probe_os_input_source,
+    InputMethodKind, InputSourceSnapshot, ProbeResult, probe_os_input_source,
+};
+use crate::input_modality_probe::{
+    PlatformWatcher, SharedInputSourcePush, is_cjk_or_fullwidth_char, is_japanese_kana,
+    is_korean_hangul, is_unambiguous_ascii_input,
 };
 use crate::theme::WorkbenchTheme;
 
@@ -310,90 +315,84 @@ pub(crate) fn resolve_preedit_caret(
     text.len()
 }
 
-fn is_cjk_or_fullwidth_char(ch: char) -> bool {
-    matches!(
-        ch,
-        '\u{3000}'..='\u{30FF}'
-            | '\u{3400}'..='\u{4DBF}'
-            | '\u{4E00}'..='\u{9FFF}'
-            | '\u{AC00}'..='\u{D7AF}'
-            | '\u{F900}'..='\u{FAFF}'
-            | '\u{FE10}'..='\u{FE6F}'
-            | '\u{FF01}'..='\u{FF60}'
-    )
-}
-
-fn is_japanese_kana(ch: char) -> bool {
-    matches!(ch, '\u{3040}'..='\u{30FF}')
-}
-
-fn is_korean_hangul(ch: char) -> bool {
-    matches!(ch, '\u{AC00}'..='\u{D7AF}' | '\u{1100}'..='\u{11FF}')
-}
-
-fn is_unambiguous_ascii_input(ch: char) -> bool {
-    ch.is_ascii_alphabetic()
-        || matches!(
-            ch,
-            '!' | '"'
-                | '#'
-                | '$'
-                | '%'
-                | '&'
-                | '\''
-                | '('
-                | ')'
-                | '*'
-                | '+'
-                | ','
-                | '-'
-                | '.'
-                | '/'
-                | ':'
-                | ';'
-                | '<'
-                | '='
-                | '>'
-                | '?'
-                | '@'
-                | '['
-                | '\\'
-                | ']'
-                | '^'
-                | '_'
-                | '`'
-                | '{'
-                | '|'
-                | '}'
-                | '~'
-        )
-}
-
 const DELAYED_REPROBE_SECS: f64 = 0.16;
 const ACTIVE_OS_POLL_SECS: f64 = 0.55;
 
-/// Per-window input-method modality state machine and off-thread OS input-source probe.
+/// Per-window input-method modality state machine and event-driven OS input-source watcher.
 #[derive(Default)]
 pub(crate) struct InputModalityTracker {
     method: InputMethodKind,
     caps_lock: bool,
     shift_held: bool,
     probe_slot: TaskSlot<ProbeResult>,
+    push: Arc<SharedInputSourcePush>,
+    watcher: Option<PlatformWatcher>,
+    watcher_attempted: bool,
+    #[cfg(test)]
+    force_event_driven_for_test: bool,
     probe_unavailable: bool,
     reprobe_at: Option<f64>,
     next_active_poll_at: Option<f64>,
 }
 
 impl InputModalityTracker {
-    /// Creates a fresh tracker ready to probe the OS input source.
+    /// Creates a fresh tracker ready to subscribe to the OS input source.
     #[must_use]
     pub(crate) fn new() -> Self {
         Self::default()
     }
 
-    /// Installs the Rune host waker used by background OS input-source probes.
-    pub(crate) fn install_waker(&self, waker: Waker) {
-        self.probe_slot.install_waker(waker);
+    /// Installs the Rune host waker and starts the platform event-driven watcher.
+    pub(crate) fn install_waker(&mut self, waker: Waker) {
+        self.probe_slot.install_waker(waker.clone());
+        self.push.set_waker(waker);
+        self.ensure_watcher_started();
+    }
+
+    fn ensure_watcher_started(&mut self) {
+        if self.watcher_attempted || rune::is_headless() || cfg!(test) {
+            return;
+        }
+        self.watcher_attempted = true;
+        let push = Arc::clone(&self.push);
+        self.watcher = PlatformWatcher::start(Arc::new(move |snap| push.push(snap)));
+        if let Some(snap) = pica_input_source::current_snapshot() {
+            let _ = self.apply_os_source(&snap);
+        }
+    }
+
+    /// Returns `true` when a zero-timer event-driven watcher is active.
+    #[must_use]
+    pub(crate) fn has_event_driven_watcher(&self) -> bool {
+        #[cfg(test)]
+        if self.force_event_driven_for_test {
+            return true;
+        }
+        self.watcher.is_some()
+    }
+
+    /// Updates focus gating for push wakeups and immediately reconciles input
+    /// source state on refocus (or clears transient Shift on blur).
+    pub(crate) fn on_window_focus(&mut self, focused: bool) -> bool {
+        self.push.set_focused(focused);
+        if focused {
+            self.ensure_watcher_started();
+            let mut changed = false;
+            if let Some(snap) = self.push.latest_snapshot() {
+                changed |= self.apply_os_source(&snap);
+            }
+            if !rune::is_headless()
+                && !cfg!(test)
+                && let Some(snap) = pica_input_source::current_snapshot()
+            {
+                changed |= self.apply_os_source(&snap);
+            } else {
+                self.request_os_probe();
+            }
+            changed
+        } else {
+            self.sync_shift(false)
+        }
     }
 
     /// Resolves the complete [`CaretModality`] for the current composition state.
@@ -549,9 +548,9 @@ impl InputModalityTracker {
         self.method != before
     }
 
-    /// Applies an authoritative OS input-source snapshot (from Linux/macOS
-    /// probing or future Rune `#582` `InputSourceState`).
-    pub(crate) fn apply_os_source(&mut self, source: &OsInputSource) -> bool {
+    /// Applies an authoritative OS input-source snapshot (from native TIS/IMM32,
+    /// Linux `rune-dbus`, CLI fallback, or future Rune `#11131` `InputSourceState`).
+    pub(crate) fn apply_os_source(&mut self, source: &InputSourceSnapshot) -> bool {
         let before = self.method;
         let kind = source.kind();
         if kind != InputMethodKind::Unknown {
@@ -560,11 +559,12 @@ impl InputModalityTracker {
         self.method != before
     }
 
-    /// Triggers an immediate off-thread OS probe and arms a single follow-up
-    /// probe 160 ms later so macOS `cfprefsd` / Linux Fcitx5 settle cleanly.
+    /// Triggers an immediate OS refresh (synchronous on macOS/Windows, persistent
+    /// D-Bus RPC on Linux, off-thread CLI fallback when no watcher is active).
     pub(crate) fn schedule_os_probe(&mut self, now: f64) {
         self.request_os_probe();
-        if !self.probe_unavailable
+        if !self.has_event_driven_watcher()
+            && !self.probe_unavailable
             && cfg!(any(target_os = "linux", target_os = "macos"))
             && !rune::is_headless()
             && !cfg!(test)
@@ -574,14 +574,21 @@ impl InputModalityTracker {
         }
     }
 
-    /// Schedules a coalesced off-thread OS input-source probe on supported
-    /// native desktop targets (no-op in tests and headless runs).
+    /// Requests an immediate OS input-source refresh without forking when a native
+    /// reader or event-driven watcher is available.
     pub(crate) fn request_os_probe(&mut self) {
-        if !cfg!(any(target_os = "linux", target_os = "macos"))
-            || self.probe_unavailable
-            || rune::is_headless()
-            || cfg!(test)
-        {
+        if rune::is_headless() || cfg!(test) {
+            return;
+        }
+        if let Some(snap) = pica_input_source::current_snapshot() {
+            let _ = self.apply_os_source(&snap);
+            return;
+        }
+        if let Some(watcher) = &self.watcher {
+            watcher.request_refresh();
+            return;
+        }
+        if !cfg!(any(target_os = "linux", target_os = "macos")) || self.probe_unavailable {
             return;
         }
         let _ = self
@@ -594,6 +601,10 @@ impl InputModalityTracker {
         let Some(deadline) = self.reprobe_at else {
             return;
         };
+        if self.has_event_driven_watcher() {
+            self.reprobe_at = None;
+            return;
+        }
         if now >= deadline {
             self.reprobe_at = None;
             self.request_os_probe();
@@ -602,12 +613,11 @@ impl InputModalityTracker {
         }
     }
 
-    /// Periodically refreshes OS input-source state while the editor caret is
-    /// actively focused so OS-intercepted IME switches (`Super+Space`,
-    /// `Ctrl+Space`, `Globe`, menu-bar clicks) update promptly without burning
-    /// any CPU when unfocused or idle.
+    /// Refreshes OS input-source state while the window is focused and no
+    /// event-driven watcher is active; zero timers and 0% idle CPU when event-driven.
     pub(crate) fn poll_active_os_probe(&mut self, active: bool, now: f64, tx: &mut rune::Tx) {
-        if !active
+        if self.has_event_driven_watcher()
+            || !active
             || self.probe_unavailable
             || !cfg!(any(target_os = "linux", target_os = "macos"))
             || rune::is_headless()
@@ -632,20 +642,31 @@ impl InputModalityTracker {
         }
     }
 
-    /// Drains any completed background OS input-source probe on the UI thread.
+    /// Drains any pushed OS snapshot and completed fallback probe on the UI thread.
     /// Returns `true` when the active input method changed.
     pub(crate) fn poll_os_probe(&mut self) -> bool {
-        let Some(result) = self.probe_slot.poll() else {
-            return false;
-        };
-        if result.backend_missing {
-            self.probe_unavailable = true;
-            self.reprobe_at = None;
-            return false;
+        let mut changed = false;
+        if let Some(source) = self.push.take_pending() {
+            changed |= self.apply_os_source(&source);
         }
-        match result.source {
-            Some(source) => self.apply_os_source(&source),
-            None => false,
+        if let Some(result) = self.probe_slot.poll() {
+            if result.backend_missing {
+                self.probe_unavailable = true;
+                self.reprobe_at = None;
+            } else if let Some(source) = result.source {
+                changed |= self.apply_os_source(&source);
+            }
         }
+        changed
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_push_handle(&self) -> Arc<SharedInputSourcePush> {
+        Arc::clone(&self.push)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mark_event_driven_for_test(&mut self) {
+        self.force_event_driven_for_test = true;
     }
 }

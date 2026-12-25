@@ -6,7 +6,7 @@
 
 ## 核心架构一览
 
-Pica 定位为 **纯本地、高性能原生 Markdown 工作台 + CLI-First AI 协作内核**，整个 Workspace 包含 **19 个严格单向分层的 Rust Crate**：
+Pica 定位为 **纯本地、高性能原生 Markdown 工作台 + CLI-First AI 协作内核**，整个 Workspace 包含 **20 个严格单向分层的 Rust Crate**：
 
 ```text
 用户键盘 / 鼠标 / IME / 触控板                AI Agent / 终端脚本（pica CLI + Skill）

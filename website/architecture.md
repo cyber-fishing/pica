@@ -4,17 +4,17 @@ Pica 在工程上坚持**严格单向分层、纯无状态核心（Sans-IO）、
 
 ---
 
-## 一、19 个 Workspace Crate 的单向分层
+## 一、20 个 Workspace Crate 的单向分层
 
 | 层级 | 核心 Crate | 职责与边界 |
 |---|---|---|
 | **文本与语法底座** | `pica-buffer`, `pica-markdown` | 不可变 CoW `Rope`（行/列/UTF-8 偏移）与无损增量 Green/Red CST（CommonMark 652/652） |
 | **编辑与状态机** | `pica-editor`, `pica-workspace`, `pica-workbench` | 选区、事务撤销栈、三视图投影、工作区索引、状态图写门控（纯 Sans-IO，零 UI 依赖） |
-| **领域能力** | `pica-export`, `pica-sync`, `pica-publish`, `pica-media`, `pica-pdf`, `pica-git`, `pica-github`, `pica-lark` | 离线导出、去重备份/同步、静态站发布、媒体探测、纯 Rust PDF、Git/GitHub/飞书协议 |
+| **领域能力** | `pica-export`, `pica-sync`, `pica-publish`, `pica-media`, `pica-input-source`, `pica-pdf`, `pica-git`, `pica-github`, `pica-lark` | 离线导出、去重备份/同步、静态站发布、媒体探测、低延迟输入源感知、纯 Rust PDF、Git/GitHub/飞书协议 |
 | **协议与插件** | `pica-settings`, `pica-ipc`, `pica-mcp` | 配置持久化、本地 Unix IPC、Agent 协议与修订号防冲突 |
 | **交互宿主** | `pica-ui`, `pica-desktop`, `pica-cli` | Rune 原生 GPU 工作台、桌面入口与 CLI 控制面 |
 
-仓库根 `Cargo.toml` 全局强制 `unsafe_code = "forbid"`，并由 CI 治理脚本严格守卫依赖边界（禁止引入传染性 MPL-2.0 依赖，禁止核心层反向依赖 UI）。
+仓库根 `Cargo.toml` 全局强制 `unsafe_code = "forbid"`（仅单一隔离的零依赖叶子 Crate `pica-input-source` 在 `macOS`/`Windows` 子模块内封装最小公开 OS API FFI），并由 CI 治理脚本严格守卫依赖边界（禁止引入传染性 MPL-2.0 依赖，禁止核心层反向依赖 UI）。
 
 ---
 

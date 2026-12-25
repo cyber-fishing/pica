@@ -285,11 +285,7 @@ fn launcher_focus(s: &mut WorkbenchState, focused: bool, tx: &mut Tx) {
     if let Some(w) = s.windows.get_mut(WorkbenchState::event_key(tx)) {
         w.input_modality
             .sync_modifiers(tx.key_modifier_state(), tx.mods());
-        if focused {
-            w.input_modality.request_os_probe();
-        } else {
-            w.input_modality.sync_shift(false);
-        }
+        let _ = w.input_modality.on_window_focus(focused);
     }
     if !focused {
         launcher_modifiers(s, rune::Mods::default(), tx);

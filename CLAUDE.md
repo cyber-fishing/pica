@@ -16,7 +16,7 @@ Pica is a native, local-first Markdown knowledge workbench built in Rust on **Ru
 
 Design docs live in `docs/` (Chinese-first) and are normative. Read the relevant docs before designing or modifying any crate:
 
-- `docs/README.md` — Architecture index, 19-crate diagram, non-negotiable invariants, and reading order.
+- `docs/README.md` — Architecture index, 20-crate diagram, non-negotiable invariants, and reading order.
 - `docs/core-contract.zh-CN.md` — Core capability boundary, user-visible invariants, current measurements (7.718 B/source-byte CST, 40k-word typing `< 4 ms`), and active gap list linked to `#419`–`#425`.
 - `docs/architecture.zh-CN.md` — Full modern Rune-native architecture: `pica-buffer`, `pica-markdown`, `pica-editor`, `pica-workspace`, `pica-workbench`, `pica-ui`, `pica-sync`, `.pica-assets`, CLI control plane, and export/publish.
 - `docs/markdown-frontend.zh-CN.md` — `pica-markdown` lossless lexer, `DialectFlags` (CommonMark 652/652 + GFM + Pica extensions incl. `highlight` & `glossary`), incremental Green/Red CST, diagnostics, and fuzzing.
@@ -39,7 +39,7 @@ Design docs live in `docs/` (Chinese-first) and are normative. Read the relevant
 | **Export (`pica-export`)** | Non-Markdown export uses only the bundled Pandoc/Typst runtime (zero runtime download); portable Markdown export is pure Rust CST |
 | **Site publish & Git (`pica-publish`, `pica-git`)** | User-facing Git panel removed (replaced by `pica-sync`); `pica-git` is internal-only for site publishing (argv arrays, env allowlist, `core.hooksPath=/dev/null`, timeouts, single writer, no stored credentials); `pica-publish` follows `preview → plan → publish` with `.pica-publish/state.json` |
 | **GitHub (`pica-github`)** | OAuth device flow; tokens only in OS credential store (or memory); HTTPS-only allowlist (`github.com` / `api.github.com`), 30s timeout, 1 MiB cap, no cookies/redirects; single-child `PICA_GIT_ASKPASS` bridge |
-| **Dependencies** | Strict one-way 19-crate DAG enforced by `scripts/check-boundaries.sh` |
+| **Dependencies** | Strict one-way 20-crate DAG enforced by `scripts/check-boundaries.sh` (`pica-input-source` is the sole isolated platform FFI leaf crate; all other 19 crates forbid `unsafe`) |
 
 ## Commands
 
@@ -143,7 +143,7 @@ Criterion benches exist in `pica-buffer` (`buffer`), `pica-markdown` (`markdown`
 9. **Workspace boundaries & zero `unsafe`**: Enforced by `scripts/check-boundaries.sh` (`unsafe_code = "forbid"`, zero GPUI, zero external Markdown parsers, only `{pica-desktop, pica-ui}` link Rune, `rune-kit` keeps `default-features = false`, `pica-ui` compiles and passes tests under `--no-default-features`).
 10. **Strongly-connected state-node graphs (`G1`–`G6` + plugins)**: Any change to window/surface modes (`G1`), overlay z-order or Escape routing (`G2`), IME/pointer/tab/table micro-interactions (`G3`), document persistence/recovery/conflict (`G4`), Agent write modes/review (`G5`), or plugin lifecycle/contracts (`G6`) must stay consistent with `crates/pica-workbench/src/state_graph/` (`SCC == 1`, explicit `S1`–`S8` store permissions, zero-drift Mermaid in `docs/state-graph-design.zh-CN.md`). Run `PICA_UPDATE_STATE_GRAPH_DOC=1 cargo test --locked -p pica-workbench design_doc_mermaid_diagrams_have_zero_drift` after updating canonical graph specs.
 
-## Architecture (19 workspace crates)
+## Architecture (20 workspace crates)
 
 ```text
 pica-buffer ──► pica-markdown ──► pica-editor ──► pica-workspace ──► pica-export ──► pica-mcp

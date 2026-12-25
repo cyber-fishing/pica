@@ -24,14 +24,14 @@
 
 ## 3. Workspace 边界红线
 
-Workspace（19 个 Crate）的依赖方向由 [`scripts/check-boundaries.sh`](scripts/check-boundaries.sh) 机械校验（规则详见 [系统架构设计](docs/architecture.zh-CN.md) 与 [核心契约](docs/core-contract.zh-CN.md)）：
+Workspace（20 个 Crate）的依赖方向由 [`scripts/check-boundaries.sh`](scripts/check-boundaries.sh) 机械校验（规则详见 [系统架构设计](docs/architecture.zh-CN.md) 与 [核心契约](docs/core-contract.zh-CN.md)）：
 
 - 整个 Workspace **禁止任何 GPUI 依赖**，且**仅 `pica-ui` 与 `pica-desktop` 允许链接 Rune**。
 - `pica-workbench` 必须保持零 UI 框架依赖，负责纯应用状态、插件门控、任务注册表（含 `TaskActor`）、动作注册表与 i18n；`pica-ui` 只负责事件映射、副作用调度与界面渲染，不复制产品规则。
 - `pica-ui` 中的 `rune-kit` 必须保持 `default-features = false`（禁止引入 `markdown` / `pulldown-cmark`）；文档正文必须直接由 `DocumentSession` 与 `pica-markdown` CST 驱动，禁止用 `rune::TextEdit` 维护第二份正文副本。
 - `pica-markdown` 不得执行文件 IO 或网络请求，全仓库禁止第二套 Markdown 解析器或基于正则的 Markdown 字符串预处理。
 - 不得跨层传递裸 `usize` 坐标，必须显式区分 `BufferOffset` 与 `DisplayOffset` / `DisplayPoint`。
-- 整个 Workspace 强制 `unsafe_code = "forbid"`，并保持 `pica-ui --no-default-features`（关闭可选 `rune-highlights` 高亮）干净编译与通过测试。
+- 除单一隔离的零依赖平台输入源叶子 Crate `pica-input-source`（`unsafe_code = "deny"`，仅允许 `macos` / `windows` 子模块内受审公开 OS API FFI）外，其余 19 个 Crate 强制 `unsafe_code = "forbid"`，并保持 `pica-ui --no-default-features`（关闭可选 `rune-highlights` 高亮）干净编译与通过测试。
 - 严禁在任何 `poll()` 轮询函数内部同步调用 Rune `Waker`（会造成主线程 0 ms 无限自唤醒与 macOS 遮挡帧卡死）。
 
 ## 4. 改动检查矩阵
