@@ -556,7 +556,6 @@ pub(crate) fn sync_window_title(state: &mut WorkbenchState, window_key: &str, tx
                     ActiveSurface::FolderBrowser => Some(crate::i18n::tr("folders.title")),
                     ActiveSurface::Problems => Some(crate::i18n::tr("panels.problems")),
                     ActiveSurface::Tasks => Some(crate::i18n::tr("tasks.title")),
-                    ActiveSurface::Review => Some(crate::i18n::tr("status.agent_review")),
                     ActiveSurface::Artifacts => Some(crate::i18n::tr("artifacts.title")),
                     ActiveSurface::Settings => Some(crate::i18n::tr("settings.title")),
                     ActiveSurface::SyntaxStudio => Some(crate::i18n::tr("syntax_studio.title")),

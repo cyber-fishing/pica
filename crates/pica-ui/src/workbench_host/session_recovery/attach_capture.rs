@@ -341,7 +341,6 @@ pub(super) fn capture_tab(
         PaneTab::Folders
         | PaneTab::Problems
         | PaneTab::Tasks
-        | PaneTab::Review
         | PaneTab::Artifacts
         | PaneTab::Settings
         | PaneTab::SyntaxStudio => None,

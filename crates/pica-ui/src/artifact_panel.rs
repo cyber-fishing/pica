@@ -54,8 +54,6 @@ pub(crate) enum ArtifactCommand {
     ToggleDiffWrap,
     /// Restore the selected revision onto disk as a new monotonic `v(N+1)` revision.
     RestoreSelected,
-    /// Queue the active artifact path into the desktop Agent Review surface for re-review.
-    AssignRereview,
     /// Open the artifact's target Markdown file in the workbench editor.
     OpenTargetFile,
 }
@@ -71,14 +69,6 @@ pub(crate) enum ArtifactAction {
         path: String,
         from_version: u32,
         next_version: u32,
-        content: String,
-    },
-    /// Queue the artifact target path in the desktop Review Center and switch to it.
-    AssignRereview {
-        id: String,
-        path: String,
-        title: String,
-        version: u32,
         content: String,
     },
     /// Informational or error toast notice.
@@ -217,7 +207,6 @@ impl ArtifactPanelState {
             ArtifactCommand::SetDiffMode(mode) => self.diff.set_mode(mode),
             ArtifactCommand::ToggleDiffWrap => self.diff.toggle_wrap(),
             ArtifactCommand::RestoreSelected => return self.restore_selected(),
-            ArtifactCommand::AssignRereview => return self.assign_rereview(live_override),
             ArtifactCommand::OpenTargetFile => {
                 return self
                     .selected_target_path()
@@ -265,25 +254,6 @@ impl ArtifactPanelState {
                 vec![ArtifactAction::Notice(msg)]
             }
         }
-    }
-
-    fn assign_rereview(&self, live_override: Option<String>) -> Vec<ArtifactAction> {
-        let Some(history) = &self.history else {
-            return Vec::new();
-        };
-        let path = history.record.path.clone();
-        let version = self.selected_version.unwrap_or(history.record.version);
-        let content = live_override
-            .or_else(|| std::fs::read_to_string(self.workspace_root.join(&path)).ok())
-            .or_else(|| self.selected_content.clone())
-            .unwrap_or_default();
-        vec![ArtifactAction::AssignRereview {
-            id: history.record.id.clone(),
-            path,
-            title: history.record.title.clone(),
-            version,
-            content,
-        }]
     }
 
     fn trigger_load(&mut self, live_override: Option<String>) {

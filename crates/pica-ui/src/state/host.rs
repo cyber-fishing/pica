@@ -524,23 +524,6 @@ impl WorkbenchState {
                     .external_plugins
                     .push_event("document.changed", &event_payload);
             }
-            if self
-                .windows
-                .values()
-                .any(|w| w.sub.review.tracks_document(&path))
-                && let Some(doc) = self.workspace.document(id)
-            {
-                let content = doc.text().to_string();
-                let rev_opt = Some(doc.revision().get());
-                for window in self.windows.values_mut() {
-                    if window.sub.review.tracks_document(&path) {
-                        window
-                            .sub
-                            .review
-                            .refresh_document_content(&path, &content, rev_opt);
-                    }
-                }
-            }
         }
         let live_mermaid_offsets = self
             .windows

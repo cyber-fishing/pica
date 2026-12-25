@@ -676,11 +676,10 @@ pub(crate) use adaptive::{
     AdaptiveDiffStrategy, SIDE_BY_SIDE_MIN_WIDTH, SIDE_BY_SIDE_VIEWPORT_MIN_WIDTH,
     UnifiedFileChangeEntry, classify_adaptive_diff,
 };
+pub(crate) use collision::CollisionUiState;
 #[cfg(test)]
-pub(crate) use collision::collision_alert_for_doc_at;
 pub(crate) use collision::{
-    ActiveCollisionAlert, CollisionUiState, PASSIVE_COLLISION_DISPLAY_TTL_MS, current_epoch_ms,
-    evaluate_collision_alert_at,
+    PASSIVE_COLLISION_DISPLAY_TTL_MS, collision_alert_for_doc_at, evaluate_collision_alert_at,
 };
 pub(crate) use conflicts::InlineConflictSnapshot;
 pub(crate) use proposals::{

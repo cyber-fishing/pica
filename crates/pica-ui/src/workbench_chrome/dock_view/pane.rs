@@ -324,7 +324,6 @@ pub(super) fn render_dock_pane(
                 crate::dock::PaneTab::Folders => (ActiveSurface::FolderBrowser, None),
                 crate::dock::PaneTab::Problems => (ActiveSurface::Problems, None),
                 crate::dock::PaneTab::Tasks => (ActiveSurface::Tasks, None),
-                crate::dock::PaneTab::Review => (ActiveSurface::Review, None),
                 crate::dock::PaneTab::Artifacts => (ActiveSurface::Artifacts, None),
                 crate::dock::PaneTab::Settings | crate::dock::PaneTab::SyntaxStudio => {
                     unreachable!("handled above")

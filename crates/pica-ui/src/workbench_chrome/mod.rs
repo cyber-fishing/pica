@@ -29,8 +29,7 @@ use crate::workbench_host::{
     dispatch_feishu_action, dispatch_files_action, dispatch_folder_action, dispatch_inbox_action,
     dispatch_location_action, dispatch_pdf_action, dispatch_problems_command,
     dispatch_quick_open_action, dispatch_resource_action, dispatch_result_action,
-    dispatch_review_command, dispatch_status_action, format_active_document_with_feedback,
-    select_sidebar_tab,
+    dispatch_status_action, format_active_document_with_feedback, select_sidebar_tab,
 };
 
 pub(crate) mod actions;

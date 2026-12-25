@@ -34,7 +34,6 @@ mod check_output;
 pub mod clean;
 pub mod comment;
 pub mod control;
-mod control_copilot;
 mod control_verify;
 pub mod daemon;
 pub mod export;

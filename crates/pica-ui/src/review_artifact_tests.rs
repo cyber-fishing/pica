@@ -13,10 +13,7 @@
 use std::fs;
 use std::path::Path;
 
-use pica_buffer::{TextEdit, Timestamp, Transaction};
-use pica_mcp::{McpServer, ServerConfig, WriteMode};
 use pica_settings::{Language, McpWriteMode};
-use pica_workbench::review_engine::{EffectiveVerdict, ReviewVerdict, RiskLevel};
 use pica_workspace::{ArtifactRecordInput, ArtifactStore, WorkspaceConfig, WorkspaceSession};
 use serde_json::json;
 
@@ -26,14 +23,13 @@ use crate::artifact_panel::{
 use crate::commands::CommandEffect;
 use crate::i18n::{ENGLISH, SIMPLIFIED_CHINESE, ScopedTestLocale, with_test_locale};
 use crate::layout_audit::{audit_runtime, settle_math_and_layout};
-use crate::review::{REVIEW_PAGE_KEY, ReviewCommand};
 use crate::state::MAIN_WINDOW_KEY;
 use crate::status_chrome::{STATUS_AGENT_LOCK_KEY, task_actor_label};
 use crate::test_support::{TestRuntime, TestWorkbench};
 use crate::workbench_chrome::ACTIVITY_ARTIFACTS_KEY;
 use crate::workbench_host::{
-    ActiveSurface, dispatch_artifact_command, dispatch_command_effect, dispatch_review_command,
-    handle_cli_command, open_workspace_path,
+    ActiveSurface, dispatch_artifact_command, dispatch_command_effect, handle_cli_command,
+    open_workspace_path,
 };
 
 fn all_texts(rt: &TestRuntime) -> Vec<String> {
@@ -109,15 +105,6 @@ fn enter_locale(rt: &mut TestRuntime, lang: Language) -> ScopedTestLocale {
     });
     settle_math_and_layout(rt);
     guard
-}
-
-fn open_review_audit_surface(rt: &mut TestRuntime) {
-    rt.update(|s, _tx| {
-        s.with_window_ctx(MAIN_WINDOW_KEY, |ctx| {
-            ctx.enter_singleton_surface(ActiveSurface::Review, crate::dock::PaneTab::Review, false);
-        });
-    });
-    settle_math_and_layout(rt);
 }
 
 fn run_effect(rt: &mut TestRuntime, effect: CommandEffect) {
@@ -210,257 +197,6 @@ fn named_agent_attribution_inline_review_task_center_and_collision_banner() {
 }
 
 #[test]
-fn risk_first_review_queue_sorts_high_risk_before_notes_with_badges() {
-    let mut rt = TestWorkbench::new()
-        .with_files(&[
-            ("notes/daily.md", "# Daily\n\nNormal note.\n"),
-            ("prompts/review.md", "# Prompt\n\nPrompt body.\n"),
-            ("AGENTS.md", "# Agents\n\nAgent rules.\n"),
-            ("CLAUDE.md", "# Rules\n\nKeep clean.\n"),
-        ])
-        .enable_all_plugins()
-        .open_markdown("notes/daily.md")
-        .boot_strict((1200.0, 800.0), false);
-    let _en = enter_locale(&mut rt, Language::English);
-
-    for (path, client, span, repl) in [
-        ("notes/daily.md", "codex", (9, 21), "Updated note."),
-        ("prompts/review.md", "cursor", (10, 22), "New prompt."),
-        ("AGENTS.md", "claude-code", (10, 22), "Strict rules."),
-        ("CLAUDE.md", "claude-code", (9, 20), "Stay crisp."),
-    ] {
-        let res = edit_doc(&mut rt, path, client, Some("review-required"), span, repl).unwrap();
-        assert_eq!(res["status"], "pending_review");
-    }
-
-    // Also queue high-risk workspace config `.pica-syntax.toml` alongside an ordinary note.
-    rt.update(|s, _| {
-        let r = &mut s.windows.get_mut(MAIN_WINDOW_KEY).unwrap().sub.review;
-        r.queue_rereview_item("notes/plain.md", "Plain", None, None, "plain", None);
-        r.queue_rereview_item(".pica-syntax.toml", "Syntax", None, None, "v=1", None);
-    });
-    // Clicking OpenReview while proposals are pending stays unified inside the live editor;
-    // the secondary audit surface can still be opened directly to verify risk-first sorting.
-    run_effect(&mut rt, CommandEffect::OpenReview);
-    assert_eq!(rt.main_win().sub.active_surface, ActiveSurface::Document);
-    open_review_audit_surface(&mut rt);
-    assert_eq!(rt.main_win().sub.active_surface, ActiveSurface::Review);
-    assert!(rt.has_key(REVIEW_PAGE_KEY));
-
-    let ordered: Vec<String> = rt
-        .main_win()
-        .sub
-        .review
-        .manifests()
-        .iter()
-        .map(|m| m.paths[0].clone())
-        .collect();
-    assert_eq!(
-        ordered,
-        vec![
-            "AGENTS.md",
-            "CLAUDE.md",
-            "prompts/review.md",
-            "notes/daily.md"
-        ]
-    );
-    let rq = &rt.main_win().sub.review.rereview_queue()[0];
-    assert_eq!(
-        (rq.path.as_str(), rq.risk.level),
-        (".pica-syntax.toml", RiskLevel::High)
-    );
-    assert_eq!(
-        pica_workbench::review_engine::classify_path(&ordered[0]).level,
-        RiskLevel::High
-    );
-    assert_eq!(
-        pica_workbench::review_engine::classify_path(&ordered[2]).level,
-        RiskLevel::Medium
-    );
-    for needle in ["High risk", "Medium risk", "Claude Code", "Codex"] {
-        assert!(has_text(&rt, needle), "missing {needle}");
-    }
-}
-
-#[test]
-fn revision_pinned_verdict_auto_invalidates_after_one_byte_edit() {
-    let mut rt = TestWorkbench::new()
-        .with_file("CLAUDE.md", "# Rules\n\nOriginal rule.\n")
-        .enable_all_plugins()
-        .open_markdown("CLAUDE.md")
-        .boot_strict((1200.0, 800.0), false);
-    let _en = enter_locale(&mut rt, Language::English);
-
-    edit_doc(
-        &mut rt,
-        "CLAUDE.md",
-        "claude-code",
-        Some("review-required"),
-        (9, 23),
-        "Proposed rule.",
-    )
-    .unwrap();
-    open_review_audit_surface(&mut rt);
-
-    // Pin Approved on selected proposal.
-    rt.update(|s, tx| {
-        dispatch_review_command(
-            s,
-            MAIN_WINDOW_KEY,
-            ReviewCommand::MarkVerdict(ReviewVerdict::Approved),
-            tx,
-        );
-    });
-    settle_math_and_layout(&mut rt);
-    assert!(matches!(
-        rt.main_win().sub.review.selected_verdict(),
-        Some(EffectiveVerdict::Active {
-            verdict: ReviewVerdict::Approved,
-            ..
-        })
-    ));
-    assert!(rt.has_key("agent-verdict-approved"));
-
-    // Verify Dismissed verdict also auto-invalidates on 1-byte change.
-    rt.update(|s, _| {
-        let win = s.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
-        win.sub.review.record_doc_verdict(
-            "notes/spec.md",
-            "hello",
-            Some(1),
-            None,
-            ReviewVerdict::Dismissed,
-        );
-    });
-    assert!(matches!(
-        rt.main_win()
-            .sub
-            .review
-            .effective_doc_verdict("notes/spec.md", "hello", Some(1)),
-        EffectiveVerdict::Active {
-            verdict: ReviewVerdict::Dismissed,
-            ..
-        }
-    ));
-    assert!(
-        rt.main_win()
-            .sub
-            .review
-            .effective_doc_verdict("notes/spec.md", "hello!", Some(1))
-            .is_invalidated()
-    );
-
-    // Append 1 byte to CLAUDE.md -> pinned Approved verdict flips back to Pending (Invalidated).
-    let doc_id = rt.active_doc();
-    rt.update(|s, _| {
-        let end = s.workspace.document(doc_id).unwrap().text().end();
-        let tx_edit = Transaction::new(vec![TextEdit::replace(end..end, "!")]);
-        s.workspace
-            .document_mut(doc_id)
-            .unwrap()
-            .commit(None, &tx_edit, None, Timestamp::from_millis(50))
-            .unwrap();
-        s.notify_document_mutated(MAIN_WINDOW_KEY, doc_id);
-        s.windows
-            .get_mut(MAIN_WINDOW_KEY)
-            .unwrap()
-            .sub
-            .review
-            .refresh(s.workspace.mcp_mut());
-    });
-    settle_math_and_layout(&mut rt);
-
-    let after = rt.main_win().sub.review.selected_verdict().unwrap();
-    assert!(after.is_invalidated());
-    assert_eq!(after.as_verdict(), ReviewVerdict::Pending);
-    assert!(rt.has_key("agent-verdict-invalidated"));
-    assert!(all_texts(&rt).iter().any(|t| t == "Changed since review"));
-}
-
-#[test]
-fn viewport_read_coverage_advances_on_visible_rows_and_resets_on_revision_change() {
-    let dir = tempfile::tempdir().unwrap();
-    let body = format!(
-        "{}\n",
-        (1..=35)
-            .map(|i| format!("Line {i:02} original content."))
-            .collect::<Vec<_>>()
-            .join("\n")
-    );
-    fs::write(dir.path().join("long.md"), &body).unwrap();
-    let ws = WorkspaceSession::open(dir.path(), WorkspaceConfig::default()).unwrap();
-    let mut server = McpServer::new(
-        ws,
-        ServerConfig {
-            mode: WriteMode::ReviewRequired,
-            ..ServerConfig::default()
-        },
-    );
-
-    let rev = server
-        .execute_command(
-            "claude-code",
-            "doc_read",
-            json!({ "path": "long.md" }),
-            None,
-        )
-        .unwrap()["revision"]
-        .as_u64()
-        .unwrap();
-    let (p1, p2, p3) = (
-        body.find("Line 02").unwrap(),
-        body.find("Line 18").unwrap(),
-        body.find("Line 34").unwrap(),
-    );
-    server
-        .execute_command(
-            "claude-code",
-            "doc_apply_edits",
-            json!({
-                "path": "long.md",
-                "expected_revision": rev,
-                "edits": [
-                    {"range": {"start": p1, "end": p1 + 7}, "replacement": "Edited2"},
-                    {"range": {"start": p2, "end": p2 + 7}, "replacement": "Edited18"},
-                    {"range": {"start": p3, "end": p3 + 7}, "replacement": "Edited34"},
-                ]
-            }),
-            None,
-        )
-        .unwrap();
-
-    let mut state = crate::review::ReviewState::new();
-    state.set_visible(true, &mut server);
-    let total_rows = state.diff_state().row_count();
-    let start_prog = state.viewport_read_progress();
-    assert_eq!((start_prog.read_units, start_prog.total_units), (0, 3));
-
-    let row0 = (0..total_rows)
-        .find(|&i| state.diff_state().change_blocks_in_flat_range(i..i + 1) == vec![0])
-        .unwrap();
-    assert!(state.on_visible_diff_rows(row0..row0 + 1));
-    assert!(!state.on_visible_diff_rows(row0..row0 + 1));
-    assert_eq!(state.viewport_read_progress().read_units, 1);
-
-    assert!(state.on_visible_diff_rows(0..total_rows));
-    assert!(state.viewport_read_progress().fully_read);
-
-    // Mutate doc to advance revision -> coverage resets to 0%.
-    let rel = server.workspace().resolve("long.md").unwrap();
-    let doc_id = server.workspace().find_open(&rel).unwrap();
-    let end = server.workspace().document(doc_id).unwrap().text().end();
-    let tx_edit = Transaction::new(vec![TextEdit::replace(end..end, "\nextra\n")]);
-    server
-        .workspace_mut()
-        .document_mut(doc_id)
-        .unwrap()
-        .commit(None, &tx_edit, None, Timestamp::from_millis(99))
-        .unwrap();
-    state.refresh(&mut server);
-    assert_eq!(state.viewport_read_progress().read_units, 0);
-}
-
-#[test]
 fn artifact_panel_lists_diffs_restores_and_queues_rereview() {
     let wb = TestWorkbench::new()
         .with_file("notes.md", "# Home\n")
@@ -522,18 +258,6 @@ fn artifact_panel_lists_diffs_restores_and_queues_rereview() {
             .text()
             .to_string(),
         expected_v1
-    );
-
-    // Assign Re-review -> switches to Review Center with docs/spec.md queued.
-    run_artifact(&mut rt, ArtifactCommand::AssignRereview);
-    assert_eq!(rt.main_win().sub.active_surface, ActiveSurface::Review);
-    assert!(
-        rt.main_win()
-            .sub
-            .review
-            .rereview_queue()
-            .iter()
-            .any(|i| i.path == "docs/spec.md" && i.version == Some(3))
     );
 }
 
@@ -693,12 +417,13 @@ fn bilingual_theme_and_narrow_layout_audit_zero_violations() {
         run_effect(&mut rt, CommandEffect::OpenReview);
         assert_eq!(rt.main_win().sub.active_surface, ActiveSurface::Document);
         audit_runtime(&rt).assert_clean(&format!("{label}-unified-inline-proposal"));
-        // Once every pending proposal is resolved via unified Discard All, OpenReview opens audit/history.
+        // Once every pending proposal is resolved via unified Discard All, OpenReview stays on
+        // the live document and surfaces an info toast instead of opening a separate Review page.
         rt.click_settle("agent-inline-revert-all");
         settle_math_and_layout(&mut rt);
         run_effect(&mut rt, CommandEffect::OpenReview);
-        assert!(rt.has_key(REVIEW_PAGE_KEY));
-        audit_runtime(&rt).assert_clean(&format!("{label}-review-queue"));
+        assert_eq!(rt.main_win().sub.active_surface, ActiveSurface::Document);
+        assert!(rt.main_win().sub.toasts.latest().is_some());
         run_effect(&mut rt, CommandEffect::OpenArtifacts);
         assert!(rt.has_key(ARTIFACT_PAGE_KEY));
         audit_runtime(&rt).assert_clean(&format!("{label}-artifact-panel"));

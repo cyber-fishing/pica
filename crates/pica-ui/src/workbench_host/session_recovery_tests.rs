@@ -924,7 +924,6 @@ fn leaving_workspace_tools_and_resource_previews_keeps_the_reading_position() {
                     match action {
                         "settings" => CommandEffect::Settings,
                         "studio" => CommandEffect::OpenSyntaxStudio,
-                        "review" => CommandEffect::OpenReview,
                         "artifacts" => CommandEffect::OpenArtifacts,
                         "folders" => CommandEffect::OpenFolders,
                         _ => CommandEffect::OpenProblems,

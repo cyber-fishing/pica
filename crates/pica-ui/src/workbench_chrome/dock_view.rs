@@ -91,7 +91,6 @@ pub(crate) fn pane_tab_title(window_view: &WindowView<'_>, tab: &crate::dock::Pa
         crate::dock::PaneTab::Folders => tr("folders.title"),
         crate::dock::PaneTab::Problems => tr("panels.problems"),
         crate::dock::PaneTab::Tasks => tr("tasks.title"),
-        crate::dock::PaneTab::Review => tr("status.agent_review"),
         crate::dock::PaneTab::Artifacts => tr("artifacts.title"),
         crate::dock::PaneTab::Settings => tr("settings.title"),
         crate::dock::PaneTab::SyntaxStudio => tr("syntax_studio.title"),
@@ -273,13 +272,6 @@ pub(super) fn render_surface(
             &window.sub.tasks,
             theme,
             wk.on_action_tx(dispatch_status_action),
-        ),
-        ActiveSurface::Review => crate::review::view::<WorkbenchState>(
-            state,
-            theme,
-            wk.read(|w| &w.sub.review),
-            wk.lens(|w| &mut w.sub.review),
-            wk.on_action_tx(dispatch_review_command),
         ),
         ActiveSurface::Artifacts => crate::artifact_panel::view::<WorkbenchState>(
             state,

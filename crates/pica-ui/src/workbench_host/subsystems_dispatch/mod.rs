@@ -25,6 +25,6 @@ pub(in crate::workbench_host) use self::media_and_startup::{
 pub(crate) use self::panels::{
     dispatch_artifact_command, dispatch_feishu_action, dispatch_feishu_command,
     dispatch_github_action, dispatch_problems_command, dispatch_publish_action,
-    dispatch_review_command, dispatch_sync_action,
+    dispatch_sync_action,
 };
 pub(crate) use self::status::{dispatch_result_action, dispatch_status_action};

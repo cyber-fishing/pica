@@ -145,29 +145,6 @@ impl ProjectionArg {
     }
 }
 
-/// Human-Agent relay mode for `pica ui spotlight` / `pica ui act`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-pub enum CoPilotModeArg {
-    /// Highlight the control and wait for the human user to click it.
-    Guide,
-    /// Highlight and execute the UI action smoothly (`Esc` cancels).
-    Step,
-    /// Highlight and wait for explicit human confirmation before running.
-    Confirm,
-}
-
-impl CoPilotModeArg {
-    /// Wire value for `ui_spotlight` / `ui_act`.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Guide => "guide",
-            Self::Step => "step",
-            Self::Confirm => "confirm",
-        }
-    }
-}
-
 /// Live UI subcommands (`pica ui ...`).
 #[derive(Debug, Subcommand)]
 pub enum UiAction {
@@ -236,45 +213,6 @@ pub enum UiAction {
         /// UTF-8 byte offset inside the document.
         #[arg(long)]
         offset: Option<usize>,
-    },
-    /// Enumerate live semantic UI targets from the canonical UI mirror (`#598 M3`).
-    Targets {
-        /// Optional surface region filter (e.g. `titlebar`, `activity_bar`, `status_bar`).
-        #[arg(long, value_name = "REGION")]
-        region: Option<String>,
-    },
-    /// Visually highlight a mirrored UI control with a Co-Pilot spotlight callout.
-    Spotlight {
-        /// Target `action_id` or element key from `pica ui targets`.
-        #[arg(value_name = "TARGET", required_unless_present = "clear")]
-        target: Option<String>,
-        /// Optional step explanation displayed inside the spotlight callout.
-        #[arg(long, value_name = "TEXT")]
-        message: Option<String>,
-        /// Handoff mode (`guide`, `step`, or `confirm`).
-        #[arg(long, value_enum, default_value = "guide")]
-        mode: CoPilotModeArg,
-        /// Optional auto-dismiss duration in milliseconds.
-        #[arg(long, value_name = "MS")]
-        duration_ms: Option<u64>,
-        /// Dismiss any active spotlight overlay immediately.
-        #[arg(long)]
-        clear: bool,
-    },
-    /// Trigger or visually guide a mirrored UI control (`guide` / `step` / `confirm`).
-    Act {
-        /// Target `action_id` or element key from `pica ui targets`.
-        #[arg(value_name = "TARGET")]
-        target: String,
-        /// Show the Co-Pilot visual spotlight callout while acting.
-        #[arg(long)]
-        visual: bool,
-        /// Handoff mode (`guide`, `step`, or `confirm`).
-        #[arg(long, value_enum, default_value = "step")]
-        mode: CoPilotModeArg,
-        /// Optional step explanation displayed inside the visual callout.
-        #[arg(long, value_name = "TEXT")]
-        message: Option<String>,
     },
 }
 

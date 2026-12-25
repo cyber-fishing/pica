@@ -800,67 +800,10 @@ impl VirtualDiffState {
         self.version = self.version.saturating_add(1);
     }
 
-    /// Collapses or expands `file_idx` in place without recomputing diffs.
-    pub(crate) fn set_collapsed(&mut self, file_idx: usize, collapsed: bool) {
-        if let Some(f) = self.files.get_mut(file_idx)
-            && f.collapsed != collapsed
-        {
-            f.collapsed = collapsed;
-            self.rebuild_flat();
-        }
-    }
-
     /// Total flattened virtual row count.
     #[must_use]
     pub(crate) fn row_count(&self) -> usize {
         self.flat.len()
-    }
-
-    /// Total contiguous change blocks across every file in this diff state.
-    #[must_use]
-    pub(crate) fn total_change_blocks(&self) -> usize {
-        self.files
-            .iter()
-            .map(|file| file.diff.change_block_count)
-            .sum()
-    }
-
-    /// Returns deduplicated global 0-based change-block indices intersecting `flat_range`.
-    #[must_use]
-    pub(crate) fn change_blocks_in_flat_range(&self, flat_range: Range<usize>) -> Vec<usize> {
-        if self.flat.is_empty() || flat_range.start >= flat_range.end {
-            return Vec::new();
-        }
-        let mut offsets = Vec::with_capacity(self.files.len());
-        let mut acc = 0_usize;
-        for file in &self.files {
-            offsets.push(acc);
-            acc = acc.saturating_add(file.diff.change_block_count);
-        }
-        let end = flat_range.end.min(self.flat.len());
-        let mut out = Vec::new();
-        for idx in flat_range.start..end {
-            let block = match self.flat[idx] {
-                FlatDiffItem::FileHeader(_) => None,
-                FlatDiffItem::UnifiedRow(fi, ri) => self
-                    .files
-                    .get(fi)
-                    .and_then(|f| f.diff.row_change_blocks.get(ri).copied().flatten())
-                    .map(|local| offsets[fi].saturating_add(local)),
-                FlatDiffItem::SplitRow(fi, ri) => self
-                    .files
-                    .get(fi)
-                    .and_then(|f| f.diff.split_row_change_blocks.get(ri).copied().flatten())
-                    .map(|local| offsets[fi].saturating_add(local)),
-            };
-            if let Some(b) = block
-                && !out.contains(&b)
-            {
-                out.push(b);
-            }
-        }
-        out.sort_unstable();
-        out
     }
 
     /// Monotonic cache version for `El::virtual_rows_version`.

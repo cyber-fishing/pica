@@ -16,8 +16,6 @@ mod clipboard;
 mod commands;
 mod comments_panel;
 mod comparison;
-mod component_gallery;
-mod copilot_spotlight;
 mod custom_syntax;
 mod definitions;
 mod diff_ui;
@@ -78,7 +76,6 @@ mod problems;
 mod publish_panel;
 mod quick_open;
 mod resource_viewer;
-mod review;
 #[cfg(test)]
 mod review_artifact_tests;
 mod rich_editor;
@@ -138,11 +135,10 @@ mod workspace_search;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-const USAGE: &str = "Usage: pica-desktop [--serve | --background | --components | --self-test DIR] [--keep-running] [--ipc-dir DIR] [FOLDER_OR_FILE] [RELATIVE_PATH] [-- TOOLING_ARGS]";
+const USAGE: &str = "Usage: pica-desktop [--serve | --background | --self-test DIR] [--keep-running] [--ipc-dir DIR] [FOLDER_OR_FILE] [RELATIVE_PATH] [-- TOOLING_ARGS]";
 
 struct Launch {
     mode: workbench_host::DesktopHostMode,
-    components: bool,
     self_test: Option<PathBuf>,
     keep_running: bool,
     ipc_dir: Option<PathBuf>,
@@ -229,10 +225,6 @@ pub fn run_from(args: impl IntoIterator<Item = OsString>) -> Result<(), String> 
         eprintln!("{USAGE}");
         return Ok(());
     };
-    if launch.components {
-        rune::set_gpu_memory_policy(rune::GpuMemoryPolicy::MemoryUsage);
-        return component_gallery::run_gallery(launch.rune_args);
-    }
     if let Some(dir) = &launch.self_test {
         return self_test::run_self_test(dir);
     }
@@ -465,7 +457,6 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Option<Launch>
 
     let mut serve = false;
     let mut background = false;
-    let mut components = false;
     let mut self_test = None;
     let mut keep_running = false;
     let mut ipc_dir = None;
@@ -474,10 +465,6 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Option<Launch>
     while let Some(arg) = iter.next() {
         if arg == "--help" || arg == "-h" {
             return Ok(None);
-        }
-        if arg == "--components" {
-            components = true;
-            continue;
         }
         if arg == "--self-test" {
             let value = iter
@@ -556,7 +543,6 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Option<Launch>
         .transpose()?;
     Ok(Some(Launch {
         mode,
-        components,
         self_test,
         keep_running,
         ipc_dir,
