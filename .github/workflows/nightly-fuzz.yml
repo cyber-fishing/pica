@@ -120,6 +120,10 @@ jobs:
           cache-on-failure: 'true'
       - name: Fetch pinned Linux export runtime beside debug CLI
         run: python3 -I scripts/fetch-export-runtime.py x86_64-unknown-linux-gnu target/debug/export-runtime
+      - name: Install native system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config
       - name: Build pica CLI
         run: cargo build --locked --package pica-cli
       - name: Export acceptance fixture and render PDF pages to PNG via bundled Typst

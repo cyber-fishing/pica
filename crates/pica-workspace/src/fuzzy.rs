@@ -45,7 +45,6 @@ pub fn fuzzy_match(query: &str, path: &str) -> Option<FuzzyMatch> {
 /// working buffers are reused from path to path.
 struct Matcher {
     query: Vec<char>,
-    chars: Vec<char>,
     folded: Vec<char>,
     cells: Vec<i64>,
     from: Vec<u32>,
@@ -59,7 +58,6 @@ impl Matcher {
                 .filter(|c| !c.is_whitespace())
                 .map(fold)
                 .collect(),
-            chars: Vec::new(),
             folded: Vec::new(),
             cells: Vec::new(),
             from: Vec::new(),
@@ -80,19 +78,53 @@ impl Matcher {
         if self.query.is_empty() {
             return Some((0, Vec::new()));
         }
-        self.chars.clear();
-        self.chars.extend(path.chars());
+        let query_len = self.query.len();
+        let mut target = self.query[0];
+        let mut qi = 0_usize;
+        let mut first_match = 0_usize;
+        let mut name_start = 0_usize;
         self.folded.clear();
-        self.folded.extend(self.chars.iter().copied().map(fold));
-        if !is_subsequence(&self.query, &self.folded) {
+        for ch in path.chars() {
+            let fc = fold(ch);
+            let idx = self.folded.len();
+            self.folded.push(fc);
+            if fc == '/' {
+                name_start = idx + 1;
+            }
+            if qi < query_len && fc == target {
+                if qi == 0 {
+                    first_match = idx;
+                }
+                qi += 1;
+                if qi < query_len {
+                    target = self.query[qi];
+                }
+            }
+        }
+        if qi < query_len {
             return None;
         }
-        let name_start = self
-            .folded
-            .iter()
-            .rposition(|&c| c == '/')
-            .map_or(0, |i| i + 1);
-        let (score, positions) = self.best_alignment(name_start, want_positions)?;
+        let (score, positions) = if query_len == 1 {
+            let mut best_idx = first_match;
+            let mut best_score = placement(&self.folded, first_match, name_start);
+            for j in (first_match + 1)..self.folded.len() {
+                if self.folded[j] == target {
+                    let s = placement(&self.folded, j, name_start);
+                    if s > best_score {
+                        best_score = s;
+                        best_idx = j;
+                    }
+                }
+            }
+            let pos = if want_positions {
+                vec![best_idx]
+            } else {
+                Vec::new()
+            };
+            (best_score, pos)
+        } else {
+            self.best_alignment(name_start, first_match, want_positions)?
+        };
         let total =
             score + name_bonus(&self.query, &self.folded[name_start..]) - self.folded.len() as i64;
         Some((total, positions))
@@ -103,6 +135,7 @@ impl Matcher {
     fn best_alignment(
         &mut self,
         name_start: usize,
+        first_match: usize,
         want_positions: bool,
     ) -> Option<(i64, Vec<usize>)> {
         let (rows, columns) = (self.query.len(), self.folded.len());
@@ -112,38 +145,46 @@ impl Matcher {
             self.from.clear();
             self.from.resize(rows.checked_mul(columns)?, 0);
         }
-        for (j, &c) in self.folded.iter().enumerate() {
-            if c == self.query[0] {
-                self.cells[j] = placement(&self.chars, j, name_start);
+        let q0 = self.query[0];
+        let row0_end = columns.saturating_sub(rows - 1);
+        for j in first_match..row0_end {
+            if self.folded[j] == q0 {
+                self.cells[j] = placement(&self.folded, j, name_start);
             }
         }
         for i in 1..rows {
             let (even, odd) = self.cells.split_at_mut(columns);
             let (previous, row) = if i % 2 == 1 { (even, odd) } else { (odd, even) };
             row.fill(UNREACHABLE);
+            let qi = self.query[i];
+            let end_j = columns - (rows - 1 - i);
             // The best earlier placement at least two characters back,
             // already charged for the characters it skips.
             let mut carry = (UNREACHABLE, 0_usize);
-            for j in 0..columns {
+            for j in i..end_j {
                 if j >= 2 {
                     let k = j - 2;
-                    if previous[k] > carry.0 {
-                        carry = (previous[k], k);
+                    let pk = previous[k];
+                    if pk > carry.0 {
+                        carry = (pk, k);
                     }
                     carry.0 -= GAP;
                 }
-                if self.folded[j] != self.query[i] {
+                if self.folded[j] != qi {
                     continue;
                 }
                 let mut best = carry;
-                if j >= 1 && previous[j - 1] > UNREACHABLE / 2 {
-                    let run = previous[j - 1] + CONSECUTIVE;
-                    if run > best.0 {
-                        best = (run, j - 1);
+                if j >= 1 {
+                    let prev = previous[j - 1];
+                    if prev > UNREACHABLE / 2 {
+                        let run = prev + CONSECUTIVE;
+                        if run > best.0 {
+                            best = (run, j - 1);
+                        }
                     }
                 }
                 if best.0 > UNREACHABLE / 2 {
-                    row[j] = best.0 + placement(&self.chars, j, name_start);
+                    row[j] = best.0 + placement(&self.folded, j, name_start);
                     if want_positions {
                         self.from[i * columns + j] = u32::try_from(best.1).ok()?;
                     }
@@ -152,10 +193,14 @@ impl Matcher {
         }
         let start = ((rows - 1) % 2) * columns;
         let last = &self.cells[start..start + columns];
-        let (end, &score) = last
-            .iter()
-            .enumerate()
-            .max_by_key(|&(j, &score)| (score, std::cmp::Reverse(j)))?;
+        let mut end = rows - 1;
+        let mut score = last[end];
+        for (j, &s) in last.iter().enumerate().skip(rows) {
+            if s > score {
+                score = s;
+                end = j;
+            }
+        }
         if score <= UNREACHABLE / 2 {
             return None;
         }
@@ -170,11 +215,6 @@ impl Matcher {
         }
         Some((score, positions))
     }
-}
-
-fn is_subsequence(query: &[char], path: &[char]) -> bool {
-    let mut rest = path.iter();
-    query.iter().all(|q| rest.any(|c| c == q))
 }
 
 /// The bonus for a query that is the whole file name, its stem, or a prefix

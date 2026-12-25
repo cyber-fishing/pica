@@ -50,8 +50,7 @@ pub(crate) fn activity_visible(w: &WindowState) -> bool {
         && !focused(w)
         && ((!writing(w) && !tool_tab(&effective_surface(w)))
             || w.menu_expanded
-            || !w.sub.sidebar_collapsed
-            || w.search_open)
+            || sidebar_visible(w))
 }
 pub(crate) fn leading(w: &WindowState, wk: &WinKey, sidebar_open: bool, t: WorkbenchTheme) -> El {
     let mut lead = row().items_center().gap(5.).shrink_by(0.);

@@ -24,21 +24,25 @@ pub(crate) fn view<S: 'static>(
     write: impl Fn(&mut S) -> &mut FolderBrowserState + Clone + 'static,
     on_action: impl Fn(&mut S, FolderAction, &mut Tx) + Clone + 'static,
 ) -> El {
-    view_with_nav(state, theme, false, false, read, write, on_action)
+    view_with_nav(state, theme, false, false, 960.0, read, write, on_action)
 }
 
 /// Builds the Folder Browser view with navigation history Back/Forward controls (#544).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn view_with_nav<S: 'static>(
     state: &S,
     theme: WorkbenchTheme,
     can_go_back: bool,
     can_go_forward: bool,
+    pane_width: f32,
     read: impl Fn(&S) -> &FolderBrowserState + Clone + 'static,
     write: impl Fn(&mut S) -> &mut FolderBrowserState + Clone + 'static,
     on_action: impl Fn(&mut S, FolderAction, &mut Tx) + Clone + 'static,
 ) -> El {
     let browser = read(state);
     let kit = theme.kit();
+    let pad_x = if pane_width < 360.0 { 12.0 } else { 20.0 };
+    let inner_width = (pane_width - pad_x * 2.0).max(120.0);
     let header = header_view(
         browser,
         can_go_back,
@@ -55,12 +59,24 @@ pub(crate) fn view_with_nav<S: 'static>(
         empty_folder_view(&browser.folder, theme, &kit, on_action.clone())
     } else {
         match browser.mode {
-            FolderViewMode::Gallery => {
-                gallery_view(browser, theme, kit, read, write.clone(), on_action.clone())
-            }
-            FolderViewMode::List => {
-                list_view(browser, theme, kit, read, write.clone(), on_action.clone())
-            }
+            FolderViewMode::Gallery => gallery_view(
+                browser,
+                theme,
+                kit,
+                inner_width,
+                read,
+                write.clone(),
+                on_action.clone(),
+            ),
+            FolderViewMode::List => list_view(
+                browser,
+                theme,
+                kit,
+                inner_width,
+                read,
+                write.clone(),
+                on_action.clone(),
+            ),
         }
     };
 
@@ -73,7 +89,7 @@ pub(crate) fn view_with_nav<S: 'static>(
         .h_full()
         .min_w(0.0)
         .min_h(0.0)
-        .px(20.0)
+        .px(pad_x)
         .py(16.0)
         .gap(12.0)
         .fill(theme.canvas)
@@ -206,6 +222,7 @@ fn header_view<S: 'static>(
             crumbs = crumbs.child(
                 text(label)
                     .key(format!("folder-crumb-{idx}"))
+                    .min_w(0.0)
                     .font(theme.heading_md)
                     .color(theme.ink)
                     .truncate(),
@@ -377,12 +394,15 @@ fn header_view<S: 'static>(
     let mut header = col()
         .key("folder-header")
         .w_full()
+        .min_w(0.0)
         .gap(8.0)
         .pb(10.0)
         .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.45))
         .child(
             row()
                 .w_full()
+                .min_w(0.0)
+                .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(10.0)
@@ -392,12 +412,15 @@ fn header_view<S: 'static>(
         .child(
             row()
                 .w_full()
+                .min_w(0.0)
                 .items_center()
                 .justify_between()
                 .flex_wrap()
                 .gap(8.0)
                 .child(
                     row()
+                        .min_w(0.0)
+                        .flex_wrap()
                         .items_center()
                         .gap(10.0)
                         .child(count_text)
@@ -405,6 +428,8 @@ fn header_view<S: 'static>(
                 )
                 .child(
                     row()
+                        .min_w(0.0)
+                        .flex_wrap()
                         .items_center()
                         .gap(8.0)
                         .child(mode_switch)

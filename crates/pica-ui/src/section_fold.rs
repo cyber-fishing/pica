@@ -375,7 +375,8 @@ pub(crate) fn heading_fold_trailing_controls<S: 'static>(
         .px(6.0)
         .radius(4.0)
         .items_center()
-        .shrink_by(0.0)
+        .min_w(0.0)
+        .shrink()
         .cursor(Cursor::Pointer)
         .hover(theme.hover)
         .on_press(on_toggle)
@@ -383,6 +384,8 @@ pub(crate) fn heading_fold_trailing_controls<S: 'static>(
             text(label)
                 .font(theme.detail)
                 .color(theme.muted)
+                .min_w(0.0)
+                .truncate()
                 .a11y_hidden(),
         )
     } else {

@@ -15,7 +15,7 @@ use std::thread;
 use secrecy::SecretString;
 
 use crate::state_graph::{
-    SyncEdge, SyncGraphSpec, SyncNode, observe_sync_node, sync_lifecycle_graph,
+    SyncEdge, SyncEdgeSpec, SyncGraphSpec, SyncNode, observe_sync_node, sync_lifecycle_graph,
     verify_sync_graph_scc,
 };
 use crate::{
@@ -599,6 +599,53 @@ fn sync_graph_satisfies_scc_1_and_catches_sink_graph() {
     };
     let err = verify_sync_graph_scc(&broken).expect_err("sink CorruptLocalState must fail SCC");
     assert!(err.contains("SYNC-GRAPH FAIL") && err.contains("remediation:"));
+
+    // Verify expected_target matches both (from, edge) precisely (kills mutant replacements).
+    assert_eq!(
+        graph.expected_target(SyncNode::SyncedClean, SyncEdge::LocalEdit),
+        Some(SyncNode::LocalDirty)
+    );
+    assert_eq!(
+        graph.expected_target(SyncNode::CorruptLocalState, SyncEdge::SyncNow),
+        None
+    );
+    assert_eq!(
+        graph.expected_target(SyncNode::CorruptLocalState, SyncEdge::LocalEdit),
+        None
+    );
+
+    // An unreachable node pointing into the root of an existing SCC must still yield 2 SCCs;
+    // catches mutating Tarjan's pop termination (`w == v` -> `w != v`), which leaves root `on_stack`.
+    let unreachable_src = SyncGraphSpec {
+        nodes: vec![
+            SyncNode::Uninitialized,
+            SyncNode::SyncedClean,
+            SyncNode::CorruptLocalState,
+        ],
+        edges: vec![
+            SyncEdgeSpec {
+                from: SyncNode::Uninitialized,
+                edge: SyncEdge::SyncNow,
+                to: SyncNode::SyncedClean,
+                is_fault: false,
+            },
+            SyncEdgeSpec {
+                from: SyncNode::SyncedClean,
+                edge: SyncEdge::ResetRepo,
+                to: SyncNode::Uninitialized,
+                is_fault: false,
+            },
+            SyncEdgeSpec {
+                from: SyncNode::CorruptLocalState,
+                edge: SyncEdge::ResetRepo,
+                to: SyncNode::Uninitialized,
+                is_fault: false,
+            },
+        ],
+    };
+    let err2 = verify_sync_graph_scc(&unreachable_src)
+        .expect_err("unreachable source pointing into cycle must fail SCC == 1");
+    assert!(err2.contains("2 strongly connected components"));
 }
 
 #[test]

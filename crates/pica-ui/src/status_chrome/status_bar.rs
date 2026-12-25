@@ -485,6 +485,7 @@ fn notice_summary_slot<S: 'static>(
                     text(label_text)
                         .font(font)
                         .color(if tone == theme.error { tone } else { ink })
+                        .min_w(0.0)
                         .truncate()
                         .shrink(),
                 );
@@ -500,6 +501,8 @@ fn notice_summary_slot<S: 'static>(
             .build(kit)
             .cursor(rune::Cursor::Pointer)
             .key(STATUS_NOTICE_KEY)
+            .min_w(0.0)
+            .shrink()
             .max_w(420.0),
     )
 }

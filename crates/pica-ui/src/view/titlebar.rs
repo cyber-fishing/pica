@@ -18,12 +18,10 @@ pub(super) fn titlebar(
     let single = single_tab(window_view);
     let hide_ws_chrome = window.sub.session_mode.hide_workspace_chrome();
     let is_quick_note = window.sub.session_mode.is_quick_note();
-    let sidebar_open = if prefs && !hide_ws_chrome {
-        window.settings_panel.show_files
-    } else if is_quick_note {
+    let sidebar_open = if is_quick_note {
         !window.sub.inbox_sidebar_collapsed
     } else {
-        !hide_ws_chrome && (!window.sub.sidebar_collapsed || window.search_open)
+        crate::workbench_chrome::sidebar_visible(window)
     };
     let inspector_open = outline_inspector_visible(window);
     let kit = theme.kit();

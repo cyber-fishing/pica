@@ -208,3 +208,102 @@ fn engine_summary_latest_count_and_gc_match_full_listing_including_e2ee() {
         );
     }
 }
+
+#[test]
+fn engine_helpers_and_snapshot_error_branches_are_covered() {
+    use std::path::Path;
+
+    use crate::engine_helpers::{
+        blob_object_key, build_snapshot_manifest, conflict_copy_path, derive_device_id,
+        entries_match_content, now_unix_secs, snapshot_object_key, snapshot_timestamp_ms,
+        sync_app_cache_root,
+    };
+
+    let dev_id = derive_device_id(Path::new("/tmp/pica-cache-a"));
+    assert_eq!(dev_id, derive_device_id(Path::new("/tmp/pica-cache-a")));
+    assert_ne!(dev_id, derive_device_id(Path::new("/tmp/pica-cache-b")));
+    assert!(sync_app_cache_root().ends_with("sync-cache"));
+    assert_eq!(blob_object_key("abcdef"), "blobs/ab/abcdef");
+    assert_eq!(blob_object_key("x"), "blobs/00/x");
+    assert_eq!(snapshot_object_key("s1"), "snapshots/s1.json");
+    assert!(now_unix_secs() > 0);
+
+    let e1 = vec![sample_entry("a.md", "h1", 5, EntryKind::Markdown)];
+    let e2 = vec![sample_entry("a.md", "h1", 5, EntryKind::Markdown)];
+    let e3 = vec![sample_entry("a.md", "h2", 5, EntryKind::Markdown)];
+    assert!(entries_match_content(&e1, &e2));
+    assert!(!entries_match_content(&e1, &e3));
+    assert!(!entries_match_content(&e1, &[]));
+
+    let m1 = build_snapshot_manifest(e1.clone(), None, 0, "first");
+    let m2 = build_snapshot_manifest(e1, Some(m1.id.clone()), m1.created_at_ms, "second");
+    assert!(m2.created_at_ms > m1.created_at_ms);
+    assert_eq!(snapshot_timestamp_ms(&m1), m1.created_at_ms);
+    let mut legacy_ts = m1;
+    legacy_ts.created_at_ms = 0;
+    assert_eq!(
+        snapshot_timestamp_ms(&legacy_ts),
+        legacy_ts.created_at_secs * 1000
+    );
+
+    assert_eq!(
+        conflict_copy_path("notes/doc.md", "20261225"),
+        "notes/doc.sync-conflict-20261225.md"
+    );
+    assert_eq!(
+        conflict_copy_path("README", "20261225"),
+        "README.sync-conflict-20261225"
+    );
+
+    // Invalid canonical keys.
+    assert!(!is_canonical_snapshot_key(
+        "snapshots/20261224X000001000Z-abc.json"
+    ));
+    assert!(!is_canonical_snapshot_key(
+        "snapshots/20261224T000001000X-abc.json"
+    ));
+    assert!(!is_canonical_snapshot_key(
+        "snapshots/20261224T000001000Z_abc.json"
+    ));
+
+    // parse_snapshot_summary missing required fields & unknown EntryKind variants.
+    assert!(parse_snapshot_summary(br#"{"id":"x"}"#).is_err());
+    assert!(parse_snapshot_summary(br#"{"entries":[{"path":"a.md"}]}"#).is_err());
+    assert!(
+        parse_snapshot_summary(
+            br#"{"id":"x","created_at_secs":1,"device":"d","note":"n","total_bytes":0,"unique_blobs":0}"#
+        )
+        .is_err()
+    );
+    let all_kinds = br#"{
+        "id": "k1",
+        "created_at_secs": 5,
+        "device": "d",
+        "note": "n",
+        "total_bytes": 1,
+        "unique_blobs": 1,
+        "entries": [
+            {"path": "a.md", "sha256": "h1", "bytes": 1, "modified_secs": 1, "kind": "markdown"},
+            {"path": "b.png", "sha256": "h2", "bytes": 1, "modified_secs": 1, "kind": "image"},
+            {"path": "c.mp4", "sha256": "h3", "bytes": 1, "modified_secs": 1, "kind": "video"},
+            {"path": "d.mp3", "sha256": "h4", "bytes": 1, "modified_secs": 1, "kind": "audio"},
+            {"path": "e.pdf", "sha256": "h5", "bytes": 1, "modified_secs": 1, "kind": "pdf"},
+            {"path": "f.bin", "sha256": "h6", "bytes": 1, "modified_secs": 1, "kind": "other"}
+        ]
+    }"#;
+    let parsed_kinds = parse_snapshot_summary(all_kinds).unwrap();
+    assert_eq!(parsed_kinds.total_files, 6);
+    assert_eq!(parsed_kinds.media_count, 4);
+    assert_eq!(parsed_kinds.markdown_count, 1);
+
+    // collect_snapshot_sha256s error paths and dedup.
+    let mut hashes = BTreeSet::new();
+    assert!(collect_snapshot_sha256s(br#"{"id":"missing-entries"}"#, &mut hashes).is_err());
+    assert!(collect_snapshot_sha256s(br#"{"entries":[{"path":"a.md"}]}"#, &mut hashes).is_err());
+    collect_snapshot_sha256s(
+        br#"{"entries":[{"sha256":"dup","kind":"other"},{"sha256":"dup","extra":1}],"other":true}"#,
+        &mut hashes,
+    )
+    .unwrap();
+    assert_eq!(hashes, BTreeSet::from(["dup".to_owned()]));
+}

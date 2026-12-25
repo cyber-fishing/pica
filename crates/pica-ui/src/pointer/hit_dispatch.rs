@@ -113,20 +113,10 @@ pub(crate) fn press<S: WindowHost>(
                     )
                 })
             });
-            let cur_reveal = window
-                .active_document()
-                .and_then(|id| window.document_and_pane(id))
-                .map(|(_, pane)| {
-                    let policy = window.projection().unwrap_or(ProjectionPolicy::RawSource);
-                    crate::document::effective_reveal_ranges(pane, policy, None)
-                })
-                .unwrap_or_default();
             window.window.pointer_anchor = None;
             window.window.pointer_select_mode = PointerSelectMode::Char;
-            window.window.pointer_pressing = true;
             window.window.visual_motion_queue.cancel();
             window.window.pointer_press_gen = window.window.pointer_press_gen.wrapping_add(1);
-            window.window.pointer_reveal_frozen = Some(cur_reveal);
             let next_clicks = match window.window.last_pointer_press {
                 Some((prev_time, prev_pos, count))
                     if now.duration_since(prev_time) <= std::time::Duration::from_millis(400)

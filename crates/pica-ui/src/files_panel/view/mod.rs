@@ -175,8 +175,9 @@ pub(super) fn dialog_error_text(err: &str, theme: WorkbenchTheme) -> El {
         .wrap_anywhere()
 }
 
-pub(super) fn dirty_dot(theme: WorkbenchTheme, dirty: bool) -> El {
-    el().key(if dirty { "dirty-dot" } else { "dirty-dot-idle" })
+pub(super) fn dirty_dot(key_suffix: &str, theme: WorkbenchTheme, dirty: bool) -> El {
+    let state = if dirty { "dirty" } else { "idle" };
+    el().key(format!("files-dirty-dot-{state}-{key_suffix}"))
         .size(6.0, 6.0)
         .radius(3.0)
         .fill(if dirty {

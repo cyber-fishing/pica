@@ -34,7 +34,7 @@ pub(crate) fn capture_overlay_origin(w: &mut WindowState, tx: &Tx) {
     }
     let origin = if w.settings_panel.is_open() {
         Some("settings-search".to_owned())
-    } else if w.search_open {
+    } else if w.search_open && crate::workbench_chrome::sidebar_visible(w) {
         Some(crate::workspace_search::SEARCH_FIELD_KEY.to_owned())
     } else if w.find.is_open() {
         Some(crate::find::QUERY_KEY.to_owned())
@@ -85,7 +85,9 @@ pub(crate) fn restore_surface_focus(w: &mut WindowState, tx: &mut Tx) {
     while let Some(target) = w.overlay_return_focus.pop() {
         let valid = match target.as_str() {
             "settings-search" => w.settings_panel.is_open(),
-            k if k == crate::workspace_search::SEARCH_FIELD_KEY => w.search_open,
+            k if k == crate::workspace_search::SEARCH_FIELD_KEY => {
+                w.search_open && crate::workbench_chrome::sidebar_visible(w)
+            }
             k if k == crate::find::QUERY_KEY || k == crate::find::REPLACEMENT_KEY => {
                 w.find.is_open()
             }
@@ -110,7 +112,7 @@ pub(crate) fn restore_surface_focus(w: &mut WindowState, tx: &mut Tx) {
                 matches!(surface, crate::workbench_host::ActiveSurface::Resource(_))
             }
             k if k == crate::files_panel::FILES_TREE_SCROLL_KEY => {
-                !w.sub.sidebar_collapsed
+                crate::workbench_chrome::sidebar_visible(w)
                     && w.sub.sidebar_tab == crate::workbench_host::SidebarTab::Files
             }
             k if k == crate::view::EDITOR_KEY || k.ends_with("-editor") => {
@@ -129,7 +131,7 @@ pub(crate) fn restore_surface_focus(w: &mut WindowState, tx: &mut Tx) {
         tx.focus_when_shown("settings-search", false);
     } else if w.syntax_studio.is_open() {
         // Keep focus inside Syntax Studio.
-    } else if w.search_open {
+    } else if w.search_open && crate::workbench_chrome::sidebar_visible(w) {
         tx.focus_when_shown(crate::workspace_search::SEARCH_FIELD_KEY, false);
     } else {
         match surface {
