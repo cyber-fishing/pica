@@ -117,6 +117,44 @@ fn analyse_whitespace<S: TextSource + ?Sized>(
     if !followed_by_ending && range.end != document_end {
         return;
     }
+    // Preserve the mandatory single space after an empty list marker so nested
+    // empty items (`1. a\n   - `) do not turn into Setext headings (#487, #620).
+    let parent = token.parent();
+    if parent.kind() == SyntaxKind::ListItem {
+        let children: Vec<crate::red::RedElement> = parent.children().collect();
+        if let Some(marker_idx) = children.iter().position(|el| {
+            matches!(el, crate::red::RedElement::Node(node) if node.kind() == SyntaxKind::ListMarker)
+        }) && let Some(tok_idx) = children.iter().position(|el| el.range() == range)
+            && tok_idx == marker_idx + 1
+            && children[marker_idx + 1..].iter().all(|el| {
+                matches!(
+                    el,
+                    crate::red::RedElement::Token(t)
+                        if matches!(t.kind(), TokenKind::Whitespace | TokenKind::LineEnding)
+                )
+            })
+        {
+            let ws_len = range.end.get() - range.start.get();
+            if ws_len == 1 && source.slice(range.clone()).as_ref() == " " {
+                return;
+            }
+            let mut diagnostic = finding(
+                tree,
+                DiagnosticCode::Vml001,
+                level,
+                range.clone(),
+                "Trailing whitespace is not a hard line break",
+            );
+            diagnostic.fixes.push(CodeAction {
+                kind: CodeActionKind::RemoveTrailingWhitespace,
+                fallback_title: "Keep a single space after the list marker".to_owned(),
+                is_preferred: true,
+                edits: vec![TextEdit::replace(range, " ")],
+            });
+            out.push(diagnostic);
+            return;
+        }
+    }
     let mut diagnostic = finding(
         tree,
         DiagnosticCode::Vml001,

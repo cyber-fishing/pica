@@ -81,6 +81,19 @@ fn trailing_whitespace_respects_hard_breaks_and_literal_nodes() {
         assert_eq!(fixed, expected);
         assert!(configured(&fixed, &LintConfig::default()).is_empty());
     }
+
+    // Empty nested list marker keeps its single trailing space (#487, #620).
+    let empty_nested = "1. a\n   - \n";
+    let nested_diags = configured(empty_nested, &LintConfig::default());
+    assert!(
+        nested_diags
+            .iter()
+            .all(|item| item.code != DiagnosticCode::Vml001),
+        "{nested_diags:?}"
+    );
+    let extra_nested = "1. a\n   -   \n";
+    let fixed_nested = apply_only(extra_nested, DiagnosticCode::Vml001);
+    assert_eq!(fixed_nested, "1. a\n   - \n");
 }
 
 #[test]

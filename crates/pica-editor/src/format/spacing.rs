@@ -45,16 +45,30 @@ pub(super) fn list_item(sink: &mut Sink<'_>, item: &RedNode) {
         |child| matches!(child, RedElement::Node(node) if node.kind() == SyntaxKind::ListMarker),
     );
     if let Some(after) = marker.and_then(|index| children.get(index + 1..))
-        && let [RedElement::Token(gap), next, ..] = after
+        && let [RedElement::Token(gap), rest @ ..] = after
+        && gap.kind() == TokenKind::Whitespace
     {
-        match next {
-            RedElement::Token(token) if token.kind() == TokenKind::LineEnding => {
-                sink.trim_end(gap.range());
+        let only_ws_or_eol = rest.iter().all(|el| {
+            matches!(
+                el,
+                RedElement::Token(t) if matches!(t.kind(), TokenKind::Whitespace | TokenKind::LineEnding)
+            )
+        });
+        if only_ws_or_eol {
+            // Keep one space after an empty list marker so nested empty
+            // items (`1. a\n   - `) never become Setext headings (#487, #620).
+            single_space(sink, gap);
+            for extra in rest {
+                if let RedElement::Token(t) = extra
+                    && t.kind() == TokenKind::Whitespace
+                {
+                    sink.trim_end(t.range());
+                }
             }
-            RedElement::Node(node) if node.kind() != SyntaxKind::IndentedCodeBlock => {
-                single_space(sink, gap);
-            }
-            _ => {}
+        } else if let Some(RedElement::Node(node)) = rest.first()
+            && node.kind() != SyntaxKind::IndentedCodeBlock
+        {
+            single_space(sink, gap);
         }
     }
     for pair in children.windows(2) {
@@ -129,12 +143,27 @@ fn normalize_quote_prefix_node(sink: &mut Sink<'_>, prefix: &RedNode) {
     let extra_spaces = tail.bytes().take_while(|&b| b == b' ').count();
     let after_extra = tail.as_bytes().get(extra_spaces).copied();
     let extra_is_line_end = after_extra.is_none() || matches!(after_extra, Some(b'\n' | b'\r'));
-    if extra_spaces > 0 && extra_spaces <= 3 && !extra_is_line_end {
+    let starts_fence_after_spaces = {
+        let fence_start = range.end + extra_spaces;
+        let probe = sink
+            .text()
+            .slice(fence_start..sink.text().end().min(fence_start + 3));
+        probe.starts_with("```")
+            || probe.starts_with("~~~")
+            || probe.starts_with("$$")
+            || probe.starts_with("\\[")
+    };
+    if extra_spaces > 0 && extra_spaces <= 3 && !extra_is_line_end && !starts_fence_after_spaces {
         full_end = range.end + extra_spaces;
     }
     let full_range = range.start..full_end;
     let raw = sink.text().slice(full_range.clone()).into_owned();
     if !raw.contains('>') || raw.contains('\t') {
+        return;
+    }
+    // Preserve extra indentation spaces before a quoted fenced code/math opener
+    // (`>  ```sh`) so its body lines keep the exact same stripped indent (#619).
+    if starts_fence_after_spaces {
         return;
     }
     let after = sink

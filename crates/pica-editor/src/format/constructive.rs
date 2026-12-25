@@ -1,12 +1,14 @@
 //! Level 2 constructive formatting: safe structural repairs composed with
 //! Level 1 strict formatting into one minimal, atomic, idempotent edit batch.
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 use pica_buffer::{BufferOffset, InputEdit, Rope, TextEdit, TextSource};
+use pica_markdown::cst::code_block_text;
 use pica_markdown::{
     CodeActionKind, DiagnosticCode, DiagnosticSet, RedElement, RedNode, SyntaxKind, SyntaxTree,
-    diagnostics_with_lints, preferred_diagnostic_edits,
+    TokenKind, diagnostics_with_lints, preferred_diagnostic_edits,
 };
 
 use super::{FormatOptions, plan, verify};
@@ -40,31 +42,19 @@ pub(super) fn format_constructive(
             })
     };
 
-    // Stage A: constructive safe diagnostic repairs + ordered list renumbering.
+    // Stage A1: constructive safe diagnostic repairs.
     let before_diags = diagnostics_with_lints(tree, text, &options.lint);
-    let mut stage_a_edits = constructive_diagnostic_edits(&before_diags, &in_scope);
-    if options.renumber_ordered_lists {
-        let mut renumber = Vec::new();
-        for &idx in &affected_indices {
-            if let Some(block) = tree.top_level_block(idx) {
-                collect_ordered_list_renumbering(text, &block, &mut renumber);
-            }
-        }
-        stage_a_edits = merge_non_overlapping(stage_a_edits, renumber);
-    }
-
-    // Apply Stage A on a CoW trial copy, keeping it only if it does not introduce
-    // new structural errors (`VMD001`, `VMD002`, `VMD005`, `VMD007`, `VMD008`).
-    let (trial_text, trial_tree, effective_stage_a) = if !stage_a_edits.is_empty() {
+    let diag_edits = constructive_diagnostic_edits(&before_diags, &in_scope);
+    let (after_diag_text, after_diag_tree, effective_diag) = if !diag_edits.is_empty() {
         let mut candidate = text.clone();
-        if candidate.apply_edits(&stage_a_edits).is_ok() {
-            let reparsed = match InputEdit::covering(&stage_a_edits) {
+        if candidate.apply_edits(&diag_edits).is_ok() {
+            let reparsed = match InputEdit::covering(&diag_edits) {
                 Some(input) => tree.reparse(&candidate, input),
                 None => tree.clone(),
             };
             let after_diags = diagnostics_with_lints(&reparsed, &candidate, &options.lint);
             if structural_error_count(&after_diags) <= structural_error_count(&before_diags) {
-                (candidate, reparsed, stage_a_edits)
+                (candidate, reparsed, diag_edits)
             } else {
                 (text.clone(), tree.clone(), Vec::new())
             }
@@ -73,6 +63,74 @@ pub(super) fn format_constructive(
         }
     } else {
         (text.clone(), tree.clone(), Vec::new())
+    };
+
+    // Stage A2: ordered list renumbering with synchronized child indentation,
+    // guarded by full structural equivalence (ignoring only list marker text).
+    let (trial_text, trial_tree, effective_renumber) = if options.renumber_ordered_lists {
+        let renumber_scope: Option<Vec<Range<BufferOffset>>> = scope.map(|ranges| {
+            ranges
+                .iter()
+                .map(|r| map_range_through_edits(r, &effective_diag))
+                .collect()
+        });
+        let renumber_indices = match renumber_scope.as_deref() {
+            Some(ranges) => plan::top_level_indices_for_ranges(&after_diag_tree, ranges),
+            None => (0..after_diag_tree.top_level_count()).collect(),
+        };
+        let mut marker_edits = Vec::new();
+        let mut line_deltas: BTreeMap<usize, isize> = BTreeMap::new();
+        for &idx in &renumber_indices {
+            if let Some(block) = after_diag_tree.top_level_block(idx) {
+                collect_ordered_list_renumbering(
+                    &after_diag_text,
+                    &block,
+                    &mut marker_edits,
+                    &mut line_deltas,
+                );
+            }
+        }
+        let renumber_edits = finalize_renumber_edits(&after_diag_text, marker_edits, line_deltas);
+        if !renumber_edits.is_empty() {
+            let before_struct = structure_fingerprint(&after_diag_tree, &after_diag_text);
+            let before_errs = structural_error_count(&diagnostics_with_lints(
+                &after_diag_tree,
+                &after_diag_text,
+                &options.lint,
+            ));
+            let mut candidate = after_diag_text.clone();
+            if candidate.apply_edits(&renumber_edits).is_ok() {
+                let reparsed = match InputEdit::covering(&renumber_edits) {
+                    Some(input) => after_diag_tree.reparse(&candidate, input),
+                    None => after_diag_tree.clone(),
+                };
+                let after_struct = structure_fingerprint(&reparsed, &candidate);
+                let after_errs = structural_error_count(&diagnostics_with_lints(
+                    &reparsed,
+                    &candidate,
+                    &options.lint,
+                ));
+                if after_struct == before_struct && after_errs <= before_errs {
+                    (candidate, reparsed, renumber_edits)
+                } else {
+                    (after_diag_text, after_diag_tree, Vec::new())
+                }
+            } else {
+                (after_diag_text, after_diag_tree, Vec::new())
+            }
+        } else {
+            (after_diag_text, after_diag_tree, Vec::new())
+        }
+    } else {
+        (after_diag_text, after_diag_tree, Vec::new())
+    };
+
+    let effective_stage_a = if effective_diag.is_empty() {
+        effective_renumber
+    } else if effective_renumber.is_empty() {
+        effective_diag
+    } else {
+        compose_minimal_block_edits(text, &trial_text, &effective_diag, &effective_renumber)
     };
 
     // Stage B: run Level 1 strict formatting on the Stage A result (scoped to the
@@ -160,18 +218,28 @@ fn structural_error_count(set: &DiagnosticSet) -> usize {
         .count()
 }
 
-fn collect_ordered_list_renumbering(text: &Rope, node: &RedNode, out: &mut Vec<TextEdit>) {
+fn collect_ordered_list_renumbering(
+    text: &Rope,
+    node: &RedNode,
+    out: &mut Vec<TextEdit>,
+    line_deltas: &mut BTreeMap<usize, isize>,
+) {
     let mut stack = vec![node.clone()];
     while let Some(current) = stack.pop() {
         if current.kind() == SyntaxKind::List {
-            plan_one_ordered_list(text, &current, out);
+            plan_one_ordered_list(text, &current, out, line_deltas);
         }
         let children: Vec<RedNode> = current.child_nodes().collect();
         stack.extend(children.into_iter().rev());
     }
 }
 
-fn plan_one_ordered_list(text: &Rope, list: &RedNode, out: &mut Vec<TextEdit>) {
+fn plan_one_ordered_list(
+    text: &Rope,
+    list: &RedNode,
+    out: &mut Vec<TextEdit>,
+    line_deltas: &mut BTreeMap<usize, isize>,
+) {
     let mut items = Vec::new();
     for item in list
         .child_nodes()
@@ -189,19 +257,156 @@ fn plan_one_ordered_list(text: &Rope, list: &RedNode, out: &mut Vec<TextEdit>) {
         let Some((num, delim)) = parse_ordered_marker(&raw) else {
             return;
         };
-        items.push((range, num, delim));
+        items.push((item, range, num, delim));
     }
-    let Some(&(_, start_num, delim)) = items.first() else {
+    let Some(&(_, _, start_num, delim)) = items.first() else {
         return;
     };
-    for (idx, (range, found, found_delim)) in items.into_iter().enumerate() {
+    for (idx, (item, range, found, found_delim)) in items.into_iter().enumerate() {
         let Some(expected) = start_num.checked_add(idx as u64) else {
             break;
         };
         if found != expected || found_delim != delim {
-            out.push(TextEdit::replace(range, format!("{expected}{delim}")));
+            let replacement = format!("{expected}{delim}");
+            let delta = replacement.len() as isize - (range.end.get() - range.start.get()) as isize;
+            if delta != 0 {
+                record_item_continuation_deltas(text, &item, range.start, delta, line_deltas);
+            }
+            out.push(TextEdit::replace(range, replacement));
         }
     }
+}
+
+/// Shifts continuation lines inside `item` (strictly after the marker line) by
+/// `delta` spaces so child paragraphs, code blocks, and nested lists stay
+/// inside the item when marker width changes (e.g. `1.` -> `10.`, #620).
+fn record_item_continuation_deltas(
+    text: &Rope,
+    item: &RedNode,
+    marker_start: BufferOffset,
+    delta: isize,
+    line_deltas: &mut BTreeMap<usize, isize>,
+) {
+    let marker_row = text.offset_to_point(marker_start).row;
+    let Some(marker_line) = text.line_range(marker_row) else {
+        return;
+    };
+    let quote_depth = text
+        .slice(marker_line.start..marker_start)
+        .bytes()
+        .filter(|&b| b == b'>')
+        .count();
+    let item_end = item.range().end;
+    let mut row = marker_row + 1;
+    while let Some(line) = text.line_range(row) {
+        if line.start >= item_end {
+            break;
+        }
+        let raw = text.slice(line.start..line.end);
+        let prefix_len = skip_quote_markers(&raw, quote_depth);
+        let body = &raw[prefix_len..];
+        if !body.trim_matches(|c| c == ' ' || c == '\t').is_empty() {
+            let col = line.start.get() + prefix_len;
+            *line_deltas.entry(col).or_insert(0) += delta;
+        }
+        row += 1;
+    }
+}
+
+fn skip_quote_markers(line: &str, depth: usize) -> usize {
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    let mut seen = 0usize;
+    while seen < depth && i < bytes.len() {
+        while i < bytes.len() && bytes[i] == b' ' {
+            i += 1;
+        }
+        if bytes.get(i) != Some(&b'>') {
+            break;
+        }
+        i += 1;
+        if bytes.get(i) == Some(&b' ') {
+            i += 1;
+        }
+        seen += 1;
+    }
+    i
+}
+
+fn finalize_renumber_edits(
+    text: &Rope,
+    marker_edits: Vec<TextEdit>,
+    line_deltas: BTreeMap<usize, isize>,
+) -> Vec<TextEdit> {
+    let mut indent_edits = Vec::new();
+    for (col, delta) in line_deltas {
+        if delta > 0 {
+            let pos = BufferOffset::new(col);
+            indent_edits.push(TextEdit::insert(pos, " ".repeat(delta as usize)));
+        } else if delta < 0 {
+            let pos = BufferOffset::new(col);
+            let want = (-delta) as usize;
+            let tail = text.slice(pos..text.end().min(pos + want));
+            let avail = tail.bytes().take_while(|&b| b == b' ').count();
+            if avail > 0 {
+                indent_edits.push(TextEdit::delete(pos..(pos + avail)));
+            }
+        }
+    }
+    merge_non_overlapping(marker_edits, indent_edits)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum StructEntry {
+    Open(SyntaxKind),
+    Close,
+    Token(TokenKind, String),
+    CodeText(String),
+}
+
+fn structure_fingerprint(tree: &SyntaxTree, text: &Rope) -> Vec<StructEntry> {
+    enum Work {
+        Node(RedElement),
+        Close,
+    }
+    let mut out = Vec::new();
+    let mut stack = vec![Work::Node(RedElement::Node(tree.root()))];
+    while let Some(item) = stack.pop() {
+        match item {
+            Work::Close => out.push(StructEntry::Close),
+            Work::Node(RedElement::Token(token)) => {
+                let kind = token.kind();
+                if matches!(kind, TokenKind::Whitespace | TokenKind::LineEnding) {
+                    continue;
+                }
+                // Ordered list renumbering is explicitly allowed to change marker text.
+                if token.parent().kind() == SyntaxKind::ListMarker {
+                    continue;
+                }
+                out.push(StructEntry::Token(
+                    kind,
+                    text.slice(token.range()).into_owned(),
+                ));
+            }
+            Work::Node(RedElement::Node(node)) => {
+                let kind = node.kind();
+                if matches!(kind, SyntaxKind::BlankLines | SyntaxKind::ContainerPrefix) {
+                    continue;
+                }
+                out.push(StructEntry::Open(kind));
+                if matches!(
+                    kind,
+                    SyntaxKind::FencedCodeBlock | SyntaxKind::IndentedCodeBlock
+                ) {
+                    out.push(StructEntry::CodeText(code_block_text(text, &node)));
+                }
+                stack.push(Work::Close);
+                let children: Vec<RedElement> = node.children().collect();
+                stack.extend(children.into_iter().rev().map(Work::Node));
+            }
+        }
+    }
+    out
 }
 
 fn parse_ordered_marker(raw: &str) -> Option<(u64, char)> {

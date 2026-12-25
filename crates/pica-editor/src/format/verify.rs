@@ -15,6 +15,7 @@
 use std::ops::Range;
 
 use pica_buffer::{InputEdit, Rope, TextEdit, TextSource};
+use pica_markdown::cst::code_block_text;
 use pica_markdown::{RedElement, SyntaxKind, SyntaxTree, TokenKind};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -22,6 +23,7 @@ enum Entry {
     Open(SyntaxKind),
     Close,
     Token(TokenKind, String),
+    CodeText(String),
 }
 
 /// Keeps the groups whose edits leave the structural fingerprint unchanged,
@@ -188,6 +190,9 @@ fn fingerprint_blocks(
                         continue;
                     }
                     entries.push(Entry::Open(kind));
+                    if kind == SyntaxKind::FencedCodeBlock {
+                        entries.push(Entry::CodeText(code_block_text(text, &node)));
+                    }
                     stack.push(Work::Close);
                     let node = if kind == SyntaxKind::InlineContent {
                         tree.inline(text, &node)
