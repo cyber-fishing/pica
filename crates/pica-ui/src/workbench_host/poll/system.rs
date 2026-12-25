@@ -133,7 +133,7 @@ pub(super) fn poll_desktop_chrome_and_probes(ctx: &mut WindowCtx<'_>, applied: &
     }
     let mut changed = false;
     let pending_attention =
-        ctx.app.inline_review.total_count() > 0 || ctx.window.sub.review.pending_count() > 0;
+        ctx.app.inline_review.total_count() > 0 || ctx.workspace.mcp().proposals().count() > 0;
     if ctx.app.last_app_icon_state != Some(pending_attention) {
         ctx.app.last_app_icon_state = Some(pending_attention);
         crate::app_icon::apply_runtime_app_icon_async(pending_attention);

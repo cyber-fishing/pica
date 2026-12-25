@@ -11,8 +11,6 @@ use rune::{Color, El, Shadow};
 /// Semantic elevation tier for Pica surfaces and floating chrome.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum ElevationLevel {
-    /// Base canvas / reading paper — strictly shadow-free.
-    Surface,
     /// Inline resting cards / tabs — strictly shadow-free (`#583`).
     Raised,
     /// Anchored popovers, menus, and toolbars.
@@ -46,7 +44,7 @@ pub(crate) fn outer_ring_shadow(dark: bool) -> Shadow {
 #[must_use]
 pub(crate) fn shadows_for(level: ElevationLevel, dark: bool) -> Vec<Shadow> {
     match level {
-        ElevationLevel::Surface | ElevationLevel::Raised => Vec::new(),
+        ElevationLevel::Raised => Vec::new(),
         ElevationLevel::Floating => vec![
             outer_ring_shadow(dark),
             Shadow {

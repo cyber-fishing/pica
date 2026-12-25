@@ -420,16 +420,4 @@ pub const CANONICAL_UI_MIRROR: &[ControlSpec] = &[
         click_depth: 1,
         modes: MirrorModeMask::WorkspaceOnly,
     },
-    ControlSpec {
-        key: "copilot-spotlight-overlay",
-        action_id: "ui.spotlight",
-        label_en: "Agent Visual Co-Pilot Spotlight",
-        label_zh: "Agent 可视化引导聚光环",
-        scope: TargetScope::ActiveOverlay,
-        region: SurfaceRegion::ActiveOverlay,
-        business_path: BusinessPathId::ReviewAgentChanges,
-        duplicate_policy: DuplicatePolicy::Forbidden,
-        click_depth: 0,
-        modes: MirrorModeMask::All,
-    },
 ];

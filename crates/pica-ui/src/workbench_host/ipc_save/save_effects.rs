@@ -230,12 +230,6 @@ pub(in crate::workbench_host::ipc_save) fn drain_live_workspace_effects_with_rev
         .app
         .inline_review
         .sync_proposal_tracks(&mut state.workspace);
-    state.with_window_ctx(window_key, |ctx| {
-        ctx.window
-            .sub
-            .review
-            .notify_changed(ctx.workspace.mcp_mut());
-    });
 
     if let Some(req) = reveal {
         changed = true;

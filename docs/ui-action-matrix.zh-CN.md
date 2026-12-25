@@ -2,7 +2,7 @@
 
 > **自动生成 · 单一事实源**：本表直接由 `crates/pica-workbench/src/ui_mirror/catalog.rs` 确定性生成，并由 CI 零漂移校验守护（详见 [#598](https://github.com/isitlive/pica/issues/598)）。
 
-总计登记 **34** 个核心交互控件，覆盖全部 **8** 个固定区域（`SurfaceRegion`）。
+总计登记 **33** 个核心交互控件，覆盖全部 **8** 个固定区域（`SurfaceRegion`）。
 
 ## 1. Titlebar（顶部标题栏）（常驻预算上限 ≤ 8，当前 6 项）
 
@@ -70,11 +70,10 @@
 | `status-review` | `workbench.open_review` | `review_flow` | `review_agent_changes` | 0 | `IntentionalAlias` (Also linked from RightInspector Agent section) | Workspace | Agent 审阅总览 |
 | `status-tasks` | `workbench.open_tasks` | `task_center` | `manage_tasks_and_health` | 0 | `Forbidden` | Workspace / SingleFile / QuickNote | 任务中心（唯一主入口） |
 
-## 8. ActiveOverlay（浮层与弹窗）（常驻预算上限 ≤ 6，当前 3 项）
+## 8. ActiveOverlay（浮层与弹窗）（常驻预算上限 ≤ 6，当前 2 项）
 
 | Key | Action ID | 作用域 | 业务路径 | 点击深度 | 重复策略 | 适用模式 | 说明 |
 | --- | --- | --- | --- | :---: | --- | --- | --- |
 | `quick-open-query` | `search.quick_open` | `active_overlay` | `unified_search` | 1 | `Forbidden` | Workspace | 统一快速打开与实时全文搜索（⌘P） |
 | `quick-open-tab-content` | `search.quick_open_fulltext` | `active_overlay` | `unified_search` | 1 | `Forbidden` | Workspace | 切换至「全文内容」筛选 |
-| `copilot-spotlight-overlay` | `ui.spotlight` | `active_overlay` | `review_agent_changes` | 0 | `Forbidden` | Workspace / SingleFile / QuickNote | Agent 可视化引导聚光环 |
 

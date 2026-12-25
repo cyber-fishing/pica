@@ -267,13 +267,7 @@ pub(crate) fn dispatch_command_effect(
                     |_, _, _| {},
                 );
             } else {
-                open_singleton_surface(
-                    state,
-                    window_key,
-                    ActiveSurface::Review,
-                    PaneTab::Review,
-                    false,
-                );
+                state.toast_info(window_key, crate::i18n::tr("review.empty"), tx);
             }
         }
         CommandEffect::OpenArtifacts if state.is_workspace_session(window_key) => {

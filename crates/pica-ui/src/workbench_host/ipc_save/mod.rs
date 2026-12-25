@@ -3,7 +3,6 @@
 mod cli_proposals;
 mod cli_router;
 mod cli_ui;
-mod cli_ui_copilot;
 mod inline_review;
 mod inline_review_flow;
 mod save_effects;
@@ -21,7 +20,6 @@ pub(crate) use self::cli_router::{
     handle_cli_command_tracked, handle_zero_redraw_probe, is_zero_redraw_probe_command,
     read_only_status_snapshot,
 };
-pub(crate) use self::cli_ui_copilot::execute_confirmed_copilot_action;
 pub(in crate::workbench_host) use self::inline_review::sync_windows_after_inline_review;
 pub(crate) use self::inline_review::{
     inline_review_decide_proposal_edit, inline_review_navigate, inline_review_set_mode_and_center,
@@ -39,10 +37,10 @@ pub(crate) use self::inline_review_flow::{
     inline_review_keep_hunks_and_advance, inline_review_resolve_conflict_and_advance,
     inline_review_revert_hunks_and_advance, inline_review_toggle_compare_expanded,
 };
+#[cfg(test)]
+pub(crate) use self::save_effects::drain_live_workspace_effects;
 pub(in crate::workbench_host) use self::save_effects::media_collect_completion_toast;
-pub(crate) use self::save_effects::{
-    drain_live_workspace_effects, open_backup_section, save_active_document_with_feedback,
-};
+pub(crate) use self::save_effects::{open_backup_section, save_active_document_with_feedback};
 
 pub(super) type CliResult = Result<serde_json::Value, (String, String)>;
 
@@ -97,7 +95,6 @@ pub(super) fn active_surface_slug(surface: &ActiveSurface) -> String {
         ActiveSurface::Resource(p) => format!("resource:{p}"),
         ActiveSurface::Problems => "problems".to_owned(),
         ActiveSurface::Tasks => "tasks".to_owned(),
-        ActiveSurface::Review => "review".to_owned(),
         ActiveSurface::Artifacts => "artifacts".to_owned(),
         ActiveSurface::Settings => "settings".to_owned(),
         ActiveSurface::SyntaxStudio => "syntax_studio".to_owned(),

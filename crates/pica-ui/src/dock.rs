@@ -47,8 +47,6 @@ pub(crate) enum PaneTab {
     Settings,
     /// Window-level singleton independent Syntax Studio page.
     SyntaxStudio,
-    /// Window-level singleton Agent Review Center (`agent_review` plugin).
-    Review,
     Tasks,
     /// Window-level singleton `#425` Artifact history & diff viewer.
     Artifacts,
@@ -75,7 +73,6 @@ impl PaneTab {
             Self::Settings => "page:settings".to_owned(),
             Self::SyntaxStudio => "page:syntax-studio".to_owned(),
             Self::Tasks => "page:tasks".to_owned(),
-            Self::Review => "page:review".to_owned(),
             Self::Artifacts => "page:artifacts".to_owned(),
             Self::Problems => "page:problems".to_owned(),
             Self::Folders => "page:folders".to_owned(),
@@ -340,7 +337,7 @@ impl WindowDock {
         self.layout.set_ratio_in(path.branches(), ratio, 0.15, 0.85);
     }
 
-    /// Opens a singleton window-level page (`Settings`/`Review`/`Problems`/`Folders`),
+    /// Opens a singleton window-level page (`Settings`/`Problems`/`Folders`),
     /// activating it in whichever pane already hosts it or opening in `active_pane`.
     pub(crate) fn open_singleton(&mut self, page: PaneTab) {
         if !page.is_singleton() {

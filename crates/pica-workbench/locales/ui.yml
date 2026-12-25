@@ -1227,48 +1227,6 @@ problems:
     zh-CN: "只读模式：切换到实时预览或源码模式以应用快速修复。"
 
 review:
-  recent_decisions:
-    en: "Recent decisions"
-    zh-CN: "最近的审批结果"
-  decision_accepted:
-    en: "Accepted"
-    zh-CN: "已接受"
-  decision_partial:
-    en: "Partially applied"
-    zh-CN: "已部分应用"
-  decision_rejected:
-    en: "Rejected"
-    zh-CN: "已拒绝"
-  decision_pending:
-    en: "Pending"
-    zh-CN: "待审"
-  decision_save_failed:
-    en: "Applied, could not save"
-    zh-CN: "已应用，保存失败"
-  decision_human:
-    en: "Decided by you"
-    zh-CN: "由本地用户审批"
-  decision_reviewer:
-    en: "Reviewer %{client} · %{id}"
-    zh-CN: "Reviewer %{client} · %{id}"
-  decision_author:
-    en: "Author %{author}"
-    zh-CN: "Author %{author}"
-  change_offset:
-    en: "Change %{edit} at byte %{offset}"
-    zh-CN: "第 %{edit} 处更改，字节 %{offset}"
-  show_in_document:
-    en: Show in document
-    zh-CN: 在文档中定位
-  ready:
-    en: "ready for review"
-    zh-CN: "可以审阅"
-  stale:
-    en: "stale · recreate this change"
-    zh-CN: "已过期 · 请重新创建此更改"
-  file_operation:
-    en: "file operation · rechecked on accept"
-    zh-CN: "文件操作 · 接受时会重新检查"
   accept:
     en: "Accept proposal"
     zh-CN: "接受整份提案"
@@ -1437,108 +1395,12 @@ review:
   empty:
     en: "No Agent changes are waiting for review."
     zh-CN: "没有等待审阅的 Agent 更改。"
-  eyebrow:
-    en: "WORKSPACE · REVIEW"
-    zh-CN: "工作区 · 审阅"
-  empty_hint:
-    en: "When an AI agent proposes edits through Pica CLI, diffs, risk tags, and accept/reject controls appear here."
-    zh-CN: "当 AI Agent 通过 Pica CLI 提交改写提案时，文件差异、风险提示与审阅操作会汇总在这里。"
-  pending_counter:
-    en: "%{count} pending"
-    zh-CN: "%{count} 待审阅"
-  page_description:
-    en: "Select a proposal, inspect every diff page, then accept or reject it. Stale or incompletely reviewed changes cannot be accepted."
-    zh-CN: "选择提案并逐页检查完整差异后再接受或拒绝。已过期或未完整审阅的更改不能被接受。"
-  client_kind:
-    en: "%{client} · %{kind}"
-    zh-CN: "%{client} · %{kind}"
-  files_edits:
-    en: "%{files} files · %{edits} edits"
-    zh-CN: "%{files} 个文件 · %{edits} 处编辑"
-  paths:
-    en: "Paths: %{paths}"
-    zh-CN: "路径：%{paths}"
-  plan_hash:
-    en: "Plan: %{hash}"
-    zh-CN: "计划哈希：%{hash}"
   previous:
     en: "Previous"
     zh-CN: "上一页"
   next:
     en: "Next"
     zh-CN: "下一页"
-  page:
-    en: "Page %{page}"
-    zh-CN: "第 %{page} 页"
-  incomplete:
-    en: "Review every page sequentially before accepting."
-    zh-CN: "请按顺序审阅到最后一页后再接受。"
-  stale_reason:
-    en: "This proposal is stale. Recreate it from the current revision before accepting."
-    zh-CN: "此提案已过期。请基于当前修订重新创建后再接受。"
-  navigation_stale:
-    en: "This hunk belongs to an older revision. Its historical offsets are not highlighted as current text; recreate the proposal to navigate it."
-    zh-CN: "此差异属于旧修订，不会把历史偏移当作当前正文高亮；请重新创建提案后再定位。"
-  rename_partial:
-    en: "Moved, but %{failed} of %{total} link updates failed: %{paths}. The rest is queued for review again."
-    zh-CN: "已移动，但 %{total} 个链接更新中有 %{failed} 个失败：%{paths}。其余更新已重新加入审阅队列。"
-  rename_skipped:
-    en: "Links in unreadable files are not updated: %{paths}"
-    zh-CN: "无法读取的文件中的链接不会更新：%{paths}"
-  continuation:
-    en: "Continuation of edit #%{edit}"
-    zh-CN: "编辑 #%{edit} 的续页"
-  original_chunk:
-    en: "Original bytes %{start}..%{end} · %{state}"
-    zh-CN: "原文字节 %{start}..%{end} · %{state}"
-  replacement_chunk:
-    en: "Replacement bytes %{start}..%{end} · %{state}"
-    zh-CN: "替换文字节 %{start}..%{end} · %{state}"
-  complete:
-    en: "complete"
-    zh-CN: "完整"
-  continues:
-    en: "continues on a following page"
-    zh-CN: "在后续页面继续"
-  risk_high:
-    en: "High risk"
-    zh-CN: "高风险"
-  risk_medium:
-    en: "Medium risk"
-    zh-CN: "中风险"
-  verdict_approved:
-    en: "Reviewed"
-    zh-CN: "已审阅"
-  verdict_dismissed:
-    en: "Dismissed"
-    zh-CN: "已忽略"
-  verdict_invalidated:
-    en: "Changed since review"
-    zh-CN: "内容已变更，需重审"
-  mark_reviewed:
-    en: "Mark reviewed"
-    zh-CN: "标记已审"
-  mark_dismissed:
-    en: "Dismiss"
-    zh-CN: "忽略"
-  viewport_read_progress:
-    en: "Read %{read}/%{total} diff blocks (%{percent}%)"
-    zh-CN: "已读 %{read}/%{total} 处变更块 (%{percent}%)"
-  viewport_read_complete:
-    en: "All %{total} diff blocks viewed (100%)"
-    zh-CN: "全部 %{total} 处变更块已完整阅读 (100%)"
-  rereview_queue_title:
-    en: "Queued re-reviews"
-    zh-CN: "待重审文档"
-  rereview_open_doc:
-    en: "Open document"
-    zh-CN: "打开文档"
-  rereview_remove:
-    en: "Remove"
-    zh-CN: "移除"
-  rereview_queued_notice:
-    en: "Queued %{path} for re-review"
-    zh-CN: "已将 %{path} 加入重审队列"
 
 status:
   position:
@@ -3902,9 +3764,6 @@ git:
   cancelled:
     en: "Cancelled"
     zh-CN: "已取消"
-  diff_empty:
-    en: "No textual changes to show"
-    zh-CN: "没有可显示的文本差异"
   err_busy:
     en: "Another Git operation is already running."
     zh-CN: "另一个 Git 操作正在运行。"
@@ -5310,18 +5169,6 @@ workbench:
   new_note:
     en: "Create a note"
     zh-CN: "新建笔记"
-  tech:
-    en: "Technical details"
-    zh-CN: "技术详情"
-  insert:
-    en: "Insertion"
-    zh-CN: "插入"
-  delete:
-    en: "Deletion"
-    zh-CN: "删除"
-  replace:
-    en: "Replacement"
-    zh-CN: "替换"
   pending:
     en: "%{count} pending review"
     zh-CN: "%{count} 项待审"
@@ -6826,9 +6673,6 @@ artifacts:
   restore:
     en: "Restore v%{version}"
     zh-CN: "恢复至 v%{version}"
-  assign_rereview:
-    en: "Assign re-review"
-    zh-CN: "指派重审"
   open_file:
     en: "Open file"
     zh-CN: "打开文件"
@@ -7067,26 +6911,5 @@ plugins_runtime:
   plugin_button_triggered:
     en: "Plugin action '%{action}' invoked"
     zh-CN: "已触发插件操作「%{action}」"
-
-copilot:
-  guide_mode:
-    en: "Guide"
-    zh-CN: "引导"
-  step_mode:
-    en: "Auto-Step"
-    zh-CN: "演示执行"
-  confirm_mode:
-    en: "Confirm Action"
-    zh-CN: "确认执行"
-  confirm_btn:
-    en: "Allow & Run"
-    zh-CN: "确认并执行"
-  dismiss_btn:
-    en: "Dismiss"
-    zh-CN: "关闭"
-  esc_hint:
-    en: "Press Esc to dismiss"
-    zh-CN: "按 Esc 随时取消"
-
 
 

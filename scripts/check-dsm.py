@@ -69,7 +69,6 @@ LAYERS: tuple[tuple[str, tuple[str, ...]], ...] = (
             "commands",
             "comments_panel",
             "comparison",
-            "copilot_spotlight",
             "custom_syntax",
             "definitions",
             "document_location",
@@ -93,7 +92,6 @@ LAYERS: tuple[tuple[str, tuple[str, ...]], ...] = (
             "publish_panel",
             "quick_open",
             "resource_viewer",
-            "review",
             "rich_islands",
             "search_host",
             "section_fold",
@@ -132,7 +130,6 @@ LAYERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     (
         "L4_workbench_views_and_routing",
         (
-            "component_gallery",
             "input",
             "self_test",
             "view",

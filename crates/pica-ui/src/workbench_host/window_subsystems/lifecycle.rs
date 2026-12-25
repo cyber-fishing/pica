@@ -37,7 +37,6 @@ use crate::plugins::PluginTransition;
 use crate::problems::ProblemsState;
 use crate::publish_panel::{PublishSidebarState, PublishWizardState};
 use crate::quick_open::QuickOpen;
-use crate::review::ReviewState;
 use crate::rich_islands::mermaid::MermaidZoomMap;
 use crate::rich_islands::table::TableMenuState;
 use crate::sidecar_host::SidecarHost;
@@ -98,9 +97,6 @@ impl WindowSubsystems {
 
         let mut problems = ProblemsState::new();
         problems.set_enabled(is_workspace && settings.plugins.enabled(plugin_ids::MARKDOWN_CHECKS));
-
-        let mut review = ReviewState::new();
-        review.set_enabled(is_workspace && settings.plugins.enabled(plugin_ids::AGENT_REVIEW));
 
         let sync_panel = SyncPanelState::new(&root, isolated || !is_workspace);
 
@@ -169,7 +165,6 @@ impl WindowSubsystems {
             pdf_tabs: BTreeMap::new(),
             resource_tabs: BTreeMap::new(),
             problems,
-            review,
             artifacts,
             sync_panel,
             publish_sidebar,
@@ -297,7 +292,6 @@ impl WindowSubsystems {
             plugin_approval_modal: None,
             last_plugin_panel_doc_sig: None,
             pending_plain_paste: false,
-            copilot_spotlight: None,
         })
     }
 
@@ -379,7 +373,6 @@ impl WindowSubsystems {
             self.quick_open => install_waker,
             self.folder_browser => install_waker,
             self.problems => install_waker,
-            self.review => install_waker,
             self.artifacts => install_waker,
             self.sync_panel => install_waker,
             self.publish_sidebar => set_waker,
@@ -411,10 +404,6 @@ impl WindowSubsystems {
         self.folder_browser.set_visible(folder_visible);
         let problems_visible = self.active_surface == ActiveSurface::Problems;
         self.problems.set_visible(problems_visible, workspace);
-        self.review.set_visible(
-            self.active_surface == ActiveSurface::Review,
-            workspace.mcp_mut(),
-        );
         self.tasks
             .set_page_visible(self.active_surface == ActiveSurface::Tasks);
         let artifacts_visible = self.active_surface == ActiveSurface::Artifacts;
@@ -493,14 +482,6 @@ impl WindowSubsystems {
             if allow {
                 self.problems.recompute_active_rows(workspace);
             }
-        }
-        if transition.is_disabled(plugin_ids::AGENT_REVIEW) {
-            self.review.stop_review();
-            if self.active_surface == ActiveSurface::Review {
-                self.active_surface = ActiveSurface::Document;
-            }
-        } else if transition.is_enabled(plugin_ids::AGENT_REVIEW) {
-            self.review.set_enabled(self.session_mode.is_workspace());
         }
         if transition.is_disabled(plugin_ids::DOCUMENT_EXPORT) {
             self.export_panel.retire();

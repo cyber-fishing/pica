@@ -4,12 +4,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use pica_editor::ProjectionPolicy;
-use pica_settings::McpWriteMode;
-use pica_workbench::ui_mirror::{CANONICAL_UI_MIRROR, lookup_control_by_key};
+use pica_workbench::ui_mirror::lookup_control_by_key;
 use rune::Key;
-use serde_json::json;
 
-use crate::copilot_spotlight::COPILOT_SPOTLIGHT_KEY;
 use crate::layout_audit::control_hygiene::compute_fitts_metrics;
 use crate::layout_audit::{audit_runtime, key_of};
 use crate::quick_open::{QuickOpenAction, QuickOpenTab};
@@ -17,9 +14,7 @@ use crate::starter_guide::INTERACTIVE_STARTER_GUIDE_FILENAME;
 use crate::state::{MAIN_WINDOW_KEY, build_state_graph_status_json};
 use crate::syntax_studio::RuleProvenance;
 use crate::test_support::{FRAME_DT, TestRuntime, TestWorkbench};
-use crate::workbench_host::{
-    ActiveSurface, SidebarTab, handle_cli_command, is_zero_redraw_probe_command,
-};
+use crate::workbench_host::{ActiveSurface, SidebarTab};
 
 fn center_of_key(rt: &TestRuntime, key: &str) -> [f32; 2] {
     let els = rt.elements();
@@ -42,27 +37,6 @@ fn click_real_rect(rt: &mut TestRuntime, key: &str) {
     rt.pointer_up(x, y);
     rt.frame(FRAME_DT);
     rt.settle();
-}
-
-fn run_cli(
-    rt: &mut TestRuntime,
-    cmd: &str,
-    args: serde_json::Value,
-) -> Result<serde_json::Value, (String, String)> {
-    let mut out = None;
-    rt.with_tx(|s, tx| {
-        out = Some(handle_cli_command(
-            s,
-            MAIN_WINDOW_KEY,
-            None,
-            cmd,
-            args,
-            Some("agent"),
-            None,
-            tx,
-        ));
-    });
-    out.unwrap()
 }
 
 #[test]
@@ -543,123 +517,4 @@ fn m2_5_starter_guide_and_m2_4_deidentified_80_20_telemetry() {
         !serialized.contains("Pica-Starter-Guide.md"),
         "de-identified path telemetry must never contain filenames or paths"
     );
-}
-
-#[test]
-fn m3_copilot_targets_spotlight_act_and_read_only_guardrail() {
-    let mut rt = TestWorkbench::new()
-        .unwatched()
-        .with_file("notes/copilot.md", "# Co-Pilot\n\nBody.\n")
-        .open_markdown("notes/copilot.md")
-        .live()
-        .boot_strict((1280.0, 820.0), false);
-
-    // 1. `ui_targets` is a strict zero-redraw probe returning mirrored targets.
-    assert!(is_zero_redraw_probe_command("ui_targets"));
-    let targets = run_cli(&mut rt, "ui_targets", json!({})).unwrap();
-    assert_eq!(
-        targets["total"].as_u64().unwrap() as usize,
-        CANONICAL_UI_MIRROR.len()
-    );
-    let status_bar_only =
-        run_cli(&mut rt, "ui_targets", json!({ "region": "status_bar" })).unwrap();
-    assert!(status_bar_only["total"].as_u64().unwrap() >= 3);
-
-    // 2. `ui_spotlight` in `guide` mode mounts overlay and Esc dismisses it.
-    let spot = run_cli(
-        &mut rt,
-        "ui_spotlight",
-        json!({
-            "target": "search.quick_open",
-            "mode": "guide",
-            "message": "Try Cmd+P unified search",
-        }),
-    )
-    .unwrap();
-    assert_eq!(spot["spotlight_active"], json!(true));
-    rt.settle();
-    assert!(rt.has_key(COPILOT_SPOTLIGHT_KEY));
-    audit_runtime(&rt).assert_clean("m3-copilot-spotlight-guide");
-
-    rt.press_key(Key::Escape);
-    rt.settle();
-    assert!(!rt.has_key(COPILOT_SPOTLIGHT_KEY));
-
-    // 3. `ui_act` in `step` mode executes & records into TransitionTrace telemetry.
-    let act_step = run_cli(
-        &mut rt,
-        "ui_act",
-        json!({
-            "target": "workbench.open_tasks",
-            "visual": true,
-            "mode": "step",
-            "message": "Opening Task Center",
-        }),
-    )
-    .unwrap();
-    assert_eq!(act_step["executed"], json!(true));
-    assert_eq!(
-        rt.state.windows[MAIN_WINDOW_KEY].sub.active_surface,
-        ActiveSurface::Tasks
-    );
-    let telemetry = rt.state.windows[MAIN_WINDOW_KEY]
-        .graph_trace
-        .path_telemetry();
-    assert!(
-        telemetry
-            .get("workbench.open_tasks")
-            .is_some_and(|c| c.hit_count >= 1),
-        "ui_act must feed de-identified TransitionTrace path telemetry"
-    );
-    rt.settle();
-    audit_runtime(&rt).assert_clean("m3-copilot-act-step");
-
-    // 4. `ui_act` in `confirm` mode waits for human click on `copilot-spotlight-confirm`.
-    let act_confirm = run_cli(
-        &mut rt,
-        "ui_act",
-        json!({
-            "target": "sidebar.search",
-            "visual": true,
-            "mode": "confirm",
-            "message": "Switch sidebar to Search?",
-        }),
-    )
-    .unwrap();
-    assert_eq!(act_confirm["executed"], json!(false));
-    assert_eq!(act_confirm["awaiting_confirmation"], json!(true));
-    rt.settle();
-    assert!(rt.has_key("copilot-spotlight-confirm"));
-    audit_runtime(&rt).assert_clean("m3-copilot-act-confirm");
-    click_real_rect(&mut rt, "copilot-spotlight-confirm");
-    assert_eq!(
-        rt.state.windows[MAIN_WINDOW_KEY].sub.sidebar_tab,
-        SidebarTab::Search
-    );
-    assert!(!rt.has_key(COPILOT_SPOTLIGHT_KEY));
-
-    // 5. `agent_read_only` safety lock blocks mutating `ui_act` and logs Denied telemetry.
-    rt.with_tx(|s, _| {
-        s.windows
-            .get_mut(MAIN_WINDOW_KEY)
-            .unwrap()
-            .settings_panel
-            .set_mcp_write_mode(McpWriteMode::ReadOnly);
-    });
-    let denied = run_cli(
-        &mut rt,
-        "ui_act",
-        json!({
-            "target": "files.new_note",
-            "mode": "step",
-        }),
-    );
-    assert!(denied.is_err());
-    assert_eq!(denied.unwrap_err().0, "read_only");
-    let denied_counter = rt.state.windows[MAIN_WINDOW_KEY]
-        .graph_trace
-        .path_telemetry()
-        .get("files.new_note")
-        .unwrap();
-    assert!(denied_counter.abandon_count >= 1);
 }

@@ -42,10 +42,9 @@ impl WindowState {
             ActiveSurface::FolderBrowser => G1Node::WorkspaceFolderBrowser,
             ActiveSurface::Pdf(_) => G1Node::WorkspacePdf,
             ActiveSurface::Resource(_) => G1Node::WorkspaceResource,
-            ActiveSurface::Problems
-            | ActiveSurface::Review
-            | ActiveSurface::Tasks
-            | ActiveSurface::Artifacts => G1Node::WorkspaceUtility,
+            ActiveSurface::Problems | ActiveSurface::Tasks | ActiveSurface::Artifacts => {
+                G1Node::WorkspaceUtility
+            }
             ActiveSurface::Settings => G1Node::WorkspaceSettings,
             ActiveSurface::SyntaxStudio => G1Node::WorkspaceSyntaxStudio,
         }

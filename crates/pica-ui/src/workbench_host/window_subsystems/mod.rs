@@ -45,7 +45,6 @@ use crate::problems::ProblemsState;
 use crate::publish_panel::{PublishSidebarState, PublishWizardState};
 use crate::quick_open::QuickOpen;
 use crate::resource_viewer::ResourceTabState;
-use crate::review::ReviewState;
 use crate::rich_islands::media::{MediaRequest, MediaViewports};
 use crate::rich_islands::mermaid::MermaidZoomMap;
 use crate::rich_islands::table::TableMenuState;
@@ -95,8 +94,6 @@ pub(crate) struct WindowSubsystems {
     pub(crate) resource_tabs: BTreeMap<(PaneSlotId, WorkspacePath), ResourceTabState>,
     /// Workspace Problems & QuickFix page.
     pub(crate) problems: ProblemsState,
-    /// Agent Review Center page.
-    pub(crate) review: ReviewState,
     /// `#425` Artifact revision history, diff & restore panel.
     pub(crate) artifacts: ArtifactPanelState,
     /// Content-addressed Backup & Sync sidebar panel (`pica-sync`).
@@ -329,6 +326,4 @@ pub(crate) struct WindowSubsystems {
     pub(crate) last_plugin_panel_doc_sig: Option<(DocumentId, u64)>,
     /// One-shot flag requesting verbatim plain-text paste (`Mod+Shift+V`) on the next clipboard callback.
     pub(crate) pending_plain_paste: bool,
-    /// Active Agent Visual Co-Pilot spotlight callout (#598 M3).
-    pub(crate) copilot_spotlight: Option<crate::copilot_spotlight::CoPilotSpotlightState>,
 }

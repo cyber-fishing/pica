@@ -6,18 +6,20 @@
 //! merge conflicts transition G5 into `CollisionAlertActive` (and render in the
 //! unified in-editor conflict cards).
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
+#[cfg(test)]
 use pica_mcp::AgentTouch;
+#[cfg(test)]
 use pica_workbench::review_engine::{
     AgentAttribution, CollisionAlertSummary, detect_workspace_collisions, normalize_workspace_path,
 };
 
 /// Passive touch-only collision alerts auto-dismiss from legacy proposal views
 /// after this duration.
+#[cfg(test)]
 pub(crate) const PASSIVE_COLLISION_DISPLAY_TTL_MS: u64 = 15_000;
 
 /// Evaluated collision alert with deterministic expiry and occurrence identity.
+#[cfg(test)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ActiveCollisionAlert {
     /// Formatted collision summary (EN/ZH copy, peers, severity).
@@ -27,7 +29,6 @@ pub(crate) struct ActiveCollisionAlert {
     pub fingerprint: String,
     /// Wall-clock epoch timestamp (ms) when this alert naturally expires (`None` while held
     /// open by unresolved multi-agent inline-review hunks).
-    #[cfg(test)]
     pub expires_at_ms: Option<u64>,
 }
 
@@ -57,14 +58,6 @@ impl CollisionUiState {
     }
 }
 
-/// Returns current wall-clock Unix epoch time in milliseconds.
-#[must_use]
-pub(crate) fn current_epoch_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
-
 /// Deterministic collision helper using explicit `now_ms` and `window_ms`
 /// (without passive display TTL clamping).
 #[cfg(test)]
@@ -89,6 +82,7 @@ pub(crate) fn collision_alert_for_doc_at(
 
 /// Evaluates a collision alert for `doc_path` at `now_ms` with explicit detection window
 /// `window_ms` and optional UI passive-display TTL `passive_display_ttl_ms`.
+#[cfg(test)]
 #[must_use]
 pub(crate) fn evaluate_collision_alert_at(
     doc_path: &str,

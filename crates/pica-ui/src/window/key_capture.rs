@@ -90,17 +90,6 @@ pub(super) fn command_key_capture(
     // 0. Keyboard navigation & Escape dismissal for lightweight popovers / modals.
     if !event.mods.cmd && !event.mods.ctrl && !event.mods.alt && !event.mods.logo {
         if matches!(event.key, Key::Escape)
-            && state
-                .windows
-                .get(&key)
-                .is_some_and(|w| w.sub.copilot_spotlight.is_some())
-        {
-            state.with_window_mut(&key, |w| {
-                w.sub.copilot_spotlight = None;
-            });
-            return true;
-        }
-        if matches!(event.key, Key::Escape)
             && state.windows.get(&key).is_some_and(|w| {
                 w.syntax_studio.is_open()
                     && !w.palette.is_open()

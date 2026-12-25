@@ -36,7 +36,6 @@ pub(crate) fn tool_tab(surface: &ActiveSurface) -> bool {
     matches!(
         surface,
         ActiveSurface::Tasks
-            | ActiveSurface::Review
             | ActiveSurface::Artifacts
             | ActiveSurface::Problems
             | ActiveSurface::FolderBrowser

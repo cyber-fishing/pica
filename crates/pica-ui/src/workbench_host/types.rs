@@ -59,8 +59,6 @@ pub(crate) enum ActiveSurface {
     Resource(WorkspacePath),
     /// Workspace Problems & QuickFix page (`problems`).
     Problems,
-    /// Agent Review Center page (`review`).
-    Review,
     Tasks,
     /// `#425` Artifact revision history, diff & restore viewer (`artifact_panel`).
     Artifacts,

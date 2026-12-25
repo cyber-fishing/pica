@@ -302,8 +302,7 @@ fn render_artifact_detail<S: 'static>(
         return col().grow(1.0).min_w(0.0).min_h(0.0);
     };
     let selected_ver = panel.selected_version.unwrap_or(history.record.version);
-    let (cmp_cmd, mode_cmd, wrap_cmd, open_cmd, rereview_cmd, restore_cmd) = (
-        on_command.clone(),
+    let (cmp_cmd, mode_cmd, wrap_cmd, open_cmd, restore_cmd) = (
         on_command.clone(),
         on_command.clone(),
         on_command.clone(),
@@ -428,13 +427,6 @@ fn render_artifact_detail<S: 'static>(
         kit,
         move |s: &mut S, tx| open_cmd(s, ArtifactCommand::OpenTargetFile, tx),
     );
-    let rereview_btn = small_btn(
-        tr("artifacts.assign_rereview"),
-        ButtonVariant::Outline,
-        "artifact-assign-rereview",
-        kit,
-        move |s: &mut S, tx| rereview_cmd(s, ArtifactCommand::AssignRereview, tx),
-    );
     let restore_btn = small_btn(
         tr_fmt!("artifacts.restore", version => selected_ver),
         ButtonVariant::Contrast,
@@ -446,7 +438,6 @@ fn render_artifact_detail<S: 'static>(
         wrap_row(8.0)
             .child(open_btn)
             .child(spacer())
-            .child(rereview_btn)
             .child(restore_btn),
     );
     col()

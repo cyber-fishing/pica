@@ -34,8 +34,6 @@ pub(crate) struct PluginTransition {
     pub stop_media_players: bool,
     /// Whether PDF tabs should be closed.
     pub close_pdf_tabs: bool,
-    /// Whether the Agent Review page and live annotations should be closed.
-    pub close_review_page: bool,
     /// Whether the Problems page and diagnostic scans should be closed.
     pub close_problems_page: bool,
     /// Whether sidebar panels owned by disabled plugins need fallback to Files.
@@ -61,7 +59,6 @@ impl PluginTransition {
                     ids::MERMAID => out.clear_mermaid_cache = true,
                     ids::MEDIA_PREVIEW | ids::NOTE_MEDIA => out.stop_media_players = true,
                     ids::PDF_READER => out.close_pdf_tabs = true,
-                    ids::AGENT_REVIEW => out.close_review_page = true,
                     ids::MARKDOWN_CHECKS => out.close_problems_page = true,
                     _ => {}
                 }
@@ -300,7 +297,6 @@ mod tests {
         let diff = PluginTransition::compute(&before, &after);
         assert!(diff.close_pdf_tabs);
         assert!(diff.close_problems_page);
-        assert!(diff.close_review_page);
         assert!(diff.fallback_sidebar);
         assert!(!diff.clear_math_cache);
     }

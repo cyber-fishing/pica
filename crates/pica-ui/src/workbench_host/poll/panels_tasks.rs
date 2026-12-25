@@ -6,7 +6,6 @@ use super::super::{
 };
 #[allow(unused_imports)]
 use super::{saves_recovery::*, system::*, workspace::*, *};
-use crate::review::ReviewAction;
 
 pub(super) fn poll_caret_blink_and_surface_sync(
     ctx: &mut WindowCtx<'_>,
@@ -289,15 +288,6 @@ pub(super) fn poll_panels_exports_and_tasks(
     changed |= ctx.window.sub.folder_browser.poll();
     changed |= ctx.window.sub.problems.poll(ctx.workspace);
     changed |= ctx.window.sub.artifacts.poll();
-    let review_actions = ctx.window.sub.review.poll(ctx.workspace.mcp_mut());
-    if !review_actions.is_empty() {
-        changed = true;
-        for action in review_actions {
-            if let ReviewAction::Notice(msg) = action {
-                push_simple_toast(&mut deferred.toasts, ToastSeverity::Info, msg);
-            }
-        }
-    }
 
     let (sync_changed, sync_actions) = ctx.window.sub.sync_panel.poll();
     changed |= sync_changed;
