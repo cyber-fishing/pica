@@ -18,8 +18,7 @@ use serde::Deserialize;
 use crate::transport;
 
 /// The only metadata endpoint the built-in checker contacts.
-pub const LATEST_RELEASE_URL: &str =
-    "https://api.github.com/repos/isitlive/pica/releases/latest";
+pub const LATEST_RELEASE_URL: &str = "https://api.github.com/repos/isitlive/pica/releases/latest";
 /// The repository release page a result may link to.
 pub const RELEASES_URL: &str = "https://github.com/isitlive/pica/releases";
 /// Official bilingual documentation website hosted on GitHub Pages.
