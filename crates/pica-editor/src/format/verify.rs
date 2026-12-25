@@ -190,7 +190,10 @@ fn fingerprint_blocks(
                         continue;
                     }
                     entries.push(Entry::Open(kind));
-                    if kind == SyntaxKind::FencedCodeBlock {
+                    if matches!(
+                        kind,
+                        SyntaxKind::FencedCodeBlock | SyntaxKind::IndentedCodeBlock
+                    ) {
                         entries.push(Entry::CodeText(code_block_text(text, &node)));
                     }
                     stack.push(Work::Close);

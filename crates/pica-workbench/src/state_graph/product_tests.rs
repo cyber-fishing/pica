@@ -115,7 +115,7 @@ fn layer2_multi_seed_20k_step_coverage_guided_product_walk_proves_cross_graph_la
     let mut legal_steps = 0usize;
 
     for seed in [0x573_0001u64, 0x573_0002u64, 0x573_0003u64, 0x573_0004u64] {
-        let mut rng = DeterministicRng::new(seed);
+        let mut rng = DeterministicRng::new(seed ^ env_seed_salt());
         let mut state = ProductState::default();
         let mut trace = TransitionTrace::default();
 
@@ -394,4 +394,17 @@ fn layer4_delta_debugging_shrinker_minimizes_noisy_240_step_failure_to_exact_tri
     assert!(reproduces(&trace));
     let minimal = shrink_minimal(&trace, 200, reproduces);
     assert_eq!(minimal, vec![Op::Arm, Op::Mutate, Op::Crash]);
+}
+
+fn env_seed_salt() -> u64 {
+    std::env::var("PICA_SEED")
+        .ok()
+        .and_then(|s| {
+            let t = s.trim();
+            t.strip_prefix("0x")
+                .or_else(|| t.strip_prefix("0X"))
+                .and_then(|h| u64::from_str_radix(h, 16).ok())
+                .or_else(|| t.parse::<u64>().ok())
+        })
+        .unwrap_or(0)
 }

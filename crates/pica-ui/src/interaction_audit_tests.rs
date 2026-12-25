@@ -428,6 +428,19 @@ fn format_trace(seed: u64, steps: usize, trace: &[String]) -> String {
     )
 }
 
+fn env_seed_salt() -> u64 {
+    std::env::var("PICA_SEED")
+        .ok()
+        .and_then(|s| {
+            let t = s.trim();
+            t.strip_prefix("0x")
+                .or_else(|| t.strip_prefix("0X"))
+                .and_then(|h| u64::from_str_radix(h, 16).ok())
+                .or_else(|| t.parse::<u64>().ok())
+        })
+        .unwrap_or(0)
+}
+
 fn run_fuzz_seed(seed: u64, steps: usize) {
     let mut rng = SplitMix64::new(seed);
     let mut rt = boot_fuzz_workbench();
@@ -443,7 +456,7 @@ fn run_fuzz_seed(seed: u64, steps: usize) {
 
     for step in 0..steps {
         let (vw, vh) = rt.viewport();
-        let action = rng.range(100);
+        let action = rng.range(112);
         let desc = match action {
             // 0..18: Click inside document viewport
             0..=17 => {
@@ -651,9 +664,29 @@ fn run_fuzz_seed(seed: u64, steps: usize) {
                 format!("#{step} ime_cycle")
             }
             // 98..100: Advance virtual clock
-            _ => {
+            98..=99 => {
                 rt.frame(0.25);
                 format!("#{step} advance_clock(0.25s)")
+            }
+            // 100..104: Copy current selection (selecting a slice if empty)
+            100..=103 => {
+                rt.press(cmd_shift_key('l'));
+                rt.press(cmd_key('c'));
+                format!("#{step} clipboard_copy")
+            }
+            // 104..108: Cut and immediately paste back in place
+            104..=107 => {
+                rt.press(cmd_key('x'));
+                rt.press(cmd_key('v'));
+                format!("#{step} clipboard_cut_paste")
+            }
+            // 108..112: Format active document
+            _ => {
+                rt.with_tx(|s, tx| {
+                    let _ =
+                        crate::commands::execute(s, tx, crate::commands::CommandId::FormatDocument);
+                });
+                format!("#{step} format_document")
             }
         };
         trace.push(desc);
@@ -806,14 +839,16 @@ fn idle_unfocused_window_reaches_settled_with_zero_busy_wakes() {
 #[test]
 fn fuzz_deterministic_12_seeds_workbench_invariants() {
     let _locale = crate::i18n::lock_global_locale_for_test();
+    let salt = env_seed_salt();
     for seed in 1..=12_u64 {
-        run_fuzz_seed(seed, 100);
+        run_fuzz_seed(seed ^ salt, 100);
     }
 }
 
 #[test]
 #[ignore = "nightly deep fuzz; configure with PICA_FUZZ_SEEDS and PICA_FUZZ_STEPS"]
 fn fuzz_deep_nightly() {
+    let salt = env_seed_salt();
     let seeds: u64 = std::env::var("PICA_FUZZ_SEEDS")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -823,7 +858,10 @@ fn fuzz_deep_nightly() {
         .and_then(|v| v.parse().ok())
         .unwrap_or(400);
     for seed in 1..=seeds {
-        run_fuzz_seed(seed.wrapping_mul(0x517C_C1B7_2722_0A95) ^ seed, steps);
+        run_fuzz_seed(
+            (seed.wrapping_mul(0x517C_C1B7_2722_0A95) ^ seed) ^ salt,
+            steps,
+        );
     }
 }
 

@@ -141,6 +141,10 @@ fn normalize_quote_prefix_node(sink: &mut Sink<'_>, prefix: &RedNode) {
         .text()
         .slice(range.end..sink.text().end().min(range.end + 5));
     let extra_spaces = tail.bytes().take_while(|&b| b == b' ').count();
+    if extra_spaces >= 4 {
+        // Keep >= 4 spaces after `>` intact (indented code inside blockquote).
+        return;
+    }
     let after_extra = tail.as_bytes().get(extra_spaces).copied();
     let extra_is_line_end = after_extra.is_none() || matches!(after_extra, Some(b'\n' | b'\r'));
     let starts_fence_after_spaces = {
@@ -185,8 +189,9 @@ fn normalize_quote_prefix_node(sink: &mut Sink<'_>, prefix: &RedNode) {
             }
             let spaces = i - sp_start;
             let at_end = i == bytes.len();
-            if at_end && followed_by_eol_or_eof {
-                // Empty quoted blank line `>` stays free of trailing space.
+            if at_end && (followed_by_eol_or_eof || after.starts_with(' ')) {
+                // Empty quoted blank line `>` stays free of trailing space, and
+                // we never double a space that already sits past `full_range`.
             } else if spaces <= 3 {
                 normalized.push(' ');
             } else {

@@ -26,7 +26,7 @@ struct Rng(u64);
 
 impl Rng {
     fn new(seed: u64) -> Self {
-        Self(seed ^ 0x4D44_C570_2026_0001)
+        Self((seed ^ 0x4D44_C570_2026_0001) ^ env_seed_salt())
     }
 
     fn next_u64(&mut self) -> u64 {
@@ -429,4 +429,17 @@ fn multi_seed_incremental_cst_glossary_custom_syntax_and_lint_fuzzer() {
                 .collect();
         }
     }
+}
+
+fn env_seed_salt() -> u64 {
+    std::env::var("PICA_SEED")
+        .ok()
+        .and_then(|s| {
+            let t = s.trim();
+            t.strip_prefix("0x")
+                .or_else(|| t.strip_prefix("0X"))
+                .and_then(|h| u64::from_str_radix(h, 16).ok())
+                .or_else(|| t.parse::<u64>().ok())
+        })
+        .unwrap_or(0)
 }

@@ -34,8 +34,8 @@ const REUSABLE_CONTENTS: [&str; 4] = [
 struct SplitMix64(u64);
 
 impl SplitMix64 {
-    const fn new(seed: u64) -> Self {
-        Self(seed)
+    fn new(seed: u64) -> Self {
+        Self((seed) ^ env_seed_salt())
     }
 
     fn next_u64(&mut self) -> u64 {
@@ -635,4 +635,17 @@ fn regression_ddmin_repros_same_second_conflict_and_peer_gc_stale_cache() {
         ],
     )
     .expect("reverting to a peer-GC-pruned blob must re-upload instead of poisoning snapshots");
+}
+
+fn env_seed_salt() -> u64 {
+    std::env::var("PICA_SEED")
+        .ok()
+        .and_then(|s| {
+            let t = s.trim();
+            t.strip_prefix("0x")
+                .or_else(|| t.strip_prefix("0X"))
+                .and_then(|h| u64::from_str_radix(h, 16).ok())
+                .or_else(|| t.parse::<u64>().ok())
+        })
+        .unwrap_or(0)
 }

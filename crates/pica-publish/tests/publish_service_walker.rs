@@ -75,7 +75,7 @@ struct Rng(u64);
 
 impl Rng {
     fn new(seed: u64) -> Self {
-        Self(seed ^ 0x9E37_79B9_7F4A_7C15)
+        Self((seed ^ 0x9E37_79B9_7F4A_7C15) ^ env_seed_salt())
     }
 
     fn next_u64(&mut self) -> u64 {
@@ -831,4 +831,17 @@ fn concurrent_state_store_chaos_walker() {
             "pinned target for thread {tid} was lost under concurrency"
         );
     }
+}
+
+fn env_seed_salt() -> u64 {
+    std::env::var("PICA_SEED")
+        .ok()
+        .and_then(|s| {
+            let t = s.trim();
+            t.strip_prefix("0x")
+                .or_else(|| t.strip_prefix("0X"))
+                .and_then(|h| u64::from_str_radix(h, 16).ok())
+                .or_else(|| t.parse::<u64>().ok())
+        })
+        .unwrap_or(0)
 }
