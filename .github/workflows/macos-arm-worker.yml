@@ -1,0 +1,173 @@
+name: macOS ARM64 worker
+
+run-name: "macOS ARM64 worker (${{ inputs.mode }}) [${{ inputs.correlation_id }}]"
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Worker mode: ci, release, or canary"
+        type: choice
+        required: true
+        options:
+          - ci
+          - release
+          - canary
+      ref:
+        description: "Exact commit SHA or ref to check out"
+        type: string
+        required: true
+      correlation_id:
+        description: "Unique ID used by scripts/macos_arm_dispatch.py to track this run"
+        type: string
+        required: true
+      runner:
+        description: "Apple Silicon runner label"
+        type: string
+        required: false
+        default: "macos-15"
+      rune_rev:
+        description: "Optional 40-char anomalyco/rune SHA for canary mode"
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  MACOSX_DEPLOYMENT_TARGET: "12.0"
+
+jobs:
+  run:
+    name: macOS ARM64 (${{ inputs.mode }})
+    runs-on: ${{ inputs.runner || 'macos-15' }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: "true"
+          key: macos-arm64-${{ inputs.mode }}
+
+      - name: Run CI checks (native ARM64 + Intel cross-check)
+        if: inputs.mode == 'ci'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ci-logs"
+          {
+            cargo clippy --locked --workspace --all-targets -- -D warnings
+            cargo check --locked --workspace --target x86_64-apple-darwin
+            cargo test --locked -p pica-ipc -p pica-settings -p pica-workspace -p pica-sync -p pica-publish -p pica-git -p pica-cli -p pica-desktop
+            cargo test --locked -p pica-ui --lib cross_platform_profiles_and_concurrent_toast_overlay_collision_matrix
+            cargo test --locked -p pica-ui --lib titlebar_clears_macos_traffic_lights
+          } 2>&1 | tee "$RUNNER_TEMP/ci-logs/macos-arm64.log"
+
+      - name: Upload CI failure log
+        if: failure() && inputs.mode == 'ci'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-failure-macos-arm64
+          path: ${{ runner.temp }}/ci-logs/macos-arm64.log
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Build and verify native ARM64 DMG
+        if: inputs.mode == 'release'
+        shell: bash
+        env:
+          PICA_CONFIG_DIR: ${{ runner.temp }}/pica-ci-config
+          PICA_DATA_DIR: ${{ runner.temp }}/pica-ci-data
+        run: |
+          set -euo pipefail
+          python3 -I scripts/check_skill_version.py
+          python3 -I scripts/check_docs_parity.py
+          python3 -I -m unittest discover -s scripts -p 'test_check_skill_version.py'
+          python3 -I -m unittest discover -s scripts -p 'test_check_docs_parity.py'
+          python3 -I -m unittest discover -s scripts -p 'test_release_artifact.py'
+          python3 -I -m unittest discover -s scripts -p 'test_macos_info_plist.py'
+          bash scripts/package-macos.sh --arch arm64
+          version="$(cargo pkgid --locked -p pica-desktop | sed -E 's/.*[#@]//')"
+          (cd dist && shasum -a 256 -c Pica-*.dmg.sha256)
+          mkdir -p "$RUNNER_TEMP/pica-mount" "$PICA_CONFIG_DIR" "$PICA_DATA_DIR"
+          image="dist/Pica-$version-arm64.dmg"
+          python3 -I scripts/macos_image.py attach "$image" "$RUNNER_TEMP/pica-mount"
+          trap 'python3 -I scripts/macos_image.py detach "$RUNNER_TEMP/pica-mount"' EXIT
+          app="$RUNNER_TEMP/pica-mount/Pica.app/Contents"
+          test -x "$app/MacOS/pica-desktop"
+          test -x "$app/MacOS/pica"
+          test -x "$app/Resources/export-runtime/bin/pandoc"
+          test -x "$app/Resources/export-runtime/bin/typst"
+          codesign --verify --deep --strict "$RUNNER_TEMP/pica-mount/Pica.app"
+          python3 -I scripts/check_macos_info_plist.py "$app/Info.plist"
+          [[ "$(plutil -extract CFBundleShortVersionString raw "$app/Info.plist")" == "$version" ]]
+          for exe in "$app/MacOS/pica-desktop" "$app/MacOS/pica" "$app/Resources/export-runtime/bin/pandoc" "$app/Resources/export-runtime/bin/typst"; do
+            archs="$(lipo -archs "$exe")"
+            [[ " $archs " == *" arm64 "* ]]
+          done
+          [[ "$("$app/MacOS/pica" --version)" == "pica $version" ]]
+          [[ "$("$app/MacOS/pica-desktop" --version)" == "pica-desktop $version" ]]
+          python3 -I scripts/check_skill_version.py --pica-bin "$app/MacOS/pica"
+          mkdir -p "$RUNNER_TEMP/pica-self-test"
+          "$app/MacOS/pica-desktop" --self-test "$RUNNER_TEMP/pica-self-test" | grep -Fq '"ok": true'
+          "$app/MacOS/pica" --help >/dev/null
+          "$app/MacOS/pica" export export-runtime/acceptance/fixture.md --to pdf --output "$RUNNER_TEMP/pica-mac.pdf"
+          grep -aF '%PDF' "$RUNNER_TEMP/pica-mac.pdf" >/dev/null
+          printf '# Release smoke\n\n你好，Pica。\n' > "$RUNNER_TEMP/pica-smoke.md"
+          "$app/MacOS/pica" export "$RUNNER_TEMP/pica-smoke.md" --to html --output "$RUNNER_TEMP/pica-smoke.html"
+          grep -F '你好，Pica。' "$RUNNER_TEMP/pica-smoke.html" >/dev/null
+
+      - name: Upload ARM64 DMG artifact
+        if: inputs.mode == 'release'
+        uses: actions/upload-artifact@v4
+        with:
+          name: pica-macos-arm64
+          path: |
+            dist/Pica-*-arm64.dmg
+            dist/Pica-*-arm64.dmg.sha256
+          if-no-files-found: error
+
+      - name: Run upstream Rune canary checks (native ARM64 + Intel cross-check)
+        if: inputs.mode == 'canary'
+        shell: bash
+        env:
+          RUNE_REV: ${{ inputs.rune_rev }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ci-logs"
+          {
+            if [[ -n "$RUNE_REV" ]]; then
+              python3 -I scripts/rune_sync.py bump "$RUNE_REV"
+              cargo update \
+                --package rune \
+                --package rune-kit-core \
+                --package procwatch \
+                --package rune-mermaid \
+                --package rune-highlights \
+                --package rune-psychoscript
+            fi
+            cargo clippy --locked --workspace --all-targets -- -D warnings
+            cargo test --locked -p pica-ui --lib
+            cargo test --locked -p pica-ui --no-default-features --lib
+            cargo build --locked -p pica-desktop
+            cargo check --locked -p pica-desktop --target x86_64-apple-darwin
+          } 2>&1 | tee "$RUNNER_TEMP/ci-logs/canary-macos.log"
+
+      - name: Upload canary failure log
+        if: failure() && inputs.mode == 'canary'
+        uses: actions/upload-artifact@v4
+        with:
+          name: canary-failure-macos
+          path: ${{ runner.temp }}/ci-logs/canary-macos.log
+          retention-days: 7
+          if-no-files-found: ignore

@@ -198,56 +198,88 @@ class WindowsInstallerTests(unittest.TestCase):
 
 
 class DesktopWorkflowTests(unittest.TestCase):
-    def test_every_platform_uploads_its_package_and_checksum(self):
-        workflow = (
-            Path(__file__).resolve().parents[1] / ".github/workflows/desktop-release.yml"
-        ).read_text(encoding="utf-8")
-        for job in ("linux", "windows", "macos"):
-            with self.subTest(job=job):
-                section = []
-                active = False
-                for line in workflow.splitlines():
-                    if (
-                        line.startswith("  ")
-                        and not line.startswith("   ")
-                        and line.rstrip().endswith(":")
-                    ):
-                        active = line == f"  {job}:"
-                    if active:
-                        section.append(line)
-                steps = []
-                current = []
-                for line in section:
-                    if line.startswith("      - "):
-                        if current:
-                            steps.append("\n".join(current))
-                        current = [line]
-                    elif current and (line.startswith("        ") or not line.strip()):
-                        current.append(line)
-                    elif line.strip():
-                        if current:
-                            steps.append("\n".join(current))
-                            current = []
+    @staticmethod
+    def _job_sections(workflow: str) -> dict[str, list[str]]:
+        sections: dict[str, list[str]] = {}
+        current_job = None
+        for line in workflow.splitlines():
+            if (
+                line.startswith("  ")
+                and not line.startswith("   ")
+                and line.rstrip().endswith(":")
+            ):
+                current_job = line.strip()[:-1]
+                sections[current_job] = [line]
+            elif current_job is not None:
+                sections[current_job].append(line)
+        return sections
+
+    @staticmethod
+    def _extract_uploads(section: list[str]) -> list[str]:
+        steps = []
+        current = []
+        for line in section:
+            if line.startswith("      - "):
                 if current:
                     steps.append("\n".join(current))
-                uploads = [
-                    step for step in steps if "uses: actions/upload-artifact@v4" in step
-                ]
-                self.assertEqual(len(uploads), 1, "missing platform artifact upload")
-                if job == "macos":
-                    section_text = "\n".join(section)
-                    self.assertIn("arch: arm64", section_text)
-                    self.assertIn("arch: x86_64", section_text)
-                    self.assertIn("target: aarch64-apple-darwin", section_text)
-                    self.assertIn("target: x86_64-apple-darwin", section_text)
-                    self.assertIn("package-macos.sh --arch", section_text)
-                    self.assertIn("lipo -archs", section_text)
-                    self.assertNotIn("runner: macos-15\n", section_text + "\n")
-                    self.assertIn("name: pica-macos-${{ matrix.arch }}", uploads[0])
-                else:
-                    self.assertIn(f"name: pica-{job}-x86_64", uploads[0])
+                current = [line]
+            elif current and (line.startswith("        ") or not line.strip()):
+                current.append(line)
+            elif line.strip():
+                if current:
+                    steps.append("\n".join(current))
+                    current = []
+        if current:
+            steps.append("\n".join(current))
+        return [step for step in steps if "uses: actions/upload-artifact@v4" in step]
+
+    def test_every_platform_uploads_its_package_and_checksum(self):
+        root = Path(__file__).resolve().parents[1]
+        workflow = (root / ".github/workflows/desktop-release.yml").read_text(encoding="utf-8")
+        sections = self._job_sections(workflow)
+        expected_uploads = {
+            "linux": "name: pica-linux-x86_64",
+            "windows": "name: pica-windows-x86_64",
+            "macos-x86_64": "name: pica-macos-x86_64",
+            "macos-arm64-dispatch": "name: pica-macos-arm64",
+            "macos-arm64-fallback": "name: pica-macos-arm64",
+        }
+        for job, upload_name in expected_uploads.items():
+            with self.subTest(job=job):
+                self.assertIn(job, sections, f"missing job {job}")
+                uploads = self._extract_uploads(sections[job])
+                self.assertEqual(len(uploads), 1, f"missing artifact upload in {job}")
+                self.assertIn(upload_name, uploads[0])
                 self.assertIn(".sha256", uploads[0])
                 self.assertIn("if-no-files-found: error", uploads[0])
+        self.assertNotIn("runs-on: macos-15\n", workflow + "\n")
+        dispatch_text = "\n".join(sections["macos-arm64-dispatch"])
+        self.assertIn("scripts/macos_arm_dispatch.py", dispatch_text)
+        self.assertIn("macos-arm-worker.yml", dispatch_text)
+        fallback_text = "\n".join(sections["macos-arm64-fallback"])
+        self.assertIn("runs-on: macos-15-intel", fallback_text)
+        self.assertIn("package-macos.sh --arch arm64", fallback_text)
+        self.assertIn("lipo -archs", fallback_text)
+
+        worker = (root / ".github/workflows/macos-arm-worker.yml").read_text(encoding="utf-8")
+        self.assertIn("package-macos.sh --arch arm64", worker)
+        self.assertIn("lipo -archs", worker)
+        worker_uploads = self._extract_uploads(self._job_sections(worker)["run"])
+        release_uploads = [u for u in worker_uploads if "name: pica-macos-arm64" in u]
+        self.assertEqual(len(release_uploads), 1)
+        self.assertIn(".sha256", release_uploads[0])
+        self.assertIn("if-no-files-found: error", release_uploads[0])
+
+    def test_ci_workflow_uses_daily_and_release_triggers_with_issue_report(self):
+        root = Path(__file__).resolve().parents[1]
+        ci_text = (root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        self.assertNotIn("\n  pull_request:", ci_text)
+        self.assertNotIn("branches:\n      - main", ci_text)
+        self.assertIn("schedule:", ci_text)
+        self.assertIn("tags:", ci_text)
+        self.assertIn("workflow_dispatch:", ci_text)
+        self.assertIn("scripts/ci_report.py", ci_text)
+        self.assertIn("report-issue:", ci_text)
 
 
 if __name__ == "__main__":

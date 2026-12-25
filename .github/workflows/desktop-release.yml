@@ -2,6 +2,17 @@ name: Desktop release matrix
 
 on:
   workflow_dispatch:
+    inputs:
+      macos_queue_timeout_secs:
+        description: "Max seconds to wait for macOS ARM64 queue before falling back to macos-15-intel cross-compile"
+        type: string
+        required: false
+        default: "600"
+      macos_arm_runner:
+        description: "Preferred Apple Silicon runner label"
+        type: string
+        required: false
+        default: "macos-15"
   push:
     tags:
       - "v*"
@@ -188,32 +199,21 @@ jobs:
             dist/Pica-*-windows-*.msi.sha256
           if-no-files-found: error
 
-  macos:
+  macos-x86_64:
+    name: macOS x86_64 (Intel)
+    runs-on: macos-15-intel
     timeout-minutes: 120
     env:
       MACOSX_DEPLOYMENT_TARGET: "12.0"
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-15-intel
-            arch: arm64
-            target: aarch64-apple-darwin
-          - runner: macos-15-intel
-            arch: x86_64
-            target: x86_64-apple-darwin
-    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: "true"
-          key: ${{ matrix.arch == 'arm64' && 'cross-arm64' || '' }}
       - name: Test release metadata and archive tools
-        if: matrix.arch == 'x86_64'
         run: |
           python3 -I scripts/check_skill_version.py
           python3 -I scripts/check_docs_parity.py
@@ -221,8 +221,8 @@ jobs:
           python3 -I -m unittest discover -s scripts -p 'test_check_docs_parity.py'
           python3 -I -m unittest discover -s scripts -p 'test_release_artifact.py'
           python3 -I -m unittest discover -s scripts -p 'test_macos_info_plist.py'
-      - name: Build the macOS DMG
-        run: bash scripts/package-macos.sh --arch "${{ matrix.arch }}"
+      - name: Build the macOS x86_64 DMG
+        run: bash scripts/package-macos.sh --arch x86_64
       - name: Verify checksum and signed application bundle
         env:
           PICA_CONFIG_DIR: ${{ runner.temp }}/pica-ci-config
@@ -231,45 +231,151 @@ jobs:
           version="$(cargo pkgid --locked -p pica-desktop | sed -E 's/.*[#@]//')"
           (cd dist && shasum -a 256 -c Pica-*.dmg.sha256)
           mkdir -p "$RUNNER_TEMP/pica-mount" "$PICA_CONFIG_DIR" "$PICA_DATA_DIR"
-          image="dist/Pica-$version-${{ matrix.arch }}.dmg"
+          image="dist/Pica-$version-x86_64.dmg"
           python3 -I scripts/macos_image.py attach "$image" "$RUNNER_TEMP/pica-mount"
           trap 'python3 -I scripts/macos_image.py detach "$RUNNER_TEMP/pica-mount"' EXIT
-          test -x "$RUNNER_TEMP/pica-mount/Pica.app/Contents/MacOS/pica-desktop"
-          test -x "$RUNNER_TEMP/pica-mount/Pica.app/Contents/MacOS/pica"
-          test -x "$RUNNER_TEMP/pica-mount/Pica.app/Contents/Resources/export-runtime/bin/pandoc"
-          test -x "$RUNNER_TEMP/pica-mount/Pica.app/Contents/Resources/export-runtime/bin/typst"
-          codesign --verify --deep --strict "$RUNNER_TEMP/pica-mount/Pica.app"
-          python3 -I scripts/check_macos_info_plist.py "$RUNNER_TEMP/pica-mount/Pica.app/Contents/Info.plist"
           app="$RUNNER_TEMP/pica-mount/Pica.app/Contents"
+          test -x "$app/MacOS/pica-desktop"
+          test -x "$app/MacOS/pica"
+          test -x "$app/Resources/export-runtime/bin/pandoc"
+          test -x "$app/Resources/export-runtime/bin/typst"
+          codesign --verify --deep --strict "$RUNNER_TEMP/pica-mount/Pica.app"
+          python3 -I scripts/check_macos_info_plist.py "$app/Info.plist"
           [[ "$(plutil -extract CFBundleShortVersionString raw "$app/Info.plist")" == "$version" ]]
           for exe in "$app/MacOS/pica-desktop" "$app/MacOS/pica" "$app/Resources/export-runtime/bin/pandoc" "$app/Resources/export-runtime/bin/typst"; do
             archs="$(lipo -archs "$exe")"
-            [[ " $archs " == *" ${{ matrix.arch }} "* ]]
+            [[ " $archs " == *" x86_64 "* ]]
           done
-          if [[ "$(uname -m)" == "${{ matrix.arch }}" ]]; then
-            [[ "$("$app/MacOS/pica" --version)" == "pica $version" ]]
-            [[ "$("$app/MacOS/pica-desktop" --version)" == "pica-desktop $version" ]]
-            python3 -I scripts/check_skill_version.py --pica-bin "$app/MacOS/pica"
-            mkdir -p "$RUNNER_TEMP/pica-self-test"
-            "$app/MacOS/pica-desktop" --self-test "$RUNNER_TEMP/pica-self-test" | grep -Fq '"ok": true'
-            "$app/MacOS/pica" --help >/dev/null
-            "$app/MacOS/pica" export export-runtime/acceptance/fixture.md --to pdf --output "$RUNNER_TEMP/pica-mac.pdf"
-            grep -aF '%PDF' "$RUNNER_TEMP/pica-mac.pdf" >/dev/null
-            printf '# Release smoke\n\n你好，Pica。\n' > "$RUNNER_TEMP/pica-smoke.md"
-            "$RUNNER_TEMP/pica-mount/Pica.app/Contents/MacOS/pica" export "$RUNNER_TEMP/pica-smoke.md" --to html --output "$RUNNER_TEMP/pica-smoke.html"
-            grep -F '你好，Pica。' "$RUNNER_TEMP/pica-smoke.html" >/dev/null
-          fi
+          [[ "$("$app/MacOS/pica" --version)" == "pica $version" ]]
+          [[ "$("$app/MacOS/pica-desktop" --version)" == "pica-desktop $version" ]]
+          python3 -I scripts/check_skill_version.py --pica-bin "$app/MacOS/pica"
+          mkdir -p "$RUNNER_TEMP/pica-self-test"
+          "$app/MacOS/pica-desktop" --self-test "$RUNNER_TEMP/pica-self-test" | grep -Fq '"ok": true'
+          "$app/MacOS/pica" --help >/dev/null
+          "$app/MacOS/pica" export export-runtime/acceptance/fixture.md --to pdf --output "$RUNNER_TEMP/pica-mac.pdf"
+          grep -aF '%PDF' "$RUNNER_TEMP/pica-mac.pdf" >/dev/null
+          printf '# Release smoke\n\n你好，Pica。\n' > "$RUNNER_TEMP/pica-smoke.md"
+          "$app/MacOS/pica" export "$RUNNER_TEMP/pica-smoke.md" --to html --output "$RUNNER_TEMP/pica-smoke.html"
+          grep -F '你好，Pica。' "$RUNNER_TEMP/pica-smoke.html" >/dev/null
       - uses: actions/upload-artifact@v4
         with:
-          name: pica-macos-${{ matrix.arch }}
+          name: pica-macos-x86_64
           path: |
-            dist/Pica-*.dmg
-            dist/Pica-*.dmg.sha256
+            dist/Pica-*-x86_64.dmg
+            dist/Pica-*-x86_64.dmg.sha256
+          if-no-files-found: error
+
+  macos-arm64-dispatch:
+    name: macOS arm64 (native ARM64 dispatch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 110
+    permissions:
+      actions: write
+      contents: read
+    outputs:
+      fallback: ${{ steps.dispatch.outputs.fallback }}
+      arm_status: ${{ steps.dispatch.outputs.arm_status }}
+      arm_run_url: ${{ steps.dispatch.outputs.arm_run_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dispatch ARM64 worker with queue-timeout fallback
+        id: dispatch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 -I scripts/macos_arm_dispatch.py \
+            --repo "$GITHUB_REPOSITORY" \
+            --workflow macos-arm-worker.yml \
+            --mode release \
+            --ref "$GITHUB_SHA" \
+            --dispatch-ref "$GITHUB_REF_NAME" \
+            --runner "${{ inputs.macos_arm_runner || 'macos-15' }}" \
+            --correlation-id "rel-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+            --queue-timeout-secs "${{ inputs.macos_queue_timeout_secs || '600' }}" \
+            --download-artifact pica-macos-arm64 \
+            --download-dir arm64-artifact \
+            --github-output "$GITHUB_OUTPUT"
+      - name: Re-upload native ARM64 DMG artifact
+        if: steps.dispatch.outputs.fallback != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: pica-macos-arm64
+          path: |
+            arm64-artifact/Pica-*-arm64.dmg
+            arm64-artifact/Pica-*-arm64.dmg.sha256
+          if-no-files-found: error
+
+  macos-arm64-fallback:
+    name: macOS arm64 (Intel cross-compile fallback)
+    runs-on: macos-15-intel
+    needs: macos-arm64-dispatch
+    if: needs.macos-arm64-dispatch.result == 'success' && needs.macos-arm64-dispatch.outputs.fallback == 'true'
+    timeout-minutes: 120
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: "true"
+          key: cross-arm64
+      - name: Test release metadata and archive tools
+        run: |
+          python3 -I scripts/check_skill_version.py
+          python3 -I scripts/check_docs_parity.py
+          python3 -I -m unittest discover -s scripts -p 'test_check_skill_version.py'
+          python3 -I -m unittest discover -s scripts -p 'test_check_docs_parity.py'
+          python3 -I -m unittest discover -s scripts -p 'test_release_artifact.py'
+          python3 -I -m unittest discover -s scripts -p 'test_macos_info_plist.py'
+      - name: Cross-compile the macOS arm64 DMG
+        run: bash scripts/package-macos.sh --arch arm64
+      - name: Verify checksum and signed application bundle
+        env:
+          PICA_CONFIG_DIR: ${{ runner.temp }}/pica-ci-config
+          PICA_DATA_DIR: ${{ runner.temp }}/pica-ci-data
+        run: |
+          version="$(cargo pkgid --locked -p pica-desktop | sed -E 's/.*[#@]//')"
+          (cd dist && shasum -a 256 -c Pica-*.dmg.sha256)
+          mkdir -p "$RUNNER_TEMP/pica-mount" "$PICA_CONFIG_DIR" "$PICA_DATA_DIR"
+          image="dist/Pica-$version-arm64.dmg"
+          python3 -I scripts/macos_image.py attach "$image" "$RUNNER_TEMP/pica-mount"
+          trap 'python3 -I scripts/macos_image.py detach "$RUNNER_TEMP/pica-mount"' EXIT
+          app="$RUNNER_TEMP/pica-mount/Pica.app/Contents"
+          test -x "$app/MacOS/pica-desktop"
+          test -x "$app/MacOS/pica"
+          test -x "$app/Resources/export-runtime/bin/pandoc"
+          test -x "$app/Resources/export-runtime/bin/typst"
+          codesign --verify --deep --strict "$RUNNER_TEMP/pica-mount/Pica.app"
+          python3 -I scripts/check_macos_info_plist.py "$app/Info.plist"
+          [[ "$(plutil -extract CFBundleShortVersionString raw "$app/Info.plist")" == "$version" ]]
+          for exe in "$app/MacOS/pica-desktop" "$app/MacOS/pica" "$app/Resources/export-runtime/bin/pandoc" "$app/Resources/export-runtime/bin/typst"; do
+            archs="$(lipo -archs "$exe")"
+            [[ " $archs " == *" arm64 "* ]]
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pica-macos-arm64
+          path: |
+            dist/Pica-*-arm64.dmg
+            dist/Pica-*-arm64.dmg.sha256
           if-no-files-found: error
 
   verify-release:
     name: Verify the complete release set
-    needs: [linux, windows, macos]
+    needs: [linux, windows, macos-x86_64, macos-arm64-dispatch, macos-arm64-fallback]
+    if: >-
+      always() &&
+      needs.linux.result == 'success' &&
+      needs.windows.result == 'success' &&
+      needs.macos-x86_64.result == 'success' &&
+      needs.macos-arm64-dispatch.result == 'success' &&
+      (
+        (needs.macos-arm64-dispatch.outputs.fallback != 'true' && needs.macos-arm64-fallback.result == 'skipped') ||
+        (needs.macos-arm64-dispatch.outputs.fallback == 'true' && needs.macos-arm64-fallback.result == 'success')
+      )
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

@@ -1,15 +1,33 @@
 name: CI
 
 on:
+  schedule:
+    # Daily full check at 18:00 UTC (02:00 CST)
+    - cron: '0 18 * * *'
   push:
-    branches:
-      - main
-  pull_request:
+    tags:
+      - 'v*'
   workflow_dispatch:
+    inputs:
+      open_issue:
+        description: "Open or update a ci-failure issue if this manual run fails"
+        type: boolean
+        required: false
+        default: false
+      macos_queue_timeout_secs:
+        description: "Max seconds to wait for macOS ARM64 queue before falling back to macos-15-intel cross-compile"
+        type: string
+        required: false
+        default: "480"
+      macos_arm_runner:
+        description: "Preferred Apple Silicon runner label"
+        type: string
+        required: false
+        default: "macos-15"
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -28,38 +46,32 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-      - name: Check workspace dependency boundaries (incl. zero MPL-2.0)
-        run: scripts/check-boundaries.sh
-      - name: Check pure Sans-IO core & single-writer architecture guards
-        run: python3 -I scripts/check-architecture-purity.py
-      - name: Check plugin contract drift
-        run: python3 -I scripts/check-plugin-contract.py --check
-      - name: Check file-budget & hygiene guards
-        run: python3 -I scripts/check-file-budget.py
-      - name: Check pica-ui DSM architectural layers & cycles
-        run: python3 -I scripts/check-dsm.py
-      - name: Check UI-interaction & async-hygiene guards
-        run: python3 -I scripts/check-ui-invariants.py
-      - name: Check skill & release version parity
-        run: python3 -I scripts/check_skill_version.py
-      - name: Check docs & release parity
-        run: python3 -I scripts/check_docs_parity.py
-      - name: Check PR documentation sync
-        if: github.event_name == 'pull_request'
-        env:
-          PR_TITLE: ${{ github.event.pull_request.title }}
-          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      - name: Run governance checks and script unit tests
+        shell: bash
         run: |
-          git fetch --no-tags origin "$PR_BASE_SHA" "$PR_HEAD_SHA"
-          python3 -I scripts/check_pr_docs_sync.py --pr-title "$PR_TITLE" --labels "$PR_LABELS" --base-sha "$PR_BASE_SHA" --head-sha "$PR_HEAD_SHA"
-      - name: Run script unit tests
-        run: |
-          python3 -I -m unittest discover -s scripts -p 'test_*.py' -v
-          bash scripts/test_install_macos.sh
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ci-logs"
+          {
+            cargo fmt --all -- --check
+            scripts/check-boundaries.sh
+            python3 -I scripts/check-architecture-purity.py
+            python3 -I scripts/check-plugin-contract.py --check
+            python3 -I scripts/check-file-budget.py
+            python3 -I scripts/check-dsm.py
+            python3 -I scripts/check-ui-invariants.py
+            python3 -I scripts/check_skill_version.py
+            python3 -I scripts/check_docs_parity.py
+            python3 -I -m unittest discover -s scripts -p 'test_*.py' -v
+            bash scripts/test_install_macos.sh
+          } 2>&1 | tee "$RUNNER_TEMP/ci-logs/governance.log"
+      - name: Upload governance failure log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-failure-governance
+          path: ${{ runner.temp }}/ci-logs/governance.log
+          retention-days: 7
+          if-no-files-found: ignore
 
   check-linux:
     name: Full check (Linux)
@@ -83,47 +95,204 @@ jobs:
             libxcb-xkb-dev libxi-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libxrandr-dev libwayland-dev libdbus-1-dev pkg-config
       - name: Run full verification gate
-        run: ./scripts/check.sh
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ci-logs"
+          ./scripts/check.sh 2>&1 | tee "$RUNNER_TEMP/ci-logs/linux.log"
+      - name: Upload Linux failure log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-failure-linux
+          path: ${{ runner.temp }}/ci-logs/linux.log
+          retention-days: 7
+          if-no-files-found: ignore
 
-  check-cross-platform:
-    name: Cross-platform (${{ matrix.name }})
+  check-windows:
+    name: Cross-platform (Windows x86_64)
+    runs-on: windows-latest
     needs: governance
     timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: macOS (Intel + arm64 cross-check)
-            runner: macos-15-intel
-            cross_target: aarch64-apple-darwin
-          - name: Windows x86_64
-            runner: windows-latest
-            cross_target: ""
-    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-          targets: ${{ matrix.cross_target }}
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: "true"
-      - name: Clippy workspace
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - name: Cross-check macOS arm64 target
-        if: matrix.cross_target != ''
+      - name: Clippy and run Windows tests
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ci-logs"
+          {
+            cargo clippy --locked --workspace --all-targets -- -D warnings
+            cargo test --locked -p pica-ipc -p pica-settings -p pica-workspace -p pica-sync -p pica-publish -p pica-git -p pica-cli -p pica-desktop
+            cargo test --locked -p pica-ui --lib
+          } 2>&1 | tee "$RUNNER_TEMP/ci-logs/windows.log"
+      - name: Upload Windows failure log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-failure-windows
+          path: ${{ runner.temp }}/ci-logs/windows.log
+          retention-days: 7
+          if-no-files-found: ignore
+
+  check-macos-arm:
+    name: Cross-platform (macOS ARM64 dispatch)
+    runs-on: ubuntu-latest
+    needs: governance
+    timeout-minutes: 105
+    permissions:
+      actions: write
+      contents: read
+    outputs:
+      fallback: ${{ steps.dispatch.outputs.fallback }}
+      arm_status: ${{ steps.dispatch.outputs.arm_status }}
+      arm_run_url: ${{ steps.dispatch.outputs.arm_run_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dispatch ARM64 worker with queue-timeout fallback
+        id: dispatch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/ci-logs"
+          python3 -I scripts/macos_arm_dispatch.py \
+            --repo "$GITHUB_REPOSITORY" \
+            --workflow macos-arm-worker.yml \
+            --mode ci \
+            --ref "$GITHUB_SHA" \
+            --dispatch-ref "$GITHUB_REF_NAME" \
+            --runner "${{ inputs.macos_arm_runner || 'macos-15' }}" \
+            --correlation-id "ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+            --queue-timeout-secs "${{ inputs.macos_queue_timeout_secs || '480' }}" \
+            --failure-artifact ci-failure-macos-arm64 \
+            --failure-log-dir "$RUNNER_TEMP/ci-logs" \
+            --github-output "$GITHUB_OUTPUT"
+      - name: Upload macOS ARM64 failure log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-failure-macos-arm64
+          path: ${{ runner.temp }}/ci-logs
+          retention-days: 7
+          if-no-files-found: ignore
+
+  check-macos-intel-fallback:
+    name: Cross-platform (macOS Intel fallback + arm64 cross-check)
+    runs-on: macos-15-intel
+    needs: [governance, check-macos-arm]
+    if: needs.check-macos-arm.result == 'success' && needs.check-macos-arm.outputs.fallback == 'true'
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: "true"
+      - name: Clippy, arm64 cross-check, and macOS smoke tests
+        shell: bash
         env:
           MACOSX_DEPLOYMENT_TARGET: "12.0"
-        run: cargo check --locked --workspace --target "${{ matrix.cross_target }}"
-      - name: Run platform-sensitive & full UI tests (Windows)
-        if: runner.os != 'macOS'
         run: |
-          cargo test --locked -p pica-ipc -p pica-settings -p pica-workspace -p pica-sync -p pica-publish -p pica-git -p pica-cli -p pica-desktop
-          cargo test --locked -p pica-ui --lib
-      - name: Run platform-sensitive & native UI smoke tests (macOS)
-        if: runner.os == 'macOS'
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ci-logs"
+          {
+            cargo clippy --locked --workspace --all-targets -- -D warnings
+            cargo check --locked --workspace --target aarch64-apple-darwin
+            cargo test --locked -p pica-ipc -p pica-settings -p pica-workspace -p pica-sync -p pica-publish -p pica-git -p pica-cli -p pica-desktop
+            cargo test --locked -p pica-ui --lib cross_platform_profiles_and_concurrent_toast_overlay_collision_matrix
+            cargo test --locked -p pica-ui --lib titlebar_clears_macos_traffic_lights
+          } 2>&1 | tee "$RUNNER_TEMP/ci-logs/macos-intel-fallback.log"
+      - name: Upload macOS Intel fallback failure log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-failure-macos-intel-fallback
+          path: ${{ runner.temp }}/ci-logs/macos-intel-fallback.log
+          retention-days: 7
+          if-no-files-found: ignore
+
+  report-issue:
+    name: Sync failure report issue
+    runs-on: ubuntu-latest
+    needs: [governance, check-linux, check-windows, check-macos-arm, check-macos-intel-fallback]
+    if: >-
+      always() &&
+      (
+        github.event_name == 'schedule' ||
+        startsWith(github.ref, 'refs/tags/v') ||
+        inputs.open_issue == true
+      )
+    permissions:
+      issues: write
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ci-failure-*
+          path: /tmp/ci-logs
+          merge-multiple: true
+        continue-on-error: true
+      - name: Render and sync deduplicated CI issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          GOV_RES: ${{ needs.governance.result }}
+          LINUX_RES: ${{ needs.check-linux.result }}
+          WIN_RES: ${{ needs.check-windows.result }}
+          MAC_ARM_RES: ${{ needs.check-macos-arm.result }}
+          MAC_FALLBACK: ${{ needs.check-macos-arm.outputs.fallback }}
+          MAC_ARM_STATUS: ${{ needs.check-macos-arm.outputs.arm_status }}
+          MAC_ARM_URL: ${{ needs.check-macos-arm.outputs.arm_run_url }}
+          MAC_INTEL_RES: ${{ needs.check-macos-intel-fallback.result }}
         run: |
-          cargo test --locked -p pica-ipc -p pica-settings -p pica-workspace -p pica-sync -p pica-publish -p pica-git -p pica-cli -p pica-desktop
-          cargo test --locked -p pica-ui --lib cross_platform_profiles_and_concurrent_toast_overlay_collision_matrix
-          cargo test --locked -p pica-ui --lib titlebar_clears_macos_traffic_lights
+          set -euo pipefail
+          failed=false
+          if [[ "$GOV_RES" != "success" || "$LINUX_RES" != "success" || "$WIN_RES" != "success" || "$MAC_ARM_RES" != "success" ]]; then
+            failed=true
+          elif [[ "$MAC_FALLBACK" == "true" && "$MAC_INTEL_RES" != "success" ]]; then
+            failed=true
+          fi
+          if [[ "$MAC_FALLBACK" == "true" ]]; then
+            mac_note="macOS 路由：ARM64 不可用/排队超时（status=\`${MAC_ARM_STATUS}\`），已自动回退到 \`macos-15-intel\` + \`aarch64-apple-darwin\` 交叉检查"
+          else
+            mac_note="macOS 路由：native ARM64 worker（${MAC_ARM_URL:-status=$MAC_ARM_STATUS}）"
+          fi
+          python3 -I scripts/ci_report.py render \
+            --workflow-id daily-ci \
+            --workflow-name "Daily / Release CI" \
+            --repo "$GITHUB_REPOSITORY" \
+            --sha "$GITHUB_SHA" \
+            --ref "$GITHUB_REF_NAME" \
+            --event "$GITHUB_EVENT_NAME" \
+            --run-url "$RUN_URL" \
+            --job "governance=$GOV_RES" \
+            --job "check-linux=$LINUX_RES" \
+            --job "check-windows=$WIN_RES" \
+            --job "check-macos-arm=$MAC_ARM_RES" \
+            --job "check-macos-intel-fallback=$MAC_INTEL_RES" \
+            --note "$mac_note" \
+            --logs-dir /tmp/ci-logs \
+            --out-title /tmp/ci-title.txt \
+            --out-body /tmp/ci-body.md
+          python3 -I scripts/ci_report.py sync-issue \
+            --repo "$GITHUB_REPOSITORY" \
+            --workflow-id daily-ci \
+            --label ci-failure \
+            --failed "$failed" \
+            --title-file /tmp/ci-title.txt \
+            --body-file /tmp/ci-body.md \
+            --sha "$GITHUB_SHA" \
+            --run-url "$RUN_URL"

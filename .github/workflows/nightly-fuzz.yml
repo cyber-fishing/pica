@@ -42,11 +42,23 @@ jobs:
             libxcb-xkb-dev libxi-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libxrandr-dev libwayland-dev libdbus-1-dev pkg-config
       - name: Run deep deterministic workbench fuzz
+        shell: bash
         env:
           PICA_FUZZ_SEEDS: ${{ inputs.seeds || '120' }}
           PICA_FUZZ_STEPS: ${{ inputs.steps || '400' }}
         run: |
-          cargo test --locked -p pica-ui --lib interaction_audit_tests::fuzz_deep_nightly -- --ignored --nocapture
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ci-logs"
+          cargo test --locked -p pica-ui --lib interaction_audit_tests::fuzz_deep_nightly -- --ignored --nocapture \
+            2>&1 | tee "$RUNNER_TEMP/ci-logs/deep-interaction-fuzz.log"
+      - name: Upload failure log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-failure-deep-interaction-fuzz
+          path: ${{ runner.temp }}/ci-logs/deep-interaction-fuzz.log
+          retention-days: 7
+          if-no-files-found: ignore
 
   scc-state-graph-monkey:
     name: Multi-seed SCC L3/L4/L5 state-graph monkey (Linux)
@@ -67,17 +79,34 @@ jobs:
             libxcb-xkb-dev libxi-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libxrandr-dev libwayland-dev libdbus-1-dev pkg-config
       - name: Run multi-seed SCC state-graph monkey stress campaign
+        shell: bash
         run: |
-          for seed in 573001 573002 573003 573004; do
-            PICA_MONKEY_SEED=$seed PICA_MONKEY_STEPS=600 \
-              cargo test --locked -p pica-ui --lib state_graph_monkey_tests::scc_monkey_stress_from_env -- --ignored --nocapture
-          done
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ci-logs"
+          {
+            for seed in 573001 573002 573003 573004; do
+              PICA_MONKEY_SEED=$seed PICA_MONKEY_STEPS=600 \
+                cargo test --locked -p pica-ui --lib state_graph_monkey_tests::scc_monkey_stress_from_env -- --ignored --nocapture
+            done
+          } 2>&1 | tee "$RUNNER_TEMP/ci-logs/scc-state-graph-monkey.log"
       - name: Run extended model-based full UI hierarchy & layout audit campaign
+        shell: bash
         env:
           PICA_UI_AUDIT_SEEDS: '16'
           PICA_UI_AUDIT_STEPS: '100'
         run: |
-          cargo test --locked -p pica-ui --lib ui_full_audit_tests::model_based_stateful_ui_explorer_nightly -- --ignored --nocapture
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ci-logs"
+          cargo test --locked -p pica-ui --lib ui_full_audit_tests::model_based_stateful_ui_explorer_nightly -- --ignored --nocapture \
+            2>&1 | tee -a "$RUNNER_TEMP/ci-logs/scc-state-graph-monkey.log"
+      - name: Upload failure log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-failure-scc-state-graph-monkey
+          path: ${{ runner.temp }}/ci-logs/scc-state-graph-monkey.log
+          retention-days: 7
+          if-no-files-found: ignore
 
   core-coverage-and-mutation:
     name: Tier-3 core coverage ratchet & mutation spot-check (Linux)
@@ -99,14 +128,32 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config
       - name: Generate Tier-3 core coverage JSON and enforce directory ratchet
+        shell: bash
         run: |
-          cargo llvm-cov --locked -p pica-workbench -p pica-sync -p pica-workspace -p pica-ipc \
-            --json --output-path /tmp/pica-core-cov.json
-          python3 -I scripts/check-coverage-ratchet.py --report /tmp/pica-core-cov.json
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ci-logs"
+          {
+            cargo llvm-cov --locked -p pica-workbench -p pica-sync -p pica-workspace -p pica-ipc \
+              --json --output-path /tmp/pica-core-cov.json
+            python3 -I scripts/check-coverage-ratchet.py --report /tmp/pica-core-cov.json
+          } 2>&1 | tee "$RUNNER_TEMP/ci-logs/core-coverage-and-mutation.log"
       - name: Run targeted mutation spot-check on state-graph cores
+        shell: bash
         run: |
-          cargo mutants --cargo-arg=--locked -p pica-sync --file crates/pica-sync/src/state_graph.rs --timeout 60
-          cargo mutants --cargo-arg=--locked -p pica-workbench --file crates/pica-workbench/src/state_graph/write_gate.rs --timeout 60
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ci-logs"
+          {
+            cargo mutants --cargo-arg=--locked -p pica-sync --file crates/pica-sync/src/state_graph.rs --timeout 60
+            cargo mutants --cargo-arg=--locked -p pica-workbench --file crates/pica-workbench/src/state_graph/write_gate.rs --timeout 60
+          } 2>&1 | tee -a "$RUNNER_TEMP/ci-logs/core-coverage-and-mutation.log"
+      - name: Upload failure log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-failure-core-coverage-and-mutation
+          path: ${{ runner.temp }}/ci-logs/core-coverage-and-mutation.log
+          retention-days: 7
+          if-no-files-found: ignore
 
   export-visual-check:
     name: Kitchen-sink PDF/HTML export & Typst PNG render
@@ -125,33 +172,105 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config
       - name: Build pica CLI
-        run: cargo build --locked --package pica-cli
-      - name: Export acceptance fixture and render PDF pages to PNG via bundled Typst
+        shell: bash
         run: |
           set -euo pipefail
-          mkdir -p /tmp/pica-export-visuals/stage /tmp/pica-export-visuals/pages
-          cp export-runtime/acceptance/pic.png /tmp/pica-export-visuals/stage/
-          cp export-runtime/acceptance/fixture.md /tmp/pica-export-visuals/stage/
-          ./target/debug/pica export /tmp/pica-export-visuals/stage/fixture.md \
-            --to pdf \
-            -o /tmp/pica-export-visuals/fixture.pdf
-          ./target/debug/pica export /tmp/pica-export-visuals/stage/fixture.md \
-            --to html --standalone \
-            -o /tmp/pica-export-visuals/fixture.html
-          ./target/debug/pica export /tmp/pica-export-visuals/stage/fixture.md \
-            --to typst --standalone \
-            -o /tmp/pica-export-visuals/stage/fixture.typ
-          HTTPS_PROXY=http://127.0.0.1:9 ALL_PROXY=http://127.0.0.1:9 \
-            target/debug/export-runtime/bin/typst compile \
-              --format=png --ppi=144 \
-              --root /tmp/pica-export-visuals/stage \
-              --font-path target/debug/export-runtime/fonts \
-              --ignore-system-fonts \
-              /tmp/pica-export-visuals/stage/fixture.typ \
-              '/tmp/pica-export-visuals/pages/page-{p}.png'
-          ls -la /tmp/pica-export-visuals/ /tmp/pica-export-visuals/pages/
+          mkdir -p "$RUNNER_TEMP/ci-logs"
+          cargo build --locked --package pica-cli 2>&1 | tee "$RUNNER_TEMP/ci-logs/export-visual-check.log"
+      - name: Export acceptance fixture and render PDF pages to PNG via bundled Typst
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ci-logs"
+          {
+            mkdir -p /tmp/pica-export-visuals/stage /tmp/pica-export-visuals/pages
+            cp export-runtime/acceptance/pic.png /tmp/pica-export-visuals/stage/
+            cp export-runtime/acceptance/fixture.md /tmp/pica-export-visuals/stage/
+            ./target/debug/pica export /tmp/pica-export-visuals/stage/fixture.md \
+              --to pdf \
+              -o /tmp/pica-export-visuals/fixture.pdf
+            ./target/debug/pica export /tmp/pica-export-visuals/stage/fixture.md \
+              --to html --standalone \
+              -o /tmp/pica-export-visuals/fixture.html
+            ./target/debug/pica export /tmp/pica-export-visuals/stage/fixture.md \
+              --to typst --standalone \
+              -o /tmp/pica-export-visuals/stage/fixture.typ
+            HTTPS_PROXY=http://127.0.0.1:9 ALL_PROXY=http://127.0.0.1:9 \
+              target/debug/export-runtime/bin/typst compile \
+                --format=png --ppi=144 \
+                --root /tmp/pica-export-visuals/stage \
+                --font-path target/debug/export-runtime/fonts \
+                --ignore-system-fonts \
+                /tmp/pica-export-visuals/stage/fixture.typ \
+                '/tmp/pica-export-visuals/pages/page-{p}.png'
+            ls -la /tmp/pica-export-visuals/ /tmp/pica-export-visuals/pages/
+          } 2>&1 | tee -a "$RUNNER_TEMP/ci-logs/export-visual-check.log"
       - uses: actions/upload-artifact@v4
         with:
           name: export-visual-acceptance
           path: /tmp/pica-export-visuals/
           retention-days: 14
+      - name: Upload failure log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-failure-export-visual-check
+          path: ${{ runner.temp }}/ci-logs/export-visual-check.log
+          retention-days: 7
+          if-no-files-found: ignore
+
+  report-issue:
+    name: Sync nightly failure report issue
+    runs-on: ubuntu-latest
+    needs: [deep-interaction-fuzz, scc-state-graph-monkey, core-coverage-and-mutation, export-visual-check]
+    if: always()
+    permissions:
+      issues: write
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ci-failure-*
+          path: /tmp/ci-logs
+          merge-multiple: true
+        continue-on-error: true
+      - name: Render and sync deduplicated nightly issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          FUZZ_RES: ${{ needs.deep-interaction-fuzz.result }}
+          MONKEY_RES: ${{ needs.scc-state-graph-monkey.result }}
+          COV_RES: ${{ needs.core-coverage-and-mutation.result }}
+          EXPORT_RES: ${{ needs.export-visual-check.result }}
+        run: |
+          set -euo pipefail
+          failed=false
+          if [[ "$FUZZ_RES" != "success" || "$MONKEY_RES" != "success" || "$COV_RES" != "success" || "$EXPORT_RES" != "success" ]]; then
+            failed=true
+          fi
+          python3 -I scripts/ci_report.py render \
+            --workflow-id nightly-fuzz \
+            --workflow-name "Nightly Fuzz & Export Visuals" \
+            --repo "$GITHUB_REPOSITORY" \
+            --sha "$GITHUB_SHA" \
+            --ref "$GITHUB_REF_NAME" \
+            --event "$GITHUB_EVENT_NAME" \
+            --run-url "$RUN_URL" \
+            --job "deep-interaction-fuzz=$FUZZ_RES" \
+            --job "scc-state-graph-monkey=$MONKEY_RES" \
+            --job "core-coverage-and-mutation=$COV_RES" \
+            --job "export-visual-check=$EXPORT_RES" \
+            --logs-dir /tmp/ci-logs \
+            --out-title /tmp/nightly-title.txt \
+            --out-body /tmp/nightly-body.md
+          python3 -I scripts/ci_report.py sync-issue \
+            --repo "$GITHUB_REPOSITORY" \
+            --workflow-id nightly-fuzz \
+            --label ci-failure \
+            --failed "$failed" \
+            --title-file /tmp/nightly-title.txt \
+            --body-file /tmp/nightly-body.md \
+            --sha "$GITHUB_SHA" \
+            --run-url "$RUN_URL"

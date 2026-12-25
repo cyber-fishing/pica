@@ -2,8 +2,8 @@ name: Upstream Rune canary & auto-sync
 
 on:
   schedule:
-    # Check anomalyco/rune every 6 hours; exits in ~3s when HEAD matches our pin.
-    - cron: "0 */6 * * *"
+    # Check anomalyco/rune once daily at 17:00 UTC (01:00 CST).
+    - cron: "0 17 * * *"
   workflow_dispatch:
     inputs:
       target_rev:
@@ -169,11 +169,54 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
-  verify-macos:
-    name: Verify macOS (Intel + arm64 cross-check)
+  verify-macos-arm:
+    name: Verify macOS (ARM64 dispatch)
     needs: [detect, prepare]
+    runs-on: ubuntu-latest
+    timeout-minutes: 105
+    permissions:
+      actions: write
+      contents: read
+    outputs:
+      fallback: ${{ steps.dispatch.outputs.fallback }}
+      arm_status: ${{ steps.dispatch.outputs.arm_status }}
+      arm_run_url: ${{ steps.dispatch.outputs.arm_run_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dispatch ARM64 worker with queue-timeout fallback
+        id: dispatch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_REV: ${{ needs.detect.outputs.target_rev }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/ci-logs"
+          python3 -I scripts/macos_arm_dispatch.py \
+            --repo "$GITHUB_REPOSITORY" \
+            --workflow macos-arm-worker.yml \
+            --mode canary \
+            --ref "$GITHUB_SHA" \
+            --dispatch-ref "$GITHUB_REF_NAME" \
+            --runner macos-15 \
+            --rune-rev "$TARGET_REV" \
+            --correlation-id "canary-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+            --queue-timeout-secs 480 \
+            --failure-artifact canary-failure-macos \
+            --failure-log-dir "$RUNNER_TEMP/ci-logs" \
+            --github-output "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: canary-failure-macos
+          path: ${{ runner.temp }}/ci-logs
+          retention-days: 7
+          if-no-files-found: ignore
+
+  verify-macos-intel-fallback:
+    name: Verify macOS (Intel fallback + arm64 cross-check)
+    needs: [detect, prepare, verify-macos-arm]
+    if: needs.verify-macos-arm.result == 'success' && needs.verify-macos-arm.outputs.fallback == 'true'
     runs-on: macos-15-intel
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -187,9 +230,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: "true"
-      - name: Clippy, UI tests, and desktop build (macOS)
+      - name: Clippy, UI tests, and desktop build (macOS Intel fallback)
+        shell: bash
         run: |
-          set -uo pipefail
+          set -euo pipefail
           {
             cargo clippy --locked --workspace --all-targets -- -D warnings &&
             cargo test --locked -p pica-ui --lib &&
@@ -242,8 +286,20 @@ jobs:
 
   auto-sync:
     name: Auto-sync verified Rune commit to main
-    needs: [detect, prepare, verify-linux, verify-macos, verify-windows]
-    if: github.event_name != 'workflow_dispatch' || inputs.auto_push
+    needs: [detect, prepare, verify-linux, verify-macos-arm, verify-macos-intel-fallback, verify-windows]
+    if: >-
+      always() &&
+      needs.detect.result == 'success' &&
+      needs.detect.outputs.changed == 'true' &&
+      needs.prepare.result == 'success' &&
+      (github.event_name != 'workflow_dispatch' || inputs.auto_push) &&
+      needs.verify-linux.result == 'success' &&
+      needs.verify-windows.result == 'success' &&
+      needs.verify-macos-arm.result == 'success' &&
+      (
+        (needs.verify-macos-arm.outputs.fallback != 'true' && needs.verify-macos-intel-fallback.result == 'skipped') ||
+        (needs.verify-macos-arm.outputs.fallback == 'true' && needs.verify-macos-intel-fallback.result == 'success')
+      )
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -310,14 +366,15 @@ jobs:
 
   bisect-and-report:
     name: Bisect culprit commit & open alert issue
-    needs: [detect, prepare, verify-linux, verify-macos, verify-windows]
+    needs: [detect, prepare, verify-linux, verify-macos-arm, verify-macos-intel-fallback, verify-windows]
     if: >-
       always() &&
       needs.detect.outputs.changed == 'true' &&
       (
         needs.prepare.result == 'failure' ||
         needs.verify-linux.result == 'failure' ||
-        needs.verify-macos.result == 'failure' ||
+        needs.verify-macos-arm.result == 'failure' ||
+        needs.verify-macos-intel-fallback.result == 'failure' ||
         needs.verify-windows.result == 'failure'
       )
     runs-on: ubuntu-latest
@@ -362,15 +419,23 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          MAC_ARM_RES: ${{ needs.verify-macos-arm.result }}
+          MAC_FALLBACK: ${{ needs.verify-macos-arm.outputs.fallback }}
+          MAC_INTEL_RES: ${{ needs.verify-macos-intel-fallback.result }}
         run: |
           set -euo pipefail
+          if [[ "$MAC_FALLBACK" == "true" ]]; then
+            macos_status="${MAC_INTEL_RES} (intel-fallback)"
+          else
+            macos_status="${MAC_ARM_RES} (arm64)"
+          fi
           python3 -I scripts/rune_sync.py report-issue \
             --pinned "${{ needs.detect.outputs.pinned_rev }}" \
             --target "${{ needs.detect.outputs.target_rev }}" \
             --run-url "$RUN_URL" \
             --prepare "${{ needs.prepare.result }}" \
             --linux "${{ needs.verify-linux.result }}" \
-            --macos "${{ needs.verify-macos.result }}" \
+            --macos "$macos_status" \
             --windows "${{ needs.verify-windows.result }}" \
             --bisect-json /tmp/bisect.json \
             --logs-dir /tmp/canary-logs \
