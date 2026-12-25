@@ -211,16 +211,35 @@ pub(super) fn poll_backup_and_workspace_stats(
         }
         if gc_outcome.notify_user {
             match gc_outcome.result {
+                Ok(report) if report.removed_files > 0 && report.skipped_changed > 0 => {
+                    let msg = crate::i18n::tr_fmt!(
+                        "media_vault.gc_toast_partial",
+                        count => report.removed_files,
+                        size => crate::usage_stats::format_bytes(report.reclaimed_bytes),
+                        skipped => report.skipped_changed
+                    );
+                    push_simple_toast(&mut deferred.toasts, ToastSeverity::Warning, msg);
+                }
                 Ok(report) if report.removed_files > 0 => {
                     let msg = crate::i18n::tr_fmt!("media_vault.gc_toast_cleaned", count => report.removed_files, size => crate::usage_stats::format_bytes(report.reclaimed_bytes));
                     push_simple_toast(&mut deferred.toasts, ToastSeverity::Success, msg);
+                }
+                Ok(report) if report.skipped_changed > 0 => {
+                    let msg = crate::i18n::tr_fmt!(
+                        "media_vault.gc_toast_skipped_only",
+                        skipped => report.skipped_changed
+                    );
+                    push_simple_toast(&mut deferred.toasts, ToastSeverity::Warning, msg);
                 }
                 Ok(_) => push_simple_toast(
                     &mut deferred.toasts,
                     ToastSeverity::Info,
                     crate::i18n::tr("media_vault.gc_toast_none"),
                 ),
-                Err(err) => push_simple_toast(&mut deferred.toasts, ToastSeverity::Error, err),
+                Err(err) => {
+                    let msg = crate::i18n::tr_fmt!("media_vault.gc_toast_failed", detail => err);
+                    push_simple_toast(&mut deferred.toasts, ToastSeverity::Error, msg);
+                }
             }
         }
     }

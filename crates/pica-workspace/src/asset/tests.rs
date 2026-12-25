@@ -1379,3 +1379,137 @@ fn corrupt_ledger_blocks_cleanup_and_cannot_be_replaced_by_a_scan() {
         assert_eq!(std::fs::read(&path).expect("kept"), b"corrupt");
     }
 }
+
+#[test]
+fn gc_reconciles_stale_ledger_hashes_without_deadlocking_issue_626() {
+    let (root, session, doc) = workspace();
+    let store = AssetStore::new(root.path(), crate::MANAGED_MEDIA_DIR).unwrap();
+    let first = store
+        .import_bytes(&doc, &png(2, 2, [10, 20, 30, 255]))
+        .unwrap();
+    let second = store
+        .import_bytes(&doc, &png(2, 2, [40, 50, 60, 255]))
+        .unwrap();
+    let third = store
+        .import_bytes(&doc, &png(3, 3, [70, 80, 90, 255]))
+        .unwrap();
+    // Overwrite `first` with different size bytes and `second` with different same-size bytes.
+    std::fs::write(
+        root.path().join(first.path.as_str()),
+        png(5, 5, [11, 22, 33, 255]),
+    )
+    .unwrap();
+    std::fs::write(
+        root.path().join(second.path.as_str()),
+        png(2, 2, [41, 51, 61, 255]),
+    )
+    .unwrap();
+
+    let report = gc_media_vault(
+        root.path(),
+        session.config(),
+        crate::MANAGED_MEDIA_DIR,
+        &[],
+        0,
+        false,
+    )
+    .unwrap();
+    assert_eq!(report.removed_files, 3);
+    assert_eq!(report.skipped_changed, 0);
+    assert!(!root.path().join(first.path.as_str()).exists());
+    assert!(!root.path().join(second.path.as_str()).exists());
+    assert!(!root.path().join(third.path.as_str()).exists());
+    let ledger = AssetLedger::load(&root.path().join(crate::MANAGED_MEDIA_DIR));
+    assert!(ledger.entries.is_empty(), "{ledger:?}");
+}
+
+#[test]
+fn gc_skips_mid_run_modified_orphan_and_compacts_trashed_entries_issue_626() {
+    let (root, session, doc) = workspace();
+    let store = AssetStore::new(root.path(), crate::MANAGED_MEDIA_DIR).unwrap();
+    let a = store
+        .import_bytes(&doc, &png(2, 2, [1, 1, 1, 255]))
+        .unwrap();
+    let b = store
+        .import_bytes(&doc, &png(2, 2, [2, 2, 2, 255]))
+        .unwrap();
+    let c = store
+        .import_bytes(&doc, &png(2, 2, [3, 3, 3, 255]))
+        .unwrap();
+    let mut paths = [
+        a.path.as_str().to_owned(),
+        b.path.as_str().to_owned(),
+        c.path.as_str().to_owned(),
+    ];
+    paths.sort();
+    let first = paths[0].clone();
+    let second = paths[1].clone();
+    let third = paths[2].clone();
+    let mutated = png(2, 2, [99, 88, 77, 255]);
+
+    let root_path = root.path().to_path_buf();
+    let report = vault::gc_with_trash(
+        root.path(),
+        session.config(),
+        crate::MANAGED_MEDIA_DIR,
+        &[],
+        0,
+        false,
+        |target| {
+            std::fs::remove_file(target)?;
+            if target == root_path.join(&first) {
+                std::fs::write(root_path.join(&second), &mutated)?;
+            }
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(report.removed_files, 2);
+    assert_eq!(report.skipped_changed, 1);
+    assert_eq!(report.skipped_paths, vec![second.clone()]);
+    assert!(!root.path().join(&first).exists());
+    assert!(!root.path().join(&third).exists());
+    assert_eq!(std::fs::read(root.path().join(&second)).unwrap(), mutated);
+    let ledger = AssetLedger::load(&root.path().join(crate::MANAGED_MEDIA_DIR));
+    assert_eq!(ledger.entries.len(), 1, "{ledger:?}");
+    assert!(ledger.by_relative_path(&second).is_some());
+}
+
+#[test]
+fn gc_trash_error_still_compacts_already_trashed_ledger_entries_issue_626() {
+    let (root, session, doc) = workspace();
+    let store = AssetStore::new(root.path(), crate::MANAGED_MEDIA_DIR).unwrap();
+    let a = store
+        .import_bytes(&doc, &png(2, 2, [10, 10, 10, 255]))
+        .unwrap();
+    let b = store
+        .import_bytes(&doc, &png(2, 2, [20, 20, 20, 255]))
+        .unwrap();
+    let mut paths = [a.path.as_str().to_owned(), b.path.as_str().to_owned()];
+    paths.sort();
+    let first = paths[0].clone();
+    let second = paths[1].clone();
+    let root_path = root.path().to_path_buf();
+
+    let result = vault::gc_with_trash(
+        root.path(),
+        session.config(),
+        crate::MANAGED_MEDIA_DIR,
+        &[],
+        0,
+        false,
+        |target| {
+            if target == root_path.join(&first) {
+                std::fs::remove_file(target)
+            } else {
+                Err(std::io::Error::other("no system trash"))
+            }
+        },
+    );
+    assert!(result.is_err());
+    assert!(!root.path().join(&first).exists());
+    assert!(root.path().join(&second).exists());
+    let ledger = AssetLedger::load(&root.path().join(crate::MANAGED_MEDIA_DIR));
+    assert_eq!(ledger.entries.len(), 1, "{ledger:?}");
+    assert!(ledger.by_relative_path(&second).is_some());
+}
