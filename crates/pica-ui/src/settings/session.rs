@@ -83,10 +83,10 @@ impl SettingsSession {
         self.revision
     }
 
-    /// Backing path of `settings.toml`, if this session is file-backed.
-    #[must_use]
-    pub(crate) fn path(&self) -> Option<&std::path::Path> {
-        self.store.path()
+    /// Ensures the backing `settings.toml` exists on disk (if file-backed) and
+    /// returns its path.
+    pub(crate) fn ensure_file_exists(&self) -> Result<Option<PathBuf>, SettingsError> {
+        self.store.ensure_file_exists()
     }
 
     /// The committed, already persisted settings.

@@ -137,31 +137,24 @@ fn open_active_config_file(state: &mut WorkbenchState, window_key: &str, tx: Opt
             });
         }
         StudioScope::Global => {
-            let path = state
-                .settings_session()
-                .borrow()
-                .path()
-                .map(std::path::Path::to_path_buf);
-            let Some(path) = path else {
-                state.with_window_mut(window_key, |w| {
-                    w.syntax_studio.status_message =
-                        Some(crate::i18n::tr("syntax_studio.config_file_unavailable"));
-                });
-                return;
-            };
-            if !path.exists() {
-                let committed = state.settings_session().borrow().settings().clone();
-                let write_res = committed
-                    .to_toml()
-                    .and_then(|encoded| pica_settings::write_atomic(&path, encoded.as_bytes()));
-                if let Err(err) = write_res {
+            let res = state.settings_session().borrow().ensure_file_exists();
+            let path = match res {
+                Ok(Some(path)) => path,
+                Ok(None) => {
+                    state.with_window_mut(window_key, |w| {
+                        w.syntax_studio.status_message =
+                            Some(crate::i18n::tr("syntax_studio.config_file_unavailable"));
+                    });
+                    return;
+                }
+                Err(err) => {
                     state.with_window_mut(window_key, |w| {
                         w.syntax_studio.error_message = Some(err.to_string());
                         w.syntax_studio.status_message = None;
                     });
                     return;
                 }
-            }
+            };
             if let Some(tx) = tx
                 && tx.open_path(&path).is_err()
             {

@@ -217,6 +217,19 @@ impl SettingsStore {
             current: next,
         })
     }
+
+    /// Ensures the backing `settings.toml` file exists on disk when this store
+    /// is file-backed, writing the current committed settings atomically if missing.
+    pub fn ensure_file_exists(&self) -> Result<Option<PathBuf>, SettingsError> {
+        let Some(path) = &self.path else {
+            return Ok(None);
+        };
+        if !path.exists() {
+            let encoded = self.settings.to_toml()?;
+            write_atomic(path, encoded.as_bytes())?;
+        }
+        Ok(Some(path.clone()))
+    }
 }
 
 /// Platform default user configuration directory, ignoring `PICA_CONFIG_DIR`.
