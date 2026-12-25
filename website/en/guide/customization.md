@@ -23,7 +23,7 @@ Font size, line height, letter spacing, paragraph spacing, heading scale, code-b
 
 ## Syntax Studio & Custom Syntax (`.pica-syntax.toml`)
 
-Open **Settings → Custom Syntax → Open Syntax Studio** to switch seamlessly between the visual inspector and raw TOML source:
+Open **Settings → Custom Syntax → Open Syntax Studio** to tune elements via four modular building-block form groups (Typography, Container, Interaction & Layout, Trigger & Syntax) with a single-element live preview, and jump straight to `settings.toml` or workspace `.pica-syntax.toml` via **Open Config File**:
 
 - **Built-in syntax tuning** (global `settings.toml`): Adjust scale, line height, weight, padding, and restrained colors for built-in Markdown elements (H1–H6, body, blockquote, callout, code block, table, math, bold, highlight, etc.) plus built-in `:::fold` / `:::proof` rules with one-click reset and live preview against real sample prose.
 - **Custom rules, `.pica-lang.toml` compiler & `TypesetDocument` IR**: Declare custom inline markers or fenced blocks in `.pica-syntax.toml` / `.pica-lang.toml`, backed by a 6-check static compiler, controlled `override_core` escape hatch, conflict checker, and lossless `TypesetDocument` IR lowering cleanly to Pandoc JSON AST and Typst.

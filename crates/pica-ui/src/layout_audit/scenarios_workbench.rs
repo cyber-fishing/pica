@@ -1073,15 +1073,15 @@ $$
     rt.step();
     assert!(rt.active_text().contains("![架构示意图](diagram.svg)"));
 
-    // 5. Independent Workbench Syntax Studio + Interactive Showcase.
+    // 5. Independent Workbench Syntax Studio + clean 1:1 single-element preview.
     rt.open_navigation();
     rt.click_frame(crate::workbench_chrome::ACTIVITY_STYLE_STUDIO_KEY);
     audit_runtime(&rt).assert_clean("workbench-syntax-studio-3col");
     assert!(rt.has_key(crate::syntax_studio::STUDIO_ROOT_KEY));
     assert!(rt.has_key("studio-note-scroll"));
     rt.click_frame("syntax-studio-preview-source-0");
-    assert!(rt.has_key("style-studio-full-document"));
-    rt.click_frame("style-doc-callout");
+    assert!(rt.has_key(crate::syntax_studio::STUDIO_SINGLE_PREVIEW_KEY));
+    rt.click_frame("settings-style-target-callout");
     assert_eq!(
         rt.main_win().syntax_studio.selection,
         crate::syntax_studio::StudioSelection::Builtin(
@@ -1430,7 +1430,7 @@ fn audit_settings_custom_syntax_panel_and_conflict_blocking() {
     rt.click_frame(crate::syntax_studio::STUDIO_ADD_FOLD_KEY);
     rt.settle();
     audit_runtime(&rt).assert_clean("syntax-studio-custom-rules-safe-light");
-    assert!(rt.has_key("syntax-studio-custom-preview"));
+    assert!(rt.has_key(crate::syntax_studio::STUDIO_SINGLE_PREVIEW_KEY));
 
     // Inject conflicting `$$...$$` delimiter -> blocks Save and surfaces visible conflict alert.
     rt.with_tx(|s, tx| {

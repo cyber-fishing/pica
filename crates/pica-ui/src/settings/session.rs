@@ -83,6 +83,12 @@ impl SettingsSession {
         self.revision
     }
 
+    /// Ensures the backing `settings.toml` exists on disk (if file-backed) and
+    /// returns its path.
+    pub(crate) fn ensure_file_exists(&self) -> Result<Option<PathBuf>, SettingsError> {
+        self.store.ensure_file_exists()
+    }
+
     /// The committed, already persisted settings.
     pub(crate) fn settings(&self) -> &Settings {
         self.store.settings()

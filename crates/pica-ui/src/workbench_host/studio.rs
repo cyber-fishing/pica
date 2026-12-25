@@ -90,15 +90,82 @@ pub(crate) fn dispatch_studio_action(
             discard_active_studio_scope(state, window_key);
             complete_guard(state, window_key, guard, tx);
         }
-        StudioHostAction::CopyActiveToml => {
-            let raw = state
-                .with_window(window_key, |w| w.syntax_studio.file_edit.text.clone())
-                .unwrap_or_default();
-            if let Some(tx) = tx {
-                tx.copy(raw);
+        StudioHostAction::OpenConfigFile => {
+            open_active_config_file(state, window_key, tx);
+        }
+    }
+}
+
+fn open_active_config_file(state: &mut WorkbenchState, window_key: &str, tx: Option<&mut Tx>) {
+    let scope = state
+        .with_window(window_key, |w| w.syntax_studio.scope)
+        .unwrap_or(StudioScope::Global);
+    match scope {
+        StudioScope::Workspace => {
+            if !state.has_workspace || !state.is_workspace_session(window_key) {
+                state.with_window_mut(window_key, |w| {
+                    w.syntax_studio.status_message =
+                        Some(crate::i18n::tr("syntax_studio.workspace_disabled_reason"));
+                });
+                return;
+            }
+            let root = state.workspace.root().to_path_buf();
+            let dest = root.join(pica_markdown::WORKSPACE_SYNTAX_FILE);
+            if !dest.exists() {
+                let rules = state
+                    .with_window(window_key, |w| w.sub.workspace_custom_syntax.clone())
+                    .unwrap_or_default();
+                if let Err(msg) = save_workspace_rules_atomic(&root, &rules) {
+                    state.with_window_mut(window_key, |w| {
+                        w.syntax_studio.error_message = Some(msg);
+                        w.syntax_studio.status_message = None;
+                    });
+                    return;
+                }
+            }
+            if let Some(tx) = tx
+                && tx.open_path(&dest).is_err()
+            {
+                let _ = tx.reveal_path(&dest);
             }
             state.with_window_mut(window_key, |w| {
-                w.syntax_studio.status_message = Some(crate::i18n::tr("syntax_studio.copied_toml"));
+                w.syntax_studio.error_message = None;
+                w.syntax_studio.status_message = Some(crate::i18n::tr_fmt!(
+                    "syntax_studio.opened_config",
+                    file => pica_markdown::WORKSPACE_SYNTAX_FILE
+                ));
+            });
+        }
+        StudioScope::Global => {
+            let res = state.settings_session().borrow().ensure_file_exists();
+            let path = match res {
+                Ok(Some(path)) => path,
+                Ok(None) => {
+                    state.with_window_mut(window_key, |w| {
+                        w.syntax_studio.status_message =
+                            Some(crate::i18n::tr("syntax_studio.config_file_unavailable"));
+                    });
+                    return;
+                }
+                Err(err) => {
+                    state.with_window_mut(window_key, |w| {
+                        w.syntax_studio.error_message = Some(err.to_string());
+                        w.syntax_studio.status_message = None;
+                    });
+                    return;
+                }
+            };
+            if let Some(tx) = tx
+                && tx.open_path(&path).is_err()
+            {
+                let _ = tx.reveal_path(&path);
+            }
+            state.with_window_mut(window_key, |w| {
+                w.syntax_studio.error_message = None;
+                w.syntax_studio.status_message = Some(crate::i18n::tr_fmt!(
+                    "syntax_studio.opened_config",
+                    file => "settings.toml"
+                ));
             });
         }
     }

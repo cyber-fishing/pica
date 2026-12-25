@@ -708,36 +708,18 @@ fn style_studio_presets_custom_hex_toml_roundtrip_and_font_families_pass_audit()
         Some("#FF6B4A")
     );
 
-    // 5. Switch to File (TOML) view, copy TOML, and round-trip edit TOML directly.
+    // 5. Open Config File shortcut, then switch to single-element Sample preview.
+    let _ = mem_clip;
     rt.with_tx(|s, _| {
         let w = s.windows.get_mut(crate::state::MAIN_WINDOW_KEY).unwrap();
         w.syntax_studio.form.hex_error = None;
-        w.syntax_studio
-            .set_view_mode(crate::syntax_studio::StudioViewMode::File);
     });
+    rt.click_frame(crate::syntax_studio::STUDIO_OPEN_CONFIG_KEY);
     rt.settle();
-    audit_runtime(&rt).assert_clean("style-studio-file-mode-open");
-    rt.click_frame("syntax-studio-copy-toml");
-    assert!(mem_clip.text().expect("copied TOML").contains("#FF6B4A"));
-
-    rt.with_tx(|s, tx| {
-        let w = s.windows.get_mut(crate::state::MAIN_WINDOW_KEY).unwrap();
-        w.syntax_studio.file_edit = rune::TextEdit::new(
-            "[appearance]\naccent = \"coral\"\n\n[styles.h2]\ncolor = \"#4A9EFF\"\nborder_left = 3.0\n",
-        );
-        assert!(w.syntax_studio.on_file_text_changed());
-        crate::workbench_host::dispatch_studio_action(
-            s,
-            crate::state::MAIN_WINDOW_KEY,
-            crate::syntax_studio::StudioHostAction::PreviewChanged,
-            Some(tx),
-        );
-    });
-    let applied = rt.main_win().settings_panel.applied_settings();
-    assert_eq!(applied.appearance.accent, AccentPalette::Coral);
-    assert_eq!(applied.styles.h2.color.as_deref(), Some("#4A9EFF"));
-    assert_eq!(applied.styles.h2.border_left, Some(3.0));
-    audit_runtime(&rt).assert_clean("style-studio-toml-imported");
+    rt.click_frame("syntax-studio-preview-source-0");
+    rt.settle();
+    assert!(rt.has_key(crate::syntax_studio::STUDIO_SINGLE_PREVIEW_KEY));
+    audit_runtime(&rt).assert_clean("style-studio-single-sample-open");
 }
 
 #[test]

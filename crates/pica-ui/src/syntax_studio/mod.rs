@@ -1,21 +1,21 @@
-//! Independent Syntax Studio combining built-in Markdown syntax styles
+//! Independent modular Syntax Studio combining built-in Markdown syntax styles
 //! (`[styles.*]` in `settings.toml`) and custom syntax rules (`[custom_syntax]`
-//! in `settings.toml` and workspace `.pica-syntax.toml`) over one canonical
-//! Visual / File (TOML) draft.
+//! in `settings.toml` and workspace `.pica-syntax.toml`) through 4 reusable form
+//! building blocks and a clean 1:1 single-element live preview.
 //!
-//! Zero second parser or schema: Visual and File modes serialize/validate
-//! strictly through `pica_settings` and `pica_markdown::custom_syntax`.
+//! Zero second parser or schema: all styles and rules persist strictly through
+//! `pica_settings` and `pica_markdown::custom_syntax`.
 
 mod draft;
 mod draft_ops;
+mod form_controls;
+mod form_custom_blocks;
+mod form_style_blocks;
 mod inspector;
-mod inspector_builtin;
-mod inspector_custom;
-mod inspector_custom_block;
 mod library;
 mod model;
 mod preview;
-mod preview_blocks;
+mod preview_builtin;
 mod view;
 
 #[cfg(test)]
@@ -25,7 +25,7 @@ mod tests;
 pub(crate) use self::draft::SyntaxStudioState;
 #[cfg(test)]
 pub(crate) use self::model::{
-    CustomBlockPreset, GlobalSyntaxFileDoc, RuleProvenance, StudioNarrowTab, StudioViewMode,
+    CustomBlockPreset, GlobalSyntaxFileDoc, RuleProvenance, StudioNarrowTab,
 };
 pub(crate) use self::model::{
     PendingStudioGuard, StudioLaunchTarget, StudioPreviewSource, StudioScope, StudioSelection,
@@ -46,8 +46,10 @@ pub(crate) const STUDIO_ROOT_KEY: &str = "syntax-studio-root";
 pub(crate) const STUDIO_SCOPE_KEY: &str = "syntax-studio-scope";
 /// Stable key for the disabled Workspace scope explanation badge.
 pub(crate) const STUDIO_WORKSPACE_DISABLED_KEY: &str = "syntax-studio-workspace-disabled-reason";
-/// Stable key for the Visual / File mode `SegmentedControl`.
-pub(crate) const STUDIO_MODE_KEY: &str = "syntax-studio-view-mode";
+/// Stable key for the "Open Config File" header shortcut.
+pub(crate) const STUDIO_OPEN_CONFIG_KEY: &str = "syntax-studio-open-config";
+/// Stable key for the single-element live sample preview card.
+pub(crate) const STUDIO_SINGLE_PREVIEW_KEY: &str = "syntax-studio-single-preview";
 /// Stable key for the responsive narrow-mode `Preview / Library / Inspector` tabs.
 pub(crate) const STUDIO_NARROW_TABS_KEY: &str = "syntax-studio-narrow-tabs";
 /// Stable key for the primary Save button.
@@ -56,10 +58,6 @@ pub(crate) const STUDIO_SAVE_KEY: &str = "syntax-studio-save";
 pub(crate) const STUDIO_CANCEL_KEY: &str = "syntax-studio-cancel";
 /// Stable key for the Close button.
 pub(crate) const STUDIO_CLOSE_KEY: &str = "syntax-studio-close";
-/// Stable key for the File (TOML) config draft editor (`rune::TextEdit`).
-pub(crate) const STUDIO_FILE_EDITOR_KEY: &str = "syntax-studio-file-editor";
-/// Stable key for the inline File (TOML) / validation error alert.
-pub(crate) const STUDIO_FILE_ERROR_KEY: &str = "syntax-studio-file-error";
 /// Stable key for the unsaved-changes scope-switch / close guard banner.
 pub(crate) const STUDIO_GUARD_KEY: &str = "syntax-studio-unsaved-guard";
 /// Stable key for "Save & Continue" inside the unsaved-changes guard.
@@ -83,5 +81,5 @@ pub(crate) const STUDIO_ADD_COLUMNS_KEY: &str = "syntax-studio-add-columns";
 pub(crate) const STUDIO_STATUS_KEY: &str = "syntax-studio-status";
 /// Stable key for the Conflict & Safety Checker summary banner.
 pub(crate) const STUDIO_CHECKER_KEY: &str = "syntax-studio-checker";
-/// Stable key for switching preview between Sample Showcase and Current Open Note.
+/// Stable key for switching preview between single-element Sample and Current Open Note.
 pub(crate) const STUDIO_PREVIEW_SOURCE_KEY: &str = "syntax-studio-preview-source";
