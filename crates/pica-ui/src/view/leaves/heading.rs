@@ -164,18 +164,25 @@ pub(super) fn frame(
             .min_w(0.)
             .child(element),
     );
-    if let Some(fold_ctrl) = trailing_fold {
-        heading_row = heading_row.child(
-            col()
-                .key(format!(
-                    "{key_prefix}heading-fold-slot-{block_index}-{}",
-                    leaf.index
-                ))
-                .pt(top_pad)
-                .shrink_by(0.)
-                .child(fold_ctrl),
-        );
-    }
+    let collapsed_fold = if let Some(fold_ctrl) = trailing_fold {
+        if !is_collapsed {
+            heading_row = heading_row.child(
+                col()
+                    .key(format!(
+                        "{key_prefix}heading-fold-slot-{block_index}-{}",
+                        leaf.index
+                    ))
+                    .pt(top_pad)
+                    .shrink_by(0.)
+                    .child(fold_ctrl),
+            );
+            None
+        } else {
+            Some(fold_ctrl)
+        }
+    } else {
+        None
+    };
     if let Some(badge_pill) = badge_pill {
         heading_row = heading_row.child(
             col()
@@ -220,5 +227,22 @@ pub(super) fn frame(
             sheet.lines.heading_fold_rule_color,
         );
     }
-    box_el.child(heading_row)
+    let out = box_el.child(heading_row);
+    if let Some(fold_ctrl) = collapsed_fold {
+        out.child(
+            row()
+                .key(format!(
+                    "{key_prefix}heading-fold-slot-{block_index}-{}",
+                    leaf.index
+                ))
+                .w_full()
+                .min_w(0.)
+                .pl(24.0)
+                .pt(2.0)
+                .items_center()
+                .child(fold_ctrl),
+        )
+    } else {
+        out
+    }
 }

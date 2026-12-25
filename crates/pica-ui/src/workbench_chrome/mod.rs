@@ -127,7 +127,7 @@ pub(crate) fn activity_bar_view(
         return el();
     };
     let plugins = &window.settings_panel.applied_settings().plugins;
-    let collapsed = window.sub.sidebar_collapsed && !window.search_open;
+    let collapsed = !sidebar_visible(window);
     let active_tab = window.sub.sidebar_tab;
     let settings_open = window.settings_panel.is_open();
     let artifacts_open = effective_surface(window) == ActiveSurface::Artifacts;
@@ -366,12 +366,7 @@ pub(crate) fn sidebar_view(
     overlays: &mut Vec<El>,
 ) -> El {
     let window = window_view.window;
-    let visible = if window.settings_panel.is_open() {
-        window.settings_panel.show_files
-    } else {
-        !window.sub.sidebar_collapsed || window.search_open
-    };
-    if window.syntax_studio.is_open() || !visible {
+    if !sidebar_visible(window) {
         return el().key("navigation-column-collapsed");
     }
     let applied = window.settings_panel.applied_settings();
@@ -643,7 +638,7 @@ pub(crate) fn outline_inspector_visible(window: &crate::state::WindowState) -> b
 }
 
 mod width;
-pub(crate) use width::{document_stage_frame, estimated_pane_width};
+pub(crate) use width::{document_stage_frame, estimated_pane_width, sidebar_visible};
 mod inspector;
 pub(crate) use inspector::outline_inspector_view;
 /// Resolves the visible primary surface, treating a closed Settings panel as
@@ -666,7 +661,7 @@ pub(crate) fn effective_surface(window: &crate::state::WindowState) -> ActiveSur
 
 /// Only the visible file browser should request the media reminder.
 pub(crate) fn can_show_media_reminder(window: &crate::state::WindowState) -> bool {
-    !window.sub.sidebar_collapsed
+    sidebar_visible(window)
         && window.sub.sidebar_tab == SidebarTab::Files
         && !window.search_open
         && !window.sub.scattered_media_banner_dismissed

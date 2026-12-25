@@ -58,6 +58,14 @@ impl WindowCtx<'_> {
         if surface != ActiveSurface::Document {
             self.window.abort_editor_gestures(self.workspace);
         }
+        if surface != ActiveSurface::Settings {
+            self.window.settings_panel.set_open(false);
+            self.window.sub.dock.close_singleton(&PaneTab::Settings);
+        }
+        if surface != ActiveSurface::SyntaxStudio {
+            self.window.syntax_studio.open = false;
+            self.window.sub.dock.close_singleton(&PaneTab::SyntaxStudio);
+        }
         self.window.set_active_surface_traced(surface);
     }
 

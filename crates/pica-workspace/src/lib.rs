@@ -161,4 +161,7 @@ pub fn is_managed_media_rel(rel: &str) -> bool {
     head.eq_ignore_ascii_case(MANAGED_MEDIA_DIR)
 }
 
+#[cfg(test)]
+mod coverage_tests;
+
 pub use watch::{FileWatchUpdate, WatchWaker};

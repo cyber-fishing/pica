@@ -184,6 +184,7 @@ pub(super) fn render_surface(
             theme,
             window.sub.dock.history.has_previous(),
             window.sub.dock.history.has_next(),
+            estimated_pane_width(window, pane_slot),
             wk.read(|w| &w.sub.folder_browser),
             wk.lens(|w| &mut w.sub.folder_browser),
             wk.on_action_tx(dispatch_folder_action),
@@ -546,6 +547,8 @@ pub(super) fn disk_conflict_banner_view(
         .key(format!("{key_prefix}disk-conflict-banner"))
         .role("alert")
         .w_full()
+        .min_w(0.0)
+        .flex_wrap()
         .px(12.0)
         .py(8.0)
         .gap(10.0)
@@ -571,6 +574,8 @@ pub(super) fn disk_conflict_banner_view(
         .child(
             row()
                 .shrink()
+                .min_w(0.0)
+                .flex_wrap()
                 .gap(6.0)
                 .items_center()
                 .child(

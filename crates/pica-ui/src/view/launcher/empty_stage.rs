@@ -9,11 +9,12 @@ pub(crate) fn empty_state(theme: WorkbenchTheme) -> El {
     col()
         .key("empty-state")
         .w_full()
+        .min_w(0.0)
         .grow(1.0)
         .min_h(0.0)
         .items_start()
-        .px(48.0)
-        .py(56.0)
+        .px(24.0)
+        .py(32.0)
         .gap(10.0)
         .child(
             text(crate::i18n::tr("welcome.empty_doc_title"))
@@ -43,9 +44,14 @@ pub(crate) fn workspace_empty_stage_view(
     let kit = theme.kit();
     let wk = WinKey::new(window_key);
     let recent_notes = &window_view.window.sub.empty_stage_recent_notes;
+    let compact_pane = window_view.window.sub.dock.pane_count() > 1
+        || window_view.window.sub.viewport_width < 760.0;
+    let pad_x = if compact_pane { 12.0 } else { 48.0 };
+    let pad_y = if compact_pane { 24.0 } else { 48.0 };
 
     let mut stage = col()
         .w_full()
+        .min_w(0.0)
         .max_w(520.0)
         .gap(18.0)
         .child(
@@ -71,6 +77,8 @@ pub(crate) fn workspace_empty_stage_view(
         .child(
             row()
                 .w_full()
+                .min_w(0.0)
+                .flex_wrap()
                 .gap(8.0)
                 .child(
                     rune_kit::Button::new(crate::i18n::tr("welcome.new_blank_note"))
@@ -79,6 +87,7 @@ pub(crate) fn workspace_empty_stage_view(
                             wk.on_tx(crate::workbench_host::create_quick_blank_note_in_workspace),
                         )
                         .build(&kit)
+                        .min_w(0.0)
                         .cursor(rune::Cursor::Pointer)
                         .key("empty-stage-new-note"),
                 )
@@ -102,6 +111,7 @@ pub(crate) fn workspace_empty_stage_view(
                         );
                     }))
                     .build(&kit)
+                    .min_w(0.0)
                     .cursor(rune::Cursor::Pointer)
                     .key("empty-stage-quick-open"),
                 )
@@ -119,6 +129,8 @@ pub(crate) fn workspace_empty_stage_view(
                         )
                     };
                     btn.h(32.0)
+                        .min_w(0.0)
+                        .shrink()
                         .px(12.0)
                         .center()
                         .radius(6.0)
@@ -135,6 +147,8 @@ pub(crate) fn workspace_empty_stage_view(
                             text(guide_label)
                                 .font(theme.label_sm)
                                 .color(theme.ink)
+                                .min_w(0.0)
+                                .truncate()
                                 .a11y_hidden(),
                         )
                 }),
@@ -149,7 +163,10 @@ pub(crate) fn workspace_empty_stage_view(
         list = list.child(
             text(crate::i18n::tr("welcome.recent_in_workspace"))
                 .font(theme.label_sm)
-                .color(theme.muted),
+                .color(theme.muted)
+                .w_full()
+                .min_w(0.0)
+                .truncate(),
         );
         for (idx, note) in recent_notes.iter().enumerate() {
             let rel = note.rel_path.clone();
@@ -201,11 +218,12 @@ pub(crate) fn workspace_empty_stage_view(
         col()
             .key("empty-state")
             .w_full()
+            .min_w(0.0)
             .grow(1.0)
             .min_h(0.0)
             .items_start()
-            .px(48.0)
-            .py(48.0)
+            .px(pad_x)
+            .py(pad_y)
             .scroll(ScrollSpec::default())
             .child(stage),
         &theme.kit(),

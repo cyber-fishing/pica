@@ -313,15 +313,9 @@ pub(super) fn render_dock_pane(
         ));
 
     let body = match active_tab {
-        Some(crate::dock::PaneTab::Settings) => {
-            let backup_card = build_backup_settings_card(window_view, wk, theme);
-            crate::settings_host::panel_view_with_backup(window_view, cx, wk, backup_card, false)
+        Some(crate::dock::PaneTab::Settings | crate::dock::PaneTab::SyntaxStudio) | None => {
+            crate::view::workspace_empty_stage_view(state, window_view, wk, theme)
         }
-        Some(crate::dock::PaneTab::SyntaxStudio) => {
-            let avail_width = estimated_pane_width(window, Some(slot));
-            render_syntax_studio_surface(state, window_view, wk, avail_width, theme, overlays)
-        }
-        None => crate::view::workspace_empty_stage_view(state, window_view, wk, theme),
         Some(tab) => {
             let (surface, doc_override) = match tab {
                 crate::dock::PaneTab::Document(doc_id) => (ActiveSurface::Document, Some(doc_id)),

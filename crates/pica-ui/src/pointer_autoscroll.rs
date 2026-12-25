@@ -149,6 +149,16 @@ pub(crate) fn drag_lifecycle_for_pane<S: WindowHost>(
                         false,
                     );
                 }
+                let cur_reveal = w
+                    .active_document()
+                    .and_then(|id| w.document_and_pane(id))
+                    .map(|(_, pane)| {
+                        let policy = w.projection().unwrap_or(ProjectionPolicy::RawSource);
+                        crate::document::effective_reveal_ranges(pane, policy, None)
+                    })
+                    .unwrap_or_default();
+                w.window.pointer_pressing = true;
+                w.window.pointer_reveal_frozen = Some(cur_reveal);
                 let prefix = w.window.pane_key_prefix(pane_slot);
                 let scroll_key = format!("{prefix}document-scroll");
                 let cur_y = pane_scroll_y(w.window, pane_slot);

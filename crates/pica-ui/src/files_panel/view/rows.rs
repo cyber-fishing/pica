@@ -254,7 +254,7 @@ pub(in crate::files_panel) fn build_drill_down_row<S: 'static, E: EditHook<S>, A
         .child(label_col);
 
     if !is_dir {
-        row_el = row_el.child(dirty_dot(theme, vis.dirty));
+        row_el = row_el.child(dirty_dot(&rkey, theme, vis.dirty));
     }
     if is_dir {
         row_el = row_el.child(
@@ -429,7 +429,7 @@ pub(in crate::files_panel) fn build_tree_row<S: 'static, E: EditHook<S>, A: Acti
         );
 
     if !is_dir {
-        row_el = row_el.child(dirty_dot(theme, vis.dirty));
+        row_el = row_el.child(dirty_dot(&row_data.row_key, theme, vis.dirty));
     }
     if vis.hidden.is_some() {
         row_el = row_el.child(

@@ -7,6 +7,38 @@ pub(crate) const FRAME_RADIUS: f32 = 10.0;
 /// Calm breathing inset around the elevated document stage inside the recessed shell.
 pub(crate) const SHELL_INSET: f32 = 6.0;
 
+/// Whether the left navigation sidebar fits alongside the open split columns
+/// without crushing panes below `Dock::min_pane_size(240.0)`.
+#[must_use]
+pub(crate) fn sidebar_fits(w: &crate::state::WindowState) -> bool {
+    let columns = w.sub.dock.columns();
+    if columns <= 1 {
+        return true;
+    }
+    let sidebar_w = w.sub.sidebar_width.clamp(
+        pica_settings::SIDEBAR_WIDTH_MIN,
+        pica_settings::SIDEBAR_WIDTH_MAX,
+    );
+    w.sub.viewport_width >= sidebar_w + 42.0 + (columns as f32) * 240.0
+}
+
+/// Whether the left workspace sidebar (`navigation-column`) is actually mounted.
+/// Yields automatically when multiple split columns leave insufficient width.
+#[must_use]
+pub(crate) fn sidebar_visible(window: &crate::state::WindowState) -> bool {
+    if window.syntax_studio.is_open()
+        || actions::focused(window)
+        || window.sub.session_mode.hide_workspace_chrome()
+        || window.sub.session_mode.is_quick_note()
+    {
+        return false;
+    }
+    if window.settings_panel.is_open() {
+        return window.settings_panel.show_files;
+    }
+    (!window.sub.sidebar_collapsed || window.search_open) && sidebar_fits(window)
+}
+
 /// Returns `(left_inset, right_inset, bottom_inset, border_px)` around the
 /// elevated `document-stage-card` inside the recessed shell, shared identically
 /// by `document_stage_frame` and `estimated_pane_width` so layout estimates never drift.
@@ -15,11 +47,10 @@ pub(crate) fn document_stage_insets(window: &crate::state::WindowState) -> (f32,
     if window.settings_panel.is_open() || window.syntax_studio.is_open() {
         return (0.0, 0.0, 0.0, 0.0);
     }
-    let hide_ws_chrome = window.sub.session_mode.hide_workspace_chrome();
     let is_quick_note = window.sub.session_mode.is_quick_note();
     let left_chrome_visible = actions::activity_visible(window)
         || (is_quick_note && !window.sub.inbox_sidebar_collapsed)
-        || (!hide_ws_chrome && (!window.sub.sidebar_collapsed || window.search_open));
+        || sidebar_visible(window);
     let right_chrome_visible = outline_inspector_visible(window);
     let inset_l = if left_chrome_visible {
         0.0
@@ -98,26 +129,19 @@ pub(crate) fn estimated_pane_width(
     } else {
         0.0
     };
-    let sidebar_w = if window.settings_panel.is_open() {
-        if window.settings_panel.show_files {
-            window.sub.sidebar_width
-        } else {
-            0.
-        }
-    } else if window.sub.session_mode.is_quick_note() {
+    let sidebar_w = if window.sub.session_mode.is_quick_note() {
         if window.sub.inbox_sidebar_collapsed || window.syntax_studio.is_open() {
             0.0
         } else {
             window.sub.inbox_sidebar_width
         }
-    } else if window.syntax_studio.is_open()
-        || actions::focused(window)
-        || !window.sub.session_mode.is_workspace()
-        || (window.sub.sidebar_collapsed && !window.search_open)
-    {
-        0.0
+    } else if sidebar_visible(window) {
+        window.sub.sidebar_width.clamp(
+            pica_settings::SIDEBAR_WIDTH_MIN,
+            pica_settings::SIDEBAR_WIDTH_MAX,
+        )
     } else {
-        window.sub.sidebar_width
+        0.0
     };
     let (inset_l, inset_r, _, border) = document_stage_insets(window);
     let stage_chrome_x = inset_l + inset_r + border * 2.0;

@@ -32,6 +32,9 @@ pub use sse::{
     EventBroadcaster, EventSubscription, SSE_MAX_FRAME_BYTES, SSE_MAX_LINE_BYTES, SseEvent,
     SseParseError, SseParser,
 };
+#[cfg(test)]
+mod coverage_tests;
+
 pub use transport::{
     Endpoint, IpcClient, IpcConnection, IpcError, MAX_HANDSHAKE_BYTES, MAX_MESSAGE_BYTES,
     PendingConnection, SingleInstance,

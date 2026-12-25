@@ -23,10 +23,12 @@ pub(super) fn gallery_view<S: 'static>(
     browser: &FolderBrowserState,
     theme: WorkbenchTheme,
     kit: Kit,
+    inner_width: f32,
     read: impl Fn(&S) -> &FolderBrowserState + Clone + 'static,
     write: impl Fn(&mut S) -> &mut FolderBrowserState + Clone + 'static,
     on_action: impl Fn(&mut S, FolderAction, &mut Tx) + Clone + 'static,
 ) -> El {
+    let card_width = GALLERY_CARD_WIDTH.min((inner_width - 12.0).max(120.0));
     let (count, version) = (browser.entries.len(), browser.list_version);
     let selected_key = browser.selected_path().map(entry_key);
     let scroll_live = browser.scroll_live.clone();
@@ -54,9 +56,8 @@ pub(super) fn gallery_view<S: 'static>(
                 .gaps(14.0, 14.0)
                 .on_layout_tx(move |s: &mut S, rect, tx| {
                     if rect[2].is_finite() && rect[2] > 0.0 {
-                        let cols = ((rect[2] + 14.0) / (GALLERY_CARD_WIDTH + 14.0))
-                            .floor()
-                            .max(1.0) as usize;
+                        let cols =
+                            ((rect[2] + 14.0) / (card_width + 14.0)).floor().max(1.0) as usize;
                         let fb = col_write(s);
                         if fb.gallery_columns != cols.clamp(1, 6) {
                             fb.set_gallery_columns(cols);
@@ -70,7 +71,7 @@ pub(super) fn gallery_view<S: 'static>(
                 .virtual_selected_row(selected_key.as_deref())
                 .virtual_grid(
                     count,
-                    (GALLERY_CARD_WIDTH, GALLERY_CARD_HEIGHT),
+                    (card_width, GALLERY_CARD_HEIGHT),
                     move |s: &S, i: usize| match key_read(s).entries.get(i) {
                         Some(entry) => Cow::Owned(entry_key(&entry.path)),
                         None => Cow::Owned(format!("folder-grid-missing-{i}")),
@@ -81,12 +82,13 @@ pub(super) fn gallery_view<S: 'static>(
                             Some(entry) => gallery_card(
                                 fb,
                                 entry,
+                                card_width,
                                 theme,
                                 &kit,
                                 build_write.clone(),
                                 on_action.clone(),
                             ),
-                            None => el().size(GALLERY_CARD_WIDTH, GALLERY_CARD_HEIGHT),
+                            None => el().size(card_width, GALLERY_CARD_HEIGHT),
                         }
                     },
                 )
@@ -101,6 +103,7 @@ pub(super) fn gallery_view<S: 'static>(
 fn gallery_card<S: 'static>(
     browser: &FolderBrowserState,
     entry: &FolderEntry,
+    card_width: f32,
     theme: WorkbenchTheme,
     _kit: &Kit,
     write: impl Fn(&mut S) -> &mut FolderBrowserState + Clone + 'static,
@@ -161,6 +164,7 @@ fn gallery_card<S: 'static>(
     };
     let mut body = col()
         .w_full()
+        .min_w(0.0)
         .grow(1.0)
         .min_h(0.0)
         .px(16.0)
@@ -186,10 +190,12 @@ fn gallery_card<S: 'static>(
         body = body.child(excerpt_view(ex, Some(&entry.name), theme));
     } else if !is_dir && !entry.modified_label.is_empty() {
         body = body.child(
-            col().grow(1.0).justify_end().child(
+            col().w_full().min_w(0.0).grow(1.0).justify_end().child(
                 text(&entry.modified_label)
+                    .min_w(0.0)
                     .font(theme.caption)
-                    .color(theme.muted.alpha(0.78)),
+                    .color(theme.muted.alpha(0.78))
+                    .truncate(),
             ),
         );
     }
@@ -199,7 +205,7 @@ fn gallery_card<S: 'static>(
         col()
             .role("button")
             .label(entry.name.clone())
-            .size(GALLERY_CARD_WIDTH, GALLERY_CARD_HEIGHT)
+            .size(card_width, GALLERY_CARD_HEIGHT)
             .cursor(Cursor::Pointer)
             .hover_motion(Spring::snappy(0.18, 0.0), Spring::smooth(0.22, 0.0))
             .press_scale(0.985),
@@ -267,13 +273,18 @@ pub(super) fn list_view<S: 'static>(
     browser: &FolderBrowserState,
     theme: WorkbenchTheme,
     kit: Kit,
+    inner_width: f32,
     read: impl Fn(&S) -> &FolderBrowserState + Clone + 'static,
     write: impl Fn(&mut S) -> &mut FolderBrowserState + Clone + 'static,
     on_action: impl Fn(&mut S, FolderAction, &mut Tx) + Clone + 'static,
 ) -> El {
-    let column_headers = row()
+    let show_modified = inner_width >= 420.0;
+    let show_kind = inner_width >= 340.0;
+    let show_size = inner_width >= 240.0;
+    let mut column_headers = row()
         .key("folder-list-header")
         .w_full()
+        .min_w(0.0)
         .h(28.0)
         .px(10.0)
         .gap(10.0)
@@ -282,27 +293,35 @@ pub(super) fn list_view<S: 'static>(
         .child(
             text(tr("folders.name"))
                 .grow(1.0)
+                .min_w(0.0)
                 .font(theme.detail)
-                .color(theme.muted),
-        )
-        .child(
+                .color(theme.muted)
+                .truncate(),
+        );
+    if show_kind {
+        column_headers = column_headers.child(
             text(tr("folders.kind"))
                 .w(104.0)
                 .font(theme.detail)
                 .color(theme.muted),
-        )
-        .child(
+        );
+    }
+    if show_size {
+        column_headers = column_headers.child(
             text(tr("media_vault.folder_size_col"))
                 .w(76.0)
                 .font(theme.detail)
                 .color(theme.muted),
-        )
-        .child(
+        );
+    }
+    if show_modified {
+        column_headers = column_headers.child(
             text(tr("folders.modified"))
                 .w(88.0)
                 .font(theme.detail)
                 .color(theme.muted),
         );
+    }
 
     let mono_detail = theme.mono_sm;
     let rows = virtual_entry_list(
@@ -323,55 +342,63 @@ pub(super) fn list_view<S: 'static>(
                     .size_bytes
                     .map_or_else(|| "—".to_owned(), format_size_bytes)
             };
+            let mut item_row = row()
+                .role("option")
+                .label(entry.name.clone())
+                .w_full()
+                .min_w(0.0)
+                .h(LIST_ROW_HEIGHT)
+                .px(10.0)
+                .gap(10.0)
+                .radius(6.0)
+                .items_center()
+                .cursor(Cursor::Pointer)
+                .fill(if selected {
+                    theme.active_tab
+                } else {
+                    Color::TRANSPARENT
+                })
+                .hover_fill(theme.hover)
+                .child(entry_icon_el(entry.kind, 14.0, theme))
+                .child(
+                    text(&entry.name)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .font(theme.tree_row_font(selected))
+                        .color(theme.ink)
+                        .truncate()
+                        .a11y_hidden(),
+                );
+            if show_kind {
+                item_row = item_row.child(
+                    text(entry.kind.label())
+                        .w(104.0)
+                        .font(theme.detail)
+                        .color(theme.muted)
+                        .truncate()
+                        .a11y_hidden(),
+                );
+            }
+            if show_size {
+                item_row = item_row.child(
+                    text(size_text)
+                        .w(76.0)
+                        .font(mono_detail)
+                        .color(theme.muted)
+                        .a11y_hidden(),
+                );
+            }
+            if show_modified {
+                item_row = item_row.child(
+                    text(&entry.modified_label)
+                        .w(88.0)
+                        .font(mono_detail)
+                        .color(theme.muted)
+                        .a11y_hidden(),
+                );
+            }
             wire_entry_clicks(
-                row()
-                    .role("option")
-                    .label(entry.name.clone())
-                    .w_full()
-                    .h(LIST_ROW_HEIGHT)
-                    .px(10.0)
-                    .gap(10.0)
-                    .radius(6.0)
-                    .items_center()
-                    .cursor(Cursor::Pointer)
-                    .fill(if selected {
-                        theme.active_tab
-                    } else {
-                        Color::TRANSPARENT
-                    })
-                    .hover_fill(theme.hover)
-                    .child(entry_icon_el(entry.kind, 14.0, theme))
-                    .child(
-                        text(&entry.name)
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .font(theme.tree_row_font(selected))
-                            .color(theme.ink)
-                            .truncate()
-                            .a11y_hidden(),
-                    )
-                    .child(
-                        text(entry.kind.label())
-                            .w(104.0)
-                            .font(theme.detail)
-                            .color(theme.muted)
-                            .truncate()
-                            .a11y_hidden(),
-                    )
-                    .child(
-                        text(size_text)
-                            .w(76.0)
-                            .font(mono_detail)
-                            .color(theme.muted)
-                            .a11y_hidden(),
-                    )
-                    .child(
-                        text(&entry.modified_label)
-                            .w(88.0)
-                            .font(mono_detail)
-                            .color(theme.muted)
-                            .a11y_hidden(),
-                    ),
+                item_row,
                 entry.path.clone(),
                 write.clone(),
                 on_action.clone(),
@@ -491,7 +518,14 @@ pub(super) fn empty_folder_view<S: 'static>(
         .py(28.0)
         .gap(12.0)
         .items_start()
-        .child(text(tr("folders.empty")).font(theme.ui).color(theme.muted))
+        .child(
+            text(tr("folders.empty"))
+                .w_full()
+                .min_w(0.0)
+                .font(theme.ui)
+                .color(theme.muted)
+                .wrap_anywhere(),
+        )
         .child(
             Button::new(tr("workbench.new_note"))
                 .variant(ButtonVariant::Submit)
@@ -520,6 +554,8 @@ pub(super) fn error_view<S: 'static>(
         .items_start()
         .child(
             text(error)
+                .w_full()
+                .min_w(0.0)
                 .font(theme.ui)
                 .color(theme.error)
                 .wrap_anywhere(),
