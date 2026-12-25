@@ -342,3 +342,144 @@ fn table_formatting_handles_deleted_whitespace_unicode_emoji_and_crlf() {
     assert_eq!(s.text().to_string(), source);
     assert!(!s.can_undo());
 }
+
+#[test]
+fn quoted_indented_fenced_code_preserves_rendered_body_issue_619() {
+    use pica_buffer::{BufferMetadata, Rope};
+    use pica_editor::format::{FormatLevel, FormatOptions, format_edits_with_options};
+    use pica_markdown::cst::code_block_text;
+    use pica_markdown::{DialectFlags, SyntaxKind, SyntaxTree};
+
+    let src = ">  ```sh\n>  ls\n>    -la\n>  ```\n";
+    let first_code = |s: &str| -> String {
+        let rope = Rope::from(s);
+        let tree = SyntaxTree::parse(&rope, DialectFlags::pica());
+        let mut stack = vec![tree.root()];
+        while let Some(node) = stack.pop() {
+            if node.kind() == SyntaxKind::FencedCodeBlock {
+                return code_block_text(&rope, &node);
+            }
+            stack.extend(node.child_nodes());
+        }
+        panic!("no fenced code block in {s:?}");
+    };
+    let expected_code = first_code(src);
+    assert_eq!(expected_code, "ls\n  -la\n");
+
+    for level in [FormatLevel::Strict, FormatLevel::Constructive] {
+        let (mut s, _) = session(src);
+        let _ = BufferMetadata::default();
+        let opts = FormatOptions {
+            level,
+            ..FormatOptions::default()
+        };
+        let edits = format_edits_with_options(&s, &opts);
+        if !edits.is_empty() {
+            let tx = pica_buffer::Transaction::new(edits);
+            s.commit(None, &tx, None, Timestamp::from_millis(1))
+                .expect("commit");
+        }
+        let formatted = s.text().to_string();
+        assert_eq!(first_code(&formatted), expected_code, "level={level:?}");
+        let second = format_edits_with_options(&s, &opts);
+        assert!(
+            second.is_empty(),
+            "not idempotent at {level:?}: {formatted:?}"
+        );
+    }
+}
+
+#[test]
+fn level_2_renumbering_shifts_child_indents_and_keeps_empty_subitems_issue_620() {
+    use pica_buffer::Rope;
+    use pica_editor::format::{FormatLevel, FormatOptions, format_edits_with_options};
+    use pica_markdown::{DialectFlags, SyntaxKind, SyntaxTree};
+
+    let mut src = String::new();
+    for i in 1..=11 {
+        src.push_str(&format!(
+            "1. step {i}\n\n   details {i}\n\n   ```sh\n   echo {i}\n   ```\n\n   - sub {i}\n\n"
+        ));
+    }
+    let count_items_and_top = |text: &str| -> (usize, usize, usize) {
+        let rope = Rope::from(text);
+        let tree = SyntaxTree::parse(&rope, DialectFlags::pica());
+        let mut items = 0usize;
+        let mut headings = 0usize;
+        let mut stack = vec![tree.root()];
+        while let Some(node) = stack.pop() {
+            if node.kind() == SyntaxKind::ListItem {
+                items += 1;
+            }
+            if node.kind() == SyntaxKind::Heading {
+                headings += 1;
+            }
+            stack.extend(node.child_nodes());
+        }
+        let top_blocks = tree
+            .root()
+            .child_nodes()
+            .filter(|n| n.kind() != SyntaxKind::BlankLines)
+            .count();
+        (top_blocks, items, headings)
+    };
+
+    let before = count_items_and_top(&src);
+    assert_eq!(before.0, 1, "expected 1 top-level list");
+
+    let opts = FormatOptions {
+        level: FormatLevel::Constructive,
+        renumber_ordered_lists: true,
+        ..FormatOptions::default()
+    };
+    let (mut s, _) = session(&src);
+    let edits = format_edits_with_options(&s, &opts);
+    assert!(!edits.is_empty(), "expected renumbering edits");
+    s.commit(
+        None,
+        &pica_buffer::Transaction::new(edits),
+        None,
+        Timestamp::from_millis(1),
+    )
+    .expect("commit");
+    let formatted = s.text().to_string();
+    assert!(
+        formatted.contains("10. step 10\n\n    details 10\n"),
+        "{formatted}"
+    );
+    assert!(
+        formatted.contains("11. step 11\n\n    details 11\n"),
+        "{formatted}"
+    );
+    assert_eq!(count_items_and_top(&formatted), before, "{formatted}");
+    let again = format_edits_with_options(&s, &opts);
+    assert!(again.is_empty(), "not idempotent: {formatted}");
+
+    // Empty nested sub-item must keep its trailing space and never turn `a` into a heading.
+    for empty_case in ["1. a\n   - \n", "1. a\n   - ", "- a\n  - \n"] {
+        for level in [FormatLevel::Strict, FormatLevel::Constructive] {
+            let (mut doc, _) = session(empty_case);
+            let o = FormatOptions {
+                level,
+                ..FormatOptions::default()
+            };
+            let es = format_edits_with_options(&doc, &o);
+            if !es.is_empty() {
+                doc.commit(
+                    None,
+                    &pica_buffer::Transaction::new(es),
+                    None,
+                    Timestamp::from_millis(1),
+                )
+                .expect("commit");
+            }
+            let out = doc.text().to_string();
+            let (_top, items, headings) = count_items_and_top(&out);
+            assert_eq!(
+                headings, 0,
+                "hijacked heading for {empty_case:?} -> {out:?}"
+            );
+            assert_eq!(items, 2, "lost list item for {empty_case:?} -> {out:?}");
+        }
+    }
+}
