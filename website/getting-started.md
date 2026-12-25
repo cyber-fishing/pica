@@ -40,7 +40,7 @@ curl -fsSL https://cyber-fishing.github.io/pica/install-macos.sh | bash
 curl -fsSL https://cyber-fishing.github.io/pica/install-macos.sh | bash -s -- --dry-run
 
 # 安装指定稳定版本
-curl -fsSL https://cyber-fishing.github.io/pica/install-macos.sh | bash -s -- --version v1.1.0
+curl -fsSL https://cyber-fishing.github.io/pica/install-macos.sh | bash -s -- --version v1.1.1
 
 # 强制重装当前版本
 curl -fsSL https://cyber-fishing.github.io/pica/install-macos.sh | bash -s -- --force
@@ -74,7 +74,7 @@ curl -fsSL https://cyber-fishing.github.io/pica/install-macos.sh | bash -s -- --
 校验 SHA-256（PowerShell）：
 
 ```powershell
-Get-FileHash .\Pica-1.1.0-windows-x86_64.msi -Algorithm SHA256
+Get-FileHash .\Pica-1.1.1-windows-x86_64.msi -Algorithm SHA256
 ```
 
 ---
@@ -85,14 +85,14 @@ Get-FileHash .\Pica-1.1.0-windows-x86_64.msi -Algorithm SHA256
 
 - **Debian / Ubuntu（`.deb`）**：
   ```bash
-  sha256sum -c Pica-1.1.0-linux-amd64.deb.sha256
-  sudo apt install ./Pica-1.1.0-linux-amd64.deb
+  sha256sum -c Pica-1.1.1-linux-amd64.deb.sha256
+  sudo apt install ./Pica-1.1.1-linux-amd64.deb
   ```
 - **通用发行版（`.tar.gz`）**：
   ```bash
-  sha256sum -c Pica-1.1.0-linux-x86_64.tar.gz.sha256
-  tar -xzf Pica-1.1.0-linux-x86_64.tar.gz
-  cd Pica-1.1.0-linux-x86_64
+  sha256sum -c Pica-1.1.1-linux-x86_64.tar.gz.sha256
+  tar -xzf Pica-1.1.1-linux-x86_64.tar.gz
+  cd Pica-1.1.1-linux-x86_64
   ./install.sh          # 默认安装到 ~/.local，无需 root；卸载执行 ./uninstall.sh
   ```
 

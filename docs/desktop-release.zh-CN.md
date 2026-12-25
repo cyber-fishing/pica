@@ -1,6 +1,6 @@
 # Pica 桌面版安装、更新与发布
 
-从 [GitHub Releases](https://github.com/cyber-fishing/pica/releases/latest) 下载与你的系统匹配的安装包。[最新版 v1.1.0 说明](releases/v1.1.0.md) · [首版下载表](releases/v1.0.0.md) 列出了各系统的文件和安装步骤。每个包都包含桌面程序、`pica` 命令行工具和离线导出运行时。
+从 [GitHub Releases](https://github.com/cyber-fishing/pica/releases/latest) 下载与你的系统匹配的安装包。[最新版 v1.1.1 说明](releases/v1.1.1.md) · [首版下载表](releases/v1.0.0.md) 列出了各系统的文件和安装步骤。每个包都包含桌面程序、`pica` 命令行工具和离线导出运行时。
 
 ## 构建与发布
 
@@ -18,7 +18,7 @@ Windows 省略 `-Installer`、Linux 省略 `--deb` 时只构建便携包。每�
 
 1. 运行 `python3 -I scripts/bump-version.py X.Y.Z` 一键同步版本号（`Cargo.toml`、`Cargo.lock`、`apps/pica-desktop/macos/Info.plist`、`README.md` 徽标、`website/package.json`、`website/package-lock.json` 根版本、`website/{,en/}agents/index.md`、`website/{,en/}getting-started.md`、`docs/desktop-release.zh-CN.md` 与重新生成的 `skills/pica/SKILL.md`），并完善其生成的 `docs/releases/vX.Y.Z.md`。随后运行 `python3 -I scripts/check_skill_version.py --cargo-check-cli`、`python3 -I scripts/check_docs_parity.py`、`bash scripts/check.sh` 和 `python3 -I -m unittest discover -s scripts -p 'test_*.py'`；发布流水线在构建三端产物前同样强制运行版本与文档一致性门禁，任一漂移立即阻断发布。
 2. 在主分支运行 `gh workflow run desktop-release.yml --ref main`。手动运行只上传构建产物。检查原生测试、安装验证和六个包的校验结果。
-3. 对验收过的提交推送与工作区版本匹配的 `vX.Y.Z` 标签。工作流在四台原生构建机上重新打包，校验完整清单后创建草稿。发布前再次比对所有上传文件的 SHA-256 和字节数。公开后检查下载地址。已有版本或草稿不会被覆盖。
+3. 对验收过的提交推送与工作区版本匹配的 `vX.Y.Z` 标签。工作流优先派发 Apple 芯片（`macos-15`）构建 `arm64` DMG，若排队超时则自动取消并回退至 `macos-15-intel` 交叉编译 `arm64`（详见 `.github/workflows/macos-arm-worker.yml` 与 `scripts/macos_arm_dispatch.py`），与 Linux、Windows、macOS Intel 并行校验完整清单后创建草稿。发布前再次比对所有上传文件的 SHA-256 和字节数。公开后检查下载地址。已有版本或草稿不会被覆盖。
 4. 发布后核对 GitHub 的 latest 接口和实际下载。若草稿校验失败，保留草稿供检查。已经公开的包需要修订时递增补丁版本。
 
 ## 导出运行时与安装边界
@@ -52,7 +52,7 @@ Linux 安装脚本只复制到用户明确选择的绝对路径前缀（默认 `
 
 ### Linux
 
-在 Debian 或 Ubuntu 上用系统软件包管理器安装 DEB，也可执行 `sudo apt install ./Pica-1.1.0-linux-amd64.deb`。以相同方式安装新版本。卸载使用 `sudo apt remove pica-desktop`。
+在 Debian 或 Ubuntu 上用系统软件包管理器安装 DEB，也可执行 `sudo apt install ./Pica-1.1.1-linux-amd64.deb`。以相同方式安装新版本。卸载使用 `sudo apt remove pica-desktop`。
 
 其他发行版或用户级安装可使用压缩包。安装脚本先在目标目录准备全部文件，替换失败时回滚此前的文件。升级时使用与原安装相同的路径。
 

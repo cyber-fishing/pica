@@ -8,7 +8,7 @@
   <p><em>A local-first Markdown knowledge workbench with native GPU rendering,<br>lossless parsing, and reviewable AI-agent edits — no Electron, Tauri, or WebView.</em></p>
 
   <p>
-    <a href="https://github.com/cyber-fishing/pica/releases"><img src="https://img.shields.io/badge/version-1.1.0-6f42c1" alt="Version 1.1.0"></a>
+    <a href="https://github.com/cyber-fishing/pica/releases"><img src="https://img.shields.io/badge/version-1.1.1-6f42c1" alt="Version 1.1.1"></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="Apache-2.0 license"></a>
     <a href="crates/pica-markdown/tests/spec_html.rs"><img src="https://img.shields.io/badge/CommonMark-652%2F652-success" alt="CommonMark 652/652"></a>
     <a href="Cargo.toml"><img src="https://img.shields.io/badge/unsafe__code-forbid-success" alt="unsafe code forbidden"></a>
@@ -43,7 +43,7 @@ Pica 直接打开本地文件夹，不要求把笔记导入私有数据库。文
 - **三种视图，一份文档**：在 `源码`、`实时预览`、`只读` 之间切换，Live 与 Reading 垂直排版 1:1 零跳变且只读保留折叠，配合统一纯排版引擎、零抖动左侧源行号轨（`关闭 / 静谧跟随 / 极淡常驻`，点击复制 `file:line`）与标题徽标模式、可配置输入法与大写锁定指示器（`关闭 / 切换时 / 始终`，`光标旁 / 角落`）、查找替换、智能成对输入、IME 保护、本地历史与外部修改冲突对比。
 - **完整而开放的 Markdown**：CommonMark 652/652、GFM、Frontmatter、2D 表格、RaTeX 数学、Mermaid、代码高亮、脚注、词库、本地媒体与 PDF 阅读；Syntax Studio 可视化管理内置 `:::fold` / `:::proof` 覆写与重置、`.pica-syntax.toml` 与 `.pica-lang.toml` 编译器及 `TypesetDocument` 统一 IR；内置多核并行缓存诊断（22 条规则 + `diagnostics.register`）与 Level 1 / Level 2 建设性格式化。
 - **零侵入批注与版面状态**：评论锚点和表格布局分别存入 `.pica-comments/` 与 `.pica-meta/`，不向 `.md` 原文插入私有标记；W3C `TextQuoteSelector` 帮助评论在正文修改后重新定位。
-- **可扩展，但不引入浏览器**：17 个官方插件可按需启停并支持 `pica plugins doctor` 健康体检；独立重构后的任务中心 Tab 支持快捷筛选、安静分组与多任务聚合胶囊；第三方扩展支持声明式 TOML 包和沙箱 JS/TS 插件，原生渲染、三态高危权限审批、资源限制、超时熔断与热重载一应俱全。
+- **可扩展，但不引入浏览器**：18 个官方插件可按需启停并支持 `pica plugins doctor` 健康体检（含默认关闭的「AI 发布模板与提示词」）；独立重构后的任务中心 Tab 支持快捷筛选、安静分组与多任务聚合胶囊；第三方扩展支持声明式 TOML 包和沙箱 JS/TS 插件，原生渲染、三态高危权限审批、资源限制、超时熔断与热重载一应俱全。
 - **从整理到发布**：统一媒体库 `.pica-assets/`、内容寻址去重备份、本地/S3/WebDAV 同步、便携 Markdown、多格式文档导出、静态站点发布与可选飞书同步。
 
 完整功能边界和尚未覆盖的场景见[能力状态清单](docs/feature-status.zh-CN.md)，不把规划中的能力写成既成事实。
@@ -143,7 +143,7 @@ Pica 的 19 个 Workspace Crate 保持严格单向依赖。首页只保留最重
 | --- | --- | --- |
 | 文本与语法 | `pica-buffer` · `pica-markdown` · `pica-editor` | Rope、事务与撤销、无损增量 CST、文档会话与视图投影 |
 | 工作区与输出 | `pica-workspace` · `pica-export` · `pica-sync` | 文件与索引、媒体库、导出、发布和内容寻址备份 |
-| 应用核心 | `pica-workbench` | 标签、分屏、历史、任务、动作、i18n 与 17 个官方插件；零 UI 框架依赖 |
+| 应用核心 | `pica-workbench` | 标签、分屏、历史、任务、动作、i18n 与 18 个官方插件；零 UI 框架依赖 |
 | Agent 控制面 | `pica-cli` · `pica-ipc` · `pica-mcp` | CLI、进程间通信与语义事务；`pica-mcp` 不是对外 MCP JSON-RPC 服务端 |
 | 原生桌面 | `pica-ui` · `pica-desktop` | 唯一的 Rune GPU 宿主，直接渲染文档与异步富媒体组件 |
 
