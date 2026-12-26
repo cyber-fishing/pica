@@ -8,7 +8,9 @@
 
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use pica_buffer::{BufferOffset, TextEdit};
-use pica_markdown::{DialectFlags, InputEdit, SyntaxTree, diagnostics};
+use pica_markdown::{
+    DialectFlags, InputEdit, LintConfig, SyntaxTree, diagnostics, diagnostics_with_lints,
+};
 
 const MIB: usize = 1024 * 1024;
 const KIB: usize = 1024;
@@ -99,6 +101,11 @@ fn acceptance(c: &mut Criterion) {
     group.bench_function("cached_diagnostics", |b| {
         let _ = diagnostics(&tree, source.as_str());
         b.iter(|| diagnostics(&tree, source.as_str()));
+    });
+    group.bench_function("cached_diagnostics_with_lints", |b| {
+        let cfg = LintConfig::default();
+        let _ = diagnostics_with_lints(&tree, source.as_str(), &cfg);
+        b.iter(|| diagnostics_with_lints(&tree, source.as_str(), &cfg));
     });
     let bytes = tree.green_memory_bytes();
     println!(

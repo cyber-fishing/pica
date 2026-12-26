@@ -116,7 +116,13 @@ impl CodeSource {
     #[must_use]
     pub(crate) fn map_scope(&self, range: &Range<usize>, scope: CodeScope) -> Vec<BufferScopeSpan> {
         let mut mapped: Vec<BufferScopeSpan> = Vec::new();
-        for segment in self.segments.iter() {
+        let first = self
+            .segments
+            .partition_point(|seg| seg.code.end <= range.start);
+        for segment in &self.segments[first..] {
+            if segment.code.start >= range.end {
+                break;
+            }
             let start = range.start.max(segment.code.start);
             let end = range.end.min(segment.code.end);
             if start >= end {
