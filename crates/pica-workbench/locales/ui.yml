@@ -2045,8 +2045,8 @@ settings:
     en: "Export"
     zh-CN: "导出"
   section_export_description:
-    en: "Status of the bundled PDF and document export tools (Pandoc and Typst)."
-    zh-CN: "查看随包 PDF 和文档导出工具（Pandoc、Typst）的状态。"
+    en: "Understand how Pica converts notes, check the bundled Pandoc & Typst runtime, and jump straight into exporting documents or static sites."
+    zh-CN: "查看内置 Pandoc 与 Typst 导出引擎状态、转换流程图、支持格式与快捷操作入口。"
   section_custom_syntax:
     en: "Custom Syntax Rules"
     zh-CN: "自定义语法与排版块"
@@ -2698,6 +2698,12 @@ settings:
   auto_save_delay:
     en: "Auto save delay"
     zh-CN: "自动保存延迟"
+  auto_clean_orphan_media:
+    en: "Auto-clean unreferenced media on startup"
+    zh-CN: "启动时自动清理未引用媒体"
+  auto_clean_orphan_media_desc:
+    en: "When enabled, unreferenced files older than 24 hours in .pica-assets are silently moved to Trash after workspace recovery and a summary notification is shown. Off by default."
+    zh-CN: "开启后，在工作区恢复完成时自动将 .pica-assets 中超过 24 小时未被笔记引用的媒体移入系统废纸篓，并弹出提示通知。默认关闭。"
   about_check_updates:
     en: "Check for updates"
     zh-CN: "检查更新"
@@ -2873,8 +2879,80 @@ settings:
     en: "Unavailable: %{detail}"
     zh-CN: "不可用：%{detail}"
   export_recheck:
-    en: "Check runtime"
-    zh-CN: "检查运行时"
+    en: "Re-check"
+    zh-CN: "重新校验"
+  export_badge_unchecked:
+    en: "Pending"
+    zh-CN: "待校验"
+  export_badge_checking:
+    en: "Checking"
+    zh-CN: "校验中"
+  export_badge_ready:
+    en: "Ready"
+    zh-CN: "已就绪"
+  export_badge_unavailable:
+    en: "Issue"
+    zh-CN: "异常"
+  export_action_doc:
+    en: "Export current note"
+    zh-CN: "导出当前笔记"
+  export_action_site:
+    en: "Export static site"
+    zh-CN: "导出静态网站"
+  export_action_publish:
+    en: "Publish website"
+    zh-CN: "发布网站"
+  export_diagram_title:
+    en: "Export Pipeline"
+    zh-CN: "导出流程示意"
+  export_diagram_input_title:
+    en: "Markdown Notes & Assets"
+    zh-CN: "Markdown 笔记与媒体资源"
+  export_diagram_input_desc:
+    en: "Active note or workspace corpus, front matter, math, Mermaid diagrams, and referenced files in .pica-assets."
+    zh-CN: "当前笔记或整个工作区，包含 Frontmatter、数学公式、Mermaid 图表与 .pica-assets 中被引用的图片/音视频。"
+  export_diagram_arrow_engine:
+    en: "Parse, resolve links & bundle assets"
+    zh-CN: "解析语法、校验链接并打包依赖资源"
+  export_diagram_engine_title:
+    en: "Bundled Pandoc + Typst Engine"
+    zh-CN: "内置 Pandoc + Typst 渲染引擎"
+  export_diagram_engine_desc:
+    en: "Runs locally offline with SHA-256 verified binaries — zero extra installs required."
+    zh-CN: "纯本地离线运行，启动前自动通过 SHA-256 校验完整性，无需手动安装任何依赖。"
+  export_diagram_arrow_outputs:
+    en: "Choose an output mode"
+    zh-CN: "按场景选择输出方式"
+  export_diagram_lane_doc_title:
+    en: "Single Document"
+    zh-CN: "单篇文档转换"
+  export_diagram_lane_doc_desc:
+    en: "PDF, DOCX, HTML, EPUB, PPTX, LaTeX, Typst, RTF, ODT, or plain text."
+    zh-CN: "一键导出为 PDF、DOCX、HTML、EPUB、PPTX、LaTeX、Typst 等成品文件。"
+  export_diagram_lane_portable_title:
+    en: "Portable Markdown"
+    zh-CN: "便携 Markdown 包"
+  export_diagram_lane_portable_desc:
+    en: "Copies referenced .pica-assets media alongside notes and rewrites relative links."
+    zh-CN: "自动提取被引用的媒体资源并重写为相对路径，方便发给他人或迁移到其他工具。"
+  export_diagram_lane_site_title:
+    en: "Static Site & Publish"
+    zh-CN: "静态网站与发布"
+  export_diagram_lane_site_desc:
+    en: "Builds a multi-page HTML site honoring visibility rules, ready for Git or GitHub Pages."
+    zh-CN: "按发布可见性规则生成完整多页 HTML 站点，并支持直接推送到 Git / GitHub Pages。"
+  export_formats_title:
+    en: "Supported Formats"
+    zh-CN: "支持的导出格式"
+  export_guide_title:
+    en: "How to Use"
+    zh-CN: "使用方式与 CLI 示例"
+  export_guide_ui_doc:
+    en: "• Single note: press ⇧⌘E (macOS) / Ctrl+Shift+E (Windows/Linux), or choose \"Export document\" from the Command Palette."
+    zh-CN: "• 单篇导出：按 ⇧⌘E（macOS）/ Ctrl+Shift+E（Windows/Linux），或在命令面板搜索「导出文档」。"
+  export_guide_ui_site:
+    en: "• Static site & publish: use the buttons above, the sidebar menu, or the Command Palette (\"Export static site\" / \"Publish website\")."
+    zh-CN: "• 静态网站与发布：点击上方快捷按钮、侧边栏菜单，或在命令面板搜索「导出静态网站 / 发布网站」。"
   last_publish_record:
     en: "Last publish: %{summary}"
     zh-CN: "最近一次发布：%{summary}"
@@ -5815,11 +5893,17 @@ media_vault:
     en: "Cleaning…"
     zh-CN: "正在清理…"
   gc_toast_cleaned:
-    en: "Cleaned %{count} unreferenced media files (reclaimed %{size})."
-    zh-CN: "已清理 %{count} 个未引用媒体文件，释放 %{size}。"
+    en: "Moved %{count} unreferenced media files to Trash (reclaimed %{size})."
+    zh-CN: "已将 %{count} 个未引用媒体文件移入系统废纸篓，释放 %{size}。"
   gc_toast_partial:
-    en: "Cleaned %{count} unreferenced media files (%{size}); skipped %{skipped} file(s) modified during cleanup."
-    zh-CN: "已清理 %{count} 个未引用媒体文件（释放 %{size}），跳过 %{skipped} 个清理期间变更的文件。"
+    en: "Moved %{count} unreferenced media files to Trash (%{size}); skipped %{skipped} file(s) modified during cleanup."
+    zh-CN: "已将 %{count} 个未引用媒体文件移入系统废纸篓（释放 %{size}），跳过 %{skipped} 个清理期间变更的文件。"
+  auto_gc_toast_cleaned:
+    en: "Auto-clean moved %{count} unreferenced media files older than 24h to Trash (reclaimed %{size})."
+    zh-CN: "自动清理已将 %{count} 个超过 24 小时未引用的媒体文件移入系统废纸篓（释放 %{size}）。"
+  auto_gc_toast_partial:
+    en: "Auto-clean moved %{count} unreferenced media files to Trash (%{size}); skipped %{skipped} file(s) modified during cleanup."
+    zh-CN: "自动清理已将 %{count} 个未引用媒体文件移入系统废纸篓（释放 %{size}），跳过 %{skipped} 个变更文件。"
   gc_toast_skipped_only:
     en: "Skipped %{skipped} media file(s) that changed on disk during cleanup. Try again once syncing finishes."
     zh-CN: "跳过 %{skipped} 个清理期间在磁盘上发生变更的文件，请在同步完成后重试。"

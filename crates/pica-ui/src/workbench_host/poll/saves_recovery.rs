@@ -267,6 +267,12 @@ pub(super) fn poll_saves_recovery_and_media_import(
     }
     if !ctx.window.sub.session_restore_slot.is_running()
         && ctx.window.sub.recovery.startup_report().is_some()
+        && ctx
+            .window
+            .settings_panel
+            .applied_settings()
+            .files
+            .auto_clean_orphan_media
         && ctx.window.sub.workspace_stats.take_startup_gc()
         && ctx
             .window

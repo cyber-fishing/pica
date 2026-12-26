@@ -18,7 +18,6 @@
     "crates/pica-mcp/src/methods.rs": 760,
     "crates/pica-mcp/src/preview.rs": 846,
     "crates/pica-mcp/src/tools/doc_read_multimodal.rs": 729,
-    "crates/pica-settings/src/model.rs": 772,
     "crates/pica-settings/src/styles.rs": 766,
     "crates/pica-sync/src/backend.rs": 976,
     "crates/pica-sync/src/engine.rs": 1268,

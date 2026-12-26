@@ -7,6 +7,8 @@ mod workspace;
 
 #[allow(unused_imports)]
 pub(crate) use self::system::compute_tray_sync_signature;
+#[cfg(test)]
+pub(crate) use self::workspace::push_media_gc_toast;
 use crate::github_panel::GitHubHostAction;
 use crate::plugins::PluginTransition;
 use crate::resource_viewer::ResourceAction;
@@ -359,6 +361,20 @@ pub(crate) fn poll_all(
         .flatten()
     {
         super::open_syntax_studio(state, window_key, target, Some(tx));
+        changed = true;
+    }
+    if let Some(action) = state
+        .with_window_mut(window_key, |w| {
+            w.settings_panel.requests_mut().export_command.take()
+        })
+        .flatten()
+    {
+        let effect = match action {
+            crate::settings::ExportQuickAction::Document => CommandEffect::ExportDocument,
+            crate::settings::ExportQuickAction::Site => CommandEffect::ExportSite,
+            crate::settings::ExportQuickAction::Publish => CommandEffect::PublishSite,
+        };
+        dispatch_command_effect(state, window_key, effect, tx);
         changed = true;
     }
 

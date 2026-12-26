@@ -1214,3 +1214,125 @@ body = "Hello Pica"
         pica_workbench::plugin_host::PluginRuntimeStatus::Enabled
     );
 }
+
+#[test]
+fn export_section_renders_pipeline_formats_guide_and_auto_checks_runtime() {
+    let _locale = crate::i18n::with_test_locale(crate::i18n::SIMPLIFIED_CHINESE);
+    let session = session();
+    let mut rt = runtime(panel("main", &session));
+
+    rt.state.panel.set_active_section(SettingsSection::Export);
+    rt.invalidate();
+    settle(&mut rt);
+
+    for key in [
+        "settings-export-runtime-card",
+        "settings-export-health-status",
+        "settings-export-recheck",
+        "settings-export-open-doc",
+        "settings-export-open-site",
+        "settings-export-pipeline-diagram",
+        "settings-export-formats",
+        "settings-export-usage-guide",
+        "settings-export-last-publish",
+    ] {
+        assert!(has_live_key(&rt, key), "missing export key: {key}");
+    }
+
+    assert!(matches!(
+        rt.state.panel.export_health(),
+        crate::settings::ExportHealthState::Unchecked
+    ));
+    rt.state.panel.ensure_export_health_checked();
+    assert!(matches!(
+        rt.state.panel.export_health(),
+        crate::settings::ExportHealthState::Checking
+    ));
+
+    rt.click("settings-export-open-doc");
+    assert_eq!(
+        rt.state.panel.requests_mut().export_command,
+        Some(crate::settings::ExportQuickAction::Document)
+    );
+}
+
+#[test]
+fn files_section_mounts_opt_in_auto_clean_orphan_media_toggle_default_off() {
+    let _locale = crate::i18n::with_test_locale(crate::i18n::SIMPLIFIED_CHINESE);
+    let session = session();
+    let mut rt = runtime(panel("main", &session));
+
+    assert!(!session.borrow().settings().files.auto_clean_orphan_media);
+    rt.state.panel.set_active_section(SettingsSection::Files);
+    rt.invalidate();
+    settle(&mut rt);
+
+    assert!(has_live_key(&rt, "settings-files-auto-clean-orphan-media"));
+    rt.state.panel.set_auto_clean_orphan_media(true);
+    assert!(rt.state.panel.draft().files.auto_clean_orphan_media);
+}
+
+#[test]
+fn auto_media_gc_emits_toast_when_acting_and_stays_silent_when_clean() {
+    let _locale = crate::i18n::with_test_locale(crate::i18n::ENGLISH);
+    let mut toasts = Vec::new();
+    crate::workbench_host::push_media_gc_toast(
+        crate::usage_stats::MediaGcOutcome {
+            notify_user: false,
+            result: Ok(pica_workspace::MediaGcReport::default()),
+        },
+        &mut toasts,
+    );
+    assert!(toasts.is_empty(), "clean auto-GC must stay silent");
+
+    crate::workbench_host::push_media_gc_toast(
+        crate::usage_stats::MediaGcOutcome {
+            notify_user: false,
+            result: Ok(pica_workspace::MediaGcReport {
+                removed_files: 3,
+                reclaimed_bytes: 2048,
+                ..pica_workspace::MediaGcReport::default()
+            }),
+        },
+        &mut toasts,
+    );
+    assert_eq!(toasts.len(), 1);
+    assert_eq!(
+        toasts[0].severity,
+        crate::status_chrome::ToastSeverity::Info
+    );
+    assert!(toasts[0].title.contains("Trash"), "{:?}", toasts[0].title);
+
+    toasts.clear();
+    crate::workbench_host::push_media_gc_toast(
+        crate::usage_stats::MediaGcOutcome {
+            notify_user: false,
+            result: Ok(pica_workspace::MediaGcReport {
+                removed_files: 1,
+                skipped_changed: 2,
+                reclaimed_bytes: 512,
+                ..pica_workspace::MediaGcReport::default()
+            }),
+        },
+        &mut toasts,
+    );
+    assert_eq!(toasts.len(), 1);
+    assert_eq!(
+        toasts[0].severity,
+        crate::status_chrome::ToastSeverity::Warning
+    );
+
+    toasts.clear();
+    crate::workbench_host::push_media_gc_toast(
+        crate::usage_stats::MediaGcOutcome {
+            notify_user: false,
+            result: Err("boom".to_owned()),
+        },
+        &mut toasts,
+    );
+    assert_eq!(toasts.len(), 1);
+    assert_eq!(
+        toasts[0].severity,
+        crate::status_chrome::ToastSeverity::Warning
+    );
+}

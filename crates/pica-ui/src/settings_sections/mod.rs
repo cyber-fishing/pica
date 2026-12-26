@@ -8,6 +8,7 @@
 mod about;
 mod about_prompts;
 mod core_sections;
+mod export;
 mod export_keybindings;
 mod plugins;
 mod plugins_doctor_ui;
@@ -28,8 +29,9 @@ pub(crate) use self::about::about_section;
 pub(crate) use self::about_prompts::{ai_prompts_section, custom_syntax_section};
 #[allow(unused_imports)]
 pub(crate) use self::core_sections::{editor_section, files_section, general_section};
+pub(crate) use self::export::export_section;
 #[allow(unused_imports)]
-pub(crate) use self::export_keybindings::{export_section, keybindings_section};
+pub(crate) use self::export_keybindings::keybindings_section;
 #[allow(unused_imports)]
 pub(crate) use self::plugins::plugins_section;
 
@@ -191,13 +193,13 @@ impl SettingsSection {
                 "editor markdown view live source wysiwyg spell grammar dictionary 编辑器 视图 实时预览 只读 阅读 源码 拼写 语法 词典"
             }
             Self::Files => {
-                "files open click preview autosave delay assets folder 文件 自动保存 延迟 资源目录 双击 单击 预览 自动保存延迟"
+                "files open click preview autosave delay assets folder orphan media cleanup trash 文件 自动保存 延迟 资源目录 双击 单击 预览 自动保存延迟 孤立媒体 清理 废纸篓"
             }
             Self::Backup => {
                 "backup sync auto snapshot s3 webdav local encryption 备份 同步 自动备份 快照 加密"
             }
             Self::Export => {
-                "export publish pandoc typst pdf docx html runtime 导出 发布 网页 运行时 健康检查"
+                "export publish pandoc typst pdf docx html epub odt rtf latex pptx plain markdown portable site cli runtime 导出 发布 网页 便携包 流程图 命令行 运行时 健康检查"
             }
             Self::AiPrompts => {
                 "ai prompt template artifact publish markdown daily brief research paper meeting 提示词 模板 发布 日报 调研 论文 纪要"

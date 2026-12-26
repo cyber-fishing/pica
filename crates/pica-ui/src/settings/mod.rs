@@ -66,8 +66,9 @@ pub(crate) const AUTO_SAVE_DELAY_SPEC: NumericSpec = NumericSpec::integer(
 pub(crate) use self::forms::workbench_theme;
 #[allow(unused_imports)]
 pub(crate) use self::forms::{
-    CoreSettingsForm, ExportHealthState, FeishuProbeState, PromptEditorForm, SettingsHostRequests,
-    TypographyField, TypographyForm, resolved_dark, workbench_theme_with_override,
+    CoreSettingsForm, ExportHealthState, ExportQuickAction, FeishuProbeState, PromptEditorForm,
+    SettingsHostRequests, TypographyField, TypographyForm, resolved_dark,
+    workbench_theme_with_override,
 };
 #[allow(unused_imports)]
 pub(crate) use self::panel::SettingsPanel;

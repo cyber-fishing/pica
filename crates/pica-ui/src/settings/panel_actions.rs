@@ -275,6 +275,12 @@ impl SettingsPanel {
         self.preview_draft()
     }
 
+    /// Enables or disables automatic startup orphan-media cleanup and previews the draft.
+    pub(crate) fn set_auto_clean_orphan_media(&mut self, enabled: bool) -> bool {
+        Rc::make_mut(&mut self.draft).files.auto_clean_orphan_media = enabled;
+        self.preview_draft()
+    }
+
     /// Read-only access to the grouped AI publish template form fields.
     pub(crate) fn prompt_form(&self) -> &PromptEditorForm {
         &self.prompt_form

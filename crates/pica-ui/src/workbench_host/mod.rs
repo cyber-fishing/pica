@@ -93,6 +93,8 @@ use pending_open::{open_document_then, open_workspace_path_for_reveal};
 
 pub(crate) use self::app_subsystems::AppSubsystems;
 pub(crate) use self::host_methods::WindowCtx;
+#[cfg(test)]
+pub(crate) use self::poll::push_media_gc_toast;
 use self::types::SiblingTitlesPayload;
 pub(crate) use self::types::{
     ActiveSurface, CodeLanguagePopover, DesktopHostMode, EmptyStageNote, LocationSiblingEntry,
