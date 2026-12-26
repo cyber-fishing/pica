@@ -99,13 +99,12 @@ pub(crate) fn list_dir(
             Some(TreeEntry { path, name, kind })
         })
         .collect();
-    entries.sort_by(|a, b| {
-        let a_file = a.kind != EntryKind::Directory;
-        let b_file = b.kind != EntryKind::Directory;
-        a_file
-            .cmp(&b_file)
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-            .then_with(|| a.name.cmp(&b.name))
+    entries.sort_by_cached_key(|entry| {
+        (
+            entry.kind != EntryKind::Directory,
+            entry.name.to_lowercase(),
+            entry.name.clone(),
+        )
     });
     Ok(entries)
 }
@@ -317,7 +316,7 @@ fn admitted_path(
                         return Ok(false);
                     }
                     is_dir = metadata.is_dir();
-                    aliases = other_names(&parent, name, &metadata);
+                    aliases = other_names(&parent, &current, name, &metadata);
                     if last && classify(root, &current, metadata.file_type(), name).is_none() {
                         return Ok(false);
                     }
@@ -348,20 +347,61 @@ fn admitted_path(
 /// Unicode-normalisation variants on a file system that equates them, hard
 /// links). The ignore rules must hold for each, or a differently spelled path
 /// would slip past them.
-fn other_names(parent: &Path, name: &str, metadata: &Metadata) -> Vec<OsString> {
-    let identity = file_id(metadata);
-    let Ok(children) = std::fs::read_dir(parent) else {
-        return Vec::new();
-    };
-    children
-        .flatten()
-        .filter(|child| child.file_name() != name)
-        .filter(|child| match (identity, child.metadata()) {
-            (Some(wanted), Ok(found)) => file_id(&found) == Some(wanted),
-            // No file identities on this platform: fall back to the name.
-            (None, _) => child.file_name().to_string_lossy().to_lowercase() == name.to_lowercase(),
-            (Some(_), Err(_)) => false,
-        })
-        .map(|child| child.file_name())
-        .collect()
+///
+/// Fast path avoids `O(M)` sibling `stat()` calls per file: on Linux
+/// case-sensitive filesystems a regular file with `nlink <= 1` cannot have any
+/// same-directory alias, and hard-link scans filter by `DirEntry::ino()` before
+/// calling `metadata()`. On case-insensitive / normalizing filesystems (macOS,
+/// Windows), canonicalization detects spelling variants without walking siblings.
+fn other_names(parent: &Path, current: &Path, name: &str, metadata: &Metadata) -> Vec<OsString> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirEntryExt, MetadataExt};
+
+        let mut aliases = Vec::new();
+        #[cfg(not(target_os = "linux"))]
+        {
+            if !metadata.file_type().is_symlink()
+                && let Ok(canon) = std::fs::canonicalize(current)
+                && let Some(canon_name) = canon.file_name()
+                && canon_name != std::ffi::OsStr::new(name)
+            {
+                aliases.push(canon_name.to_os_string());
+            }
+        }
+        #[cfg(target_os = "linux")]
+        let _ = current;
+
+        if metadata.is_file() && metadata.nlink() > 1 {
+            let wanted = file_id(metadata);
+            let target_ino = metadata.ino();
+            if let Ok(children) = std::fs::read_dir(parent) {
+                for child in children.flatten() {
+                    let child_name = child.file_name();
+                    if child_name == name || child.ino() != target_ino {
+                        continue;
+                    }
+                    if let (Some(wanted_id), Ok(found)) = (wanted, child.metadata())
+                        && file_id(&found) == Some(wanted_id)
+                        && !aliases.contains(&child_name)
+                    {
+                        aliases.push(child_name);
+                    }
+                }
+            }
+        }
+        aliases
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = parent;
+        if !metadata.file_type().is_symlink()
+            && let Ok(canon) = std::fs::canonicalize(current)
+            && let Some(canon_name) = canon.file_name()
+            && canon_name != std::ffi::OsStr::new(name)
+        {
+            return vec![canon_name.to_os_string()];
+        }
+        Vec::new()
+    }
 }

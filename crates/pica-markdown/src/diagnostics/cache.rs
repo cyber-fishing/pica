@@ -111,12 +111,12 @@ impl Default for DiagnosticCache {
 struct DocumentEntry {
     /// Does not keep an old CST alive merely because diagnostics are cached.
     root: Weak<GreenNode>,
-    diagnostics: Vec<Diagnostic>,
+    diagnostics: Arc<[Diagnostic]>,
     weight: usize,
 }
 
 impl DiagnosticCache {
-    pub(super) fn document(&self, root: &Arc<GreenNode>) -> Option<Vec<Diagnostic>> {
+    pub(super) fn document(&self, root: &Arc<GreenNode>) -> Option<Arc<[Diagnostic]>> {
         let mut state = self.document.lock().unwrap_or_else(PoisonError::into_inner);
         let entry = state.as_ref()?;
         if entry
@@ -124,7 +124,7 @@ impl DiagnosticCache {
             .upgrade()
             .is_some_and(|cached| Arc::ptr_eq(&cached, root))
         {
-            return Some(entry.diagnostics.clone());
+            return Some(Arc::clone(&entry.diagnostics));
         }
         if entry.root.strong_count() == 0 {
             *state = None;
@@ -132,9 +132,9 @@ impl DiagnosticCache {
         None
     }
 
-    pub(super) fn insert_document(&self, root: &Arc<GreenNode>, diagnostics: Vec<Diagnostic>) {
+    pub(super) fn insert_document(&self, root: &Arc<GreenNode>, diagnostics: Arc<[Diagnostic]>) {
         let weight =
-            size_of::<DocumentEntry>() + diagnostics_weight(&diagnostics, diagnostics.capacity());
+            size_of::<DocumentEntry>() + diagnostics_weight(&diagnostics, diagnostics.len());
         let entry = (weight <= DOCUMENT_BYTE_BUDGET).then(|| DocumentEntry {
             root: Arc::downgrade(root),
             diagnostics,

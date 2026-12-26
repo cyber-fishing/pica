@@ -26,6 +26,7 @@ mod unclosed;
 mod walk;
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use pica_buffer::{BufferOffset, TextEdit, TextSource};
 use serde::{Deserialize, Serialize};
@@ -337,10 +338,24 @@ impl Diagnostic {
 }
 
 /// The diagnostics of a document, sorted by `(span.start, span.end, code)`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
-#[serde(transparent)]
+/// Backed by `Arc<[Diagnostic]>` so cached diagnostic lookups are `O(1)` zero-copy.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiagnosticSet {
-    items: Vec<Diagnostic>,
+    items: Arc<[Diagnostic]>,
+}
+
+impl Default for DiagnosticSet {
+    fn default() -> Self {
+        Self {
+            items: Arc::from([]),
+        }
+    }
+}
+
+impl Serialize for DiagnosticSet {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.items.serialize(serializer)
+    }
 }
 
 impl DiagnosticSet {
@@ -387,7 +402,9 @@ impl IntoIterator for DiagnosticSet {
     type IntoIter = std::vec::IntoIter<Diagnostic>;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.items.into_iter()
+        let mut items = Vec::with_capacity(self.items.len());
+        items.extend(self.items.iter().cloned());
+        items.into_iter()
     }
 }
 
@@ -406,7 +423,9 @@ impl FromIterator<Diagnostic> for DiagnosticSet {
         items.sort_by(|a, b| {
             (a.span.start, a.span.end, a.code).cmp(&(b.span.start, b.span.end, b.code))
         });
-        Self { items }
+        Self {
+            items: Arc::from(items),
+        }
     }
 }
 
@@ -434,8 +453,9 @@ fn structural_diagnostics(
     items.sort_by(|a, b| {
         (a.span.start, a.span.end, a.code).cmp(&(b.span.start, b.span.end, b.code))
     });
+    let items: Arc<[Diagnostic]> = Arc::from(items);
     tree.diagnostic_cache()
-        .insert_document(tree.green(), items.clone());
+        .insert_document(tree.green(), Arc::clone(&items));
     Some(DiagnosticSet { items })
 }
 
@@ -459,11 +479,17 @@ pub fn diagnostics_with_lints_cancellable(
     config: &LintConfig,
     cancelled: impl Fn() -> bool,
 ) -> Option<DiagnosticSet> {
-    let mut items = structural_diagnostics(tree, source, &cancelled)?.items;
-    items.extend(lint::analyse(tree, source, config, &cancelled));
+    let structural = structural_diagnostics(tree, source, &cancelled)?;
+    let lints = lint::analyse(tree, source, config, &cancelled);
     if cancelled() {
         return None;
     }
+    if lints.is_empty() {
+        return Some(structural);
+    }
+    let mut items = Vec::with_capacity(structural.items.len() + lints.len());
+    items.extend(structural.items.iter().cloned());
+    items.extend(lints);
     items.sort_by(|a, b| {
         (a.span.start, a.span.end, a.code, a.rule_id.as_deref()).cmp(&(
             b.span.start,
@@ -472,7 +498,9 @@ pub fn diagnostics_with_lints_cancellable(
             b.rule_id.as_deref(),
         ))
     });
-    (!cancelled()).then_some(DiagnosticSet { items })
+    (!cancelled()).then_some(DiagnosticSet {
+        items: Arc::from(items),
+    })
 }
 
 /// Computes structural, lint, and plugin-registered diagnostics.
@@ -497,11 +525,17 @@ pub fn diagnostics_with_registry_cancellable(
     plugin_tier: Option<DiagnosticTier>,
     cancelled: impl Fn() -> bool,
 ) -> Option<DiagnosticSet> {
-    let mut items = diagnostics_with_lints_cancellable(tree, source, config, &cancelled)?.items;
-    items.extend(registry.run(tree, source, plugin_tier, &cancelled)?);
+    let base = diagnostics_with_lints_cancellable(tree, source, config, &cancelled)?;
+    let extra = registry.run(tree, source, plugin_tier, &cancelled)?;
     if cancelled() {
         return None;
     }
+    if extra.is_empty() {
+        return Some(base);
+    }
+    let mut items = Vec::with_capacity(base.items.len() + extra.len());
+    items.extend(base.items.iter().cloned());
+    items.extend(extra);
     items.sort_by(|a, b| {
         (a.span.start, a.span.end, a.code, a.rule_id.as_deref()).cmp(&(
             b.span.start,
@@ -510,5 +544,7 @@ pub fn diagnostics_with_registry_cancellable(
             b.rule_id.as_deref(),
         ))
     });
-    (!cancelled()).then_some(DiagnosticSet { items })
+    (!cancelled()).then_some(DiagnosticSet {
+        items: Arc::from(items),
+    })
 }

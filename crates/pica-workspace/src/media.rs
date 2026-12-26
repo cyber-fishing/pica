@@ -5,7 +5,8 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{PoisonError, RwLock};
 use std::time::UNIX_EPOCH;
 
 use pica_media::{
@@ -20,26 +21,48 @@ use crate::{sandbox, tree};
 /// What identifies one version of a file: path, length and modification time.
 type Version = (PathBuf, u64, u128);
 
+struct ProbeCache {
+    map: HashMap<Version, (AtomicU64, Option<MediaProbe>)>,
+}
+
 /// Probe results by file version, shared by every analysis so an unchanged
 /// embed is not re-read (up to 64 KiB plus a `moov`) on every revision of its
 /// document. A rewrite that keeps both the length and the mtime is the
 /// documented freshness limit, as for the image store.
-static PROBES: Mutex<Option<HashMap<Version, Option<MediaProbe>>>> = Mutex::new(None);
-/// Entries kept before the cache is cleared.
-const MAX_CACHED_PROBES: usize = 1024;
+static PROBES: RwLock<Option<ProbeCache>> = RwLock::new(None);
+static PROBE_CLOCK: AtomicU64 = AtomicU64::new(0);
+/// Entries kept before evicting the oldest quarter by LRU stamp.
+const MAX_CACHED_PROBES: usize = 32_768;
 
 fn cached_probe(version: &Version) -> Option<Option<MediaProbe>> {
-    let guard = PROBES.lock().unwrap_or_else(PoisonError::into_inner);
-    guard.as_ref()?.get(version).cloned()
+    let guard = PROBES.read().unwrap_or_else(PoisonError::into_inner);
+    let (stamp, probe) = guard.as_ref()?.map.get(version)?;
+    stamp.store(
+        PROBE_CLOCK.fetch_add(1, Ordering::Relaxed),
+        Ordering::Relaxed,
+    );
+    Some(probe.clone())
 }
 
 fn remember_probe(version: Version, probe: Option<MediaProbe>) {
-    let mut guard = PROBES.lock().unwrap_or_else(PoisonError::into_inner);
-    let map = guard.get_or_insert_with(HashMap::new);
-    if map.len() >= MAX_CACHED_PROBES {
-        map.clear();
+    let mut guard = PROBES.write().unwrap_or_else(PoisonError::into_inner);
+    let cache = guard.get_or_insert_with(|| ProbeCache {
+        map: HashMap::new(),
+    });
+    if cache.map.len() >= MAX_CACHED_PROBES && !cache.map.contains_key(&version) {
+        let evict_count = (MAX_CACHED_PROBES / 4).min(cache.map.len());
+        let mut entries: Vec<(u64, Version)> = cache
+            .map
+            .iter()
+            .map(|(k, (stamp, _))| (stamp.load(Ordering::Relaxed), k.clone()))
+            .collect();
+        entries.select_nth_unstable_by_key(evict_count.saturating_sub(1), |(stamp, _)| *stamp);
+        for (_, key) in entries.into_iter().take(evict_count) {
+            cache.map.remove(&key);
+        }
     }
-    map.insert(version, probe);
+    let stamp = PROBE_CLOCK.fetch_add(1, Ordering::Relaxed);
+    cache.map.insert(version, (AtomicU64::new(stamp), probe));
 }
 
 /// Why a path could not be probed as media.
