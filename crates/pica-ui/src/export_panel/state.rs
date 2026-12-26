@@ -118,6 +118,7 @@ pub(crate) struct PendingOverwrite {
 /// Per-window state machine and background worker host for single-document Export.
 pub(crate) struct ExportPanel {
     pub(super) open: bool,
+    pub(super) show_help: bool,
     pub(super) retired: bool,
     pub(super) check_started: bool,
     pub(super) environment: Arc<dyn ExportEnvironment>,
@@ -163,6 +164,7 @@ impl ExportPanel {
         let waker = WakerSlot::new();
         Self {
             open: false,
+            show_help: false,
             retired: false,
             check_started: false,
             environment,
@@ -198,6 +200,7 @@ impl ExportPanel {
     pub(crate) fn open(&mut self, target: TargetState) {
         self.retired = false;
         self.open = true;
+        self.show_help = false;
         self.set_target(target);
         if !self.check_started {
             self.verify_runtime(false);
@@ -207,8 +210,17 @@ impl ExportPanel {
     /// Hides the Export panel without cancelling any in-flight background export.
     pub(crate) fn close(&mut self) {
         self.open = false;
+        self.show_help = false;
         self.format_picker.close();
         self.pending_overwrite = None;
+    }
+
+    pub(super) const fn show_help(&self) -> bool {
+        self.show_help
+    }
+
+    pub(super) fn toggle_help(&mut self) {
+        self.show_help = !self.show_help;
     }
 
     /// Points the panel at another active tab without disturbing a running export.

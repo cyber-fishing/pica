@@ -1552,7 +1552,6 @@ fn audit_settings_unified_items_bilingual_narrow_and_long_text() {
             SettingsSection::Files,
             SettingsSection::Typography,
             SettingsSection::CustomSyntax,
-            SettingsSection::Export,
             SettingsSection::Keybindings,
             SettingsSection::Statistics,
             SettingsSection::Plugins,

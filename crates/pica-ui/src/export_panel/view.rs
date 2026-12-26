@@ -70,6 +70,46 @@ pub(crate) fn view<S: 'static>(
         .scroll_edge_fade(10.0)
         .gap(12.0);
 
+    if panel.show_help() {
+        body = body.child(
+            card_box(
+                "export-help-card",
+                theme.sunken,
+                Some(theme.rule.alpha(0.55)),
+                theme,
+            )
+            .child(
+                text(i18n::tr("export.help_title"))
+                    .font(theme.caption_strong)
+                    .color(theme.ink)
+                    .wrap_in_box(),
+            )
+            .child(detail_wrap(
+                i18n::tr("export.help_pipeline"),
+                theme.muted,
+                theme,
+            ))
+            .child(
+                col()
+                    .w_full()
+                    .min_w(0.0)
+                    .gap(2.0)
+                    .child(
+                        text("pica export note.md --to pdf")
+                            .font(theme.mono_xs)
+                            .color(theme.ink)
+                            .wrap_in_box(),
+                    )
+                    .child(
+                        text("pica export-site ./site-out")
+                            .font(theme.mono_xs)
+                            .color(theme.ink)
+                            .wrap_in_box(),
+                    ),
+            ),
+        );
+    }
+
     match &panel.target {
         Err(reason) => {
             body = body.child(
@@ -122,6 +162,7 @@ pub(crate) fn view<S: 'static>(
     let start_key = Rc::clone(&actions.start);
     let header_close = Rc::clone(&actions.close);
     let key_lens = lens.clone();
+    let help_lens = lens.clone();
     let doc_name = panel
         .target
         .as_ref()
@@ -153,13 +194,27 @@ pub(crate) fn view<S: 'static>(
                 ),
         )
         .child(
-            IconButton::new(kit.glyph.close)
-                .variant(IconButtonVariant::Ghost)
-                .control_size(ControlSize::Regular)
-                .label(i18n::tr("export.close"))
-                .on_press(move |state: &mut S, tx: &mut Tx| header_close(state, tx))
-                .build(&kit)
-                .key("export-close"),
+            row()
+                .items_center()
+                .gap(4.0)
+                .child(
+                    IconButton::new(&rune_kit::glyphs::INFO)
+                        .variant(IconButtonVariant::Ghost)
+                        .control_size(ControlSize::Regular)
+                        .label(i18n::tr("export.help_toggle"))
+                        .on_press(move |state: &mut S| help_lens(state).toggle_help())
+                        .build(&kit)
+                        .key("export-help-toggle"),
+                )
+                .child(
+                    IconButton::new(kit.glyph.close)
+                        .variant(IconButtonVariant::Ghost)
+                        .control_size(ControlSize::Regular)
+                        .label(i18n::tr("export.close"))
+                        .on_press(move |state: &mut S, tx: &mut Tx| header_close(state, tx))
+                        .build(&kit)
+                        .key("export-close"),
+                ),
         );
 
     let panel_transition = Transition::scale(0.98)

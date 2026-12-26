@@ -2044,12 +2044,6 @@ settings:
   keep_running_in_background_description:
     en: "Keep the shared workspace index, local HTTP/SSE service, and local CLI host warm when the last window closes, hiding the macOS Dock icon until reopened."
     zh-CN: "关闭最后一个窗口时隐藏 macOS 菜单栏/Dock 图标并保留常驻索引与本地 HTTP/SSE 服务，本地 CLI 保持热响应，再次唤起秒开窗口。"
-  section_export:
-    en: "Export"
-    zh-CN: "导出"
-  section_export_description:
-    en: "Understand how Pica converts notes, check the bundled Pandoc & Typst runtime, and jump straight into exporting documents or static sites."
-    zh-CN: "查看内置 Pandoc 与 Typst 导出引擎状态、转换流程图、支持格式与快捷操作入口。"
   section_custom_syntax:
     en: "Custom Syntax Rules"
     zh-CN: "自定义语法与排版块"
@@ -2896,72 +2890,12 @@ settings:
   export_badge_unavailable:
     en: "Issue"
     zh-CN: "异常"
-  export_action_doc:
-    en: "Export current note"
-    zh-CN: "导出当前笔记"
-  export_action_site:
-    en: "Export static site"
-    zh-CN: "导出静态网站"
-  export_action_publish:
-    en: "Publish website"
-    zh-CN: "发布网站"
-  export_diagram_title:
-    en: "Export Pipeline"
-    zh-CN: "导出流程示意"
-  export_diagram_input_title:
-    en: "Markdown Notes & Assets"
-    zh-CN: "Markdown 笔记与媒体资源"
-  export_diagram_input_desc:
-    en: "Active note or workspace corpus, front matter, math, Mermaid diagrams, and referenced files in .pica-assets."
-    zh-CN: "当前笔记或整个工作区，包含 Frontmatter、数学公式、Mermaid 图表与 .pica-assets 中被引用的图片/音视频。"
-  export_diagram_arrow_engine:
-    en: "Parse, resolve links & bundle assets"
-    zh-CN: "解析语法、校验链接并打包依赖资源"
-  export_diagram_engine_title:
-    en: "Bundled Pandoc + Typst Engine"
-    zh-CN: "内置 Pandoc + Typst 渲染引擎"
-  export_diagram_engine_desc:
-    en: "Runs locally offline with SHA-256 verified binaries — zero extra installs required."
-    zh-CN: "纯本地离线运行，启动前自动通过 SHA-256 校验完整性，无需手动安装任何依赖。"
-  export_diagram_arrow_outputs:
-    en: "Choose an output mode"
-    zh-CN: "按场景选择输出方式"
-  export_diagram_lane_doc_title:
-    en: "Single Document"
-    zh-CN: "单篇文档转换"
-  export_diagram_lane_doc_desc:
-    en: "PDF, DOCX, HTML, EPUB, PPTX, LaTeX, Typst, RTF, ODT, or plain text."
-    zh-CN: "一键导出为 PDF、DOCX、HTML、EPUB、PPTX、LaTeX、Typst 等成品文件。"
-  export_diagram_lane_portable_title:
-    en: "Portable Markdown"
-    zh-CN: "便携 Markdown 包"
-  export_diagram_lane_portable_desc:
-    en: "Copies referenced .pica-assets media alongside notes and rewrites relative links."
-    zh-CN: "自动提取被引用的媒体资源并重写为相对路径，方便发给他人或迁移到其他工具。"
-  export_diagram_lane_site_title:
-    en: "Static Site & Publish"
-    zh-CN: "静态网站与发布"
-  export_diagram_lane_site_desc:
-    en: "Builds a multi-page HTML site honoring visibility rules, ready for Git or GitHub Pages."
-    zh-CN: "按发布可见性规则生成完整多页 HTML 站点，并支持直接推送到 Git / GitHub Pages。"
-  export_formats_title:
-    en: "Supported Formats"
-    zh-CN: "支持的导出格式"
-  export_guide_title:
-    en: "How to Use"
-    zh-CN: "使用方式与 CLI 示例"
-  export_guide_ui_doc:
-    en: "• Single note: press ⇧⌘E (macOS) / Ctrl+Shift+E (Windows/Linux), or choose \"Export document\" from the Command Palette."
-    zh-CN: "• 单篇导出：按 ⇧⌘E（macOS）/ Ctrl+Shift+E（Windows/Linux），或在命令面板搜索「导出文档」。"
-  export_guide_ui_site:
-    en: "• Static site & publish: use the buttons above, the sidebar menu, or the Command Palette (\"Export static site\" / \"Publish website\")."
-    zh-CN: "• 静态网站与发布：点击上方快捷按钮、侧边栏菜单，或在命令面板搜索「导出静态网站 / 发布网站」。"
+  about_export_runtime:
+    en: "Bundled export engine"
+    zh-CN: "内置导出引擎"
   last_publish_record:
     en: "Last publish: %{summary}"
     zh-CN: "最近一次发布：%{summary}"
-  no_publish_record:
-    en: "No publish recorded in this workspace yet."
-    zh-CN: "当前工作区暂无发布记录。"
   cli_control_plane_note:
     en: "In Terminal, run pica --version to see your version or pica update --json to check GitHub."
     zh-CN: "也可以在终端运行 pica --version 查看本机版本，或用 pica update --json 检查更新。"
@@ -3381,6 +3315,15 @@ export:
   close:
     en: "Close the export panel"
     zh-CN: "关闭导出面板"
+  help_toggle:
+    en: "Export guide"
+    zh-CN: "导出说明"
+  help_title:
+    en: "How export works"
+    zh-CN: "导出工作方式"
+  help_pipeline:
+    en: "Notes + .pica-assets → bundled offline Pandoc & Typst → single document (11 formats), portable Markdown bundle, or static HTML site."
+    zh-CN: "笔记与 .pica-assets 媒体 → 内置离线 Pandoc / Typst → 单篇文档（11 种格式）、便携 Markdown 包或静态 HTML 站点。"
   runtime_blocked:
     en: "Export tools are unavailable."
     zh-CN: "导出工具不可用。"

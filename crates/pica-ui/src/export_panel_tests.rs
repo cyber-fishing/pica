@@ -395,3 +395,54 @@ fn headless_view_renders_panel_and_triggers_settings_and_reveal() {
     assert_eq!(requests[0].action, PathAction::Reveal);
     assert_eq!(requests[0].path, out_path);
 }
+
+#[test]
+fn export_drawer_help_toggle_expands_and_collapses_card() {
+    let fx = WorkspaceFixture::new("demo.md", "# Demo\n\nBody.\n");
+    let env = FakeEnv::ready();
+    let mut panel = ExportPanel::with_environment(env as Arc<dyn ExportEnvironment>);
+    panel.open(Ok(fx.target.clone()));
+
+    let mut rt = Runtime::new(
+        panel,
+        |state: &ExportPanel, _cx: &mut Cx<ExportPanel>| {
+            let mut layer = Vec::new();
+            let theme = WorkbenchTheme::new(false);
+            let actions = ExportPanelActions {
+                start: Rc::new(|_, _| {}),
+                confirm_overwrite: Rc::new(|_, _| {}),
+                open_settings: Rc::new(|_, _| {}),
+                close: Rc::new(|s: &mut ExportPanel, _| s.close()),
+            };
+            let mut base = col().w_full().h_full();
+            if let Some(el) = view(state, theme, |s| s, actions, &mut layer) {
+                base = base.child(el);
+            }
+            rune_kit::root(base, layer)
+        },
+        (900.0, 760.0),
+        Env::new(false, 1.0),
+    );
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.0);
+
+    let has_key = |rt: &Runtime<ExportPanel>, key: &str| {
+        rt.elements()
+            .iter()
+            .any(|el| el.key.as_deref() == Some(key))
+    };
+    assert!(has_key(&rt, "export-help-toggle"));
+    assert!(!rt.state.show_help());
+    assert!(!has_key(&rt, "export-help-card"));
+    rt.click("export-help-toggle");
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.state.show_help());
+    assert!(has_key(&rt, "export-help-card"));
+    rt.click("export-help-toggle");
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(!rt.state.show_help());
+    assert!(!has_key(&rt, "export-help-card"));
+}

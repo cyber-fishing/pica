@@ -2,15 +2,18 @@
 
 use std::rc::Rc;
 
+use pica_export::RuntimeStatus;
 use pica_github::release::{
     DOCS_URL, DownloadError, MACOS_INSTALL_COMMAND, PackageKind, RELEASES_URL, ReleasePackage,
 };
 use rune::{El, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize};
+use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, ControlSize};
 
 use crate::i18n::{SIMPLIFIED_CHINESE, current_locale, tr, tr_fmt};
 use crate::setting_item::{self, SettingItemMeta};
-use crate::settings::{DownloadState, PanelLens, SettingsPanel, UpdateCheckState};
+use crate::settings::{
+    DownloadState, ExportHealthState, PanelLens, SettingsPanel, UpdateCheckState,
+};
 use crate::theme::WorkbenchTheme;
 
 use super::{section_heading_block, small_button};
@@ -259,6 +262,7 @@ pub(crate) fn about_section<S: 'static>(
         );
     }
     let automatic = panel.draft().general.check_updates_on_startup;
+    let export_runtime = export_runtime_block(panel, theme, Rc::clone(&lens));
     section_heading_block(tr("settings.section_about"), theme)
         .child(info)
         .child(setting_item::boolean_item(
@@ -268,6 +272,7 @@ pub(crate) fn about_section<S: 'static>(
             theme,
             move |host| lens(host).set_check_updates_on_startup(!automatic),
         ))
+        .child(export_runtime)
         .child(
             text(tr("settings.cli_control_plane_note"))
                 .font(theme.detail)
@@ -276,6 +281,119 @@ pub(crate) fn about_section<S: 'static>(
                 .min_w(0.0)
                 .wrap_anywhere(),
         )
+}
+
+fn export_runtime_block<S: 'static>(
+    panel: &SettingsPanel,
+    theme: WorkbenchTheme,
+    lens: PanelLens<S>,
+) -> El {
+    let kit = theme.kit();
+    let health = panel.export_health();
+    let is_checking = matches!(health, ExportHealthState::Checking);
+    let (badge_label, badge_variant, status_text, status_color) = match health {
+        ExportHealthState::Unchecked => (
+            tr("settings.export_badge_unchecked"),
+            BadgeVariant::Subtle,
+            tr("settings.export_runtime_unchecked"),
+            theme.muted,
+        ),
+        ExportHealthState::Checking => (
+            tr("settings.export_badge_checking"),
+            BadgeVariant::Subtle,
+            tr("settings.export_runtime_checking"),
+            theme.info,
+        ),
+        ExportHealthState::Checked(RuntimeStatus::Ready(ready)) => (
+            tr("settings.export_badge_ready"),
+            BadgeVariant::Success,
+            tr_fmt!(
+                "settings.export_runtime_ready",
+                pandoc => ready.pandoc().version,
+                typst => ready.typst().version;
+                "Ready"
+            ),
+            theme.saved,
+        ),
+        ExportHealthState::Checked(status) => {
+            let detail = status.problem().unwrap_or("runtime verification failed");
+            (
+                tr("settings.export_badge_unavailable"),
+                BadgeVariant::Danger,
+                tr_fmt!(
+                    "settings.export_runtime_unavailable",
+                    detail => detail;
+                    "Unavailable"
+                ),
+                theme.error,
+            )
+        }
+    };
+    let recheck_btn = Button::new(tr("settings.export_recheck"))
+        .variant(ButtonVariant::Neutral)
+        .control_size(ControlSize::Small)
+        .disabled(is_checking)
+        .on_press(move |host: &mut S| {
+            lens(host).start_export_health_check();
+        })
+        .build(&kit)
+        .key("settings-export-recheck");
+
+    let mut block = col()
+        .key("settings-about-export-runtime")
+        .w_full()
+        .min_w(0.0)
+        .pt(14.0)
+        .gap(6.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], theme.rule.alpha(0.55))
+        .child(
+            row()
+                .w_full()
+                .min_w(0.0)
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(8.0)
+                .child(
+                    row()
+                        .min_w(0.0)
+                        .items_center()
+                        .gap(8.0)
+                        .flex_wrap()
+                        .child(
+                            text(tr("settings.about_export_runtime"))
+                                .font(theme.label_sm)
+                                .color(theme.ink),
+                        )
+                        .child(Badge::new(badge_label).variant(badge_variant).build(&kit)),
+                )
+                .child(recheck_btn),
+        )
+        .child(
+            text(status_text)
+                .key("settings-export-health-status")
+                .w_full()
+                .min_w(0.0)
+                .font(theme.detail)
+                .color(status_color)
+                .wrap_anywhere(),
+        );
+    if let Some(summary) = panel.last_publish_summary() {
+        block = block.child(
+            text(tr_fmt!(
+                "settings.last_publish_record",
+                summary => summary;
+                "Last publish"
+            ))
+            .key("settings-export-last-publish")
+            .w_full()
+            .min_w(0.0)
+            .font(theme.caption)
+            .color(theme.muted)
+            .wrap_anywhere(),
+        );
+    }
+    block
 }
 
 fn download_button<S: 'static>(
