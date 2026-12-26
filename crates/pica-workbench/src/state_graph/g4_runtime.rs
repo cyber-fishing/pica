@@ -14,7 +14,7 @@ use super::{
     StoreAccess, StoreId, StoreOp, SubgraphId, TransitionEntry, TransitionOutcome, TransitionTrace,
 };
 
-/// Canonical `G4` node mirroring [`super::catalog::g4_doc_persistence_spec`].
+/// Canonical `G4` node mirroring `catalog::g4_doc_persistence_spec()`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum G4Node {
     /// Large file (`>= 128 KiB`) loading off-thread before tab attach.

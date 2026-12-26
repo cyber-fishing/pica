@@ -117,17 +117,12 @@ pub(crate) fn workspace_empty_stage_view(
                 )
                 .child({
                     let guide_label = crate::i18n::tr("welcome.open_starter_guide");
-                    let btn = if let Some(spec) =
-                        pica_workbench::ui_mirror::lookup_control_by_key("open-starter-guide-btn")
-                    {
-                        crate::ui_kit::action_button(spec, guide_label.clone(), theme)
-                    } else {
-                        crate::ui_kit::button_base(
-                            "open-starter-guide-btn",
-                            guide_label.clone(),
-                            theme,
-                        )
-                    };
+                    let btn = crate::ui_kit::button_base(
+                        "open-starter-guide-btn",
+                        guide_label.clone(),
+                        theme,
+                    )
+                    .help("Open Interactive Starter Guide · workbench.open_starter_guide");
                     btn.h(32.0)
                         .min_w(0.0)
                         .shrink()

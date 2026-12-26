@@ -4,10 +4,9 @@
 //! workspace sidecar/session stores; `ReadOnly` and non-document surfaces never
 //! allow `Write(S1)`) and traces surface/projection transitions in [`TransitionTrace`].
 
-use super::catalog::g1_window_surface_spec;
 use super::{StoreOp, SubgraphId, TransitionEntry, TransitionOutcome, TransitionTrace};
 
-/// Canonical `G1` node mirroring [`g1_window_surface_spec`].
+/// Canonical `G1` node mirroring `catalog::g1_window_surface_spec()`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum G1Node {
     /// Compact keyboard-first Launcher (`560x500`).
@@ -53,7 +52,7 @@ impl G1Node {
         Self::QuickNoteInbox,
     ];
 
-    /// Matching node ID inside [`g1_window_surface_spec`].
+    /// Matching node ID inside `catalog::g1_window_surface_spec()`.
     #[must_use]
     pub const fn g1_node_id(self) -> &'static str {
         match self {
@@ -103,10 +102,114 @@ impl G1Node {
     }
 }
 
+/// Zero-allocation edge check mirroring `catalog::g1_window_surface_spec()`.
+#[must_use]
+pub(crate) fn is_legal_g1_edge(from: G1Node, action: &str, to: G1Node) -> bool {
+    matches!(
+        (from, action, to),
+        (G1Node::Launcher, "open_workspace", G1Node::WorkspaceDocLive)
+            | (G1Node::Launcher, "open_single_file", G1Node::SingleFileDoc)
+            | (G1Node::Launcher, "open_quick_note", G1Node::QuickNoteInbox)
+            | (
+                G1Node::WorkspaceDocLive,
+                "edit_doc",
+                G1Node::WorkspaceDocLive
+            )
+            | (G1Node::WorkspaceDocLive, "to_raw", G1Node::WorkspaceDocRaw)
+            | (
+                G1Node::WorkspaceDocLive,
+                "to_readonly",
+                G1Node::WorkspaceDocReadOnly
+            )
+            | (
+                G1Node::WorkspaceDocLive,
+                "open_folder_browser",
+                G1Node::WorkspaceFolderBrowser
+            )
+            | (G1Node::WorkspaceDocLive, "open_pdf", G1Node::WorkspacePdf)
+            | (
+                G1Node::WorkspaceDocLive,
+                "open_resource",
+                G1Node::WorkspaceResource
+            )
+            | (
+                G1Node::WorkspaceDocLive,
+                "open_utility",
+                G1Node::WorkspaceUtility
+            )
+            | (
+                G1Node::WorkspaceDocLive,
+                "open_settings",
+                G1Node::WorkspaceSettings
+            )
+            | (
+                G1Node::WorkspaceDocLive,
+                "open_syntax_studio",
+                G1Node::WorkspaceSyntaxStudio
+            )
+            | (
+                G1Node::WorkspaceDocLive,
+                "return_launcher",
+                G1Node::Launcher
+            )
+            | (G1Node::WorkspaceDocRaw, "edit_doc", G1Node::WorkspaceDocRaw)
+            | (G1Node::WorkspaceDocRaw, "to_live", G1Node::WorkspaceDocLive)
+            | (
+                G1Node::WorkspaceDocRaw,
+                "to_readonly",
+                G1Node::WorkspaceDocReadOnly
+            )
+            | (
+                G1Node::WorkspaceDocReadOnly,
+                "to_live",
+                G1Node::WorkspaceDocLive
+            )
+            | (
+                G1Node::WorkspaceDocReadOnly,
+                "to_raw",
+                G1Node::WorkspaceDocRaw
+            )
+            | (
+                G1Node::WorkspaceFolderBrowser,
+                "open_doc",
+                G1Node::WorkspaceDocLive
+            )
+            | (
+                G1Node::WorkspacePdf | G1Node::WorkspaceResource | G1Node::WorkspaceUtility,
+                "return_doc",
+                G1Node::WorkspaceDocLive
+            )
+            | (
+                G1Node::WorkspaceSettings,
+                "save_settings" | "close_settings",
+                G1Node::WorkspaceDocLive
+            )
+            | (
+                G1Node::WorkspaceSyntaxStudio,
+                "apply_syntax" | "close_studio",
+                G1Node::WorkspaceDocLive
+            )
+            | (G1Node::SingleFileDoc, "edit_single", G1Node::SingleFileDoc)
+            | (
+                G1Node::SingleFileDoc,
+                "promote_workspace",
+                G1Node::WorkspaceDocLive
+            )
+            | (G1Node::SingleFileDoc, "return_launcher", G1Node::Launcher)
+            | (G1Node::QuickNoteInbox, "edit_inbox", G1Node::QuickNoteInbox)
+            | (
+                G1Node::QuickNoteInbox,
+                "move_to_workspace",
+                G1Node::WorkspaceDocLive
+            )
+            | (G1Node::QuickNoteInbox, "return_launcher", G1Node::Launcher)
+    )
+}
+
 /// Validates and records a `G1` window/surface/projection transition in `trace`.
 ///
 /// Returns `true` when `(from, action, to)` matches a declared edge in
-/// [`g1_window_surface_spec`].
+/// `catalog::g1_window_surface_spec()`.
 pub fn record_g1_transition(
     trace: &mut TransitionTrace,
     from: G1Node,
@@ -114,11 +217,7 @@ pub fn record_g1_transition(
     to: G1Node,
     effects: Vec<StoreOp>,
 ) -> bool {
-    let g1 = g1_window_surface_spec();
-    let legal = g1
-        .edges
-        .iter()
-        .any(|e| e.from == from.g1_node_id() && e.action == action && e.to == to.g1_node_id());
+    let legal = is_legal_g1_edge(from, action, to);
     let outcome = if legal {
         TransitionOutcome::Allowed
     } else {

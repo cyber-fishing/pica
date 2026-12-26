@@ -19,9 +19,10 @@ pub use comment::{
 pub use config::{
     ArtifactAction, ArtifactArgs, GlossaryAction, GlossaryAddArgs, GlossaryArgs, GlossaryCheckArgs,
     GlossaryListArgs, GlossaryLookupArgs, GlossarySearchArgs, PluginsAction, PluginsArgs,
-    PromptAction, PromptArgs, SettingsCommandArgs, StateGraphAction, StateGraphArgs,
-    StateGraphTarget, StyleAction, StyleArgs, WorkspaceJsonArgs,
+    PromptAction, PromptArgs, SettingsCommandArgs, StyleAction, StyleArgs, WorkspaceJsonArgs,
 };
+#[cfg(feature = "dev-tools")]
+pub use config::{StateGraphAction, StateGraphArgs, StateGraphTarget};
 pub use control::{
     CallArgs, DaemonAction, DaemonArgs, IpcOutputArgs, OpenArgs, ProjectionArg, ProposalAction,
     ProposalArgs, StatusArgs, UiAction, UiArgs, WatchArgs,
@@ -140,6 +141,7 @@ pub enum Command {
     /// Remove empty folders and stale orphaned `.pica-meta/` / `.pica-comments/` sidecar records inside a workspace.
     Clean(CleanArgs),
     /// Verify `G1`–`G6` / plugin strongly-connected state graphs, export Mermaid diagrams, and inspect live traces.
+    #[cfg(feature = "dev-tools")]
     StateGraph(StateGraphArgs),
 }
 

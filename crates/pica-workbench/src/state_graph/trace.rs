@@ -149,7 +149,7 @@ impl TransitionTrace {
         &self.path_counters
     }
 
-    /// Classifies observed de-identified counters alongside [`crate::ui_mirror::CANONICAL_UI_MIRROR`]
+    /// Classifies observed de-identified counters alongside `ui_mirror::CANONICAL_UI_MIRROR`
     /// into an 80/20 decision summary (`hot_paths`, `cold_hidden_paths`, `cold_prominent_paths`).
     #[must_use]
     pub fn classify_80_20(&self) -> PathTelemetry8020Summary {
@@ -170,21 +170,27 @@ impl TransitionTrace {
                 hot_paths.push((id, count));
             }
         }
-        let mut cold_hidden_paths = Vec::new();
-        let mut cold_prominent_paths = Vec::new();
-        for spec in crate::ui_mirror::CANONICAL_UI_MIRROR {
-            let hits = self
-                .path_counters
-                .get(spec.action_id)
-                .map_or(0, |c| c.hit_count);
-            if hits == 0 {
-                if spec.click_depth == 0 {
-                    cold_prominent_paths.push(spec.action_id.to_owned());
-                } else {
-                    cold_hidden_paths.push(spec.action_id.to_owned());
+        #[cfg(any(test, feature = "dev-tools"))]
+        let (cold_hidden_paths, cold_prominent_paths) = {
+            let mut cold_hidden = Vec::new();
+            let mut cold_prominent = Vec::new();
+            for spec in crate::ui_mirror::CANONICAL_UI_MIRROR {
+                let hits = self
+                    .path_counters
+                    .get(spec.action_id)
+                    .map_or(0, |c| c.hit_count);
+                if hits == 0 {
+                    if spec.click_depth == 0 {
+                        cold_prominent.push(spec.action_id.to_owned());
+                    } else {
+                        cold_hidden.push(spec.action_id.to_owned());
+                    }
                 }
             }
-        }
+            (cold_hidden, cold_prominent)
+        };
+        #[cfg(not(any(test, feature = "dev-tools")))]
+        let (cold_hidden_paths, cold_prominent_paths) = (Vec::new(), Vec::new());
         PathTelemetry8020Summary {
             hot_paths,
             cold_hidden_paths,

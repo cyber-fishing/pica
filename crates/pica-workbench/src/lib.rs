@@ -61,6 +61,7 @@ mod tabs;
 /// Task lifecycle state shared by UI hosts.
 pub mod tasks;
 /// Pure-Rust Backend Canonical UI Mirror (`State × 8 SurfaceRegion -> ControlSpec`, #598).
+#[cfg(any(test, feature = "dev-tools"))]
 pub mod ui_mirror;
 mod workspace;
 

@@ -37,6 +37,9 @@ tempfile.workspace = true
 thiserror.workspace = true
 
 [features]
+# Enables internal state-graph SCC verification, Mermaid export, and UI action matrix
+# generation (`pica state-graph ...`).
+dev-tools = ["pica-workbench/dev-tools"]
 # Runs the CLI test that performs a real `git push` (see pica-git's
 # `push-tests` and scripts/check-git-push-tests.sh).
 push-tests = []

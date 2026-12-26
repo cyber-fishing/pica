@@ -323,7 +323,7 @@ run_linux_full_check() {
       python3 -I scripts/check-ui-invariants.py
       python3 -I scripts/check_skill_version.py --cargo-check-cli
       python3 -I scripts/check_docs_parity.py
-      cargo run --locked --quiet -p pica-cli -- state-graph verify
+      cargo run --locked --quiet -p pica-cli --features dev-tools -- state-graph verify
     '
   else
     run_step "Full Linux verification (scripts/check.sh)" bash scripts/check.sh

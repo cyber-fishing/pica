@@ -11,6 +11,7 @@
 //! (`scc_count == 1`)** so dead-end traps, stuck pending tasks, and orphan
 //! modals are caught structurally at design/CI time rather than in manual QA.
 
+#[cfg(any(test, feature = "dev-tools"))]
 pub mod catalog;
 pub mod g1_runtime;
 pub mod g2_runtime;
