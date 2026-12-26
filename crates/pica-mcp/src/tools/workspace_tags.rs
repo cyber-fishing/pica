@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use pica_buffer::{Rope, TextSource};
 use pica_editor::frontmatter_metadata;
-use pica_markdown::{DialectFlags, RedElement, RedNode, SyntaxKind, SyntaxTree, TokenKind};
-use pica_workspace::{WorkspacePath, WorkspaceSession};
+use pica_markdown::{RedElement, RedNode, SyntaxKind, SyntaxTree, TokenKind};
+use pica_workspace::{ScanCancel, WorkspaceSession};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -109,36 +109,16 @@ impl Tool for WorkspaceTags {
 /// Scans all visible Markdown files in `workspace` (open in-memory buffers first,
 /// then disk files) using `pica-markdown`'s CST — zero regex parsing.
 pub(crate) fn collect_workspace_tags(workspace: &WorkspaceSession) -> WorkspaceTagReport {
-    let index = workspace.workspace_index();
-    let root = workspace.root();
-    let mut open_by_path: BTreeMap<WorkspacePath, (Rope, SyntaxTree)> = BTreeMap::new();
-    for (id, path) in workspace.open_documents() {
-        if let Some(doc) = workspace.document(id) {
-            open_by_path.insert(path.clone(), (doc.text().clone(), doc.syntax().clone()));
-        }
-    }
-
+    let snapshot = workspace.snapshot();
     // Group case-insensitively while preserving the most-frequent canonical spelling.
     let mut by_key: BTreeMap<String, TagAccumulator> = BTreeMap::new();
     let mut total_documents = 0_usize;
 
-    for indexed in index.documents() {
-        let path = indexed.path();
-        let (rope, syntax) = if let Some((r, s)) = open_by_path.get(path) {
-            (r.clone(), s.clone())
-        } else {
-            let full = root.join(path.as_str());
-            let Ok(raw) = std::fs::read_to_string(full) else {
-                continue;
-            };
-            let r = Rope::from(raw.as_str());
-            let s = SyntaxTree::parse(&r, DialectFlags::pica());
-            (r, s)
-        };
+    let skipped = snapshot.visit_markdown_documents(&ScanCancel::new(), |path, rope, syntax| {
         total_documents += 1;
-        let doc_tags = extract_document_tags(&syntax, &rope);
+        let doc_tags = extract_document_tags(syntax, rope);
         record_doc_tags(&mut by_key, path.as_str(), &doc_tags);
-    }
+    });
 
     let mut tags: Vec<TagStats> = by_key.into_values().map(TagAccumulator::finish).collect();
     tags.sort_by(|a, b| {
@@ -151,11 +131,7 @@ pub(crate) fn collect_workspace_tags(workspace: &WorkspaceSession) -> WorkspaceT
     WorkspaceTagReport {
         total_documents,
         tags,
-        skipped: index
-            .skipped
-            .iter()
-            .map(|p| p.as_str().to_owned())
-            .collect(),
+        skipped: skipped.into_iter().map(|p| p.as_str().to_owned()).collect(),
     }
 }
 

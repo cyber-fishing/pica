@@ -213,6 +213,25 @@ impl WorkspaceSnapshot {
             .into_document(path.clone())
     }
 
+    /// Visits every visible Markdown document once (reusing in-memory ropes
+    /// and CSTs for open tabs, parsing disk files once without link resolution).
+    /// Returns paths skipped due to sandbox/IO/UTF-8 errors.
+    pub fn visit_markdown_documents(
+        &self,
+        cancel: &ScanCancel,
+        mut visit: impl FnMut(&WorkspacePath, &Rope, &SyntaxTree),
+    ) -> Vec<WorkspacePath> {
+        self.scan_with_progress(
+            cancel,
+            |_| {},
+            |document| {
+                let syntax = document.syntax(self.config);
+                visit(&document.path, &document.text, &syntax);
+                true
+            },
+        )
+    }
+
     pub(crate) fn scan_with_progress(
         &self,
         cancel: &ScanCancel,
@@ -282,7 +301,11 @@ impl WorkspaceSnapshot {
 
 pub(crate) fn read_file(path: &Path, cancel: &ScanCancel) -> Option<Vec<u8>> {
     let mut input = std::fs::File::open(path).ok()?;
-    let mut bytes = Vec::new();
+    let hint = input
+        .metadata()
+        .ok()
+        .map_or(0, |m| (m.len() as usize).min(64 * 1024 * 1024));
+    let mut bytes = Vec::with_capacity(hint);
     // Keep one bounded buffer on the worker stack, and poll between reads.
     let mut chunk = [0; 32 * 1024];
     while !cancel.is_cancelled() {

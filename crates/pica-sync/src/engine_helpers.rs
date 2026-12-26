@@ -6,8 +6,189 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, Utc};
 
-use crate::crypto::sha256_hex;
+use crate::crypto::{sha256_file, sha256_hex};
+use crate::error::{SyncError, SyncResult};
 use crate::model::{SnapshotEntry, SnapshotManifest};
+
+/// Resolves the narrowest directory under `root` that can contain keys starting
+/// with `norm_prefix`, avoiding walking unrelated shards such as `blobs/`.
+pub(crate) fn prefix_start_dir(root: &Path, norm_prefix: &str) -> PathBuf {
+    match norm_prefix.rsplit_once('/') {
+        Some((dir_part, _)) if !norm_prefix.is_empty() => root.join(dir_part),
+        _ => root.to_path_buf(),
+    }
+}
+
+/// Computes streaming SHA-256 digests for `misses` in parallel (bounded to 8 workers).
+pub(crate) fn hash_files_parallel(misses: &[(usize, PathBuf)]) -> SyncResult<Vec<(usize, String)>> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    if misses.len() <= 8 {
+        let mut out = Vec::with_capacity(misses.len());
+        for (i, path) in misses {
+            out.push((*i, sha256_file(path)?));
+        }
+        return Ok(out);
+    }
+    let workers = std::thread::available_parallelism()
+        .map_or(4, std::num::NonZeroUsize::get)
+        .clamp(1, 8)
+        .min(misses.len());
+    let next_idx = AtomicUsize::new(0);
+    let batches: Vec<SyncResult<Vec<(usize, String)>>> = std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            let next_idx = &next_idx;
+            handles.push(scope.spawn(move || {
+                let mut local = Vec::new();
+                loop {
+                    let pos = next_idx.fetch_add(1, Ordering::Relaxed);
+                    let Some((i, path)) = misses.get(pos) else {
+                        break;
+                    };
+                    local.push((*i, sha256_file(path)?));
+                }
+                Ok(local)
+            }));
+        }
+        handles
+            .into_iter()
+            .map(|h| {
+                h.join()
+                    .unwrap_or_else(|_| Err(SyncError::Format("hash worker panicked".into())))
+            })
+            .collect()
+    });
+    let mut out = Vec::with_capacity(misses.len());
+    for batch in batches {
+        out.extend(batch?);
+    }
+    Ok(out)
+}
+
+/// Loads all existing remote blob keys in a single prefix scan when more than
+/// `REMOTE_BATCH_LIST_THRESHOLD` hashes are not covered by the latest snapshot.
+pub(crate) fn fetch_remote_blob_keys(
+    backend: &dyn crate::backend::SyncBackend,
+    uncovered_count: usize,
+) -> SyncResult<Option<std::collections::HashSet<String>>> {
+    if uncovered_count > 16 {
+        Ok(Some(
+            backend.list_prefix(BLOBS_PREFIX)?.into_iter().collect(),
+        ))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Checks whether `key` exists using a pre-fetched remote key set or a single `HEAD`.
+pub(crate) fn remote_blob_exists(
+    backend: &dyn crate::backend::SyncBackend,
+    remote_keys: Option<&std::collections::HashSet<String>>,
+    key: &str,
+) -> SyncResult<bool> {
+    match remote_keys {
+        Some(keys) => Ok(keys.contains(key)),
+        None => backend.head_object(key),
+    }
+}
+
+pub(crate) fn matches_exclude_pattern(exclude: &[String], rel: &str) -> bool {
+    exclude.iter().any(|pat| {
+        let p = pat.trim().trim_matches('/');
+        !p.is_empty()
+            && if let Some(ext) = p.strip_prefix("*.") {
+                rel.ends_with(&format!(".{ext}"))
+            } else {
+                rel == p || rel.starts_with(&format!("{p}/"))
+            }
+    })
+}
+
+/// Classifies one target file for `plan_restore` using `metadata.len()`, the
+/// cached `(bytes, mtime)` SHA-256 index, and streaming SHA-256 on cache miss.
+pub(crate) fn classify_restore_action(
+    target: &Path,
+    expected_bytes: u64,
+    expected_sha256: &str,
+    cached: Option<(u64, u64, u32, &str)>,
+) -> SyncResult<crate::model::RestoreFileAction> {
+    use crate::model::RestoreFileAction;
+    let meta = match std::fs::metadata(target) {
+        Ok(m) => m,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(RestoreFileAction::Create);
+        }
+        Err(err) => return Err(SyncError::io(target, err)),
+    };
+    if meta.len() != expected_bytes {
+        return Ok(RestoreFileAction::Overwrite);
+    }
+    let (secs, nanos) = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or((0, 0), |d| (d.as_secs(), d.subsec_nanos()));
+    let matches = match cached {
+        Some((cb, cs, cn, csha)) if cb == expected_bytes && cs == secs && cn == nanos => {
+            csha == expected_sha256
+        }
+        _ => sha256_file(target)? == expected_sha256,
+    };
+    Ok(if matches {
+        RestoreFileAction::Unchanged
+    } else {
+        RestoreFileAction::Overwrite
+    })
+}
+
+/// Lists local repository files under `prefix` starting directly at the narrowest
+/// matching directory so `"snapshots/"` and `"cursors/"` never traverse `blobs/`.
+pub(crate) fn list_local_prefix_with_sizes(
+    root: &Path,
+    prefix: &str,
+) -> SyncResult<Vec<(String, u64)>> {
+    let norm_prefix = prefix.trim_start_matches('/');
+    let start_dir = prefix_start_dir(root, norm_prefix);
+    if !start_dir.exists() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    let mut stack = vec![start_dir];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
+            let path = entry.path();
+            if ft.is_dir() {
+                stack.push(path);
+            } else if ft.is_file() {
+                if entry.file_name().to_string_lossy().ends_with(".pica-tmp") {
+                    continue;
+                }
+                if let Ok(rel) = path.strip_prefix(root) {
+                    let rel_str = rel
+                        .components()
+                        .map(|c| c.as_os_str().to_string_lossy())
+                        .collect::<Vec<_>>()
+                        .join("/");
+                    if rel_str.starts_with(norm_prefix) {
+                        let size = entry.metadata().map_or(0, |m| m.len());
+                        out.push((rel_str, size));
+                    }
+                }
+            }
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
+}
 
 pub(crate) const SNAPSHOTS_PREFIX: &str = "snapshots/";
 pub(crate) const BLOBS_PREFIX: &str = "blobs/";
