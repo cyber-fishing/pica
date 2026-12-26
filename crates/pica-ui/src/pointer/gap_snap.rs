@@ -8,7 +8,7 @@ use rune::Tx;
 
 use super::hit_dispatch::{Hit, apply_resolved_hit};
 use super::resolve::{LeafHit, resolve_rendered_block};
-use crate::state::{WindowHost, WorkbenchRead};
+use crate::state::{WindowHost as _, WorkbenchRead, WorkbenchState};
 
 pub(crate) fn axis_dist(p: f32, start: f32, len: f32) -> f32 {
     if p < start {
@@ -32,8 +32,8 @@ pub(super) enum BlockHint {
     Indexed(usize),
 }
 
-fn gap_snap_candidates<S: WindowHost>(
-    state: &S,
+fn gap_snap_candidates(
+    state: &WorkbenchState,
     window_key: &str,
     pane_prefix: &str,
     hinted_block: Option<BlockHint>,
@@ -113,8 +113,8 @@ fn gap_snap_candidates<S: WindowHost>(
     out
 }
 
-pub(super) fn snap_gap_hit<S: WindowHost>(
-    state: &mut S,
+pub(super) fn snap_gap_hit(
+    state: &mut WorkbenchState,
     x: f32,
     y: f32,
     mode: Hit,
@@ -122,7 +122,7 @@ pub(super) fn snap_gap_hit<S: WindowHost>(
     hinted_block: Option<BlockHint>,
     tx: &mut Tx,
 ) {
-    let wkey = S::event_key(tx).to_owned();
+    let wkey = WorkbenchState::event_key(tx).to_owned();
     let candidates = gap_snap_candidates(state, &wkey, pane_prefix, hinted_block);
     if candidates.is_empty() {
         return;
@@ -135,7 +135,7 @@ pub(super) fn snap_gap_hit<S: WindowHost>(
         let batch_ref = Rc::clone(&batch);
         let key_copy = cand_key.clone();
         let mode_cb = mode.clone();
-        tx.read_layout(cand_key, move |state: &mut S, rect, tx| {
+        tx.read_layout(cand_key, move |state: &mut WorkbenchState, rect, tx| {
             let finished = {
                 let mut b = batch_ref.borrow_mut();
                 if let Some(r) = rect
@@ -178,7 +178,7 @@ pub(super) fn snap_gap_hit<S: WindowHost>(
             } = mode_cb
                 && matches!(best_hit, LeafHit::Stable { .. } | LeafHit::Indexed { .. })
             {
-                let wkey_esc = S::event_key(tx).to_owned();
+                let wkey_esc = WorkbenchState::event_key(tx).to_owned();
                 let resolved_block = match best_hit {
                     LeafHit::Stable { stable_id, .. } => {
                         state.view(Some(&wkey_esc)).and_then(|v| {
@@ -250,9 +250,14 @@ pub(super) fn snap_gap_hit<S: WindowHost>(
             } else {
                 y.clamp(rect[1] + 0.5, (rect[1] + rect[3] - 0.5).max(rect[1]))
             };
-            tx.text_offset_at(best_key, probe_x, probe_y, move |state: &mut S, at, tx| {
-                apply_resolved_hit(state, &best_hit, at.unwrap_or(0), &mode_cb, tx);
-            });
+            tx.text_offset_at(
+                best_key,
+                probe_x,
+                probe_y,
+                move |state: &mut WorkbenchState, at, tx| {
+                    apply_resolved_hit(state, &best_hit, at.unwrap_or(0), &mode_cb, tx);
+                },
+            );
         });
     }
 }

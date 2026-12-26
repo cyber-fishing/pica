@@ -538,7 +538,7 @@ fn document_view_inner(
                 w.focus_dock_slot(&mut s.workspace, &mut s.app.save_flow, slot, tx);
             }
             if inside || is_focused_pane {
-                crate::pointer::press::<WorkbenchState>(s, btn, ev, tx);
+                crate::pointer::press(s, btn, ev, tx);
             } else {
                 tx.live_only();
             }
@@ -552,8 +552,7 @@ fn document_view_inner(
             }
         });
     if is_focused_pane {
-        scroll_viewport =
-            scroll_viewport.on_pointer_move_local(crate::pointer::drag::<WorkbenchState>);
+        scroll_viewport = scroll_viewport.on_pointer_move_local(crate::pointer::drag);
     }
     let scroll_viewport = scroll_viewport.child(editor);
     let mut doc_col = col()

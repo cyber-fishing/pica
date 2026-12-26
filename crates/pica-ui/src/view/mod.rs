@@ -485,7 +485,7 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
         )
         .children(status_bar);
 
-    rune_kit::root(workbench, overlays).on_paste_content(input::paste_content::<WorkbenchState>)
+    rune_kit::root(workbench, overlays).on_paste_content(input::paste_content)
 }
 
 /// A transient visual leaf. Its text is immediately consumed by Rune's text

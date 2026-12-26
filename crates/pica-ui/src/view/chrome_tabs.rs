@@ -8,7 +8,7 @@ mod tab_pills;
 pub(crate) use selection_actions::{context_controls, object_inspector_visible};
 pub(super) use tab_pills::{TAB_ITEM_WIDTH, surface_tab_view, tab_view};
 
-pub(crate) fn palette_view<S: WindowHost>(state: &WindowView<'_>, cx: &mut Cx<S>) -> El {
+pub(crate) fn palette_view(state: &WindowView<'_>, cx: &mut Cx<WorkbenchState>) -> El {
     let key = cx
         .window_key()
         .unwrap_or(crate::state::MAIN_WINDOW_KEY)
@@ -26,7 +26,7 @@ pub(crate) fn palette_view<S: WindowHost>(state: &WindowView<'_>, cx: &mut Cx<S>
     )
 }
 
-pub(super) fn find_view<S: WindowHost>(state: &WindowView<'_>, cx: &mut Cx<S>) -> El {
+pub(super) fn find_view(state: &WindowView<'_>, cx: &mut Cx<WorkbenchState>) -> El {
     if !state.window.find.is_open() {
         return el();
     }
@@ -34,18 +34,18 @@ pub(super) fn find_view<S: WindowHost>(state: &WindowView<'_>, cx: &mut Cx<S>) -
         .window_key()
         .unwrap_or(crate::state::MAIN_WINDOW_KEY)
         .to_owned();
-    fn action<S: WindowHost>(
-        state: &mut S,
+    fn action(
+        state: &mut WorkbenchState,
         tx: &mut rune::Tx,
         operation: impl FnOnce(&mut crate::state::WindowViewMut<'_>) -> bool,
     ) {
-        let window_key = S::event_key(tx).to_owned();
+        let window_key = WorkbenchState::event_key(tx).to_owned();
         if state.route(&window_key, operation).unwrap_or(false) {
             scroll_to_caret_smooth(state, &window_key, tx);
         }
     }
-    fn close<S: WindowHost>(state: &mut S, tx: &mut rune::Tx) {
-        let key = S::event_key(tx).to_owned();
+    fn close(state: &mut WorkbenchState, tx: &mut rune::Tx) {
+        let key = WorkbenchState::event_key(tx).to_owned();
         if state
             .route(&key, |view| {
                 view.close_find();
@@ -73,7 +73,7 @@ pub(super) fn find_view<S: WindowHost>(state: &WindowView<'_>, cx: &mut Cx<S>) -
                 })
             },
             |state, tx| {
-                let window_key = S::event_key(tx).to_owned();
+                let window_key = WorkbenchState::event_key(tx).to_owned();
                 if state
                     .route(&window_key, |s| s.replace_match_tx(false, tx))
                     .unwrap_or(false)
@@ -82,7 +82,7 @@ pub(super) fn find_view<S: WindowHost>(state: &WindowView<'_>, cx: &mut Cx<S>) -
                 }
             },
             |state, tx| {
-                let window_key = S::event_key(tx).to_owned();
+                let window_key = WorkbenchState::event_key(tx).to_owned();
                 if state
                     .route(&window_key, |s| s.replace_match_tx(true, tx))
                     .unwrap_or(false)
@@ -91,15 +91,15 @@ pub(super) fn find_view<S: WindowHost>(state: &WindowView<'_>, cx: &mut Cx<S>) -
                 }
             },
             |state, tx| action(state, tx, |state| state.find(crate::find::FindStep::Search)),
-            close::<S>,
+            close,
         ),
     )
 }
 
 /// Smoothly glides the document viewport to center the active caret when offscreen,
 /// transparently mounting the target virtual row first for long virtualized documents.
-pub(crate) fn scroll_to_caret_smooth<S: WindowHost>(
-    state: &mut S,
+pub(crate) fn scroll_to_caret_smooth(
+    state: &mut WorkbenchState,
     window_key: &str,
     tx: &mut rune::Tx,
 ) {
@@ -151,8 +151,8 @@ pub(crate) fn scroll_to_caret_smooth<S: WindowHost>(
 
 /// Unconditionally centers the active caret (mounting its virtual row first on
 /// virtualized documents) in the vertical middle of `"document-scroll"`.
-pub(crate) fn scroll_to_caret_center_always<S: WindowHost>(
-    state: &mut S,
+pub(crate) fn scroll_to_caret_center_always(
+    state: &mut WorkbenchState,
     window_key: &str,
     tx: &mut rune::Tx,
 ) {
@@ -169,8 +169,8 @@ pub(crate) fn scroll_to_caret_center_always<S: WindowHost>(
 /// - the document is virtualized (>64 blocks) with the hunk offscreen,
 /// - multiple hunks share one top-level block, or
 /// - the change lives inside a non-text block (code/math/mermaid/frontmatter).
-pub(crate) fn scroll_to_review_target<S: WindowHost>(
-    state: &mut S,
+pub(crate) fn scroll_to_review_target(
+    state: &mut WorkbenchState,
     window_key: &str,
     target: Option<(
         crate::agent_inline_review::ReviewNavTarget,

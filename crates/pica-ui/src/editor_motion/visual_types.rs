@@ -9,7 +9,7 @@ use pica_buffer::{BufferOffset, Revision, Rope};
 use pica_editor::{DocumentSession, PaneId, ProjectionPolicy};
 use pica_workspace::DocumentId;
 
-use crate::state::{WindowHost, WorkbenchRead};
+use crate::state::{WorkbenchRead, WorkbenchState};
 
 use super::logical::*;
 
@@ -413,8 +413,8 @@ pub(super) fn visual_layout_fingerprint(state: &impl WorkbenchRead) -> u64 {
 /// math and unrevealed footnote spans identically to `leaf_display` and
 /// `pointer::resolve`.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn build_visual_leaf<S: WindowHost>(
-    state: &S,
+pub(super) fn build_visual_leaf(
+    state: &WorkbenchState,
     window: &crate::state::WindowState,
     key_prefix: &str,
     document: &DocumentSession,

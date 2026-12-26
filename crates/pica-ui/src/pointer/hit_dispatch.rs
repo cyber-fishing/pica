@@ -10,7 +10,7 @@ use super::resolve::{
 use crate::pointer_autoscroll::{
     PointerSelectMode, is_opaque_above_leaf, is_overlay_above_drag, split_pane_prefix,
 };
-use crate::state::{WindowHost, WorkbenchRead};
+use crate::state::{WindowHost as _, WorkbenchRead, WorkbenchState};
 
 /// Whether a resolved hit starts a caret placement, multi-click, Shift-extend,
 /// Mod+Click link follow, or fenced drag (#546, #550).
@@ -42,7 +42,7 @@ impl Hit {
 }
 
 /// Entry point used by [`crate::pointer_autoscroll`] to dispatch a fenced drag hit.
-pub(crate) fn dispatch_drag_hit<S: WindowHost>(
+pub(crate) fn dispatch_drag_hit(
     tx: &mut Tx,
     x: f32,
     y: f32,
@@ -50,7 +50,7 @@ pub(crate) fn dispatch_drag_hit<S: WindowHost>(
     doc_rev: Option<(pica_workspace::DocumentId, u64)>,
     pane_prefix: String,
 ) {
-    hit::<S>(
+    hit(
         tx,
         x,
         y,
@@ -69,8 +69,8 @@ pub(crate) fn dispatch_drag_hit<S: WindowHost>(
 /// press is filtered by the column's bounds; presses on tabs, the sidebar or
 /// the settings page resolve to no leaf anyway. The anchor is cleared on
 /// every primary press, inside or outside the column.
-pub(crate) fn press<S: WindowHost>(
-    state: &mut S,
+pub(crate) fn press(
+    state: &mut WorkbenchState,
     button: PointerButton,
     event: PointerEvent,
     tx: &mut Tx,
@@ -79,7 +79,7 @@ pub(crate) fn press<S: WindowHost>(
         tx.live_only();
         return;
     }
-    let key = S::event_key(tx).to_owned();
+    let key = WorkbenchState::event_key(tx).to_owned();
     let inside = (0.0..=event.w).contains(&event.x) && (0.0..=event.h).contains(&event.y);
     if !inside {
         state.route(&key, |window| {
@@ -136,7 +136,7 @@ pub(crate) fn press<S: WindowHost>(
     } else {
         mods.ctrl
     };
-    hit::<S>(
+    hit(
         tx,
         event.window_x,
         event.window_y,
@@ -153,8 +153,8 @@ pub(crate) fn press<S: WindowHost>(
 /// Pointer-move observer on the focused document column: maintains `Mod+Click`
 /// link-hover cursor state and clears any stale frozen reveal when unpressed.
 /// Active drag selection & auto-scroll run via pointer-captured `on_drag` (#546).
-pub(crate) fn drag<S: WindowHost>(state: &mut S, event: PointerEvent, tx: &mut Tx) {
-    let key = S::event_key(tx).to_owned();
+pub(crate) fn drag(state: &mut WorkbenchState, event: PointerEvent, tx: &mut Tx) {
+    let key = WorkbenchState::event_key(tx).to_owned();
     let (dragging, was_mod_link, had_frozen) =
         state
             .view(Some(key.as_str()))
@@ -183,9 +183,9 @@ pub(crate) fn drag<S: WindowHost>(state: &mut S, event: PointerEvent, tx: &mut T
     if mod_down {
         let (x, y) = (event.window_x, event.window_y);
         tx.live_only();
-        tx.elements_at(x, y, move |state: &mut S, picks, tx| {
+        tx.elements_at(x, y, move |state: &mut WorkbenchState, picks, tx| {
             let Some((elem_key, leaf_hit)) = pick_target_leaf(&picks) else {
-                let wkey = S::event_key(tx).to_owned();
+                let wkey = WorkbenchState::event_key(tx).to_owned();
                 let changed = state
                     .route(&wkey, |w| {
                         let prev = w.window.mod_hovering_link;
@@ -199,8 +199,8 @@ pub(crate) fn drag<S: WindowHost>(state: &mut S, event: PointerEvent, tx: &mut T
                 return;
             };
             tx.live_only();
-            tx.text_offset_at(elem_key, x, y, move |state: &mut S, at, tx| {
-                let wkey = S::event_key(tx).to_owned();
+            tx.text_offset_at(elem_key, x, y, move |state: &mut WorkbenchState, at, tx| {
+                let wkey = WorkbenchState::event_key(tx).to_owned();
                 let math_ready = resolve_ready_inline_math(state, &wkey, &leaf_hit);
                 let changed = state
                     .route(&wkey, |w| {
@@ -237,15 +237,15 @@ pub(crate) fn drag<S: WindowHost>(state: &mut S, event: PointerEvent, tx: &mut T
 /// `text_offset_at` then maps the (clamped) point to a UTF-8 byte offset in
 /// that leaf's presented text, and [`resolve`] maps that byte offset directly
 /// through the leaf's exact source runs in O(1).
-fn hit<S: WindowHost>(tx: &mut Tx, x: f32, y: f32, mode: Hit) {
-    tx.elements_at(x, y, move |state: &mut S, picks, tx| {
+fn hit(tx: &mut Tx, x: f32, y: f32, mode: Hit) {
+    tx.elements_at(x, y, move |state: &mut WorkbenchState, picks, tx| {
         match classify_pick(&picks, mode.is_drag()) {
             PickOutcome::Leaf(key, leaf_hit) => {
                 if matches!(leaf_hit, LeafHit::Trailing) {
                     apply_resolved_hit(state, &leaf_hit, 0, &mode, tx);
                     return;
                 }
-                tx.text_offset_at(key, x, y, move |state: &mut S, at, tx| {
+                tx.text_offset_at(key, x, y, move |state: &mut WorkbenchState, at, tx| {
                     // Non-text `leaf-b*` nodes (thematic breaks, block math, standalone
                     // images) return `None` from `text_offset_at`; fall back to byte 0
                     // of the leaf instead of dropping the click/drag (#550).
@@ -260,7 +260,7 @@ fn hit<S: WindowHost>(tx: &mut Tx, x: f32, y: f32, mode: Hit) {
             }
             PickOutcome::Opaque => match &mode {
                 Hit::Press { press_gen, .. } => {
-                    let wkey = S::event_key(tx).to_owned();
+                    let wkey = WorkbenchState::event_key(tx).to_owned();
                     let expected = *press_gen;
                     state.route(&wkey, |w| {
                         if w.window.pointer_press_gen == expected {
@@ -331,14 +331,14 @@ fn classify_pick(picks: &[Picked], is_drag: bool) -> PickOutcome {
     PickOutcome::Opaque
 }
 
-pub(super) fn apply_resolved_hit<S: WindowHost>(
-    state: &mut S,
+pub(super) fn apply_resolved_hit(
+    state: &mut WorkbenchState,
     leaf_hit: &LeafHit,
     at: usize,
     mode: &Hit,
     tx: &mut Tx,
 ) {
-    let wkey = S::event_key(tx).to_owned();
+    let wkey = WorkbenchState::event_key(tx).to_owned();
     let math_ready = resolve_ready_inline_math(state, &wkey, leaf_hit);
     let mut link_to_follow: Option<String> = None;
     state.route(&wkey, |window| match mode {
