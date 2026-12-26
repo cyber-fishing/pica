@@ -2,6 +2,7 @@
 
 mod canvas;
 mod chrome;
+mod doc_meta_reuse;
 mod heights;
 mod margin_rail;
 mod popovers;
@@ -10,13 +11,13 @@ mod semantic;
 mod virtualized;
 
 #[allow(unused_imports)]
-pub(super) use self::canvas::can_reuse_doc_meta;
-#[allow(unused_imports)]
 pub(crate) use self::canvas::{document_view, document_view_for_studio_preview};
 #[allow(unused_imports)]
 pub(crate) use self::chrome::projection_control;
 #[allow(unused_imports)]
 pub(super) use self::chrome::{available_frontmatter, build_frontmatter_card};
+#[allow(unused_imports)]
+pub(super) use self::doc_meta_reuse::try_reuse_doc_meta;
 #[allow(unused_imports)]
 pub(super) use self::margin_rail::{pad_for_margin_rail, wrap_block_with_margin_rail};
 #[allow(unused_imports)]

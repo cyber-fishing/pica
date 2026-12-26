@@ -33,13 +33,12 @@ pub(crate) struct MediaEmbed {
     pub node_range: Range<BufferOffset>,
 }
 
-/// Fast zero-allocation prefilter: a Markdown block can contain an image or
-/// HTML media embed only if its raw source contains `!` (inline or reference
-/// image `![...]`) or an ASCII `<img` / `<video` / `<audio` tag.
-pub(crate) fn slice_may_contain_media(rope: &Rope, range: &Range<BufferOffset>) -> bool {
-    let raw = rope.slice(range.clone());
-    let bytes = raw.as_bytes();
-    if bytes.contains(&b'!') {
+/// Fast zero-allocation prefilter over raw UTF-8 bytes: a Markdown block can
+/// contain an image or HTML media embed only if it contains `![` (inline or
+/// reference image) or an ASCII `<img` / `<video` / `<audio` tag.
+#[must_use]
+pub(crate) fn bytes_may_contain_media(bytes: &[u8]) -> bool {
+    if bytes.windows(2).any(|w| w == b"![") {
         return true;
     }
     for (idx, &b) in bytes.iter().enumerate() {
@@ -56,6 +55,14 @@ pub(crate) fn slice_may_contain_media(rope: &Rope, range: &Range<BufferOffset>) 
         }
     }
     false
+}
+
+/// Fast zero-allocation prefilter: a Markdown block can contain an image or
+/// HTML media embed only if its raw source contains `![` or an ASCII
+/// `<img` / `<video` / `<audio` tag.
+pub(crate) fn slice_may_contain_media(rope: &Rope, range: &Range<BufferOffset>) -> bool {
+    let raw = rope.slice(range.clone());
+    bytes_may_contain_media(raw.as_bytes())
 }
 
 /// Detects all media embeds (`![alt](destination)`, `![](destination)`,

@@ -77,10 +77,8 @@ pub(crate) fn build_menu_snapshot(state: &WorkbenchState, window_key: &str) -> M
 fn hash_action_target(target: &ActionTarget, hasher: &mut impl std::hash::Hasher) {
     std::mem::discriminant(target).hash(hasher);
     match target {
-        ActionTarget::OpenMarkdown { document, revision }
-        | ActionTarget::SourceText { document, revision } => {
+        ActionTarget::OpenMarkdown { document, .. } | ActionTarget::SourceText { document, .. } => {
             document.hash(hasher);
-            revision.get().hash(hasher);
         }
         ActionTarget::WorkspaceMarkdown(path) | ActionTarget::Resource(path) => {
             path.as_str().hash(hasher);
