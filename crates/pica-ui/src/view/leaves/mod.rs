@@ -4,6 +4,7 @@ pub(in crate::view) mod code_actions;
 mod display;
 mod element;
 mod heading;
+mod range_cursor;
 mod styling;
 
 pub(in crate::view) use self::display::{collect_math_block_numbers, leaf_display};
