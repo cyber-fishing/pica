@@ -58,6 +58,12 @@ pub(crate) struct ToastHost {
     next_key: u64,
     last_now: f64,
     window_focused: bool,
+    #[cfg(test)]
+    push_seq: u64,
+    #[cfg(test)]
+    top_push_seq: u64,
+    #[cfg(test)]
+    bottom_push_seq: u64,
 }
 
 impl Default for ToastHost {
@@ -76,6 +82,12 @@ impl ToastHost {
             next_key: 1,
             last_now: 0.0,
             window_focused: true,
+            #[cfg(test)]
+            push_seq: 0,
+            #[cfg(test)]
+            top_push_seq: 0,
+            #[cfg(test)]
+            bottom_push_seq: 0,
         }
     }
 
@@ -101,7 +113,7 @@ impl ToastHost {
         let bottom = self.bottom_stack.entries().last();
         match (top, bottom) {
             (Some(t), Some(b)) => {
-                if b.id >= t.id {
+                if self.bottom_push_seq >= self.top_push_seq {
                     Some(&b.options)
                 } else {
                     Some(&t.options)
@@ -264,6 +276,15 @@ impl ToastHost {
             secs,
             now,
         };
+        #[cfg(test)]
+        {
+            self.push_seq = self.push_seq.saturating_add(1);
+            if is_top {
+                self.top_push_seq = self.push_seq;
+            } else {
+                self.bottom_push_seq = self.push_seq;
+            }
+        }
         if is_top {
             self.step_top(ev, now, tx);
             self.top_stack

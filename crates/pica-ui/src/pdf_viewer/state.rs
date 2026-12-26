@@ -47,6 +47,8 @@ pub(crate) enum PdfAction {
     JumpedToPage(usize),
     /// Copy selected PDF text to the system clipboard.
     CopyText(String),
+    /// Show a transient warning in the global bottom-right Toast surface.
+    ShowWarning(String),
     /// Retry loading a failed or cancelled PDF.
     RetryLoad,
     /// Insert a Markdown link to the current 1-based PDF page into the companion note.
@@ -152,7 +154,6 @@ pub(crate) struct PdfTabState {
     pub(super) find: PdfFindState,
     pub(super) goto: PdfGoToState,
     pub(super) visible: bool,
-    pub(super) notice: Option<String>,
 }
 
 impl Drop for PdfTabState {
@@ -237,7 +238,6 @@ impl PdfTabState {
             find: PdfFindState::new(),
             goto: PdfGoToState::new(),
             visible: true,
-            notice: None,
         }
     }
 
@@ -452,17 +452,6 @@ impl PdfTabState {
         (!text.is_empty()).then_some(text)
     }
 
-    /// Transient notice message (e.g. refused unsafe link URI), if any.
-    #[must_use]
-    pub(crate) fn notice(&self) -> Option<&str> {
-        self.notice.as_deref()
-    }
-
-    /// Dismisses the transient notice banner.
-    pub(crate) fn clear_notice(&mut self) {
-        self.notice = None;
-    }
-
     /// Current document generation counter.
     #[must_use]
     pub(crate) fn doc_generation(&self) -> u64 {
@@ -486,7 +475,6 @@ impl PdfTabState {
             prev.store(true, Ordering::Relaxed);
         }
         self.load_state = PdfLoadState::Loading;
-        self.notice = None;
         let cancel = Arc::new(AtomicBool::new(false));
         self.load_cancel = Some(Arc::clone(&cancel));
         let root = self.root.clone();

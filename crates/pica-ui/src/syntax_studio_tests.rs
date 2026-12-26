@@ -24,9 +24,9 @@ use super::{
     STUDIO_CLOSE_KEY, STUDIO_GUARD_CANCEL_KEY, STUDIO_GUARD_DISCARD_KEY, STUDIO_GUARD_KEY,
     STUDIO_GUARD_SAVE_KEY, STUDIO_INSPECTOR_COL_KEY, STUDIO_LIBRARY_COL_KEY,
     STUDIO_NARROW_TABS_KEY, STUDIO_OPEN_CONFIG_KEY, STUDIO_PREVIEW_COL_KEY, STUDIO_ROOT_KEY,
-    STUDIO_SAVE_KEY, STUDIO_SCOPE_KEY, STUDIO_SINGLE_PREVIEW_KEY, STUDIO_STATUS_KEY,
-    STUDIO_WORKSPACE_DISABLED_KEY, StudioHostAction, StudioLaunchTarget, StudioNarrowTab,
-    StudioScope, StudioSelection, SyntaxStudioState,
+    STUDIO_SAVE_KEY, STUDIO_SCOPE_KEY, STUDIO_SINGLE_PREVIEW_KEY, STUDIO_WORKSPACE_DISABLED_KEY,
+    StudioHostAction, StudioLaunchTarget, StudioNarrowTab, StudioScope, StudioSelection,
+    SyntaxStudioState,
 };
 use crate::commands::CommandEffect;
 use crate::layout_audit::audit_runtime;
@@ -513,7 +513,11 @@ fn invalid_toml_numeric_range_and_conflict_block_save_and_preserve_raw_text() {
         dispatch_studio_action(s, MAIN_WINDOW_KEY, StudioHostAction::Save, Some(tx));
     });
     rt.settle();
-    assert!(rt.main_win().syntax_studio.error_message.is_some());
+    assert_eq!(
+        rt.main_win().sub.toasts.latest().map(|t| t.severity),
+        Some(crate::status_chrome::ToastSeverity::Error)
+    );
+    assert!(!rt.has_key("syntax-studio-status"));
     assert!(!settings_path.exists());
     audit_runtime(&rt).assert_clean("syntax-studio-invalid-hex-error");
 
@@ -525,7 +529,10 @@ fn invalid_toml_numeric_range_and_conflict_block_save_and_preserve_raw_text() {
         dispatch_studio_action(s, MAIN_WINDOW_KEY, StudioHostAction::Save, Some(tx));
     });
     rt.settle();
-    assert!(rt.main_win().syntax_studio.error_message.is_some());
+    assert_eq!(
+        rt.main_win().sub.toasts.latest().map(|t| t.severity),
+        Some(crate::status_chrome::ToastSeverity::Error)
+    );
     assert!(!settings_path.exists());
 
     // 3. Built-in Markdown delimiter conflict (`$$...$$`) blocks Save and shows conflict alert.
@@ -539,7 +546,10 @@ fn invalid_toml_numeric_range_and_conflict_block_save_and_preserve_raw_text() {
         dispatch_studio_action(s, MAIN_WINDOW_KEY, StudioHostAction::Save, Some(tx));
     });
     rt.settle();
-    assert!(rt.main_win().syntax_studio.error_message.is_some());
+    assert_eq!(
+        rt.main_win().sub.toasts.latest().map(|t| t.severity),
+        Some(crate::status_chrome::ToastSeverity::Error)
+    );
     assert!(!settings_path.exists());
     audit_runtime(&rt).assert_clean("syntax-studio-conflict-error");
 
@@ -556,8 +566,11 @@ fn invalid_toml_numeric_range_and_conflict_block_save_and_preserve_raw_text() {
     });
     rt.settle();
     assert!(settings_path.exists());
-    assert!(rt.has_key(STUDIO_STATUS_KEY));
-    assert!(rt.main_win().syntax_studio.status_message.is_some());
+    assert!(!rt.has_key("syntax-studio-status"));
+    assert_eq!(
+        rt.main_win().sub.toasts.latest().map(|t| t.severity),
+        Some(crate::status_chrome::ToastSeverity::Info)
+    );
 
     rt.with_tx(|s, tx| {
         let st = &mut s.windows.get_mut(MAIN_WINDOW_KEY).unwrap().syntax_studio;
@@ -571,7 +584,10 @@ fn invalid_toml_numeric_range_and_conflict_block_save_and_preserve_raw_text() {
     });
     rt.settle();
     assert!(ws_syntax_path.exists());
-    assert!(rt.main_win().syntax_studio.status_message.is_some());
+    assert_eq!(
+        rt.main_win().sub.toasts.latest().map(|t| t.severity),
+        Some(crate::status_chrome::ToastSeverity::Info)
+    );
 }
 
 #[test]

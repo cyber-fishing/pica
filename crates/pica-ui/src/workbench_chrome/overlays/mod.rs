@@ -100,8 +100,11 @@ pub(crate) fn mount_overlays(
         || state.app.inline_review.has_any_pending()
         || state.workspace.mcp().cow_branch_count() > 0
         || state.workspace.mcp().proposals().next().is_some();
-    let dodge_top_zone =
-        has_banner || window.find.is_open() || active_popover.is_some() || active_modal.is_some();
+    let dodge_top_zone = has_banner
+        || window.find.is_open()
+        || window.syntax_studio.is_open()
+        || active_popover.is_some()
+        || active_modal.is_some();
     let toast_top_offset = crate::window::titlebar_band_height(cx.chrome_insets()) + 10.0;
     let top_pill = window
         .sub

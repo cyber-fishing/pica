@@ -21,7 +21,7 @@ use rune_kit::ScrollBar as _;
 use crate::async_slot::TaskSlot;
 use crate::i18n::tr;
 use crate::theme::WorkbenchTheme;
-use crate::ui_kit::{Tone, action_chip_tx, button_base, empty_state, notice_banner};
+use crate::ui_kit::{Tone, action_chip_tx, button_base, empty_state};
 
 /// Default logical width of the lightweight Quick Note Inbox sidebar.
 pub(crate) const INBOX_SIDEBAR_DEFAULT_W: f32 = 240.0;
@@ -88,7 +88,7 @@ pub(crate) struct InboxPanel {
     list_version: u64,
     scan_task: TaskSlot<Result<Vec<InboxNoteEntry>, String>>,
     active_cancel: Option<ScanCancel>,
-    error: Option<String>,
+    pending_error_toast: Option<String>,
     has_loaded: bool,
 }
 
@@ -110,7 +110,7 @@ impl InboxPanel {
             list_version: 1,
             scan_task: TaskSlot::new(),
             active_cancel: None,
-            error: None,
+            pending_error_toast: None,
             has_loaded: false,
         }
     }
@@ -189,10 +189,9 @@ impl InboxPanel {
         self.has_loaded
     }
 
-    /// Last non-cancellation scan error, if any.
-    #[must_use]
-    pub(crate) fn error(&self) -> Option<&str> {
-        self.error.as_deref()
+    /// Takes any pending non-cancellation scan error to emit as a global Error toast.
+    pub(crate) fn take_error_toast(&mut self) -> Option<String> {
+        self.pending_error_toast.take()
     }
 
     /// Monotonic version counter passed to `El::virtual_rows_version`.
@@ -217,10 +216,10 @@ impl InboxPanel {
         match pica_workspace::list_inbox_notes(inbox_dir) {
             Ok(entries) => {
                 self.entries = entries;
-                self.error = None;
+                self.pending_error_toast = None;
             }
             Err(err) => {
-                self.error = Some(err.to_string());
+                self.pending_error_toast = Some(err.to_string());
             }
         }
         self.has_loaded = true;
@@ -247,7 +246,7 @@ impl InboxPanel {
         });
         if let Err(err) = spawn_res {
             self.active_cancel = None;
-            self.error = Some(err.to_string());
+            self.pending_error_toast = Some(err.to_string());
             self.has_loaded = true;
             self.list_version = self.list_version.wrapping_add(1);
         }
@@ -274,14 +273,14 @@ impl InboxPanel {
         match result {
             Ok(entries) => {
                 self.entries = entries;
-                self.error = None;
+                self.pending_error_toast = None;
                 self.has_loaded = true;
                 self.list_version = self.list_version.wrapping_add(1);
                 true
             }
             Err(err) if err.is_empty() => false,
             Err(err) => {
-                self.error = Some(err);
+                self.pending_error_toast = Some(err);
                 self.has_loaded = true;
                 self.list_version = self.list_version.wrapping_add(1);
                 true
@@ -592,7 +591,7 @@ pub(crate) fn view<S: 'static>(
         .child(list_body)
         .scroll_bar(&theme.kit());
 
-    let mut root = col()
+    col()
         .key(INBOX_SIDEBAR_KEY)
         .role("navigation")
         .label(tr("inbox.title"))
@@ -601,18 +600,8 @@ pub(crate) fn view<S: 'static>(
         .min_w(0.0)
         .min_h(0.0)
         .fill(theme.canvas)
-        .child(header);
-    if let Some(err) = panel.error() {
-        root = root.child(
-            col()
-                .w_full()
-                .min_w(0.0)
-                .px(8.0)
-                .pt(6.0)
-                .child(notice_banner("inbox-scan-error", err, Tone::Danger, theme)),
-        );
-    }
-    root.child(viewport)
+        .child(header)
+        .child(viewport)
 }
 
 #[cfg(test)]

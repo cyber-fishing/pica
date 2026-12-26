@@ -188,9 +188,8 @@ impl FilesPanel {
                 }
             }
             Key::Escape if plain => {
-                if self.context_menu.is_some() || self.workspace_menu_open || self.error.is_some() {
+                if self.context_menu.is_some() || self.workspace_menu_open {
                     self.close_menus();
-                    self.error = None;
                     (true, Vec::new(), None)
                 } else {
                     (false, Vec::new(), None)

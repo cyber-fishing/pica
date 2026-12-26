@@ -6,7 +6,7 @@ use crate::i18n::tr;
 use crate::setting_item::{self, SettingItemMeta, TextItemOptions};
 use crate::theme::WorkbenchTheme;
 
-use super::state::{BackendChoice, SyncPanelState};
+use super::state::{BackendChoice, SyncHostAction, SyncPanelState};
 use super::view::on_sync;
 
 pub(super) fn config_form_view<S: 'static>(
@@ -232,7 +232,10 @@ pub(super) fn config_form_view<S: 'static>(
                 .disabled(busy)
                 .on_press(on_sync(&lens, |p| {
                     if let Err(err) = p.save_form() {
-                        p.notice = Some((true, err));
+                        p.pending_actions.push(SyncHostAction::Toast {
+                            is_error: true,
+                            message: err,
+                        });
                     }
                 }))
                 .build(kit)

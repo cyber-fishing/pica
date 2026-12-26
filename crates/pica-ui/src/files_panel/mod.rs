@@ -66,8 +66,6 @@ pub(crate) const FILES_DIALOG_INPUT_KEY: &str = "files-dialog-input";
 pub(crate) const FILES_MOVE_FILTER_KEY: &str = "files-move-filter";
 /// Key of the `.pica-site.toml` parse error banner.
 pub(crate) const FILES_SITE_CONFIG_ERROR_KEY: &str = "files-site-config-error";
-/// Key of the panel error banner.
-pub(crate) const FILES_ERROR_BANNER_KEY: &str = "files-error-banner";
 /// In-app drag payload tag shared with editor panes.
 pub(crate) const DRAG_ENTRY_TAG: &str = "pica/files-entry";
 
@@ -153,8 +151,10 @@ pub(crate) enum FilesAction {
     FilesMutated,
     /// Toggle ★ star/pin state for a workspace-relative Markdown note.
     ToggleStar(String),
-    /// User-facing informational or error message for toast / notification center.
+    /// User-facing informational notice for the top-center toast.
     ShowNotice(String),
+    /// User-facing failure message routed to the bottom-right Error toast.
+    ShowError(String),
 }
 
 /// Kind of entry created by the Create modal dialog.
@@ -902,7 +902,6 @@ pub(crate) struct FilesPanel {
     dialog_input: TextEdit,
     drag_destination: Option<(Option<WorkspacePath>, bool)>,
     hover_expand: Option<(WorkspacePath, f64)>,
-    error: Option<String>,
     /// Bounded stale-while-revalidate H1 / frontmatter title cache (zero I/O in `view()`).
     note_titles: note_titles::NoteTitleCache,
     /// Optional Rune waker waking `poll_all` when background note titles finish loading.

@@ -228,6 +228,20 @@ impl GitHubHostState {
         if self.manager.poll(&self.service) {
             changed = true;
         }
+        if let Some(banner) = self.manager.banner.take() {
+            let (kind, message) = match banner {
+                super::manager::ManagerBanner::Success(msg) => (GitHubNoticeKind::Success, msg),
+                super::manager::ManagerBanner::Info(msg) => (GitHubNoticeKind::Info, msg),
+                super::manager::ManagerBanner::Warning(msg) => (GitHubNoticeKind::Warning, msg),
+                super::manager::ManagerBanner::Error(msg) => (GitHubNoticeKind::Error, msg),
+            };
+            self.notices.push(GitHubNotice {
+                kind,
+                message,
+                action: None,
+            });
+            changed = true;
+        }
         for err in self.manager.drain_auth_errors() {
             self.handle_auth_error(&err);
             changed = true;

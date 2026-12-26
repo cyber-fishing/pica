@@ -6,6 +6,8 @@ use std::path::PathBuf;
 use pica_workspace::{EntryKind, WorkspaceError, WorkspacePath, WorkspaceSession};
 use rune::TextEdit;
 
+use super::state::format_workspace_error;
+
 use crate::files_panel::{
     FilesAction, FilesDialog, FilesPanel, IncompleteRenameState, MAX_MOVE_FOLDERS,
     MoveFolderOption, MoveRefusal, SiteReason, import_error, move_plan, move_refusal_message,
@@ -37,9 +39,8 @@ impl FilesPanel {
                 self.tree.refresh(session);
                 self.refresh_note_titles(session);
                 self.rebuild_row_hidden(session);
-                let msg = path_error("files.move_failed", from, &error);
-                self.error = Some(msg.clone());
-                vec![FilesAction::ShowNotice(msg)]
+                let msg = path_error("files.move_failed", from, &format_workspace_error(&error));
+                vec![FilesAction::ShowError(msg)]
             }
         }
     }
@@ -70,7 +71,6 @@ impl FilesPanel {
                 if let Some(first) = outcome.created.first() {
                     self.select_path(first);
                 }
-                self.error = None;
                 let mut actions = vec![FilesAction::FilesMutated];
                 if !outcome.skipped.is_empty() {
                     actions.push(FilesAction::ShowNotice(skipped_import_notice(
@@ -82,8 +82,7 @@ impl FilesPanel {
             Err(WorkspaceError::Cancelled) => Vec::new(),
             Err(error) => {
                 let msg = import_error(target, &error);
-                self.error = Some(msg.clone());
-                vec![FilesAction::ShowNotice(msg)]
+                vec![FilesAction::ShowError(msg)]
             }
         }
     }
@@ -107,7 +106,6 @@ impl FilesPanel {
             Ok(list) => {
                 self.site.list = list;
                 self.site.error = None;
-                self.error = None;
                 self.rebuild_row_hidden(session);
                 vec![
                     FilesAction::ToggleSiteVisibility(path.as_str().to_owned()),
@@ -116,8 +114,7 @@ impl FilesPanel {
             }
             Err(error) => {
                 let message = tr_fmt!("site_visibility.write_failed", message => error);
-                self.error = Some(message.clone());
-                vec![FilesAction::ShowNotice(message)]
+                vec![FilesAction::ShowError(message)]
             }
         }
     }
@@ -152,7 +149,6 @@ impl FilesPanel {
                 self.reload_site_marks(session);
                 self.sync_open_documents(session);
                 self.rebuild_row_hidden(session);
-                self.error = None;
                 Ok(vec![
                     FilesAction::Renamed {
                         from: from.as_str().to_owned(),

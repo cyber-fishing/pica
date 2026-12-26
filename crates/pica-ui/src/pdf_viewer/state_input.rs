@@ -141,10 +141,11 @@ impl PdfTabState {
             PdfLinkRoute::External(url) => Some(PdfAction::OpenExternalUrl(url)),
             PdfLinkRoute::Refused { uri, reason_key } => {
                 let reason = tr(&reason_key);
-                self.notice = Some(
-                    tr_fmt!("links.not_opened", destination => uri.clone(), reason => reason.clone()),
-                );
-                None
+                Some(PdfAction::ShowWarning(tr_fmt!(
+                    "links.not_opened",
+                    destination => uri.clone(),
+                    reason => reason.clone()
+                )))
             }
         }
     }

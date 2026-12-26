@@ -187,28 +187,6 @@ pub(crate) fn settings_card_view<S: 'static>(
         );
     }
 
-    if let Some((is_error, msg)) = &panel.notice {
-        let tint = if *is_error { theme.error } else { theme.saved };
-        content = content.child(
-            col()
-                .key("sync-notice-banner")
-                .w_full()
-                .min_w(0.0)
-                .px(10.0)
-                .py(7.0)
-                .fill(tint.alpha(if theme.dark { 0.09 } else { 0.06 }))
-                .border_sides([0.0, 0.0, 0.0, 2.0], tint.alpha(0.60))
-                .child(
-                    text(msg.clone())
-                        .w_full()
-                        .min_w(0.0)
-                        .font(theme.detail)
-                        .color(tint)
-                        .wrap_anywhere(),
-                ),
-        );
-    }
-
     if panel.config.is_none() || panel.editing_config {
         content = content.child(config_form_view(panel, theme, &kit, busy, lens));
     } else if let Some(cfg) = &panel.config {

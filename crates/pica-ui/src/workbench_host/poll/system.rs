@@ -354,6 +354,10 @@ pub(super) fn poll_active_doc_and_channels(
     }
     changed |= ctx.window.sub.files_panel.poll_note_titles();
     changed |= ctx.window.sub.inbox_panel.poll();
+    if let Some(err) = ctx.window.sub.inbox_panel.take_error_toast() {
+        ctx.toast_error(err, now, None);
+        changed = true;
+    }
     if ctx.window.sub.session_mode.is_quick_note() {
         ctx.window
             .sub

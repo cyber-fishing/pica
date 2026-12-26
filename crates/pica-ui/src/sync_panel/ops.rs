@@ -182,7 +182,6 @@ impl SyncPanelState {
         self.s3_secret_key = TextEdit::new("");
         self.webdav_password = TextEdit::new("");
         let msg = tr("sync.msg_config_saved");
-        self.notice = Some((false, msg.clone()));
         self.pending_actions.push(SyncHostAction::Toast {
             is_error: false,
             message: msg,
@@ -199,11 +198,13 @@ impl SyncPanelState {
         let (cfg, mut secrets) = match self.build_form_config_with_secret_lookup(false) {
             Ok(pair) => pair,
             Err(err) => {
-                self.notice = Some((true, err));
+                self.pending_actions.push(SyncHostAction::Toast {
+                    is_error: true,
+                    message: err,
+                });
                 return;
             }
         };
-        self.notice = None;
         let root = self.workspace_root.clone();
         let creds = Arc::clone(&self.credentials);
         self.spawn_worker(SyncOpKind::TestConnection, "pica-sync-test", move || {
@@ -268,7 +269,6 @@ impl SyncPanelState {
     /// Called by host when saving dirty documents failed before a sync operation.
     pub(crate) fn save_failed(&mut self) {
         let msg = tr("sync.err_save_dirty");
-        self.notice = Some((true, msg.clone()));
         self.pending_actions.push(SyncHostAction::Toast {
             is_error: true,
             message: msg,
@@ -288,7 +288,6 @@ impl SyncPanelState {
             PendingSyncOp::Sync => SyncOpKind::Sync,
             PendingSyncOp::Restore(_) => SyncOpKind::Restore,
         };
-        self.notice = None;
         let root = self.workspace_root.clone();
         let creds = Arc::clone(&self.credentials);
         self.spawn_worker(op_kind, "pica-sync-op", move || match op {
@@ -353,7 +352,6 @@ impl SyncPanelState {
         if self.busy.is_some() {
             return;
         }
-        self.notice = None;
         let root = self.workspace_root.clone();
         let creds = Arc::clone(&self.credentials);
         self.spawn_worker(SyncOpKind::Gc, "pica-sync-gc", move || {

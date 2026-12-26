@@ -4,6 +4,7 @@ use pica_workspace::{EntryKind, WorkspacePath, WorkspaceSession};
 use rune::TextEdit;
 
 use super::mutations::collect_move_folders;
+use super::state::format_workspace_error;
 use crate::files_panel::{
     CreateDialogState, CreateKind, DeleteDialogState, FilesAction, FilesDialog, FilesPanel,
     MoveDialogState, RenameDialogState, create_error, join_name, markdown_extension_warning,
@@ -17,7 +18,6 @@ impl FilesPanel {
     /// Opens the Create modal dialog inside `directory` (`None` = root).
     pub(crate) fn start_create(&mut self, kind: CreateKind, directory: Option<WorkspacePath>) {
         self.close_menus();
-        self.error = None;
         self.dialog_input = TextEdit::new("");
         self.dialog = Some(FilesDialog::Create(CreateDialogState {
             kind,
@@ -79,7 +79,6 @@ impl FilesPanel {
             CreateKind::MarkdownFile => EntryKind::Markdown,
         });
         self.close_dialog();
-        self.error = None;
         self.sync_open_documents(session);
         self.rebuild_row_hidden(session);
         let mut actions = vec![FilesAction::FilesMutated];
@@ -102,7 +101,6 @@ impl FilesPanel {
     /// Opens the Rename modal dialog with the Markdown stem pre-selected.
     pub(crate) fn start_rename(&mut self, from: WorkspacePath) {
         self.close_menus();
-        self.error = None;
         self.select_path(&from);
         let mut edit = TextEdit::new(from.file_name());
         let sel = rename_selection(&from);
@@ -163,7 +161,7 @@ impl FilesPanel {
                 self.set_dialog_error(Some(path_error(
                     "files.rename_failed",
                     &rename.from,
-                    &error,
+                    &format_workspace_error(&error),
                 )));
                 Vec::new()
             }
@@ -186,9 +184,12 @@ impl FilesPanel {
                 self.tree.refresh(session);
                 self.refresh_note_titles(session);
                 self.rebuild_row_hidden(session);
-                let msg = path_error("files.move_failed", &pending.from, &error);
-                self.error = Some(msg.clone());
-                vec![FilesAction::ShowNotice(msg)]
+                let msg = path_error(
+                    "files.move_failed",
+                    &pending.from,
+                    &format_workspace_error(&error),
+                );
+                vec![FilesAction::ShowError(msg)]
             }
         }
     }
@@ -198,7 +199,6 @@ impl FilesPanel {
     /// Opens the interactive Move-to-Folder modal picker for `from`.
     pub(crate) fn start_move_dialog(&mut self, from: WorkspacePath, session: &WorkspaceSession) {
         self.close_menus();
-        self.error = None;
         self.select_path(&from);
         let options = collect_move_folders(session, self.tree.show_gitignored(), &from);
         let filtered: Vec<usize> = (0..options.len()).collect();
@@ -279,7 +279,6 @@ impl FilesPanel {
     /// Opens the Move-to-Trash confirmation dialog for `path`.
     pub(crate) fn start_delete(&mut self, path: WorkspacePath) {
         self.close_menus();
-        self.error = None;
         self.dialog_input = TextEdit::new("");
         self.dialog = Some(FilesDialog::Delete(DeleteDialogState { path }));
     }
@@ -306,14 +305,16 @@ impl FilesPanel {
                 self.reload_site_marks(session);
                 self.sync_open_documents(session);
                 self.rebuild_row_hidden(session);
-                self.error = None;
                 vec![FilesAction::FilesMutated]
             }
             Err(error) => {
-                let msg = path_error("files.delete_failed", &delete.path, &error);
+                let msg = path_error(
+                    "files.delete_failed",
+                    &delete.path,
+                    &format_workspace_error(&error),
+                );
                 self.close_dialog();
-                self.error = Some(msg.clone());
-                vec![FilesAction::ShowNotice(msg)]
+                vec![FilesAction::ShowError(msg)]
             }
         }
     }
@@ -347,7 +348,13 @@ impl FilesPanel {
                             session
                                 .resolve(&rel)
                                 .and_then(|p| session.check_rename(&rename.from, &p))
-                                .map_err(|e| path_error("files.rename_failed", &rename.from, &e))
+                                .map_err(|e| {
+                                    path_error(
+                                        "files.rename_failed",
+                                        &rename.from,
+                                        &format_workspace_error(&e),
+                                    )
+                                })
                         })
                         .err()
                 };

@@ -27,8 +27,6 @@ impl SyntaxStudioState {
         }
         self.draft_global.accent = Some(preset.accent());
         self.draft_global.styles = preset.syntax_styles();
-        self.error_message = None;
-        self.status_message = None;
         self.sync_form_from_selection();
         true
     }
@@ -41,8 +39,6 @@ impl SyntaxStudioState {
             return false;
         }
         mutate(&mut self.draft_global.styles);
-        self.error_message = None;
-        self.status_message = None;
         true
     }
 
@@ -84,8 +80,6 @@ impl SyntaxStudioState {
             id,
             fallback_idx: idx,
         };
-        self.error_message = None;
-        self.status_message = None;
         self.sync_form_from_selection();
     }
 
@@ -100,8 +94,6 @@ impl SyntaxStudioState {
             id,
             fallback_idx: idx,
         };
-        self.error_message = None;
-        self.status_message = None;
         self.sync_form_from_selection();
     }
 
@@ -323,8 +315,6 @@ impl SyntaxStudioState {
             id: rule.id.clone(),
             fallback_idx: idx,
         };
-        self.error_message = None;
-        self.status_message = None;
         true
     }
 
@@ -343,8 +333,6 @@ impl SyntaxStudioState {
             id: rule.id.clone(),
             fallback_idx: idx,
         };
-        self.error_message = None;
-        self.status_message = None;
         true
     }
 

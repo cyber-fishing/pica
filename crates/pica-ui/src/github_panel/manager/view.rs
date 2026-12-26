@@ -11,7 +11,7 @@ use super::super::state::GitHubHostState;
 use super::tab_files::tab_files_view;
 use super::tab_sites::tab_sites_view;
 use super::tab_sync::tab_sync_view;
-use super::{GITHUB_MANAGER_DIALOG_KEY, ManagerBanner, ManagerTab, PendingConfirm};
+use super::{GITHUB_MANAGER_DIALOG_KEY, ManagerTab, PendingConfirm};
 
 impl GitHubHostState {
     /// Renders the GitHub Manager dialog when open.
@@ -35,9 +35,6 @@ impl GitHubHostState {
 
         if self.github_manager_enabled {
             body = body.child(self.manager_tabs_view(theme, access));
-            if let Some(banner) = &mgr.banner {
-                body = body.child(banner_view(banner, theme));
-            }
             // Sync works on local folders, so only the other tabs need an account.
             let tab_body = match mgr.tab {
                 ManagerTab::Sync => tab_sync_view(self, theme, &mut popups, access),
@@ -135,18 +132,6 @@ impl GitHubHostState {
                     .key("gh-mgr-refresh"),
             )
     }
-}
-
-fn banner_view(banner: &ManagerBanner, theme: WorkbenchTheme) -> El {
-    let (callout, message) = match banner {
-        ManagerBanner::Success(msg) => (Callout::success(), msg),
-        ManagerBanner::Info(msg) => (Callout::info(), msg),
-        ManagerBanner::Warning(msg) => (Callout::warning(), msg),
-        ManagerBanner::Error(msg) => (Callout::danger().role("alert"), msg),
-    };
-    callout
-        .description(crate::text_bounds::soft_break_unbreakable(message))
-        .build(&theme.kit())
 }
 
 fn signed_out_notice_view<S: 'static, F>(theme: WorkbenchTheme, access: F) -> El

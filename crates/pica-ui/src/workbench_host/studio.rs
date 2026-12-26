@@ -54,7 +54,7 @@ pub(crate) fn dispatch_studio_action(
     match action {
         StudioHostAction::PreviewChanged => sync_studio_preview(state, window_key),
         StudioHostAction::Save => {
-            let _ = save_active_studio_scope(state, window_key);
+            let _ = save_active_studio_scope(state, window_key, tx);
         }
         StudioHostAction::Cancel => {
             discard_active_studio_scope(state, window_key);
@@ -75,7 +75,8 @@ pub(crate) fn dispatch_studio_action(
             let guard = state
                 .with_window(window_key, |w| w.syntax_studio.pending_guard)
                 .flatten();
-            if save_active_studio_scope(state, window_key).is_ok() {
+            let mut tx = tx;
+            if save_active_studio_scope(state, window_key, tx.as_deref_mut()).is_ok() {
                 complete_guard(state, window_key, guard, tx);
             } else {
                 state.with_window_mut(window_key, |w| {
@@ -96,17 +97,46 @@ pub(crate) fn dispatch_studio_action(
     }
 }
 
+fn emit_studio_toast(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    severity: crate::status_chrome::ToastSeverity,
+    msg: String,
+    tx: Option<&mut Tx>,
+) {
+    use crate::status_chrome::ToastSeverity;
+    if let Some(tx) = tx {
+        match severity {
+            ToastSeverity::Info => state.toast_info(window_key, msg, tx),
+            ToastSeverity::Success => state.toast_success(window_key, msg, tx),
+            ToastSeverity::Warning => state.toast_warning(window_key, msg, tx),
+            ToastSeverity::Error => state.toast_error(window_key, msg, tx),
+        }
+        return;
+    }
+    state.with_window_mut(window_key, |w| match severity {
+        ToastSeverity::Info => w.sub.toasts.push_info(msg, 0.0, None),
+        ToastSeverity::Success => w.sub.toasts.push_success(msg, 0.0, None),
+        ToastSeverity::Warning => w.sub.toasts.push_warning(msg, 0.0, None),
+        ToastSeverity::Error => w.sub.toasts.push_error(msg, 0.0, None),
+    });
+}
+
 fn open_active_config_file(state: &mut WorkbenchState, window_key: &str, tx: Option<&mut Tx>) {
+    use crate::status_chrome::ToastSeverity;
     let scope = state
         .with_window(window_key, |w| w.syntax_studio.scope)
         .unwrap_or(StudioScope::Global);
     match scope {
         StudioScope::Workspace => {
             if !state.has_workspace || !state.is_workspace_session(window_key) {
-                state.with_window_mut(window_key, |w| {
-                    w.syntax_studio.status_message =
-                        Some(crate::i18n::tr("syntax_studio.workspace_disabled_reason"));
-                });
+                emit_studio_toast(
+                    state,
+                    window_key,
+                    ToastSeverity::Warning,
+                    crate::i18n::tr("syntax_studio.workspace_disabled_reason"),
+                    tx,
+                );
                 return;
             }
             let root = state.workspace.root().to_path_buf();
@@ -116,57 +146,76 @@ fn open_active_config_file(state: &mut WorkbenchState, window_key: &str, tx: Opt
                     .with_window(window_key, |w| w.sub.workspace_custom_syntax.clone())
                     .unwrap_or_default();
                 if let Err(msg) = save_workspace_rules_atomic(&root, &rules) {
-                    state.with_window_mut(window_key, |w| {
-                        w.syntax_studio.error_message = Some(msg);
-                        w.syntax_studio.status_message = None;
-                    });
+                    emit_studio_toast(state, window_key, ToastSeverity::Error, msg, tx);
                     return;
                 }
             }
-            if let Some(tx) = tx
-                && tx.open_path(&dest).is_err()
-            {
-                let _ = tx.reveal_path(&dest);
+            if let Some(tx) = tx {
+                if tx.open_path(&dest).is_err() {
+                    let _ = tx.reveal_path(&dest);
+                }
+                emit_studio_toast(
+                    state,
+                    window_key,
+                    ToastSeverity::Info,
+                    crate::i18n::tr_fmt!(
+                        "syntax_studio.opened_config",
+                        file => pica_markdown::WORKSPACE_SYNTAX_FILE
+                    ),
+                    Some(tx),
+                );
+            } else {
+                emit_studio_toast(
+                    state,
+                    window_key,
+                    ToastSeverity::Info,
+                    crate::i18n::tr_fmt!(
+                        "syntax_studio.opened_config",
+                        file => pica_markdown::WORKSPACE_SYNTAX_FILE
+                    ),
+                    None,
+                );
             }
-            state.with_window_mut(window_key, |w| {
-                w.syntax_studio.error_message = None;
-                w.syntax_studio.status_message = Some(crate::i18n::tr_fmt!(
-                    "syntax_studio.opened_config",
-                    file => pica_markdown::WORKSPACE_SYNTAX_FILE
-                ));
-            });
         }
         StudioScope::Global => {
             let res = state.settings_session().borrow().ensure_file_exists();
             let path = match res {
                 Ok(Some(path)) => path,
                 Ok(None) => {
-                    state.with_window_mut(window_key, |w| {
-                        w.syntax_studio.status_message =
-                            Some(crate::i18n::tr("syntax_studio.config_file_unavailable"));
-                    });
+                    emit_studio_toast(
+                        state,
+                        window_key,
+                        ToastSeverity::Warning,
+                        crate::i18n::tr("syntax_studio.config_file_unavailable"),
+                        tx,
+                    );
                     return;
                 }
                 Err(err) => {
-                    state.with_window_mut(window_key, |w| {
-                        w.syntax_studio.error_message = Some(err.to_string());
-                        w.syntax_studio.status_message = None;
-                    });
+                    emit_studio_toast(state, window_key, ToastSeverity::Error, err.to_string(), tx);
                     return;
                 }
             };
-            if let Some(tx) = tx
-                && tx.open_path(&path).is_err()
-            {
-                let _ = tx.reveal_path(&path);
+            if let Some(tx) = tx {
+                if tx.open_path(&path).is_err() {
+                    let _ = tx.reveal_path(&path);
+                }
+                emit_studio_toast(
+                    state,
+                    window_key,
+                    ToastSeverity::Info,
+                    crate::i18n::tr_fmt!("syntax_studio.opened_config", file => "settings.toml"),
+                    Some(tx),
+                );
+            } else {
+                emit_studio_toast(
+                    state,
+                    window_key,
+                    ToastSeverity::Info,
+                    crate::i18n::tr_fmt!("syntax_studio.opened_config", file => "settings.toml"),
+                    None,
+                );
             }
-            state.with_window_mut(window_key, |w| {
-                w.syntax_studio.error_message = None;
-                w.syntax_studio.status_message = Some(crate::i18n::tr_fmt!(
-                    "syntax_studio.opened_config",
-                    file => "settings.toml"
-                ));
-            });
         }
     }
 }
@@ -218,7 +267,12 @@ fn discard_active_studio_scope(state: &mut WorkbenchState, window_key: &str) {
     invalidate_all_window_caches(state);
 }
 
-fn save_active_studio_scope(state: &mut WorkbenchState, window_key: &str) -> Result<(), String> {
+fn save_active_studio_scope(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    tx: Option<&mut Tx>,
+) -> Result<(), String> {
+    use crate::status_chrome::ToastSeverity;
     let has_workspace = state.has_workspace && state.is_workspace_session(window_key);
     let validation = state.with_window(window_key, |w| {
         w.syntax_studio
@@ -227,10 +281,7 @@ fn save_active_studio_scope(state: &mut WorkbenchState, window_key: &str) -> Res
     match validation {
         Some(Ok(())) => {}
         Some(Err(msg)) => {
-            state.with_window_mut(window_key, |w| {
-                w.syntax_studio.error_message = Some(msg.clone());
-                w.syntax_studio.status_message = None;
-            });
+            emit_studio_toast(state, window_key, ToastSeverity::Error, msg.clone(), tx);
             return Err(msg);
         }
         None => return Err("Window not found".to_owned()),
@@ -255,10 +306,7 @@ fn save_active_studio_scope(state: &mut WorkbenchState, window_key: &str) -> Res
             let save_res = state.settings_session().borrow_mut().save(next);
             if let Err(err) = save_res {
                 let msg = err.to_string();
-                state.with_window_mut(window_key, |w| {
-                    w.syntax_studio.error_message = Some(msg.clone());
-                    w.syntax_studio.status_message = None;
-                });
+                emit_studio_toast(state, window_key, ToastSeverity::Error, msg.clone(), tx);
                 return Err(msg);
             }
             let saved = state.settings_session().borrow().settings().clone();
@@ -275,15 +323,19 @@ fn save_active_studio_scope(state: &mut WorkbenchState, window_key: &str) -> Res
                         .sync_baselines(&saved, &w.sub.workspace_custom_syntax);
                 }
             }
+            emit_studio_toast(
+                state,
+                window_key,
+                ToastSeverity::Success,
+                crate::i18n::tr("syntax_studio.saved_global"),
+                tx,
+            );
             Ok(())
         }
         StudioScope::Workspace => {
             let root = state.workspace.root().to_path_buf();
             if let Err(msg) = save_workspace_rules_atomic(&root, &draft_workspace) {
-                state.with_window_mut(window_key, |w| {
-                    w.syntax_studio.error_message = Some(msg.clone());
-                    w.syntax_studio.status_message = None;
-                });
+                emit_studio_toast(state, window_key, ToastSeverity::Error, msg.clone(), tx);
                 return Err(msg);
             }
             let committed = state.settings_session().borrow().settings().clone();
@@ -298,6 +350,13 @@ fn save_active_studio_scope(state: &mut WorkbenchState, window_key: &str) -> Res
                     w.syntax_studio.sync_baselines(&committed, &draft_workspace);
                 }
             }
+            emit_studio_toast(
+                state,
+                window_key,
+                ToastSeverity::Success,
+                crate::i18n::tr("syntax_studio.saved_workspace"),
+                tx,
+            );
             Ok(())
         }
     }
