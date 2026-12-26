@@ -36,8 +36,13 @@ pub(crate) fn reconcile_open_documents_for_changes(
             continue;
         }
         match state.workspace.reconcile_with_disk(doc_id) {
-            Ok(DiskState::Unchanged) => {}
+            Ok(DiskState::Unchanged) => {
+                for window in state.windows.values_mut() {
+                    window.sub.missing_on_disk_docs.remove(&doc_id);
+                }
+            }
             Err(err) => {
+                let is_not_found = matches!(err, pica_workspace::WorkspaceError::NotFound { .. });
                 let err_text = err.to_string();
                 let mut newly_reported = false;
                 for window in state.windows.values_mut() {
@@ -47,11 +52,18 @@ pub(crate) fn reconcile_open_documents_for_changes(
                         newly_reported = true;
                         window.sub.save_errors.insert(doc_id, err_text.clone());
                     }
-                    if matches!(err, pica_workspace::WorkspaceError::NotFound { .. }) {
+                    if is_not_found {
+                        window.sub.missing_on_disk_docs.insert(doc_id);
+                        window.sub.hidden_conflict_docs.remove(&doc_id);
                         window.sub.autosave.mark_conflict(doc_id);
                     }
                 }
                 if newly_reported {
+                    let display_detail = if is_not_found {
+                        crate::i18n::tr_fmt!("shell.disk_missing", name => rel.file_name())
+                    } else {
+                        err_text
+                    };
                     let summary = crate::i18n::tr("save_state.conflict");
                     state.with_window_mut(window_key, |window| {
                         window
@@ -63,13 +75,19 @@ pub(crate) fn reconcile_open_documents_for_changes(
                                 severity: pica_workbench::NoticeSeverity::Warning,
                                 path: Some(rel.as_str().to_owned()),
                                 summary: summary.clone(),
-                                detail: err_text.clone(),
+                                detail: display_detail.clone(),
                             });
-                        window.sub.toasts.push_warning(err_text, now, Some(tx));
+                        window
+                            .sub
+                            .toasts
+                            .push_warning(display_detail, now, Some(tx));
                     });
                 }
             }
             Ok(DiskState::Reloaded(_)) => {
+                for window in state.windows.values_mut() {
+                    window.sub.missing_on_disk_docs.remove(&doc_id);
+                }
                 notify_windows_doc_reloaded(state, doc_id, false);
                 let msg = crate::i18n::tr_fmt!("disk.reloaded", name => rel.file_name());
                 state.with_window_mut(window_key, |w| w.sub.toasts.push_info(msg, now, Some(tx)));
@@ -77,6 +95,7 @@ pub(crate) fn reconcile_open_documents_for_changes(
             Ok(DiskState::Diverged) => {
                 let mut newly_marked = false;
                 for window in state.windows.values_mut() {
+                    window.sub.missing_on_disk_docs.remove(&doc_id);
                     if !window.sub.autosave.is_conflicted(doc_id) {
                         newly_marked = true;
                     }

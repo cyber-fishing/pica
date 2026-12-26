@@ -318,6 +318,7 @@ pub(crate) fn poll_all(
             w.sub.autosave.clear_failure(*doc_id);
             w.sub.save_errors.remove(doc_id);
             w.sub.hidden_conflict_docs.remove(doc_id);
+            w.sub.missing_on_disk_docs.remove(doc_id);
             let notice_gen = w
                 .sub
                 .notifications
@@ -348,6 +349,7 @@ pub(crate) fn poll_all(
             w.sub.autosave.mark_conflict(*doc_id);
             w.sub.save_errors.remove(doc_id);
             w.sub.hidden_conflict_docs.remove(doc_id);
+            w.sub.missing_on_disk_docs.remove(doc_id);
         }
     }
     for doc_id in &deferred.mutated_docs {
