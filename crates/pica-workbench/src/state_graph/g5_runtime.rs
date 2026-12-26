@@ -9,7 +9,7 @@ use super::{
     StoreAccess, StoreId, StoreOp, SubgraphId, TransitionEntry, TransitionOutcome, TransitionTrace,
 };
 
-/// Canonical `G5` node mirroring [`super::catalog::g5_agent_review_spec`].
+/// Canonical `G5` node mirroring `catalog::g5_agent_review_spec()`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum G5Node {
     /// Agent collaboration writable according to configured MCP write mode.

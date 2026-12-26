@@ -2,14 +2,15 @@
 
 use super::catalog::{
     g1_window_surface_spec, g3_editor_interaction_spec, g4_doc_persistence_spec,
-    g5_agent_review_spec,
+    g5_agent_review_spec, g6_plugin_lifecycle_spec,
 };
 use super::g1_runtime::{
-    G1Node, projection_switch_action, record_g1_transition, surface_switch_action,
+    G1Node, is_legal_g1_edge, projection_switch_action, record_g1_transition, surface_switch_action,
 };
 use super::g3_runtime::{G3Cleanup, G3Event, G3Node, step_g3};
 use super::g4_runtime::{G4Effect, G4Event, G4Node, step_g4};
 use super::g5_runtime::{G5Effect, G5Event, G5Node, step_g5};
+use super::plugin_graph::{PluginLifecycleNode, is_legal_g6_edge};
 use super::{TransitionOutcome, TransitionTrace};
 
 #[test]
@@ -251,4 +252,60 @@ fn g5_runtime_enforces_readonly_lock_and_5min_collision_expiry() {
             );
         }
     }
+}
+
+#[test]
+fn static_g1_edge_matcher_matches_catalog_exhaustively() {
+    let g1 = g1_window_surface_spec();
+    let mut actions: Vec<&str> = g1.edges.iter().map(|e| e.action.as_str()).collect();
+    actions.push("__unknown_action__");
+    actions.sort_unstable();
+    actions.dedup();
+    let mut matched = 0usize;
+    for from in G1Node::ALL {
+        for to in G1Node::ALL {
+            for action in &actions {
+                let expected = g1.edges.iter().any(|e| {
+                    e.from == from.g1_node_id() && e.action == *action && e.to == to.g1_node_id()
+                });
+                let actual = is_legal_g1_edge(from, action, to);
+                assert_eq!(
+                    actual, expected,
+                    "is_legal_g1_edge mismatch for ({from:?}, {action:?}, {to:?})"
+                );
+                if actual {
+                    matched += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(matched, g1.edges.len());
+}
+
+#[test]
+fn static_g6_edge_matcher_matches_catalog_exhaustively() {
+    let g6 = g6_plugin_lifecycle_spec();
+    let mut actions: Vec<&str> = g6.edges.iter().map(|e| e.action.as_str()).collect();
+    actions.push("__unknown_action__");
+    actions.sort_unstable();
+    actions.dedup();
+    let mut matched = 0usize;
+    for from in PluginLifecycleNode::ALL {
+        for to in PluginLifecycleNode::ALL {
+            for action in &actions {
+                let expected = g6.edges.iter().any(|e| {
+                    e.from == from.g6_node_id() && e.action == *action && e.to == to.g6_node_id()
+                });
+                let actual = is_legal_g6_edge(from, action, to);
+                assert_eq!(
+                    actual, expected,
+                    "is_legal_g6_edge mismatch for ({from:?}, {action:?}, {to:?})"
+                );
+                if actual {
+                    matched += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(matched, g6.edges.len());
 }

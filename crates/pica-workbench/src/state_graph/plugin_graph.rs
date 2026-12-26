@@ -18,7 +18,6 @@ use pica_settings::{ExternalPluginManifest, PluginStateGraphDecl};
 
 use crate::plugin_contract::{permission_spec, requires_content_hash_trust, ui_slot_spec};
 
-use super::catalog::g6_plugin_lifecycle_spec;
 use super::{
     EdgeSpec, GraphSpec, GraphViolation, MAX_PLUGIN_GRAPH_EDGES, MAX_PLUGIN_GRAPH_NODES, NodeSpec,
     StoreAccess, StoreId, StoreOp, SubgraphId, TransitionEntry, TransitionOutcome, TransitionTrace,
@@ -45,7 +44,19 @@ pub enum PluginLifecycleNode {
 }
 
 impl PluginLifecycleNode {
-    /// Matching node ID inside [`g6_plugin_lifecycle_spec`].
+    /// All 7 `G6` plugin lifecycle node variants.
+    #[cfg(test)]
+    pub const ALL: [Self; 7] = [
+        Self::Disabled,
+        Self::Dormant,
+        Self::AwaitingApproval,
+        Self::AwakeIdle,
+        Self::Executing,
+        Self::HotReloading,
+        Self::PausedCircuitBreaker,
+    ];
+
+    /// Matching node ID inside `catalog::g6_plugin_lifecycle_spec()`.
     #[must_use]
     pub const fn g6_node_id(self) -> &'static str {
         match self {
@@ -392,10 +403,51 @@ fn synthesize_default_plugin_graph(
     }
 }
 
+/// Zero-allocation edge check mirroring `catalog::g6_plugin_lifecycle_spec()`.
+#[must_use]
+pub(crate) fn is_legal_g6_edge(
+    from: PluginLifecycleNode,
+    action: &str,
+    to: PluginLifecycleNode,
+) -> bool {
+    use PluginLifecycleNode as N;
+    matches!(
+        (from, action, to),
+        (N::Disabled, "enable_plugin", N::Dormant)
+            | (N::Dormant, "queue_event", N::Dormant)
+            | (N::Dormant, "request_high_risk", N::AwaitingApproval)
+            | (N::Dormant, "wake_low_risk", N::AwakeIdle)
+            | (N::Dormant, "disable_plugin", N::Disabled)
+            | (N::AwaitingApproval, "approve_hash", N::AwakeIdle)
+            | (N::AwaitingApproval, "deny_or_cancel", N::Dormant)
+            | (N::AwakeIdle, "invoke_command", N::Executing)
+            | (N::AwakeIdle, "start_hot_reload", N::HotReloading)
+            | (N::AwakeIdle, "idle_reclaim_300s", N::Dormant)
+            | (N::AwakeIdle, "disable_plugin", N::Disabled)
+            | (
+                N::Executing,
+                "commit_tx" | "commit_high_risk_io" | "fail_and_rollback",
+                N::AwakeIdle
+            )
+            | (
+                N::Executing,
+                "trip_3_strike_breaker",
+                N::PausedCircuitBreaker
+            )
+            | (
+                N::HotReloading,
+                "reload_ok" | "reload_failed_keep_last_good",
+                N::AwakeIdle
+            )
+            | (N::PausedCircuitBreaker, "reset_breaker", N::Dormant)
+            | (N::PausedCircuitBreaker, "disable_plugin", N::Disabled)
+    )
+}
+
 /// Validates and records one `G6` lifecycle transition for `plugin_id` in `trace`.
 ///
 /// Returns `true` when `(from, action, to)` matches a declared edge in
-/// [`g6_plugin_lifecycle_spec`]. Unexpected transitions are still recorded with
+/// `catalog::g6_plugin_lifecycle_spec()`. Unexpected transitions are still recorded with
 /// a `Denied` annotation so bug triage sees the exact divergence immediately.
 pub fn record_plugin_transition(
     trace: &mut TransitionTrace,
@@ -420,11 +472,7 @@ pub fn record_plugin_transition(
         return false;
     }
 
-    let g6 = g6_plugin_lifecycle_spec();
-    let legal = g6
-        .edges
-        .iter()
-        .any(|e| e.from == from.g6_node_id() && e.action == action && e.to == to.g6_node_id());
+    let legal = is_legal_g6_edge(from, action, to);
     let outcome = if legal {
         TransitionOutcome::Allowed
     } else {

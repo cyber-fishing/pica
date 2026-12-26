@@ -25,10 +25,11 @@ pub use cli::{
     MetadataArgs, ModeArg, OpAction, OpArgs, OpCowAction, OpTestSuite, OpenArgs, OutputFormat,
     PluginsAction, PluginsArgs, ProjectionArg, PromptAction, PromptArgs, ProposalAction,
     ProposalArgs, PublishSiteArgs, RangeArgs, SearchArgs, SectionOpArg, SettingsCommandArgs,
-    SiteBuildArgs, SiteTheme, SkillArgs, StateGraphAction, StateGraphArgs, StateGraphTarget,
-    StatusArgs, StyleAction, StyleArgs, TargetFormat, TextPayloadArgs, UiAction, UiArgs,
-    UpdateArgs, VerifyArgs, WatchArgs, WorkspaceJsonArgs,
+    SiteBuildArgs, SiteTheme, SkillArgs, StatusArgs, StyleAction, StyleArgs, TargetFormat,
+    TextPayloadArgs, UiAction, UiArgs, UpdateArgs, VerifyArgs, WatchArgs, WorkspaceJsonArgs,
 };
+#[cfg(feature = "dev-tools")]
+pub use cli::{StateGraphAction, StateGraphArgs, StateGraphTarget};
 pub use commands::Outcome;
 pub use error::CliError;
 
@@ -145,6 +146,7 @@ pub fn run(
         Command::Backup(args) => commands::backup::run(args, output),
         Command::Media(args) => commands::media::run(args, output),
         Command::Clean(args) => commands::clean::run(args, output),
+        #[cfg(feature = "dev-tools")]
         Command::StateGraph(args) => commands::state_graph::run(args, output),
     }
 }
@@ -304,6 +306,7 @@ fn enforce_cli_profile_guard(command: &Command) -> Result<(), CliError> {
         Command::Backup(args) => guard_target(&args.workspace),
         Command::Media(args) => guard_target(&args.workspace),
         Command::Clean(args) => guard_target(&args.workspace),
+        #[cfg(feature = "dev-tools")]
         Command::StateGraph(args) => match &args.action {
             StateGraphAction::Verify { .. } => Ok(()),
             StateGraphAction::Mermaid { plugin, .. } => {

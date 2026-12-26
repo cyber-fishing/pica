@@ -321,6 +321,7 @@ pub struct GlossaryCheckArgs {
 }
 
 /// Target built-in host subgraph selector for `pica state-graph mermaid`.
+#[cfg(feature = "dev-tools")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
 pub enum StateGraphTarget {
     /// All six canonical host subgraphs (`G1`–`G6`).
@@ -341,6 +342,7 @@ pub enum StateGraphTarget {
 }
 
 /// Arguments of `pica state-graph`.
+#[cfg(feature = "dev-tools")]
 #[derive(Debug, Args)]
 pub struct StateGraphArgs {
     /// State-graph diagnostic action to run.
@@ -349,6 +351,7 @@ pub struct StateGraphArgs {
 }
 
 /// State-graph verification, Mermaid export, plugin linting, and live trace subcommands.
+#[cfg(feature = "dev-tools")]
 #[derive(Debug, Subcommand)]
 pub enum StateGraphAction {
     /// Verify Tarjan strong connectivity (`SCC == 1`) and `S1`–`S8` store policies on all host subgraphs (`G1`–`G6`).

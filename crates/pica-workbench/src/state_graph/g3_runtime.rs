@@ -8,7 +8,7 @@ use super::{
     StoreAccess, StoreId, StoreOp, SubgraphId, TransitionEntry, TransitionOutcome, TransitionTrace,
 };
 
-/// Canonical `G3` node mirroring [`super::catalog::g3_editor_interaction_spec`].
+/// Canonical `G3` node mirroring `catalog::g3_editor_interaction_spec()`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum G3Node {
     /// Resting editor state with no active gesture or IME composition.

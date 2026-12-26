@@ -16,4 +16,4 @@ python3 -I scripts/check-dsm.py
 python3 -I scripts/check-ui-invariants.py
 python3 -I scripts/check_skill_version.py --cargo-check-cli
 python3 -I scripts/check_docs_parity.py
-cargo run --locked --quiet -p pica-cli -- state-graph verify
+cargo run --locked --quiet -p pica-cli --features dev-tools -- state-graph verify
