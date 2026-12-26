@@ -8,7 +8,9 @@ use rune::Tx;
 
 use super::{ActiveSurface, AppSubsystems, DesktopHostMode};
 use crate::ipc_mcp_host::LiveWorkspace;
+#[cfg(feature = "script-plugins")]
 use crate::plugin_approval_ui::{APPROVAL_DENY_BTN_KEY, SettleGuard};
+#[cfg(feature = "script-plugins")]
 use crate::plugin_runtime::ExternalPluginRuntimeError;
 use crate::state::{MAIN_WINDOW_KEY, WindowState, WorkbenchState};
 
@@ -115,6 +117,7 @@ impl WorkbenchState {
                     self.notify_document_mutated(window_key, doc_id);
                 }
             }
+            #[cfg(feature = "script-plugins")]
             Some(Err(ExternalPluginRuntimeError::ApprovalRequired(mut modal))) => {
                 modal.pending_command = Some(command_id.to_owned());
                 modal.settle = SettleGuard::new(Some(tx.clock()));

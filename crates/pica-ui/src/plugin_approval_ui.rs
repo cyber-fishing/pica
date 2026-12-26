@@ -1,28 +1,18 @@
-//! `DecisionCard` + `SettleGuard` high-risk permission approval modal and
-//! keyring/proxy outbound HTTPS secret injection for external plugins (Issue #502).
+//! `DecisionCard` + `SettleGuard` high-risk permission approval modal for external plugins (#502).
 //!
-//! # Security & UI Invariants
-//! 1. **Visual fact/claim isolation**: Host-verified facts (plugin ID, canonical
-//!    bundle path, SHA-256 content hash, exact requested directories/domains/commands/secrets,
-//!    and content-hash-changed warning) are boxed separately from the plugin's
-//!    untrusted self-description from `plugin.toml`.
-//! 2. **Accidental-approval protection (`SettleGuard`)**: For [`SETTLE_GUARD_MS`]
-//!    (450 ms) after opening, the Approve button and `Enter` key are locked so
-//!    in-flight typing or rapid `Enter` presses cannot accidentally grant
-//!    high-risk permissions. `Escape` and Deny remain immediately active.
-//! 3. **Zero `.backdrop_blur(...)`**: Every card and modal container is strictly
-//!    opaque/tonal using [`crate::ui_kit`].
-//! 4. **Zero-leak `{{secret:name}}` proxy**: Plaintext secrets are looked up
-//!    from [`KeyringSecretVault`] (or an injected [`SecretVault`]) strictly
-//!    inside host memory and scrubbed from responses before returning to JS.
+//! Host-verified facts are isolated from plugin self-descriptions, `SettleGuard` locks
+//! Approve/`Enter` for 450 ms (while keeping `Escape`/Deny immediate), cards stay opaque
+//! (no `.backdrop_blur`), and outbound HTTPS secrets stay strictly in host memory.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use pica_workbench::plugin_doctor::{CapabilityRisk, describe_permission, request_risk_level};
+#[cfg(any(test, feature = "script-plugins"))]
+use pica_workbench::plugin_security::TrustDecision;
 use pica_workbench::plugin_security::{
     ApprovalReason, ManifestPermissionRequest, PluginApprovalRecord, PluginApprovalStore,
-    PluginSecurityError, TrustDecision,
+    PluginSecurityError,
 };
 use rune::{El, Key, KeyEvent, Tx, col, el, row, spacer, text};
 
@@ -31,6 +21,7 @@ use crate::theme::WorkbenchTheme;
 use crate::ui_kit::{Tone, action_chip_tx, notice_banner, status_badge, sunken_card};
 
 /// Mandatory anti-accidental-approval settle delay after opening a `DecisionCard`.
+#[cfg(any(test, feature = "script-plugins"))]
 pub(crate) const SETTLE_GUARD_MS: u64 = 450;
 /// Stable element keys for `DecisionCard` layout audit and interaction tests.
 pub(crate) const APPROVAL_OVERLAY_KEY: &str = "plugin-approval-overlay";
@@ -73,12 +64,14 @@ pub(crate) struct SettleGuard {
 
 impl SettleGuard {
     /// Starts a new 450 ms settle guard at the optional Rune frame clock `now_clock`.
+    #[cfg(any(test, feature = "script-plugins"))]
     #[must_use]
     pub(crate) fn new(now_clock: Option<f64>) -> Self {
         Self::with_duration(now_clock, Duration::from_millis(SETTLE_GUARD_MS))
     }
 
     /// Starts a settle guard with a custom `duration`.
+    #[cfg(any(test, feature = "script-plugins"))]
     #[must_use]
     pub(crate) fn with_duration(now_clock: Option<f64>, duration: Duration) -> Self {
         Self {
@@ -169,6 +162,7 @@ impl PluginApprovalModalState {
     /// Constructs a modal state from a [`TrustDecision::NeedsApproval`] result.
     #[allow(clippy::too_many_arguments)]
     #[must_use]
+    #[cfg(any(test, feature = "script-plugins"))]
     pub(crate) fn from_trust_decision(
         plugin_id: String,
         plugin_name: String,

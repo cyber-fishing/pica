@@ -159,7 +159,7 @@ jobs:
           run_step "cargo test --locked -p pica-ui --lib"
           run_step "cargo test --locked -p pica-ui --no-default-features --lib"
           run_step "PICA_FUZZ_SEEDS=24 PICA_FUZZ_STEPS=250 cargo test --locked -p pica-ui --lib interaction_audit_tests::fuzz_deep_nightly -- --ignored --nocapture"
-          run_step "PICA_MONKEY_SEED=573001 PICA_MONKEY_STEPS=400 cargo test --locked -p pica-ui --lib state_graph_monkey_tests::scc_monkey_stress_from_env -- --ignored --nocapture"
+          run_step "PICA_MONKEY_SEED=573001 PICA_MONKEY_STEPS=400 cargo test --locked -p pica-ui --features script-plugins --lib state_graph_monkey_tests::scc_monkey_stress_from_env -- --ignored --nocapture"
           run_step "cargo build --locked -p pica-desktop"
       - uses: actions/upload-artifact@v4
         if: failure()

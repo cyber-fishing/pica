@@ -338,7 +338,7 @@ run_nightly_checks() {
   run_step "Multi-seed SCC state-graph monkey" bash -euo pipefail -c '
     for seed in 573001 573002 573003 573004; do
       PICA_MONKEY_SEED=$seed PICA_MONKEY_STEPS=600 \
-        cargo test --locked -p pica-ui --lib state_graph_monkey_tests::scc_monkey_stress_from_env -- --ignored --nocapture
+        cargo test --locked -p pica-ui --features script-plugins --lib state_graph_monkey_tests::scc_monkey_stress_from_env -- --ignored --nocapture
     done
     PICA_UI_AUDIT_SEEDS=16 PICA_UI_AUDIT_STEPS=100 \
       cargo test --locked -p pica-ui --lib ui_full_audit_tests::model_based_stateful_ui_explorer_nightly -- --ignored --nocapture

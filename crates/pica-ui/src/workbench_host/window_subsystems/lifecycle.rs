@@ -32,6 +32,7 @@ use crate::persistence::{
     AutosaveController, RecoveryController, SessionPersistence, StagedOpenHost,
 };
 use crate::plugin_runtime::ExternalPluginRuntime;
+#[cfg(feature = "script-plugins")]
 use crate::plugin_runtime::bridge::PanelSnapshotContext;
 use crate::plugins::PluginTransition;
 use crate::problems::ProblemsState;
@@ -128,7 +129,7 @@ impl WindowSubsystems {
         let sidecar = SidecarHost::new(&root, &session_mode, isolated);
         let artifacts =
             ArtifactPanelState::new(root.clone(), isolated || cfg!(test) || rune::is_headless());
-        let mut external_plugins = if isolated || cfg!(test) {
+        let external_plugins = if isolated || cfg!(test) {
             ExternalPluginRuntime::new_in_memory()
         } else {
             let mut rt = ExternalPluginRuntime::new_persistent();
@@ -139,6 +140,9 @@ impl WindowSubsystems {
             );
             rt
         };
+        #[cfg(feature = "script-plugins")]
+        let mut external_plugins = external_plugins;
+        #[cfg(feature = "script-plugins")]
         if is_workspace {
             let snap = PanelSnapshotContext {
                 workspace_root: Some(root.clone()),

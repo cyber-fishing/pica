@@ -588,6 +588,7 @@ impl DerefMut for TestRuntime {
 }
 
 impl TestRuntime {
+    #[cfg(feature = "script-plugins")]
     pub(crate) fn adopt_temp_from(&mut self, mut other: Self) {
         self._temp = other._temp.take();
     }

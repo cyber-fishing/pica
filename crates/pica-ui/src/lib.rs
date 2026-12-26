@@ -66,7 +66,7 @@ mod perf_tests;
 mod persistence;
 mod plugin_approval_ui;
 mod plugin_runtime;
-#[cfg(test)]
+#[cfg(all(test, feature = "script-plugins"))]
 mod plugin_runtime_tests;
 mod plugins;
 mod pointer;
@@ -106,7 +106,7 @@ mod spell_popover;
 mod spell_ui_tests;
 mod starter_guide;
 mod state;
-#[cfg(test)]
+#[cfg(all(test, feature = "script-plugins"))]
 mod state_graph_monkey_tests;
 mod status_chrome;
 mod style_customizer;

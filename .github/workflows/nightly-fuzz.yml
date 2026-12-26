@@ -100,7 +100,7 @@ jobs:
             echo "=== Nightly PICA_SEED=$DAILY_SEED ==="
             for seed in 573001 573002 573003 573004; do
               PICA_MONKEY_SEED=$((seed ^ DAILY_SEED)) PICA_MONKEY_STEPS=600 \
-                cargo test --locked -p pica-ui --lib state_graph_monkey_tests::scc_monkey_stress_from_env -- --ignored --nocapture
+                cargo test --locked -p pica-ui --features script-plugins --lib state_graph_monkey_tests::scc_monkey_stress_from_env -- --ignored --nocapture
             done
           } 2>&1 | tee "$RUNNER_TEMP/ci-logs/scc-state-graph-monkey.log"
       - name: Run extended model-based full UI hierarchy & layout audit campaign
