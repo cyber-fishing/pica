@@ -77,8 +77,6 @@ pub(crate) const STUDIO_ADD_INLINE_KEY: &str = "syntax-studio-add-inline";
 pub(crate) const STUDIO_ADD_FOLD_KEY: &str = "syntax-studio-add-fold";
 pub(crate) const STUDIO_ADD_CARD_KEY: &str = "syntax-studio-add-card";
 pub(crate) const STUDIO_ADD_COLUMNS_KEY: &str = "syntax-studio-add-columns";
-/// Stable key for the Studio status / error banner.
-pub(crate) const STUDIO_STATUS_KEY: &str = "syntax-studio-status";
 /// Stable key for the Conflict & Safety Checker summary banner.
 pub(crate) const STUDIO_CHECKER_KEY: &str = "syntax-studio-checker";
 /// Stable key for switching preview between single-element Sample and Current Open Note.

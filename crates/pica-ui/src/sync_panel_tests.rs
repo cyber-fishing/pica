@@ -191,6 +191,20 @@ fn sync_config_form_uses_segmented_backend_selector_and_switches_fields_cleanly(
     settle(&mut rt);
     assert!(!rt.state.panel.s3_path_style);
 
+    // Empty S3 form save routes validation error to SyncHostAction::Toast without inline banner.
+    rt.click("sync-backend-selector/segment1");
+    settle(&mut rt);
+    rt.click("sync-save-config-btn");
+    settle(&mut rt);
+    assert!(!has_live_key(&rt, "sync-notice-banner"));
+    assert!(
+        rt.state
+            .panel
+            .pending_actions
+            .iter()
+            .any(|a| matches!(a, SyncHostAction::Toast { is_error: true, .. }))
+    );
+
     // Switch to WebDAV via SegmentedControl, then back to Local with Home key.
     rt.click("sync-backend-selector/segment2");
     settle(&mut rt);

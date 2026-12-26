@@ -347,11 +347,10 @@ fn async_load_layout_page_jump_selection_reload_and_visibility_eviction() {
         tab.activate_link(&parsed_links[1].target, Some(&mut tx)),
         Some(PdfAction::OpenExternalUrl("https://example.org".to_owned()))
     );
-    assert_eq!(
+    assert!(matches!(
         tab.activate_link(&parsed_links[2].target, Some(&mut tx)),
-        None
-    );
-    assert!(tab.notice().is_some());
+        Some(PdfAction::ShowWarning(msg)) if !msg.is_empty()
+    ));
 
     // Full-page selection on extracted page text (current page is page 2).
     assert!(tab.select_all_on_page());

@@ -1471,7 +1471,10 @@ fn audit_settings_custom_syntax_panel_and_conflict_blocking() {
     });
     rt.settle();
     assert!(rt.main_win().syntax_studio.is_dirty());
-    assert!(rt.main_win().syntax_studio.error_message.is_some());
+    assert_eq!(
+        rt.main_win().sub.toasts.latest().map(|t| t.severity),
+        Some(crate::status_chrome::ToastSeverity::Error)
+    );
     audit_runtime(&rt).assert_clean("syntax-studio-custom-conflict-light");
     assert!(rt.has_key(crate::syntax_studio::STUDIO_CHECKER_KEY));
     assert!(rt.has_key("syntax-studio-rule-conflict"));

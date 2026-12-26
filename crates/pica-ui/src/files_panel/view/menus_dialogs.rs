@@ -156,23 +156,17 @@ pub(in crate::files_panel) fn build_context_menu<S: 'static, E: EditHook<S>, A: 
                             let notice = {
                                 let (p, ws) = (reveal_hooks.edit)(s);
                                 p.context_menu = None;
-                                match ws
-                                    .sandboxed_real_path(&p_reveal)
+                                ws.sandboxed_real_path(&p_reveal)
                                     .map_err(|e| path_error("files.reveal_failed", &p_reveal, &e))
                                     .and_then(|real| {
                                         tx.reveal_path(&real).map_err(|e| {
                                             path_error("files.reveal_failed", &p_reveal, &e)
                                         })
-                                    }) {
-                                    Ok(()) => None,
-                                    Err(msg) => {
-                                        p.error = Some(msg.clone());
-                                        Some(msg)
-                                    }
-                                }
+                                    })
+                                    .err()
                             };
                             if let Some(msg) = notice {
-                                (reveal_hooks.on_action)(s, FilesAction::ShowNotice(msg), tx);
+                                (reveal_hooks.on_action)(s, FilesAction::ShowError(msg), tx);
                             }
                         },
                     ),

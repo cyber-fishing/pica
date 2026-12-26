@@ -173,11 +173,6 @@ fn keyboard_navigation_covers_arrows_home_end_enter_f2_delete_mod_backspace_esca
     assert!(panel.handle_key(&mod_bs, gesture, &session).0);
     assert!(matches!(panel.dialog(), Some(FilesDialog::Delete(_))));
     panel.close_dialog();
-
-    // Escape clears panel error banner.
-    panel.error = Some("transient".into());
-    assert!(panel.handle_key(&key_ev(Key::Escape), gesture, &session).0);
-    assert!(panel.error().is_none());
 }
 
 #[test]
@@ -353,11 +348,36 @@ fn delete_refuses_open_document_and_reports_notice() {
     panel.start_delete(a);
     let actions = panel.confirm_delete(&mut session);
     assert!(dir.path().join("a.md").is_file());
-    assert!(panel.error().is_some());
+    let err_msg = actions
+        .iter()
+        .find_map(|act| match act {
+            FilesAction::ShowError(msg) => Some(msg.as_str()),
+            _ => None,
+        })
+        .expect("expected ShowError action");
     assert!(
-        actions
-            .iter()
-            .any(|act| matches!(act, FilesAction::ShowNotice(_)))
+        !err_msg.contains("a document is open for"),
+        "expected localized reason, got: {err_msg}"
+    );
+    assert!(
+        err_msg.contains("close its tab first") || err_msg.contains("先关闭对应标签页"),
+        "expected actionable copy, got: {err_msg}"
+    );
+    let mut rt = Runtime::new(
+        Harness {
+            session,
+            panel,
+            plugins: PluginSettings::default(),
+            actions: Vec::new(),
+        },
+        harness_view,
+        (320.0, 600.0),
+        Env::new(true, 1.0),
+    );
+    rt.frame(0.0);
+    assert!(
+        !crate::test_support::has_live_key(&rt, "files-error-banner"),
+        "transient delete error must route to global Toast, not inline sidebar banner"
     );
 }
 

@@ -113,7 +113,6 @@ pub(crate) struct SyncPanelState {
     // Worker plumbing & feedback.
     pub(super) busy: Option<SyncOpKind>,
     pub(super) task: TaskSlot<SyncWorkerResult>,
-    pub(super) notice: Option<(bool, String)>,
     pub(super) pending_actions: Vec<SyncHostAction>,
 }
 
@@ -177,7 +176,6 @@ impl SyncPanelState {
             last_auto_backup_at: None,
             busy: None,
             task: TaskSlot::new(),
-            notice: None,
             pending_actions: Vec::new(),
         }
     }
@@ -423,7 +421,12 @@ impl SyncPanelState {
                     self.editing_config = true;
                 }
                 self.config = config;
-                self.notice = error.map(|e| (true, e));
+                if let Some(err) = error {
+                    self.pending_actions.push(SyncHostAction::Toast {
+                        is_error: true,
+                        message: err,
+                    });
+                }
                 if self.visible && !self.snapshots_loaded {
                     self.refresh();
                 }
@@ -442,7 +445,12 @@ impl SyncPanelState {
                 self.config = config;
                 self.snapshots = snapshots;
                 self.snapshots_loaded = true;
-                self.notice = error.map(|e| (true, e));
+                if let Some(err) = error {
+                    self.pending_actions.push(SyncHostAction::Toast {
+                        is_error: true,
+                        message: err,
+                    });
+                }
             }
             SyncWorkerResult::Tested(Ok(count)) => {
                 let msg = tr_text(
@@ -450,14 +458,12 @@ impl SyncPanelState {
                     &[("count".to_owned(), count.to_string())],
                     &format!("Connection verified ({count} snapshots)."),
                 );
-                self.notice = Some((false, msg.clone()));
                 self.pending_actions.push(SyncHostAction::Toast {
                     is_error: false,
                     message: msg,
                 });
             }
             SyncWorkerResult::Tested(Err(err)) => {
-                self.notice = Some((true, err.clone()));
                 self.pending_actions.push(SyncHostAction::Toast {
                     is_error: true,
                     message: err,
@@ -480,7 +486,6 @@ impl SyncPanelState {
                 self.snapshots = snapshots;
                 self.snapshots_loaded = true;
                 self.last_auto_backup_at = Some(Instant::now());
-                self.notice = Some((false, msg.clone()));
                 self.pending_actions.push(SyncHostAction::Toast {
                     is_error: false,
                     message: msg,
@@ -498,7 +503,6 @@ impl SyncPanelState {
                 self.last_auto_backup_at = Some(Instant::now());
             }
             SyncWorkerResult::BackedUp(Err(err)) => {
-                self.notice = Some((true, err.clone()));
                 self.pending_actions.push(SyncHostAction::Toast {
                     is_error: true,
                     message: err,
@@ -522,7 +526,6 @@ impl SyncPanelState {
                 self.last_sync = Some(report);
                 self.snapshots = snapshots;
                 self.snapshots_loaded = true;
-                self.notice = Some((false, msg.clone()));
                 if pulled > 0 || deleted > 0 {
                     self.pending_actions.push(SyncHostAction::ReconcileOpenDocs);
                 }
@@ -532,7 +535,6 @@ impl SyncPanelState {
                 });
             }
             SyncWorkerResult::Synced(Err(err)) => {
-                self.notice = Some((true, err.clone()));
                 self.pending_actions.push(SyncHostAction::Toast {
                     is_error: true,
                     message: err,
@@ -545,7 +547,6 @@ impl SyncPanelState {
                     &format!("Restored {} files.", report.restored_files),
                 );
                 self.confirm_restore_id = None;
-                self.notice = Some((false, msg.clone()));
                 if report.restored_files > 0 {
                     self.pending_actions.push(SyncHostAction::ReconcileOpenDocs);
                 }
@@ -555,7 +556,6 @@ impl SyncPanelState {
                 });
             }
             SyncWorkerResult::Restored(Err(err)) => {
-                self.notice = Some((true, err.clone()));
                 self.pending_actions.push(SyncHostAction::Toast {
                     is_error: true,
                     message: err,
@@ -573,14 +573,12 @@ impl SyncPanelState {
                 self.last_gc = Some(report);
                 self.snapshots = snapshots;
                 self.snapshots_loaded = true;
-                self.notice = Some((false, msg.clone()));
                 self.pending_actions.push(SyncHostAction::Toast {
                     is_error: false,
                     message: msg,
                 });
             }
             SyncWorkerResult::GarbageCollected(Err(err)) => {
-                self.notice = Some((true, err.clone()));
                 self.pending_actions.push(SyncHostAction::Toast {
                     is_error: true,
                     message: err,

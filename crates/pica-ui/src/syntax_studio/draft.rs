@@ -34,8 +34,6 @@ pub(crate) struct SyntaxStudioState {
     pub(crate) pending_guard: Option<PendingStudioGuard>,
     pub(crate) form: StudioInspectorForm,
     pub(crate) preview_toggled_folds: BTreeSet<usize>,
-    pub(crate) status_message: Option<String>,
-    pub(crate) error_message: Option<String>,
 }
 
 impl Default for SyntaxStudioState {
@@ -67,8 +65,6 @@ impl SyntaxStudioState {
             pending_guard: None,
             form: StudioInspectorForm::default(),
             preview_toggled_folds: BTreeSet::new(),
-            status_message: None,
-            error_message: None,
         };
         s.sync_form_from_selection();
         s
@@ -113,8 +109,6 @@ impl SyntaxStudioState {
         self.open = true;
         self.preview_dark = None;
         self.pending_guard = None;
-        self.error_message = None;
-        self.status_message = None;
         if !has_workspace && self.scope == StudioScope::Workspace {
             self.scope = StudioScope::Global;
         }
@@ -276,8 +270,6 @@ impl SyntaxStudioState {
             id: id.to_owned(),
             fallback_idx: idx,
         };
-        self.error_message = None;
-        self.status_message = None;
         self.sync_form_from_selection();
         true
     }
@@ -338,8 +330,6 @@ impl SyntaxStudioState {
     pub(crate) fn apply_scope_switch_unchecked(&mut self, target: StudioScope) {
         self.scope = target;
         self.pending_guard = None;
-        self.error_message = None;
-        self.status_message = None;
         self.form.hex_error = None;
         self.sync_form_from_selection();
     }
@@ -418,13 +408,8 @@ impl SyntaxStudioState {
             }
             StudioScope::Workspace => self.baseline_workspace = self.draft_workspace.clone(),
         }
-        self.error_message = None;
         self.form.hex_error = None;
         self.sync_form_from_selection();
-        self.status_message = Some(match self.scope {
-            StudioScope::Global => crate::i18n::tr("syntax_studio.saved_global"),
-            StudioScope::Workspace => crate::i18n::tr("syntax_studio.saved_workspace"),
-        });
     }
 
     pub(crate) fn discard_active_scope(&mut self) {
@@ -432,8 +417,6 @@ impl SyntaxStudioState {
             StudioScope::Global => self.draft_global = self.baseline_global.clone(),
             StudioScope::Workspace => self.draft_workspace = self.baseline_workspace.clone(),
         }
-        self.error_message = None;
-        self.status_message = None;
         self.form.hex_error = None;
         self.pending_guard = None;
         self.reconcile_selection_after_edit();

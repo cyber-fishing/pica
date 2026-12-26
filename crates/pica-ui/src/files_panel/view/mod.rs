@@ -316,8 +316,5 @@ pub(crate) fn view<S: 'static>(
     if let Some(site_err) = panel.site_config_error() {
         root = root.child(error_banner(FILES_SITE_CONFIG_ERROR_KEY, site_err, theme));
     }
-    if let Some(err) = panel.error() {
-        root = root.child(error_banner(FILES_ERROR_BANNER_KEY, err, theme));
-    }
     root.child(tree_region)
 }

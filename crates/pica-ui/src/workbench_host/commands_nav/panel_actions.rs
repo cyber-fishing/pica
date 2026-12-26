@@ -165,6 +165,7 @@ pub(crate) fn dispatch_files_action(
             });
         }
         FilesAction::ShowNotice(msg) => state.toast_info(window_key, msg, tx),
+        FilesAction::ShowError(msg) => state.toast_error(window_key, msg, tx),
     }
 }
 
@@ -286,6 +287,7 @@ pub(crate) fn dispatch_pdf_action(
         PdfAction::OpenExternalUrl(url) => {
             let _ = tx.open_url(&url);
         }
+        PdfAction::ShowWarning(msg) => state.toast_warning(window_key, msg, tx),
         PdfAction::CopyText(content) => tx.copy(content),
         PdfAction::InsertPageLink { path, page } => {
             let mut inserted = false;

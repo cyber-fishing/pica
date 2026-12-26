@@ -1244,6 +1244,15 @@ fn github_manager_overwrite_guards_enforce_artifact_refusal_and_branch_confirmat
         host.manager.banner,
         Some(manager::ManagerBanner::Error(_))
     ));
+    assert!(host.poll(1.0, None));
+    assert!(host.manager.banner.is_none());
+    let notices = host.take_notices();
+    assert!(
+        notices
+            .iter()
+            .any(|n| n.kind == crate::status_chrome::ToastSeverity::Error),
+        "expected ManagerBanner::Error drained into Error toast, got {notices:?}"
+    );
 
     // 2. RemoteToLocal on a normal branch is allowed.
     host.manager.overwrite_preview = Some(OverwritePreview {

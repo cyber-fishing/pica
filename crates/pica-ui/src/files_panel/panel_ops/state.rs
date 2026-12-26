@@ -55,7 +55,6 @@ impl FilesPanel {
             dialog_input: TextEdit::new(""),
             drag_destination: None,
             hover_expand: None,
-            error: None,
             note_titles: NoteTitleCache::new(),
             waker: None,
             quick_access_collapsed: false,
@@ -187,12 +186,6 @@ impl FilesPanel {
     #[must_use]
     pub(crate) fn context_menu(&self) -> Option<&ContextMenuState> {
         self.context_menu.as_ref()
-    }
-
-    /// Panel-level error banner text, if set.
-    #[must_use]
-    pub(crate) fn error(&self) -> Option<&str> {
-        self.error.as_deref()
     }
 
     /// Banner text shown while `.pica-site.toml` fails to parse or cannot be read.
@@ -469,5 +462,14 @@ impl FilesPanel {
                 self.row_hidden.insert(path, reason);
             }
         }
+    }
+}
+
+pub(super) fn format_workspace_error(error: &pica_workspace::WorkspaceError) -> String {
+    match error {
+        pica_workspace::WorkspaceError::DocumentOpen { .. } => {
+            crate::i18n::tr("files.err_document_open")
+        }
+        other => other.to_string(),
     }
 }

@@ -51,10 +51,6 @@ pub(crate) fn view<S: 'static>(
         ));
     }
 
-    if let Some(message) = tab.notice() {
-        column = column.child(notice_bar_view(tab, message, theme, &kit, get_mut.clone()));
-    }
-
     let body = match &tab.load_state {
         PdfLoadState::Ready(_) => {
             pages_viewport_view(tab, theme, &kit, get, get_mut.clone(), on_action.clone())
@@ -431,42 +427,5 @@ fn find_bar_view<S: 'static>(
                 })
                 .build(kit)
                 .key(tab.el_key("pdf-find-close")),
-        )
-}
-
-fn notice_bar_view<S: 'static>(
-    tab: &PdfTabState,
-    message: &str,
-    theme: WorkbenchTheme,
-    kit: &rune_kit::Kit,
-    get_mut: impl for<'a> Fn(&'a mut S) -> &'a mut PdfTabState + Clone + 'static,
-) -> El {
-    let (_, warn_bg) = theme.callout_colors(crate::theme::CalloutFamily::Warning);
-    row()
-        .key(tab.el_key("pdf-notice"))
-        .w_full()
-        .px(12.0)
-        .py(6.0)
-        .gap(8.0)
-        .items_center()
-        .justify_between()
-        .fill(warn_bg)
-        .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule)
-        .child(
-            text(message.to_owned())
-                .font(theme.detail)
-                .color(theme.ink)
-                .truncate(),
-        )
-        .child(
-            Button::new("×")
-                .variant(ButtonVariant::Ghost)
-                .control_size(ControlSize::Small)
-                .help(tr("status.notice_close"))
-                .on_press(move |state: &mut S, _tx: &mut Tx| {
-                    get_mut(state).clear_notice();
-                })
-                .build(kit)
-                .key(tab.el_key("pdf-notice-close")),
         )
 }

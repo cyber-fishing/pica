@@ -919,6 +919,9 @@ files:
   delete_failed:
     en: "Cannot delete %{path}: %{error}"
     zh-CN: "无法删除 %{path}：%{error}"
+  err_document_open:
+    en: "this document is open — close its tab first"
+    zh-CN: "该文档正在打开，请先关闭对应标签页"
   copy_relative_path:
     en: "Copy Relative Path"
     zh-CN: "复制相对路径"

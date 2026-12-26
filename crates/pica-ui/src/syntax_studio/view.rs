@@ -17,13 +17,12 @@ use super::{
     STUDIO_CANCEL_KEY, STUDIO_CLOSE_KEY, STUDIO_GUARD_CANCEL_KEY, STUDIO_GUARD_DISCARD_KEY,
     STUDIO_GUARD_KEY, STUDIO_GUARD_SAVE_KEY, STUDIO_INSPECTOR_COL_KEY, STUDIO_LIBRARY_COL_KEY,
     STUDIO_NARROW_TABS_KEY, STUDIO_OPEN_CONFIG_KEY, STUDIO_PREVIEW_COL_KEY, STUDIO_ROOT_KEY,
-    STUDIO_SAVE_KEY, STUDIO_SCOPE_KEY, STUDIO_STATUS_KEY, STUDIO_WORKSPACE_DISABLED_KEY,
-    WIDE_STUDIO_MIN_WIDTH,
+    STUDIO_SAVE_KEY, STUDIO_SCOPE_KEY, STUDIO_WORKSPACE_DISABLED_KEY, WIDE_STUDIO_MIN_WIDTH,
 };
 use crate::i18n::tr;
 use crate::rich_islands::MathStore;
 use crate::theme::WorkbenchTheme;
-use crate::ui_kit::{Tone, action_chip_tx, notice_banner, status_badge};
+use crate::ui_kit::{Tone, action_chip_tx, status_badge};
 
 /// Lens projecting a mutable [`SyntaxStudioState`] out of any host `S`.
 pub(crate) type StudioLens<S> = Rc<dyn Fn(&mut S) -> &mut SyntaxStudioState>;
@@ -114,21 +113,6 @@ pub(crate) fn view<S: 'static>(
             &lens,
             &dispatch,
         ));
-    }
-
-    if let Some(err) = &studio.error_message {
-        root = root.child(
-            notice_banner(STUDIO_STATUS_KEY, err.clone(), Tone::Danger, theme)
-                .px(14.0)
-                .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule)
-                .role("alert"),
-        );
-    } else if let Some(msg) = &studio.status_message {
-        root = root.child(
-            notice_banner(STUDIO_STATUS_KEY, msg.clone(), Tone::Success, theme)
-                .px(14.0)
-                .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule),
-        );
     }
 
     let body = if is_narrow {
