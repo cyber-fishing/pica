@@ -43,6 +43,29 @@ fn workspace(c: &mut Criterion) {
             BatchSize::LargeInput,
         );
     });
+    group.bench_function("index_outlines_metadata_links_cold", |b| {
+        b.iter_batched(
+            || {
+                let fresh = tempfile::tempdir().unwrap();
+                std::fs::write(fresh.path().join("target.md"), "# Target\n\nneedle target\n")
+                    .unwrap();
+                for index in 0..DOCUMENTS {
+                    std::fs::write(
+                        fresh.path().join(format!("note-{index:03}.md")),
+                        format!(
+                            "---\ntitle: Note {index}\ntags: [benchmark, 中文]\n---\n# Heading {index} 🙂\n\nneedle body {index}\n[target](target.md#target)\n[missing](missing-{index}.png)\n"
+                        ),
+                    )
+                    .unwrap();
+                }
+                let session =
+                    WorkspaceSession::open(fresh.path(), WorkspaceConfig::default()).unwrap();
+                (fresh, session.snapshot())
+            },
+            |(_fresh, snapshot)| snapshot.index(),
+            BatchSize::LargeInput,
+        );
+    });
     group.bench_function("search_all_needle_hits", |b| {
         b.iter_batched(
             || {
