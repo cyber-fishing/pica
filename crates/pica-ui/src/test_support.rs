@@ -200,8 +200,12 @@ pub(crate) fn enable_all_plugins(state: &mut WorkbenchState) {
                 .enabled(pica_workbench::plugins::ids::GITHUB_MANAGER),
         );
         for w in state.windows.values_mut() {
-            w.sub
-                .apply_plugin_transition(&transition, &applied, &mut state.workspace);
+            w.sub.apply_plugin_transition(
+                &transition,
+                &applied,
+                &mut state.workspace,
+                state.isolated,
+            );
         }
     }
 }
@@ -475,8 +479,12 @@ fn apply_workbench_settings(
                 .enabled(pica_workbench::plugins::ids::GITHUB_MANAGER),
         );
         for w in state.windows.values_mut() {
-            w.sub
-                .apply_plugin_transition(&transition, &applied, &mut state.workspace);
+            w.sub.apply_plugin_transition(
+                &transition,
+                &applied,
+                &mut state.workspace,
+                state.isolated,
+            );
         }
     }
 }

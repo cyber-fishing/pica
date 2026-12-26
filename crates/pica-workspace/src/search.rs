@@ -196,7 +196,7 @@ fn run(
         total,
     });
 
-    if query.limit == 0 || work.is_empty() {
+    if work.is_empty() {
         results.skipped = skipped_early.into_iter().map(|(_, p)| p).collect();
         if !cancel.is_cancelled() {
             progress(ScanProgress::Files { done: total, total });
@@ -271,7 +271,7 @@ fn run(
     if workers <= 1 {
         let mut remaining = query.limit;
         for (index, path, real, identity) in &work {
-            if cancel.is_cancelled() || remaining == 0 {
+            if cancel.is_cancelled() {
                 break;
             }
             let outcome = search_one(&validator, path, real, *identity, remaining);
@@ -280,16 +280,12 @@ fn run(
             let stop = match &outcome {
                 ItemOutcome::Hits { hits, capped, .. } => {
                     remaining = remaining.saturating_sub(hits.len());
-                    *capped || remaining == 0
+                    *capped
                 }
                 ItemOutcome::Skipped(_) => false,
             };
             outcomes.push((*index, outcome));
             if stop {
-                results.truncated = matches!(
-                    outcomes.last(),
-                    Some((_, ItemOutcome::Hits { capped: true, .. }))
-                );
                 break;
             }
         }

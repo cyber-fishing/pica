@@ -211,7 +211,12 @@ impl Query<'_> {
             let matched_paths: HashSet<String> =
                 matches.rows.iter().map(|r| r.path.clone()).collect();
             let mut fulltext_added = 0usize;
-            for path in self.files.iter().take(FULLTEXT_SCAN_LIMIT) {
+            for path in self
+                .files
+                .iter()
+                .filter(|path| path.is_markdown())
+                .take(FULLTEXT_SCAN_LIMIT)
+            {
                 if self.cancel.is_cancelled() || fulltext_added >= FULLTEXT_HIT_LIMIT {
                     break;
                 }

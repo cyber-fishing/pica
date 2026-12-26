@@ -41,8 +41,8 @@ pub mod quit;
 /// Byte-budgeted single-flight LRU cache for async sub-renderers.
 pub mod render_queue;
 mod review;
-/// Headless review intelligence: risk-first queue sorting, revision-pinned verdicts,
-/// viewport-read coverage tracking, agent attribution, and `#425` artifact history/diff.
+/// Headless review intelligence: agent attribution, collision summaries, and
+/// `#425` artifact history/diff.
 pub mod review_engine;
 /// Session tab restoration budget distribution.
 pub mod session_cap;
@@ -74,13 +74,8 @@ pub use review_engine::{
     AgentAttribution, AgentSourceKind, ArtifactDiffLine, ArtifactDiffLineKind, ArtifactDiffReport,
     ArtifactHistoryService, ArtifactHistoryView, ArtifactRestorePlan, ArtifactRestoreResult,
     ArtifactRevisionDetail, ArtifactServiceError, ArtifactSummary, CollisionAlertSummary,
-    CollisionScope, EffectiveVerdict, ReviewQueueItem, ReviewSortKey, ReviewVerdict,
-    RiskAssessment, RiskLevel, RiskReason, VERDICT_STORE_SCHEMA_VERSION, VerdictInvalidation,
-    VerdictPin, VerdictRecord, VerdictStore, VerdictStoreError, ViewportReadProgress,
-    ViewportReadStore, ViewportReadTracker, classify_path, classify_paths,
-    compare_review_sort_keys, content_fingerprint, detect_workspace_collisions, fingerprint_bytes,
-    normalize_workspace_path, sort_review_queue, sort_review_queue_by, summarize_collision_for_doc,
-    summarize_collision_warnings,
+    CollisionScope, detect_workspace_collisions, normalize_workspace_path,
+    summarize_collision_for_doc, summarize_collision_warnings,
 };
 pub use session_cap::{MAX_RESTORED_TABS, tabs_to_restore};
 pub use spell_dict::{EnglishLexicon, MAX_USER_DICT_WORD_BYTES, UserDictionary};

@@ -322,7 +322,7 @@ impl FilesPanel {
         self.note_titles.mark_changes_stale(changes);
         self.refresh_note_titles(session);
         if self.site_enabled {
-            self.reload_site_marks(session);
+            self.refresh_site_marks_for_changes(changes, session);
         }
         self.sync_open_documents(session);
         self.rebuild_row_hidden(session);
@@ -367,6 +367,34 @@ impl FilesPanel {
         };
     }
 
+    pub(in crate::files_panel) fn refresh_site_marks_for_changes(
+        &mut self,
+        changes: &FileChanges,
+        session: &WorkspaceSession,
+    ) {
+        match changes {
+            FileChanges::None => {}
+            FileChanges::Rescan => self.reload_site_marks(session),
+            FileChanges::Paths(paths) => {
+                if paths
+                    .iter()
+                    .any(|p| p.as_str() == pica_workspace::SITE_CONFIG_FILE)
+                {
+                    self.site.reload_config(session);
+                }
+                self.site.front_matter.retain(|cached, _| {
+                    !paths.iter().any(|p| {
+                        cached == p
+                            || cached
+                                .as_str()
+                                .strip_prefix(p.as_str())
+                                .is_some_and(|rest| rest.starts_with('/'))
+                    })
+                });
+            }
+        }
+    }
+
     pub(crate) fn sync_open_documents(&mut self, session: &WorkspaceSession) {
         self.dirty_paths.clear();
         for (id, path) in session.open_documents() {
@@ -376,7 +404,7 @@ impl FilesPanel {
         }
     }
 
-    pub(super) fn compute_site_reason(
+    pub(in crate::files_panel) fn compute_site_reason(
         &mut self,
         session: &WorkspaceSession,
         path: &WorkspacePath,
