@@ -17,6 +17,7 @@ pub mod g2_runtime;
 pub mod g3_runtime;
 pub mod g4_runtime;
 pub mod g5_runtime;
+#[cfg(any(test, feature = "test-support"))]
 pub mod harness;
 pub mod plugin_graph;
 pub mod trace;

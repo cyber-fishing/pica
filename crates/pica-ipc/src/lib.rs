@@ -10,6 +10,7 @@
 
 mod deadline;
 mod framing;
+pub mod host_bridge;
 pub mod http;
 pub mod loopback;
 mod protocol;
@@ -19,6 +20,7 @@ mod transport;
 
 pub use deadline::StreamTimeout;
 pub use framing::{FramedConnection, FramedStream, read_json, write_json};
+pub use host_bridge::{ChannelHttpHandler, EventRing, HostHttpConfig, HostRequest};
 pub use http::{
     HttpDiscoveryRecord, HttpHandler, HttpRpcRequest, HttpServerConfig, LocalHttpServer,
     ScopedTokens, TokenScope, required_scope_for_command,
