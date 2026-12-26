@@ -840,3 +840,63 @@ fn issue_599_agent_burst_40k_doc_passes_t1_t4_and_whitebox_budgets() {
         "debug P95 agent-burst frame time unexpectedly stalled: {p95:.1}ms"
     );
 }
+
+#[test]
+fn bytes_may_contain_media_ignores_plain_bangs_callouts_and_code() {
+    use crate::rich_islands::media::bytes_may_contain_media;
+
+    for clean in [
+        "Hello!",
+        "a != b && !flag",
+        "println!(\"hi\");",
+        "> [!NOTE]\n> body text",
+        "plain paragraph with no media",
+    ] {
+        assert!(
+            !bytes_may_contain_media(clean.as_bytes()),
+            "unexpected media match for {clean:?}"
+        );
+    }
+    for media in [
+        "![](a.png)",
+        "![alt text][ref]",
+        "prefix <img src=\"a.png\"> suffix",
+        "<VIDEO src=\"v.mp4\"></VIDEO>",
+        "<audio src=\"a.mp3\"></audio>",
+    ] {
+        assert!(
+            bytes_may_contain_media(media.as_bytes()),
+            "expected media match for {media:?}"
+        );
+    }
+}
+
+#[test]
+fn effective_custom_syntax_bundle_cache_hit_reuses_compiled_rules() {
+    let global = pica_markdown::CustomSyntaxRuleSet::default();
+    let ws = pica_markdown::CustomSyntaxRuleSet::default();
+    let a = crate::custom_syntax::effective_custom_syntax_bundle(&global, &ws);
+    let b = crate::custom_syntax::effective_custom_syntax_bundle(&global, &ws);
+    assert!(std::rc::Rc::ptr_eq(&a.compiled, &b.compiled));
+    assert_eq!(a.signature, b.signature);
+}
+
+#[test]
+fn large_cjk_doc_atomic_guard_and_slash_menu_handle_multibyte_boundaries() {
+    let prefix =
+        "这是一段包含多字节中文字符的段落，用于验证边界窗口切片不会 panic。\n\n".repeat(120);
+    let md = format!("{prefix}$$\nx^2 + y^2 = z^2\n$$\n\n尾部中文正文。\n");
+    let mut rt = open_live_runtime(&md, (1280.0, 820.0));
+    let id = rt.active_doc();
+    rt.focus_editor();
+    let after_math = md.find("尾部中文正文。").unwrap();
+    rt.select_range(after_math..after_math);
+    rt.press_key(Key::Backspace);
+    rt.settle_frames(2);
+    // Also exercise slash menu line-start lookup at EOF after CJK text.
+    let end = rt.doc_text(id).len();
+    rt.select_range(end..end);
+    rt.press_key(Key::Text("/".to_owned()));
+    rt.settle_frames(2);
+    assert!(rt.doc_text(id).ends_with('/'));
+}

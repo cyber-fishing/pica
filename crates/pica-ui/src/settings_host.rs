@@ -87,6 +87,59 @@ pub(crate) fn applied_theme(state: &impl WorkbenchRead, system_dark: bool) -> Wo
         .with_applied(|settings| theme_for_settings(settings, system_dark))
 }
 
+#[derive(Clone, PartialEq)]
+struct StylesheetCacheKey {
+    system_dark: bool,
+    env_override: Option<ThemeSetting>,
+    appearance: pica_settings::AppearanceSettings,
+    typography: TypographySettings,
+    styles: pica_settings::SyntaxStylesSettings,
+    custom_sig: u64,
+}
+
+const MAX_STYLESHEET_CACHE: usize = 8;
+
+std::thread_local! {
+    static STYLESHEET_CACHE: std::cell::RefCell<
+        Vec<(StylesheetCacheKey, crate::layout_engine::DocumentStyleSheet)>
+    > = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn resolve_cached_stylesheet(
+    settings: &pica_settings::Settings,
+    custom_rules: &pica_markdown::CustomSyntaxRuleSet,
+    custom_sig: u64,
+    system_dark: bool,
+) -> crate::layout_engine::DocumentStyleSheet {
+    let key = StylesheetCacheKey {
+        system_dark,
+        env_override: env_theme_override(),
+        appearance: settings.appearance,
+        typography: settings.typography.clone(),
+        styles: settings.styles.clone(),
+        custom_sig,
+    };
+    STYLESHEET_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        if let Some(pos) = cache.iter().position(|(k, _)| k == &key) {
+            let entry = cache.remove(pos);
+            let sheet = entry.1;
+            cache.insert(0, entry);
+            return sheet;
+        }
+        let theme = theme_for_settings(settings, system_dark);
+        let sheet = crate::layout_engine::DocumentStyleSheet::resolve_with_custom_syntax(
+            theme,
+            &settings.typography,
+            &settings.styles,
+            custom_rules,
+        );
+        cache.insert(0, (key, sheet));
+        cache.truncate(MAX_STYLESHEET_CACHE);
+        sheet
+    })
+}
+
 /// Resolves the layout-safe [`crate::layout_engine::DocumentStyleSheet`] for `settings`
 /// and optional active custom syntax rules.
 #[must_use]
@@ -94,13 +147,8 @@ pub(crate) fn stylesheet_for_settings(
     settings: &pica_settings::Settings,
     system_dark: bool,
 ) -> crate::layout_engine::DocumentStyleSheet {
-    let theme = theme_for_settings(settings, system_dark);
-    crate::layout_engine::DocumentStyleSheet::resolve_with_custom_syntax(
-        theme,
-        &settings.typography,
-        &settings.styles,
-        &settings.custom_syntax,
-    )
+    let sig = settings.custom_syntax.signature();
+    resolve_cached_stylesheet(settings, &settings.custom_syntax, sig, system_dark)
 }
 
 /// The applied document stylesheet for the editor layout engine (typography,
@@ -116,15 +164,11 @@ pub(crate) fn applied_stylesheet(
         &state.window().sub.workspace_custom_syntax
     };
     state.window().settings_panel.with_applied(|settings| {
-        let theme = theme_for_settings(settings, system_dark);
-        let merged =
-            crate::custom_syntax::effective_custom_syntax(&settings.custom_syntax, ws_custom);
-        crate::layout_engine::DocumentStyleSheet::resolve_with_custom_syntax(
-            theme,
-            &settings.typography,
-            &settings.styles,
-            &merged,
-        )
+        let bundle = crate::custom_syntax::effective_custom_syntax_bundle(
+            &settings.custom_syntax,
+            ws_custom,
+        );
+        resolve_cached_stylesheet(settings, &bundle.rules, bundle.signature, system_dark)
     })
 }
 

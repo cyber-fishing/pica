@@ -637,6 +637,7 @@ fn command_template(cmd: SlashCommandId) -> (&'static str, usize) {
 }
 
 fn find_line_start(rope: &pica_buffer::Rope, offset: usize) -> usize {
-    let prefix = rope.slice(BufferOffset::ZERO..BufferOffset::new(offset));
-    prefix.rfind('\n').map_or(0, |pos| pos + 1)
+    let clamped = offset.min(rope.end().get());
+    let row = rope.offset_to_point(BufferOffset::new(clamped)).row;
+    rope.line_range(row).map_or(0, |r| r.start.get())
 }

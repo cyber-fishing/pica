@@ -1,126 +1,11 @@
-//! Main document canvas assembly and incremental CST metadata reuse checks.
+//! Main document canvas assembly and snapshot cache management.
 
 #[allow(unused_imports)]
 use super::super::{blocks::*, chrome_tabs::*, launcher::*, leaves::*, *};
 #[allow(unused_imports)]
-use super::{chrome::*, popovers::*, review_bar::*, semantic::*, virtualized::*};
-
-/// Returns `true` when incremental CST diff guarantees that none of the
-/// position-bearing metadata cached in [`CachedDocMetadata`] — footnotes,
-/// glossary blocks/term refs, display math block numbers, custom blocks, or
-/// protected inline ranges — could have changed or shifted between
-/// `prev_syntax` and `new_syntax`, letting safe leaf typing reuse metadata in
-/// `O(1)` without rescanning the document.
-pub(in crate::view) fn can_reuse_doc_meta(
-    prev_syntax: &pica_markdown::SyntaxTree,
-    new_syntax: &pica_markdown::SyntaxTree,
-    new_text: &pica_buffer::Rope,
-    meta: &crate::state::CachedDocMetadata,
-) -> bool {
-    use pica_markdown::SyntaxKind;
-
-    if prev_syntax.reference_epoch() != new_syntax.reference_epoch() {
-        return false;
-    }
-    if !meta.glossary.footnotes.is_empty()
-        || !meta.glossary.blocks.is_empty()
-        || !meta.glossary.term_refs.is_empty()
-        || !meta.math_block_numbers.is_empty()
-        || !meta.custom_blocks.is_empty()
-        || !meta.protected_ranges.is_empty()
-    {
-        return false;
-    }
-    let Some(change) = new_syntax.changed_blocks_since(prev_syntax.id()) else {
-        return false;
-    };
-    // A paste, replace-all or history jump can invalidate most blocks.
-    // Proving reuse with a tree seek per block then costs more than the
-    // normal marker scans. Keep this check local, including on long lines.
-    if change.old.len() > 64 || change.new.len() > 64 {
-        return false;
-    }
-    // Multi-block <details> and heading sections carry both block indexes and source spans.
-    // An edit before or inside the last disclosure/section can shift its boundaries.
-    if meta
-        .html_details_blocks
-        .last()
-        .is_some_and(|last| change.old.start <= last.end_block_index)
-        || meta
-            .heading_sections
-            .last()
-            .is_some_and(|last| change.old.start <= last.end_block_index)
-    {
-        return false;
-    }
-    let has_custom_block_rules = !meta.compiled_custom_syntax.block_rules().is_empty();
-    let has_custom_inline_rules = !meta.compiled_custom_syntax.inline_rules().is_empty();
-    let is_safe_leaf = |kind: Option<SyntaxKind>| {
-        matches!(
-            kind,
-            Some(
-                SyntaxKind::Paragraph
-                    | SyntaxKind::BlankLines
-                    | SyntaxKind::Heading
-                    | SyntaxKind::ThematicBreak
-                    | SyntaxKind::FencedCodeBlock
-                    | SyntaxKind::IndentedCodeBlock
-                    | SyntaxKind::Table
-            )
-        )
-    };
-    for idx in change.old {
-        if !is_safe_leaf(prev_syntax.top_level_kind(idx)) {
-            return false;
-        }
-    }
-    let mut inspected = 0;
-    for idx in change.new {
-        let kind = new_syntax.top_level_kind(idx);
-        if !is_safe_leaf(kind) {
-            return false;
-        }
-        if has_custom_inline_rules
-            && matches!(
-                kind,
-                Some(SyntaxKind::FencedCodeBlock | SyntaxKind::IndentedCodeBlock)
-            )
-        {
-            return false;
-        }
-        if matches!(
-            kind,
-            Some(SyntaxKind::Paragraph | SyntaxKind::Heading | SyntaxKind::Table)
-        ) && let Some(range) = new_syntax.top_level_range(idx)
-        {
-            inspected += range.end.bytes_since(range.start);
-            if inspected > 128 * 1024 {
-                return false;
-            }
-            let raw = new_text.slice(range);
-            if kind == Some(SyntaxKind::Paragraph) && raw.contains("*[") {
-                return false;
-            }
-            if raw.contains("[[") {
-                return false;
-            }
-            if has_custom_block_rules
-                && matches!(kind, Some(SyntaxKind::Paragraph | SyntaxKind::Heading))
-                && raw.contains(":::")
-            {
-                return false;
-            }
-            if has_custom_inline_rules
-                && raw
-                    .bytes()
-                    .any(|b| matches!(b, b'`' | b'$' | b'<' | b'\\' | b'@' | b':' | b'.'))
-            {
-                return false;
-            }
-        }
-    }
-    true
-}
+use super::{
+    chrome::*, doc_meta_reuse::*, popovers::*, review_bar::*, semantic::*, virtualized::*,
+};
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn document_view(
@@ -251,12 +136,10 @@ fn document_view_inner(
                     .map(|c| c.viewport.clone());
                 let prev_doc_meta = prev_entry.filter(|c| c.id == id).and_then(|c| {
                     let meta = c.doc_meta.borrow().clone()?;
-                    if c.revision == rev
-                        || can_reuse_doc_meta(&c.syntax, document.syntax(), document.text(), &meta)
-                    {
+                    if c.revision == rev {
                         Some(meta)
                     } else {
-                        None
+                        try_reuse_doc_meta(&c.syntax, document.syntax(), document.text(), &meta)
                     }
                 });
                 let viewport = ViewportProjection::new(
@@ -318,6 +201,35 @@ fn document_view_inner(
                         }
                     }
                 }
+                let mut next_block_cache = std::collections::HashMap::new();
+                if is_virtualized
+                    && !has_oversized
+                    && let Some(prev) = prev_entry
+                    && prev.id == id
+                    && prev.policy == projection
+                    && !prev.has_oversized
+                {
+                    let safe_prefix = if prev.revision == rev {
+                        Some(usize::MAX)
+                    } else if prev.syntax.reference_epoch() == document.syntax().reference_epoch() {
+                        document
+                            .syntax()
+                            .changed_blocks_since(prev.syntax.id())
+                            .map(|ch| ch.old.start)
+                    } else {
+                        None
+                    };
+                    if let Some(limit) = safe_prefix {
+                        for (&bidx, blk) in prev.block_cache.borrow().iter() {
+                            if bidx < limit
+                                && !crate::document::range_touches_reveal(&blk.range, &prev.reveal)
+                                && !crate::document::range_touches_reveal(&blk.range, &reveal)
+                            {
+                                next_block_cache.insert(bidx, std::sync::Arc::clone(blk));
+                            }
+                        }
+                    }
+                }
                 cache_map.insert(
                     (id, pane_id),
                     CachedSnapshot {
@@ -330,7 +242,7 @@ fn document_view_inner(
                         oversized_caret: effective_oversized_caret,
                         snapshot: snap,
                         viewport,
-                        block_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
+                        block_cache: std::cell::RefCell::new(next_block_cache),
                         rendered_oversized: std::cell::RefCell::new(rendered_oversized),
                         doc_meta: std::cell::RefCell::new(prev_doc_meta),
                         frontmatter,

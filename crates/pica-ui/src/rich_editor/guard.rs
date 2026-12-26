@@ -22,7 +22,8 @@ fn plugin_flags(_state: &WindowViewMut<'_>) -> (bool, bool, bool) {
 }
 
 fn trailing_line_break_end(rope: &pica_buffer::Rope, end: BufferOffset) -> BufferOffset {
-    let tail = rope.slice(end..rope.end());
+    let tail_end = next_char_boundary(rope, end.get().saturating_add(2));
+    let tail = rope.slice(end..tail_end);
     let s = tail.as_ref();
     if s.starts_with("\r\n") {
         BufferOffset::new(end.get() + 2)
@@ -172,11 +173,10 @@ pub(crate) fn intercept_atomic_vertical_nav(
                 range.start.get().saturating_sub(1),
             ))
         } else {
-            if doc
+            if !doc
                 .text()
-                .slice(range.end..doc.text().end())
-                .trim()
-                .is_empty()
+                .chunks_in_range(range.end..doc.text().end())
+                .any(|c| !c.trim().is_empty())
             {
                 return NavTarget::InsertBelow;
             }
@@ -271,7 +271,8 @@ fn adjacent_atomic_block_for_delete(
         if pos == 0 {
             return None;
         }
-        let prev = rope.slice(BufferOffset::ZERO..sel.head);
+        let prev_start = prev_char_boundary(rope, pos.saturating_sub(2));
+        let prev = rope.slice(prev_start..sel.head);
         let prev_s = prev.as_ref();
         let nl_len = if prev_s.ends_with("\r\n") {
             2
@@ -292,7 +293,8 @@ fn adjacent_atomic_block_for_delete(
         if pos >= end {
             return None;
         }
-        let next = rope.slice(sel.head..rope.end());
+        let next_end = next_char_boundary(rope, pos.saturating_add(2));
+        let next = rope.slice(sel.head..next_end);
         let next_s = next.as_ref();
         let nl_len = if next_s.starts_with("\r\n") {
             2

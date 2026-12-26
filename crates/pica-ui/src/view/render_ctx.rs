@@ -189,9 +189,11 @@ impl SharedDocMeta {
                 &state.window.sub.workspace_custom_syntax,
             )
         };
-        let effective_custom_rules =
-            crate::custom_syntax::effective_custom_syntax(global_custom_rules, ws_custom_rules);
-        let custom_rules_sig = effective_custom_rules.signature();
+        let custom_bundle = crate::custom_syntax::effective_custom_syntax_bundle(
+            global_custom_rules,
+            ws_custom_rules,
+        );
+        let custom_rules_sig = custom_bundle.signature;
         let ws_glossary_epoch = state.window.sub.glossary_epoch as usize;
         let pane_id_opt = state.window.pane_id_for_slot(pane_slot, id);
         let rev_u64 = document.revision().get();
@@ -227,8 +229,7 @@ impl SharedDocMeta {
                 m_sig = m_sig.wrapping_mul(0x0100_0000_01b3).wrapping_add(*k as u64);
                 m_sig ^= fast_hash_bytes(v.as_bytes());
             }
-            let compiled_custom =
-                pica_markdown::CompiledSyntaxRules::compile(&effective_custom_rules);
+            let compiled_custom = std::rc::Rc::clone(&custom_bundle.compiled);
             let custom_blocks = if compiled_custom.block_rules().is_empty() {
                 Vec::new()
             } else {
@@ -248,7 +249,7 @@ impl SharedDocMeta {
                 math_block_numbers: std::rc::Rc::new(math_nums),
                 math_num_sig: m_sig,
                 custom_syntax_sig: custom_rules_sig,
-                compiled_custom_syntax: std::rc::Rc::new(compiled_custom),
+                compiled_custom_syntax: compiled_custom,
                 custom_blocks: std::rc::Rc::new(custom_blocks),
                 protected_ranges: std::rc::Rc::new(protected_ranges),
                 html_details_blocks: std::rc::Rc::new(html_details_blocks),
@@ -296,8 +297,7 @@ impl SharedDocMeta {
                     m_sig = m_sig.wrapping_mul(0x0100_0000_01b3).wrapping_add(*k as u64);
                     m_sig ^= fast_hash_bytes(v.as_bytes());
                 }
-                let compiled_custom =
-                    pica_markdown::CompiledSyntaxRules::compile(&effective_custom_rules);
+                let compiled_custom = std::rc::Rc::clone(&custom_bundle.compiled);
                 let custom_blocks = if compiled_custom.block_rules().is_empty() {
                     Vec::new()
                 } else {
@@ -316,7 +316,7 @@ impl SharedDocMeta {
                     g_sig,
                     std::rc::Rc::new(mb),
                     m_sig,
-                    std::rc::Rc::new(compiled_custom),
+                    compiled_custom,
                     std::rc::Rc::new(custom_blocks),
                     std::rc::Rc::new(protected_ranges),
                     std::rc::Rc::new(html_details_blocks),

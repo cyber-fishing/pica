@@ -297,6 +297,14 @@ impl MediaIslandStore {
         lock(&self.shared.inner).dimensions_epoch
     }
 
+    /// Returns `true` when header-only dimension prefetch has not yet run for
+    /// `(document, revision)`, letting callers skip full-document media scans
+    /// on pure scroll ticks.
+    #[must_use]
+    pub(crate) fn needs_dimension_prefetch(&self, document: &str, revision: Revision) -> bool {
+        lock(&self.shared.inner).probed_dims_docs.get(document) != Some(&revision)
+    }
+
     /// Fires a lightweight off-thread header-only dimension probe for every
     /// uncached image destination in `document` (reading only bounded headers,
     /// zero pixel decoding) so skeletons and virtual rows know exact sizes up front.

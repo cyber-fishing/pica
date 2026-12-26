@@ -563,20 +563,24 @@ pub(super) fn poll_visible_media_and_math(
                         &ctx.app.islands.media,
                         &ranges,
                     );
-                    if let Some((first_policy, _)) = ranges.first() {
+                    if let Some((first_policy, _)) = ranges.first()
+                        && ctx
+                            .app
+                            .islands
+                            .media
+                            .needs_dimension_prefetch(path.as_str(), doc.revision())
+                    {
                         let all_dests: Vec<String> =
                             crate::rich_islands::detect_for_projection(doc, *first_policy)
                                 .into_iter()
                                 .map(|e| e.destination)
                                 .collect();
-                        if !all_dests.is_empty() {
-                            ctx.app.islands.media.prefetch_document_dimensions(
-                                path.as_str(),
-                                doc.revision(),
-                                media_files.clone(),
-                                all_dests,
-                            );
-                        }
+                        ctx.app.islands.media.prefetch_document_dimensions(
+                            path.as_str(),
+                            doc.revision(),
+                            media_files.clone(),
+                            all_dests,
+                        );
                     }
                     changed |= ctx.app.islands.media.sync_media(
                         ctx.window_key,

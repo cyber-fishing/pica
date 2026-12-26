@@ -96,6 +96,7 @@ pub(super) const MAX_ANIMATED_IMAGE_DECODED_BYTES: usize = 24 * 1024 * 1024;
 pub(super) const REMOTE_MESSAGE: &str =
     "remote, scheme or absolute media destinations are not fetched";
 
+pub(crate) use self::detect::bytes_may_contain_media;
 #[allow(unused_imports)]
 pub(crate) use self::detect::{
     ExtractedCstEmbed, MediaEmbed, detect_for_projection, detect_in_range, detect_media_embeds,

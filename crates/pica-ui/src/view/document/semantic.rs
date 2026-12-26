@@ -35,8 +35,6 @@ pub(super) fn memoized_block_row(
         .table_range
         .as_ref()
         .is_some_and(|r| r.start < block_range.end && r.end > block_range.start);
-    let may_have_media = shared.note_media_enabled
-        && crate::rich_islands::media::slice_may_contain_media(document.text(), block_range);
     let is_glossary_block = shared.glossary.glossary_block_at(block_index).is_some();
     let is_custom_block = shared
         .custom_blocks
@@ -52,7 +50,6 @@ pub(super) fn memoized_block_row(
         || revealed_in_block
         || selected_in_block
         || table_menu_in_block
-        || may_have_media
         || is_glossary_block
         || is_custom_block
         || is_html_details_block
@@ -63,6 +60,10 @@ pub(super) fn memoized_block_row(
 
     let block_raw = document.text().slice(block_range.clone());
     let block_bytes = block_raw.as_bytes();
+    if shared.note_media_enabled && crate::rich_islands::media::bytes_may_contain_media(block_bytes)
+    {
+        return build(false);
+    }
     let block_hash = fast_hash_bytes(block_bytes);
     let kind = document.syntax().top_level_kind(block_index);
     let has_math = shared.math_enabled

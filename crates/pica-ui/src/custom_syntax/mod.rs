@@ -33,6 +33,58 @@ pub(crate) fn load_workspace_custom_syntax(root: &Path) -> CustomSyntaxRuleSet {
     CustomSyntaxRuleSet::from_toml(&raw).unwrap_or_default()
 }
 
+/// Cached safe effective custom syntax bundle so per-frame `view()` renders
+/// never re-run rule validation, corpus tests, regex compilation, or TOML hashing.
+#[derive(Clone)]
+pub(crate) struct EffectiveCustomSyntaxBundle {
+    pub(crate) rules: CustomSyntaxRuleSet,
+    pub(crate) signature: u64,
+    pub(crate) compiled: std::rc::Rc<CompiledSyntaxRules>,
+}
+
+const MAX_CUSTOM_SYNTAX_CACHE: usize = 8;
+
+std::thread_local! {
+    static CUSTOM_SYNTAX_CACHE: std::cell::RefCell<
+        Vec<(CustomSyntaxRuleSet, CustomSyntaxRuleSet, EffectiveCustomSyntaxBundle)>
+    > = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Returns the cached merged, built-in-augmented, validated, and compiled custom
+/// syntax bundle for `(global, workspace)`. Validation and regex compilation run
+/// strictly on cache misses (when rules actually change), never on steady frames.
+#[must_use]
+pub(crate) fn effective_custom_syntax_bundle(
+    global: &CustomSyntaxRuleSet,
+    workspace: &CustomSyntaxRuleSet,
+) -> EffectiveCustomSyntaxBundle {
+    CUSTOM_SYNTAX_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        if let Some(pos) = cache
+            .iter()
+            .position(|(g, w, _)| g == global && w == workspace)
+        {
+            let entry = cache.remove(pos);
+            let bundle = entry.2.clone();
+            cache.insert(0, entry);
+            return bundle;
+        }
+        let rules = CustomSyntaxRuleSet::merge(global, workspace)
+            .with_builtin_defaults()
+            .active_safe_subset();
+        let signature = rules.signature();
+        let compiled = std::rc::Rc::new(CompiledSyntaxRules::compile(&rules));
+        let bundle = EffectiveCustomSyntaxBundle {
+            rules,
+            signature,
+            compiled,
+        };
+        cache.insert(0, (global.clone(), workspace.clone(), bundle.clone()));
+        cache.truncate(MAX_CUSTOM_SYNTAX_CACHE);
+        bundle
+    })
+}
+
 /// Merges global settings rules with workspace `.pica-syntax.toml` overrides
 /// (workspace overrides global by rule ID), prepends built-in endogenous rules
 /// (`:::fold`, `:::proof`) unless overridden, and filters out any unsafe or
@@ -42,9 +94,7 @@ pub(crate) fn effective_custom_syntax(
     global: &CustomSyntaxRuleSet,
     workspace: &CustomSyntaxRuleSet,
 ) -> CustomSyntaxRuleSet {
-    CustomSyntaxRuleSet::merge(global, workspace)
-        .with_builtin_defaults()
-        .active_safe_subset()
+    effective_custom_syntax_bundle(global, workspace).rules
 }
 
 /// Returns `true` when `kind` participates in Live/Reading custom inline syntax
