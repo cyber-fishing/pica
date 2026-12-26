@@ -500,7 +500,7 @@ pub(crate) fn syntax_studio_typography_link_card<S: 'static>(
                 .child(
                     col()
                         .grow(1.0)
-                        .min_w(200.0)
+                        .min_w(160.0)
                         .gap(3.0)
                         .child(
                             text(tr("settings.syntax_styles_title"))

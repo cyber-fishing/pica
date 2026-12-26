@@ -2326,6 +2326,42 @@ settings:
   section_typography_description:
     en: "Text size and spacing in Markdown documents."
     zh-CN: "Markdown 文档的字号与间距。"
+  typography_group_text:
+    en: "Font & spacing"
+    zh-CN: "字体与行距"
+  typography_group_page:
+    en: "Paragraph & page"
+    zh-CN: "段落与页面"
+  typography_group_margin:
+    en: "Margin & headings"
+    zh-CN: "边白与标题"
+  typography_guides:
+    en: "Guides"
+    zh-CN: "参考线"
+  typography_guides_tooltip:
+    en: "Toggle page margin and max reading width guide lines"
+    zh-CN: "切换页边距与正文最大宽度参考线"
+  typography_reset:
+    en: "Reset"
+    zh-CN: "恢复默认"
+  typography_sample_h1:
+    en: "Live Typography Preview"
+    zh-CN: "排版实时预览"
+  typography_sample_h2:
+    en: "Hierarchy, Lists & Code"
+    zh-CN: "层级、列表与代码块"
+  typography_sample_list_1:
+    en: "Line height and letter spacing shape reading rhythm."
+    zh-CN: "行高与字距决定长文阅读的呼吸感。"
+  typography_sample_list_2:
+    en: "Leaf spacing controls vertical density inside lists."
+    zh-CN: "项间距用于微调列表条目之间的紧凑度。"
+  typography_sample_list_3:
+    en: "Page margin and max width keep lines comfortable."
+    zh-CN: "页边距与正文最大宽度保证每行视线舒适。"
+  typography_sample_quote:
+    en: "Adjust any metric on the right to see real-time changes on the page."
+    zh-CN: "调整右侧任意排版指标，中间纸面即刻呈现真实效果。"
   section_editor:
     en: "Editor"
     zh-CN: "编辑器"

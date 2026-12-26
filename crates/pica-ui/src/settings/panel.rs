@@ -39,6 +39,7 @@ pub(crate) struct SettingsPanel {
     pub(crate) stats_maintenance: bool,
     pub(crate) stats_scope: bool,
     pub(crate) stats_time: bool,
+    pub(crate) typography_preview_guides: bool,
     // Shared until the first edit. A save in another window is not a local edit.
     pub(super) baseline: Rc<Settings>,
     pub(super) draft: Rc<Settings>,
@@ -118,6 +119,7 @@ impl SettingsPanel {
             stats_maintenance: false,
             stats_scope: false,
             stats_time: true,
+            typography_preview_guides: true,
             baseline: Rc::clone(&committed),
             seen_revision,
             draft: committed,
