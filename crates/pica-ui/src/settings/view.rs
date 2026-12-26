@@ -278,16 +278,6 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
                 body = body.child(backup);
             }
         }
-        Some(SettingsSection::Export) => {
-            body = body.child(
-                card(crate::settings_sections::export_section(
-                    panel,
-                    theme,
-                    Rc::clone(&lens),
-                ))
-                .key("settings-card-export"),
-            );
-        }
         Some(SettingsSection::AiPrompts) => {
             body = body.child(
                 card(crate::settings_sections::ai_prompts_section(

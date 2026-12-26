@@ -529,10 +529,10 @@ fn all_settings_aggregate_page_is_removed_in_en_and_zh_and_search_stays_single_s
         rt.state.panel.sync_active_section_for_search();
         rt.invalidate();
         settle(&mut rt);
-        assert_eq!(rt.state.panel.active_section(), SettingsSection::Export);
+        assert_eq!(rt.state.panel.active_section(), SettingsSection::About);
         assert_eq!(
             mounted_section_cards(&rt),
-            vec!["settings-card-export".to_owned()]
+            vec!["settings-card-about".to_owned()]
         );
 
         // Non-matching search shows the empty state rather than re-flattening all sections.
@@ -1216,27 +1216,22 @@ body = "Hello Pica"
 }
 
 #[test]
-fn export_section_renders_pipeline_formats_guide_and_auto_checks_runtime() {
+fn about_section_hosts_export_runtime_and_removes_standalone_export_tab() {
     let _locale = crate::i18n::with_test_locale(crate::i18n::SIMPLIFIED_CHINESE);
     let session = session();
     let mut rt = runtime(panel("main", &session));
 
-    rt.state.panel.set_active_section(SettingsSection::Export);
+    assert!(!has_live_key(&rt, "settings-nav-export"));
+    rt.state.panel.set_active_section(SettingsSection::About);
     rt.invalidate();
     settle(&mut rt);
 
     for key in [
-        "settings-export-runtime-card",
+        "settings-about-export-runtime",
         "settings-export-health-status",
         "settings-export-recheck",
-        "settings-export-open-doc",
-        "settings-export-open-site",
-        "settings-export-pipeline-diagram",
-        "settings-export-formats",
-        "settings-export-usage-guide",
-        "settings-export-last-publish",
     ] {
-        assert!(has_live_key(&rt, key), "missing export key: {key}");
+        assert!(has_live_key(&rt, key), "missing about export key: {key}");
     }
 
     assert!(matches!(
@@ -1248,12 +1243,6 @@ fn export_section_renders_pipeline_formats_guide_and_auto_checks_runtime() {
         rt.state.panel.export_health(),
         crate::settings::ExportHealthState::Checking
     ));
-
-    rt.click("settings-export-open-doc");
-    assert_eq!(
-        rt.state.panel.requests_mut().export_command,
-        Some(crate::settings::ExportQuickAction::Document)
-    );
 }
 
 #[test]

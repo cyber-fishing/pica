@@ -8,7 +8,6 @@
 mod about;
 mod about_prompts;
 mod core_sections;
-mod export;
 mod export_keybindings;
 mod plugins;
 mod plugins_doctor_ui;
@@ -29,7 +28,6 @@ pub(crate) use self::about::about_section;
 pub(crate) use self::about_prompts::{ai_prompts_section, custom_syntax_section};
 #[allow(unused_imports)]
 pub(crate) use self::core_sections::{editor_section, files_section, general_section};
-pub(crate) use self::export::export_section;
 #[allow(unused_imports)]
 pub(crate) use self::export_keybindings::keybindings_section;
 #[allow(unused_imports)]
@@ -52,8 +50,6 @@ pub(crate) enum SettingsSection {
     Files,
     /// Content-addressed automatic backup & sync (contributed when `backup_sync` plugin is enabled).
     Backup,
-    /// Bundled Pandoc / Typst export runtime health and publish status.
-    Export,
     /// Configurable AI Markdown publish templates and writing prompts (contributed when `ai_prompts` plugin is enabled).
     AiPrompts,
     /// Customizable action keybindings (`rune_kit::ShortcutRecorder`).
@@ -74,7 +70,7 @@ static PLUGIN_ICON: Icon = Icon {
 
 impl SettingsSection {
     /// Keep related destinations together, including when plugins are disabled.
-    pub(crate) const ALL: [Self; 13] = [
+    pub(crate) const ALL: [Self; 12] = [
         Self::General,
         Self::Appearance,
         Self::Typography,
@@ -83,7 +79,6 @@ impl SettingsSection {
         Self::Keybindings,
         Self::Files,
         Self::Backup,
-        Self::Export,
         Self::Statistics,
         Self::AiPrompts,
         Self::Plugins,
@@ -101,7 +96,6 @@ impl SettingsSection {
             Self::Keybindings => &glyphs::KEYBOARD,
             Self::Files => &glyphs::FOLDER,
             Self::Backup => &crate::status_chrome::ICON_CLOUD_SYNC,
-            Self::Export => &crate::status_chrome::ICON_EXTERNAL_LINK,
             Self::Statistics => &crate::usage_stats::ICON_STATS,
             Self::AiPrompts => &glyphs::FILE_TEXT,
             Self::Plugins => &PLUGIN_ICON,
@@ -117,9 +111,7 @@ impl SettingsSection {
             | Self::Editor
             | Self::CustomSyntax
             | Self::Keybindings => "settings.group_writing",
-            Self::Files | Self::Backup | Self::Export | Self::Statistics => {
-                "settings.group_workspace"
-            }
+            Self::Files | Self::Backup | Self::Statistics => "settings.group_workspace",
             Self::AiPrompts | Self::Plugins | Self::About => "settings.group_app",
         }
     }
@@ -146,7 +138,6 @@ impl SettingsSection {
             Self::Editor => "settings.section_editor",
             Self::Files => "settings.section_files",
             Self::Backup => "settings.section_backup",
-            Self::Export => "settings.section_export",
             Self::AiPrompts => "settings.section_ai_prompts",
             Self::Keybindings => "keybindings.section_title",
             Self::Plugins => "settings.section_plugins",
@@ -166,7 +157,6 @@ impl SettingsSection {
             Self::Editor => "settings-nav-editor",
             Self::Files => "settings-nav-files",
             Self::Backup => "settings-nav-backup",
-            Self::Export => "settings-nav-export",
             Self::AiPrompts => "settings-nav-ai-prompts",
             Self::Keybindings => "settings-nav-keybindings",
             Self::Plugins => "settings-nav-plugins",
@@ -198,9 +188,6 @@ impl SettingsSection {
             Self::Backup => {
                 "backup sync auto snapshot s3 webdav local encryption 备份 同步 自动备份 快照 加密"
             }
-            Self::Export => {
-                "export publish pandoc typst pdf docx html epub odt rtf latex pptx plain markdown portable site cli runtime 导出 发布 网页 便携包 流程图 命令行 运行时 健康检查"
-            }
             Self::AiPrompts => {
                 "ai prompt template artifact publish markdown daily brief research paper meeting 提示词 模板 发布 日报 调研 论文 纪要"
             }
@@ -210,7 +197,7 @@ impl SettingsSection {
                 "statistics stats usage words lines reading time frequency media images videos audio pdf size workspace repository 统计 字数 行数 阅读时间 使用时长 频率 媒体 图片 视频 音频 仓库大小 工作区大小 存储 磁盘 空间 清理 空目录 统计数据 笔记数量 收纳 storage disk clean empty folders vault"
             }
             Self::About => {
-                "about version update release github download automatic cli skill 关于 版本 更新 下载 升级 自动检查 命令行"
+                "about version update release github download automatic cli skill pandoc typst export runtime 关于 版本 更新 下载 升级 自动检查 命令行 导出 运行时 健康检查"
             }
         }
     }

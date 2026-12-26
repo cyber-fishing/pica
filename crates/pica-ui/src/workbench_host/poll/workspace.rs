@@ -211,10 +211,10 @@ pub(super) fn poll_backup_and_workspace_stats(
         }
         push_media_gc_toast(gc_outcome, &mut deferred.toasts);
     }
-    let export_settings_visible = ctx.window.settings_panel.is_open()
+    let about_settings_visible = ctx.window.settings_panel.is_open()
         && ctx.window.settings_panel.effective_section()
-            == Some(crate::settings_sections::SettingsSection::Export);
-    if export_settings_visible && !rune::is_headless() {
+            == Some(crate::settings_sections::SettingsSection::About);
+    if about_settings_visible && !rune::is_headless() {
         ctx.window.settings_panel.ensure_export_health_checked();
     }
     // No startup scan behind a closed sidebar. Statistics and the Files

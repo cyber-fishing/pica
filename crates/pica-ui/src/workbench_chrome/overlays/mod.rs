@@ -175,7 +175,7 @@ pub(crate) fn mount_overlays(
                     w.sub.export_panel.close();
                     w.settings_panel.clear_search();
                     w.settings_panel
-                        .set_active_section(crate::settings_sections::SettingsSection::Export);
+                        .set_active_section(crate::settings_sections::SettingsSection::About);
                 });
                 crate::workbench_host::dispatch_command_effect(
                     s,
