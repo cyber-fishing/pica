@@ -8,6 +8,7 @@ mod custom_syntax;
 pub mod external_plugins;
 /// Declarative `[state_graph]` manifest schema for external plugins.
 pub mod external_plugins_graph;
+mod files;
 mod frame;
 mod geometry;
 mod glossary;

@@ -630,6 +630,13 @@ impl SettingsPanel {
         }
     }
 
+    /// Starts the bundled runtime digest check once while still `Unchecked`.
+    pub(crate) fn ensure_export_health_checked(&mut self) {
+        if matches!(self.export_health, ExportHealthState::Unchecked) {
+            self.start_export_health_check();
+        }
+    }
+
     /// Feishu CLI connection probe state.
     pub(crate) fn feishu_probe(&self) -> &FeishuProbeState {
         &self.feishu_probe

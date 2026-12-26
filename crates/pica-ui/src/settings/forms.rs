@@ -327,6 +327,14 @@ impl PromptEditorForm {
     }
 }
 
+/// Quick-action navigation requested from the Settings → Export page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ExportQuickAction {
+    Document,
+    Site,
+    Publish,
+}
+
 /// Pending host actions requested by interactive Settings cards and drained by `workbench_host::poll`.
 #[derive(Default)]
 pub(crate) struct SettingsHostRequests {
@@ -335,6 +343,7 @@ pub(crate) struct SettingsHostRequests {
     pub clean_empty_dirs: bool,
     pub media_collect: Option<pica_workspace::CollectDisposition>,
     pub open_syntax_studio: Option<crate::syntax_studio::StudioLaunchTarget>,
+    pub export_command: Option<ExportQuickAction>,
     pub spell_dict_add: Option<String>,
     pub spell_dict_remove: Option<String>,
 }

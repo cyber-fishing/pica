@@ -63,8 +63,22 @@ pub fn gc_media_vault(
         open_documents,
         min_age_secs,
         dry_run,
-        |path| trash::delete(path).map_err(std::io::Error::other),
+        trash_file,
     )
+}
+
+fn trash_file(path: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use trash::macos::{DeleteMethod, TrashContextExtMacos};
+        let mut ctx = trash::TrashContext::default();
+        ctx.set_delete_method(DeleteMethod::NsFileManager);
+        ctx.delete(path).map_err(std::io::Error::other)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        trash::delete(path).map_err(std::io::Error::other)
+    }
 }
 
 pub(in crate::asset) fn gc_with_trash(

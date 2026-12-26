@@ -497,7 +497,14 @@ pub(crate) fn on_app_ready(state: &mut WorkbenchState, tx: &mut Tx) {
                     ctx.window.sub.feishu.reload_links_async(ctx.workspace);
                 }
             }
-            if !ctx.isolated {
+            if !ctx.isolated
+                && ctx
+                    .window
+                    .settings_panel
+                    .applied_settings()
+                    .files
+                    .auto_clean_orphan_media
+            {
                 ctx.window.sub.workspace_stats.queue_startup_gc();
             }
         });

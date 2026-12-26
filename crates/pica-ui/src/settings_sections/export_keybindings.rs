@@ -1,6 +1,5 @@
 use std::rc::Rc;
 
-use pica_export::RuntimeStatus;
 use pica_workbench::actions::rebindable_actions;
 use rune::{El, ShortcutError, col, row, text};
 use rune_kit::Keybind;
@@ -8,89 +7,10 @@ use rune_kit::headless::{ShortcutRecorder, ShortcutRejection};
 
 use crate::i18n::{tr, tr_fmt};
 use crate::keybindings::rune_shortcut_to_chord;
-use crate::settings::{ExportHealthState, PanelLens, SettingsPanel};
+use crate::settings::{PanelLens, SettingsPanel};
 use crate::theme::WorkbenchTheme;
 
 use super::{SettingsSection, section_block, small_button};
-
-/// Builds the Export section (bundled Pandoc/Typst health check + last publish status).
-pub(crate) fn export_section<S: 'static>(
-    panel: &SettingsPanel,
-    theme: WorkbenchTheme,
-    lens: PanelLens<S>,
-) -> El {
-    let (status_text, status_color) = match panel.export_health() {
-        ExportHealthState::Unchecked => (tr("settings.export_runtime_unchecked"), theme.muted),
-        ExportHealthState::Checking => (tr("settings.export_runtime_checking"), theme.info),
-        ExportHealthState::Checked(RuntimeStatus::Ready(ready)) => (
-            tr_fmt!(
-                "settings.export_runtime_ready",
-                pandoc => ready.pandoc().version,
-                typst => ready.typst().version;
-                "Ready"
-            ),
-            theme.saved,
-        ),
-        ExportHealthState::Checked(status) => {
-            let detail = status.problem().unwrap_or("runtime verification failed");
-            (
-                tr_fmt!(
-                    "settings.export_runtime_unavailable",
-                    detail => detail;
-                    "Unavailable"
-                ),
-                theme.error,
-            )
-        }
-    };
-    let recheck_lens = Rc::clone(&lens);
-    let recheck = small_button(
-        "settings-export-recheck",
-        tr("settings.export_recheck"),
-        theme,
-        move |host, _tx| {
-            recheck_lens(host).start_export_health_check();
-        },
-    );
-
-    let publish_note = match panel.last_publish_summary() {
-        Some(summary) => tr_fmt!(
-            "settings.last_publish_record",
-            summary => summary;
-            "Last publish"
-        ),
-        None => tr("settings.no_publish_record"),
-    };
-
-    section_block(
-        tr("settings.section_export"),
-        tr("settings.section_export_description"),
-        theme,
-    )
-    .child(
-        row()
-            .w_full()
-            .items_center()
-            .justify_between()
-            .gap(12.0)
-            .child(
-                text(status_text)
-                    .key("settings-export-health-status")
-                    .font(theme.detail)
-                    .color(status_color)
-                    .wrap_anywhere()
-                    .grow(1.0),
-            )
-            .child(recheck),
-    )
-    .child(
-        text(publish_note)
-            .key("settings-export-last-publish")
-            .font(theme.detail)
-            .color(theme.muted)
-            .wrap_anywhere(),
-    )
-}
 
 /// Builds the Keybindings section using `rune_kit::ShortcutRecorder` for every
 /// rebindable workbench action plus conflict confirmation and Reset All.

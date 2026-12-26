@@ -200,48 +200,22 @@ pub(super) fn poll_backup_and_workspace_stats(
     }
     if let Some(gc_outcome) = ctx.window.sub.workspace_stats.poll_media_gc() {
         changed = true;
-        if gc_outcome.notify_user
+        if (gc_outcome.notify_user
             || gc_outcome
                 .result
                 .as_ref()
-                .is_ok_and(|report| report.removed_files > 0)
-                && ctx.window.sub.workspace_stats.latest().is_some()
+                .is_ok_and(|report| report.removed_files > 0))
+            && ctx.window.sub.workspace_stats.latest().is_some()
         {
             ctx.window.sub.workspace_stats.refresh();
         }
-        if gc_outcome.notify_user {
-            match gc_outcome.result {
-                Ok(report) if report.removed_files > 0 && report.skipped_changed > 0 => {
-                    let msg = crate::i18n::tr_fmt!(
-                        "media_vault.gc_toast_partial",
-                        count => report.removed_files,
-                        size => crate::usage_stats::format_bytes(report.reclaimed_bytes),
-                        skipped => report.skipped_changed
-                    );
-                    push_simple_toast(&mut deferred.toasts, ToastSeverity::Warning, msg);
-                }
-                Ok(report) if report.removed_files > 0 => {
-                    let msg = crate::i18n::tr_fmt!("media_vault.gc_toast_cleaned", count => report.removed_files, size => crate::usage_stats::format_bytes(report.reclaimed_bytes));
-                    push_simple_toast(&mut deferred.toasts, ToastSeverity::Success, msg);
-                }
-                Ok(report) if report.skipped_changed > 0 => {
-                    let msg = crate::i18n::tr_fmt!(
-                        "media_vault.gc_toast_skipped_only",
-                        skipped => report.skipped_changed
-                    );
-                    push_simple_toast(&mut deferred.toasts, ToastSeverity::Warning, msg);
-                }
-                Ok(_) => push_simple_toast(
-                    &mut deferred.toasts,
-                    ToastSeverity::Info,
-                    crate::i18n::tr("media_vault.gc_toast_none"),
-                ),
-                Err(err) => {
-                    let msg = crate::i18n::tr_fmt!("media_vault.gc_toast_failed", detail => err);
-                    push_simple_toast(&mut deferred.toasts, ToastSeverity::Error, msg);
-                }
-            }
-        }
+        push_media_gc_toast(gc_outcome, &mut deferred.toasts);
+    }
+    let export_settings_visible = ctx.window.settings_panel.is_open()
+        && ctx.window.settings_panel.effective_section()
+            == Some(crate::settings_sections::SettingsSection::Export);
+    if export_settings_visible && !rune::is_headless() {
+        ctx.window.settings_panel.ensure_export_health_checked();
     }
     // No startup scan behind a closed sidebar. Statistics and the Files
     // reminder share a single immutable snapshot once either is visible.
@@ -642,4 +616,67 @@ pub(super) fn poll_visible_media_and_math(
         }
     }
     changed
+}
+
+pub(crate) fn push_media_gc_toast(
+    gc_outcome: crate::usage_stats::MediaGcOutcome,
+    toasts: &mut Vec<ToastItem>,
+) {
+    let manual = gc_outcome.notify_user;
+    match gc_outcome.result {
+        Ok(report) if report.removed_files > 0 && report.skipped_changed > 0 => {
+            let key = if manual {
+                "media_vault.gc_toast_partial"
+            } else {
+                "media_vault.auto_gc_toast_partial"
+            };
+            let msg = crate::i18n::tr_fmt!(
+                key,
+                count => report.removed_files,
+                size => crate::usage_stats::format_bytes(report.reclaimed_bytes),
+                skipped => report.skipped_changed
+            );
+            push_simple_toast(toasts, ToastSeverity::Warning, msg);
+        }
+        Ok(report) if report.removed_files > 0 => {
+            let key = if manual {
+                "media_vault.gc_toast_cleaned"
+            } else {
+                "media_vault.auto_gc_toast_cleaned"
+            };
+            let severity = if manual {
+                ToastSeverity::Success
+            } else {
+                ToastSeverity::Info
+            };
+            let msg = crate::i18n::tr_fmt!(
+                key,
+                count => report.removed_files,
+                size => crate::usage_stats::format_bytes(report.reclaimed_bytes)
+            );
+            push_simple_toast(toasts, severity, msg);
+        }
+        Ok(report) if report.skipped_changed > 0 => {
+            let msg = crate::i18n::tr_fmt!(
+                "media_vault.gc_toast_skipped_only",
+                skipped => report.skipped_changed
+            );
+            push_simple_toast(toasts, ToastSeverity::Warning, msg);
+        }
+        Ok(_) if manual => push_simple_toast(
+            toasts,
+            ToastSeverity::Info,
+            crate::i18n::tr("media_vault.gc_toast_none"),
+        ),
+        Ok(_) => {}
+        Err(err) => {
+            let severity = if manual {
+                ToastSeverity::Error
+            } else {
+                ToastSeverity::Warning
+            };
+            let msg = crate::i18n::tr_fmt!("media_vault.gc_toast_failed", detail => err);
+            push_simple_toast(toasts, severity, msg);
+        }
+    }
 }

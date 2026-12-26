@@ -113,6 +113,18 @@ fn pushes_use_git_push_until_the_user_picks_send_pack() {
 fn asset_directories_and_auto_save_validate_and_round_trip() {
     assert_eq!(FilesSettings::default().auto_save, AutoSaveMode::AfterDelay);
     assert_eq!(FilesSettings::default().auto_save_delay_ms, 1_000);
+    assert!(!FilesSettings::default().auto_clean_orphan_media);
+
+    let omitted = Settings::from_toml("[files]\nauto_save = 'off'\n").expect("omitted key");
+    assert!(!omitted.files.auto_clean_orphan_media);
+    let enabled = Settings::from_toml("[files]\nauto_clean_orphan_media = true\n").expect("true");
+    assert!(enabled.files.auto_clean_orphan_media);
+    assert!(
+        Settings::from_toml(&enabled.to_toml().expect("serialize"))
+            .expect("round-trip")
+            .files
+            .auto_clean_orphan_media
+    );
 
     let settings =
         Settings::from_toml("[files]\nasset_directory = '资源 files'\n").expect("valid directory");

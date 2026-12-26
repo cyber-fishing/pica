@@ -547,6 +547,21 @@ pub(crate) fn files_section<S: 'static>(
         },
     );
 
+    let auto_clean_lens = Rc::clone(&lens);
+    let auto_clean_next = !files.auto_clean_orphan_media;
+    let auto_clean_item = setting_item::boolean_item(
+        SettingItemMeta::new(
+            "settings-files-auto-clean-orphan-media",
+            tr("settings.auto_clean_orphan_media"),
+        )
+        .description(tr("settings.auto_clean_orphan_media_desc")),
+        files.auto_clean_orphan_media,
+        theme,
+        move |host: &mut S| {
+            auto_clean_lens(host).set_auto_clean_orphan_media(auto_clean_next);
+        },
+    );
+
     section_block(
         tr("settings.section_files"),
         tr("settings.section_files_description"),
@@ -556,4 +571,5 @@ pub(crate) fn files_section<S: 'static>(
     .child(location_item)
     .child(autosave_item)
     .child(delay_item)
+    .child(auto_clean_item)
 }
