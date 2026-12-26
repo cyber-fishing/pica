@@ -77,51 +77,38 @@ pub(super) fn analyze_scattered_media(
     for (path, _) in open_documents {
         all_notes.insert(path.clone());
     }
-    let scanned_note_set: BTreeSet<String> =
-        all_notes.iter().map(|p| p.as_str().to_owned()).collect();
+    let all_notes_vec: Vec<WorkspacePath> = all_notes.into_iter().collect();
+    let scanned_note_set: BTreeSet<String> = all_notes_vec
+        .iter()
+        .map(|p| p.as_str().to_owned())
+        .collect();
 
-    let total_notes = all_notes.len();
+    let total_notes = all_notes_vec.len();
     on_progress(CollectProgress::Scanning {
         done_notes: 0,
         total_notes,
     });
 
-    let mut probe_cache: HashMap<PathBuf, Option<(AssetKind, u64, &'static str)>> = HashMap::new();
-    let mut sources: BTreeMap<String, (PathBuf, AssetKind, u64, &'static str)> = BTreeMap::new();
-    let mut refs_by_source: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let mut affected_notes: BTreeSet<String> = BTreeSet::new();
-    let mut notes = Vec::new();
-
-    for (note_idx, note) in all_notes.into_iter().enumerate() {
-        if note_idx == 0 || (note_idx + 1) % 8 == 0 || note_idx + 1 == total_notes {
-            on_progress(CollectProgress::Scanning {
-                done_notes: note_idx + 1,
-                total_notes,
-            });
-        }
+    let scan_note = |note_idx: usize, note: &WorkspacePath| {
         let bytes;
         let source_text = if let Some(open_text) = open_map.get(note.as_str()) {
             bytes = None;
             *open_text
         } else {
-            let Ok(real) = sandbox::check_real(&root, &note, Path::new(note.as_str())) else {
-                continue;
+            let Ok(real) = sandbox::check_real(&root, note, Path::new(note.as_str())) else {
+                return None;
             };
             if std::fs::metadata(&real)
                 .map(|m| m.len())
                 .unwrap_or(u64::MAX)
                 > MAX_SCATTERED_SCAN_MD_BYTES
             {
-                continue;
+                return None;
             }
             bytes = std::fs::read(real).ok();
-            let Some(text) = bytes
+            bytes
                 .as_deref()
-                .and_then(|b| BufferMetadata::utf8_content(b).ok())
-            else {
-                continue;
-            };
-            text
+                .and_then(|b| BufferMetadata::utf8_content(b).ok())?
         };
 
         // Fast skip: Markdown inline/reference links and images require `](` or `]:`,
@@ -129,14 +116,82 @@ pub(super) fn analyze_scattered_media(
         // without allocating a full SyntaxTree (#539).
         if !source_text.contains("](") && !source_text.contains("]:") && !source_text.contains('<')
         {
-            continue;
+            return None;
         }
 
         let tree = SyntaxTree::parse(source_text, DialectFlags::pica());
         let mut spans = Vec::new();
         collect_destination_spans(&tree, source_text, source_text, &mut spans);
         drop(tree);
+        if spans.is_empty() {
+            return None;
+        }
+        let note_source = retain_rewrites.then(|| match bytes.as_deref() {
+            Some(data) => NoteSource::Disk(Sha256::digest(data).into()),
+            None => NoteSource::Open(source_text.to_owned()),
+        });
+        Some((note_idx, note.clone(), spans, note_source))
+    };
 
+    let mut scanned = if all_notes_vec.len() <= 8 {
+        all_notes_vec
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, note)| scan_note(idx, note))
+            .collect::<Vec<_>>()
+    } else {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let workers = std::thread::available_parallelism()
+            .map_or(4, std::num::NonZeroUsize::get)
+            .clamp(1, 8)
+            .min(all_notes_vec.len());
+        let next_idx = AtomicUsize::new(0);
+        let parts = std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(workers);
+            for _ in 0..workers {
+                let next_idx = &next_idx;
+                let all_notes_vec = &all_notes_vec;
+                let scan_note = &scan_note;
+                handles.push(scope.spawn(move || {
+                    let mut local = Vec::new();
+                    loop {
+                        let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                        let Some(note) = all_notes_vec.get(idx) else {
+                            break;
+                        };
+                        if let Some(hit) = scan_note(idx, note) {
+                            local.push(hit);
+                        }
+                    }
+                    local
+                }));
+            }
+            handles
+                .into_iter()
+                .filter_map(|h| h.join().ok())
+                .collect::<Vec<_>>()
+        });
+        let mut merged = Vec::new();
+        for part in parts {
+            merged.extend(part);
+        }
+        merged.sort_unstable_by_key(|(idx, _, _, _)| *idx);
+        merged
+    };
+
+    let mut probe_cache: HashMap<PathBuf, Option<(AssetKind, u64, &'static str)>> = HashMap::new();
+    let mut sources: BTreeMap<String, (PathBuf, AssetKind, u64, &'static str)> = BTreeMap::new();
+    let mut refs_by_source: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut affected_notes: BTreeSet<String> = BTreeSet::new();
+    let mut notes = Vec::new();
+
+    for (note_idx, note, spans, note_source) in scanned.drain(..) {
+        if note_idx == 0 || (note_idx + 1) % 8 == 0 || note_idx + 1 == total_notes {
+            on_progress(CollectProgress::Scanning {
+                done_notes: note_idx + 1,
+                total_notes,
+            });
+        }
         let mut hits = Vec::new();
         for span in spans {
             let Some((path_part, suffix_part)) = split_local_destination(&span.decoded) else {
@@ -178,16 +233,21 @@ pub(super) fn analyze_scattered_media(
             }
         }
 
-        if !hits.is_empty() {
+        if !hits.is_empty()
+            && let Some(source) = note_source
+        {
             notes.push(AnalyzedNote {
                 path: note,
-                source: match bytes.as_deref() {
-                    Some(data) => NoteSource::Disk(Sha256::digest(data).into()),
-                    None => NoteSource::Open(source_text.to_owned()),
-                },
+                source,
                 hits,
             });
         }
+    }
+    if total_notes > 0 {
+        on_progress(CollectProgress::Scanning {
+            done_notes: total_notes,
+            total_notes,
+        });
     }
 
     let protected_hidden_set = if sources.is_empty() {
