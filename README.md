@@ -8,7 +8,7 @@
   <p><em>A local-first Markdown knowledge workbench with native GPU rendering,<br>lossless parsing, and reviewable AI-agent edits — no Electron, Tauri, or WebView.</em></p>
 
   <p>
-    <a href="https://github.com/isitlive/pica/releases"><img src="https://img.shields.io/badge/version-1.2.0-6f42c1" alt="Version 1.2.0"></a>
+    <a href="https://github.com/isitlive/pica/releases"><img src="https://img.shields.io/badge/version-1.2.1-6f42c1" alt="Version 1.2.1"></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="Apache-2.0 license"></a>
     <a href="crates/pica-markdown/tests/spec_html.rs"><img src="https://img.shields.io/badge/CommonMark-652%2F652-success" alt="CommonMark 652/652"></a>
     <a href="Cargo.toml"><img src="https://img.shields.io/badge/unsafe__code-forbid-success" alt="unsafe code forbidden"></a>
