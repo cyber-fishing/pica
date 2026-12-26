@@ -220,3 +220,36 @@ fn a_differently_spelled_path_cannot_dodge_an_ignore_rule() {
     }
     assert!(!ws.is_listed(&path(&ws, "secret.md")).unwrap());
 }
+
+#[cfg(unix)]
+#[test]
+fn hard_link_to_ignored_file_is_still_rejected() {
+    let (_dir, ws) = workspace();
+    write(ws.root(), ".gitignore", "secret.md\n");
+    write(ws.root(), "secret.md", "s");
+    std::fs::hard_link(ws.root().join("secret.md"), ws.root().join("alias.md")).unwrap();
+    assert!(!ws.is_listed(&path(&ws, "secret.md")).unwrap());
+    assert!(!ws.is_listed(&path(&ws, "alias.md")).unwrap());
+}
+
+#[test]
+fn is_listed_handles_large_sibling_directory() {
+    let (_dir, ws) = workspace();
+    let assets = ws.root().join("assets");
+    std::fs::create_dir_all(&assets).unwrap();
+    for i in 0..2_000 {
+        std::fs::write(assets.join(format!("file-{i:04}.bin")), b"x").unwrap();
+    }
+    let started = std::time::Instant::now();
+    for i in (0..2_000).step_by(20) {
+        assert!(
+            ws.is_listed(&path(&ws, &format!("assets/file-{i:04}.bin")))
+                .unwrap()
+        );
+    }
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "is_listed across 2,000-entry directory took {:?}",
+        started.elapsed()
+    );
+}
