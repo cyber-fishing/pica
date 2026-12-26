@@ -8,6 +8,7 @@ use pica_editor::{Container, FindHighlights, ListMarker, ProjectionPolicy, RunSt
 use pica_workspace::DocumentId;
 use rune::{Color, El, Span};
 
+use super::range_cursor::RunCursors;
 use super::styling::run_span;
 use crate::document::LeafSnapshot;
 use crate::editor_decorations::severity_color;
@@ -100,7 +101,16 @@ pub(in crate::view) fn leaf_display(
     let host_box = sheet.block_for_leaf(&leaf.kind);
     let host_font_sz = host_box.font.size;
     let host_line_px = host_box.font.line_px();
+    let mut cur = RunCursors::new(
+        inline_annotations,
+        code_highlights,
+        agent_ranges,
+        comment_highlights,
+        leaf_diags,
+        spell_diags,
+    );
     for run in &leaf.runs {
+        let (rs, re) = (run.range.start.get(), run.range.end.get());
         if let Some((rep_range, slot)) = pending_inline.iter_mut().find(|(rep_range, _)| {
             rep_range.start <= run.range.start && run.range.end <= rep_range.end
         }) {
@@ -318,19 +328,13 @@ pub(in crate::view) fn leaf_display(
             {
                 baseline_offsets.push((start..end, offset_pt));
             }
-            if is_live
-                && let Some(ann) = inline_annotations
-                && !ann.styles.is_empty()
-            {
+            if is_live && inline_annotations.is_some_and(|ann| !ann.styles.is_empty()) {
                 let host_color = if is_completed_task {
                     theme.muted
                 } else {
                     host_box.color
                 };
-                for st in &ann.styles {
-                    if st.range.end <= run.range.start || st.range.start >= run.range.end {
-                        continue;
-                    }
+                cur.styles(rs, re, |st| {
                     if let Some(mapped) = map_buf_range(&st.range, &content) {
                         apply_safe_html_style(
                             st.kind,
@@ -345,7 +349,7 @@ pub(in crate::view) fn leaf_display(
                             &mut span_boxes,
                         );
                     }
-                }
+                });
             }
             if (run.style.contains(RunStyle::STRIKETHROUGH) || is_completed_task)
                 && !run.style.contains(RunStyle::SYNTAX)
@@ -429,19 +433,13 @@ pub(in crate::view) fn leaf_display(
                     }
                 }
             }
-            if let Some(code_spans) = code_highlights {
-                for (buf_range, color) in code_spans {
-                    let ov_start = buf_range.start.max(run.range.start);
-                    let ov_end = buf_range.end.min(run.range.end);
-                    if ov_start < ov_end {
-                        let s_off = start + (ov_start.get() - run.range.start.get());
-                        let e_off = start + (ov_end.get() - run.range.start.get());
-                        if e_off <= end {
-                            spans.push(Span::new(s_off, e_off).color(*color).mono());
-                        }
-                    }
+            cur.code(rs, re, |(buf_range, color)| {
+                let s_off = start + (buf_range.start.max(run.range.start).get() - rs);
+                let e_off = start + (buf_range.end.min(run.range.end).get() - rs);
+                if s_off < e_off && e_off <= end {
+                    spans.push(Span::new(s_off, e_off).color(*color).mono());
                 }
-            }
+            });
         }
         if caret_at.is_none()
             && let Some(cb) = caret_buffer
@@ -479,13 +477,13 @@ pub(in crate::view) fn leaf_display(
                 ));
             }
         }
-        for agent_range in agent_ranges {
+        cur.agents(rs, re, |agent_range| {
             if let Some(a) = map_buf_range(agent_range, &content) {
                 highlights.push((a, theme.agent_highlight));
             }
-        }
+        });
         if is_live {
-            for ch in comment_highlights {
+            cur.comments(rs, re, |ch| {
                 if let Some(cr) = map_buf_range(&ch.range, &content) {
                     let (ul_alpha, bg_alpha) = if ch.selected {
                         (0.90, if theme.dark { 0.24 } else { 0.18 })
@@ -502,19 +500,19 @@ pub(in crate::view) fn leaf_display(
                     spans.push(Span::new(cr.start, cr.end).underline(tone.alpha(ul_alpha)));
                     highlights.push((cr, tone.alpha(bg_alpha)));
                 }
-            }
+            });
         }
-        for (_, diag_range, severity, _, _) in leaf_diags {
+        cur.diags(rs, re, |(_, diag_range, severity, _, _)| {
             if let Some(d) = map_buf_range(diag_range, &content) {
                 let sev_color = severity_color(*severity, theme);
                 spans.push(Span::new(d.start, d.end).underline(sev_color));
                 highlights.push((d, sev_color.alpha(0.10)));
             }
-        }
+        });
         if preedit.is_none() {
-            for sd in spell_diags {
-                let buf_range = BufferOffset::new(sd.range.start)..BufferOffset::new(sd.range.end);
-                if let Some(mapped) = map_buf_range(&buf_range, &content) {
+            cur.spell(rs, re, |sd| {
+                let br = BufferOffset::new(sd.range.start)..BufferOffset::new(sd.range.end);
+                if let Some(mapped) = map_buf_range(&br, &content) {
                     let color = match sd.kind {
                         pica_workbench::SpellDiagKind::Spelling => theme.error.alpha(0.86),
                         pica_workbench::SpellDiagKind::Grammar => theme.accent.alpha(0.75),
@@ -522,7 +520,7 @@ pub(in crate::view) fn leaf_display(
                     text_decorations
                         .push(rune::TextDecoration::underline(mapped).wavy().color(color));
                 }
-            }
+            });
         }
     }
     if policy.is_read_only() {
