@@ -9,7 +9,6 @@ use ignore::WalkBuilder;
 
 use crate::error::WorkspaceError;
 use crate::path::{WorkspacePath, is_markdown_name, is_pdf_name};
-use crate::registry::file_id;
 use crate::scan::ScanCancel;
 use crate::session::{EntryKind, TreeEntry, WorkspaceConfig, shown};
 use crate::visibility::{Visibility, is_sidecar_dir, is_workspace_cache};
@@ -357,6 +356,8 @@ fn other_names(parent: &Path, current: &Path, name: &str, metadata: &Metadata) -
     #[cfg(unix)]
     {
         use std::os::unix::fs::{DirEntryExt, MetadataExt};
+
+        use crate::registry::file_id;
 
         let mut aliases = Vec::new();
         #[cfg(not(target_os = "linux"))]
