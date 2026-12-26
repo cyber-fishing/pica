@@ -38,6 +38,7 @@ mod splice;
 mod tools;
 pub mod verify_support;
 mod views;
+mod warm_workspace;
 
 pub use activity::{
     AgentActivityTracker, AgentChange, AgentEditRange, AgentTouch, ConcurrentAgentWarning,
@@ -70,3 +71,6 @@ pub use revision::RevisionToken;
 pub use sections::{Section, sections};
 pub use server::{DEFAULT_MAX_RESPONSE_CHARS, McpServer, ServerConfig, WriteMode};
 pub use tools::workspace_search_structured::{ParsedSearchDoc, search_structured_in_memory};
+pub use warm_workspace::{
+    MAX_WARM_BYTES, MAX_WARM_DOCS, WarmWorkspace, WarmWorkspaceEvent, is_write_command,
+};
