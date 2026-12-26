@@ -10,18 +10,22 @@
 
 use std::path::PathBuf;
 
+#[cfg(feature = "script-plugins")]
 use pica_workbench::plugin_host::PluginUiNode;
 use pica_workbench::plugin_security::{
     ApprovalReason, ManifestPermissionRequest, PluginApprovalStore, TrustDecision,
 };
 use pica_workbench::tasks::{Completion, Phase, Scope, TaskActor, TaskKind};
-use rune::{Cx, Env, Runtime, col};
+#[cfg(feature = "script-plugins")]
+use rune::col;
+use rune::{Cx, Env, Runtime};
 
 use crate::layout_audit::{audit_elements, audit_runtime};
 use crate::plugin_approval_ui::{
     APPROVAL_ALLOW_ONCE_BTN_KEY, APPROVAL_APPROVE_BTN_KEY, APPROVAL_DENY_BTN_KEY,
     APPROVAL_TECH_TOGGLE_KEY, PluginApprovalModalState, decision_card_modal,
 };
+#[cfg(feature = "script-plugins")]
 use crate::plugins::render_plugin_ui_node_with_action;
 use crate::state::{MAIN_WINDOW_KEY, RightInspectorTab};
 use crate::status_chrome::{
@@ -226,6 +230,7 @@ fn single_file_mode_has_zero_duplicate_keys_b1_b2_and_status_conflict_opens_comp
     audit_runtime(&rt).assert_clean("status-conflict-comparison-dialog-b4-d4");
 }
 
+#[cfg(feature = "script-plugins")]
 #[test]
 fn plugin_ui_button_b5_is_real_interactive_button_and_hot_reload_dedups_d22() {
     struct App {

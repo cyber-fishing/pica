@@ -20,6 +20,8 @@ pub(crate) use self::cli_router::{
     handle_cli_command_tracked, handle_zero_redraw_probe, is_zero_redraw_probe_command,
     read_only_status_snapshot,
 };
+#[cfg(all(test, feature = "script-plugins"))]
+pub(crate) use self::inline_review::inline_review_merge_cow_branches;
 pub(in crate::workbench_host) use self::inline_review::sync_windows_after_inline_review;
 pub(crate) use self::inline_review::{
     inline_review_decide_proposal_edit, inline_review_navigate, inline_review_set_mode_and_center,
@@ -27,9 +29,7 @@ pub(crate) use self::inline_review::{
     inline_review_toggle_unchanged, invalidate_tracked_dependents,
 };
 #[cfg(test)]
-pub(crate) use self::inline_review::{
-    inline_review_keep_all, inline_review_merge_cow_branches, inline_review_resolve_conflict,
-};
+pub(crate) use self::inline_review::{inline_review_keep_all, inline_review_resolve_conflict};
 pub(crate) use self::inline_review_flow::{
     inline_review_decide_active_and_advance, inline_review_decide_all_unified,
     inline_review_decide_file_unified, inline_review_decide_proposal_and_advance,
