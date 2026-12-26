@@ -12,6 +12,7 @@
 //!   counts as 1 word (matching Typora / iA Writer / Bear conventions).
 
 mod dashboard;
+mod dir_chart;
 mod host;
 mod media_vault;
 mod text_stats;
@@ -41,7 +42,8 @@ pub(crate) use host::{
 pub(crate) use media_vault::{collect_progress_bar, format_collect_progress};
 #[allow(unused_imports)]
 pub(crate) use text_stats::{
-    ActiveDocWordCount, DocWordStatsCache, DocumentTextStats, MediaBucket, WORDS_PER_MINUTE,
-    WorkspaceStats, format_bytes, format_duration_human, format_grouped, format_status_word_count,
-    format_word_volume, reading_seconds_for_words, scan_workspace_stats,
+    ActiveDocWordCount, DirectoryNoteStats, DocWordStatsCache, DocumentTextStats, MediaBucket,
+    WORDS_PER_MINUTE, WorkspaceStats, format_bytes, format_compact_lines, format_duration_human,
+    format_grouped, format_status_word_count, format_word_volume, reading_seconds_for_words,
+    scan_workspace_stats,
 };

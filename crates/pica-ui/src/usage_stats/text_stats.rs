@@ -175,6 +175,17 @@ pub(crate) struct MediaBucket {
     pub bytes: u64,
 }
 
+/// Aggregated Markdown note volume for one top-level workspace directory
+/// (`name == ""` denotes `.md`/`.markdown` files directly in the workspace root).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct DirectoryNoteStats {
+    pub name: String,
+    pub notes: usize,
+    pub lines: u64,
+    pub words: u64,
+    pub bytes: u64,
+}
+
 /// Complete workspace corpus, media, and disk-usage snapshot.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct WorkspaceStats {
@@ -185,6 +196,7 @@ pub(crate) struct WorkspaceStats {
     pub markdown_chars: u64,
     pub markdown_bytes: u64,
     pub reading_seconds: u64,
+    pub directory_notes: Vec<DirectoryNoteStats>,
     pub images: MediaBucket,
     pub videos: MediaBucket,
     pub audio: MediaBucket,
@@ -239,9 +251,11 @@ pub(crate) fn scan_workspace_stats(root: &Path) -> WorkspaceStats {
         ..WorkspaceStats::default()
     };
     let mut visited = 0_usize;
-    let mut stack: Vec<(PathBuf, bool)> = vec![(root.to_path_buf(), false)];
+    let mut dir_buckets: std::collections::BTreeMap<String, DirectoryNoteStats> =
+        std::collections::BTreeMap::new();
+    let mut stack: Vec<(PathBuf, bool, Option<String>)> = vec![(root.to_path_buf(), false, None)];
 
-    while let Some((dir, inside_git)) = stack.pop() {
+    while let Some((dir, inside_git, top_dir)) = stack.pop() {
         let Ok(entries) = fs::read_dir(&dir) else {
             if dir == root {
                 stats.unavailable = true;
@@ -272,7 +286,7 @@ pub(crate) fn scan_workspace_stats(root: &Path) -> WorkspaceStats {
             let name_str = name.to_string_lossy();
             if ft.is_dir() {
                 if name_str == ".git" {
-                    stack.push((path, true));
+                    stack.push((path, true, None));
                 } else if !inside_git
                     && matches!(name_str.as_ref(), "target" | "node_modules" | ".pica-cache")
                 {
@@ -280,7 +294,8 @@ pub(crate) fn scan_workspace_stats(root: &Path) -> WorkspaceStats {
                     // while still measuring real repository & `.git` footprint cleanly.
                     continue;
                 } else {
-                    stack.push((path, inside_git));
+                    let next_top = top_dir.clone().or_else(|| Some(name_str.into_owned()));
+                    stack.push((path, inside_git, next_top));
                 }
                 continue;
             }
@@ -306,6 +321,15 @@ pub(crate) fn scan_workspace_stats(root: &Path) -> WorkspaceStats {
                 Some("md" | "markdown") => {
                     stats.markdown_files += 1;
                     stats.markdown_bytes = stats.markdown_bytes.saturating_add(len);
+                    let bucket_name = top_dir.as_deref().unwrap_or("");
+                    let bucket = dir_buckets
+                        .entry(bucket_name.to_owned())
+                        .or_insert_with(|| DirectoryNoteStats {
+                            name: bucket_name.to_owned(),
+                            ..DirectoryNoteStats::default()
+                        });
+                    bucket.notes += 1;
+                    bucket.bytes = bucket.bytes.saturating_add(len);
                     if len <= MAX_SCAN_MD_BYTES
                         && let Ok(text) = fs::read_to_string(&path)
                     {
@@ -316,6 +340,8 @@ pub(crate) fn scan_workspace_stats(root: &Path) -> WorkspaceStats {
                             stats.markdown_words.saturating_add(doc.words as u64);
                         stats.markdown_chars =
                             stats.markdown_chars.saturating_add(doc.chars_no_ws as u64);
+                        bucket.lines = bucket.lines.saturating_add(doc.lines as u64);
+                        bucket.words = bucket.words.saturating_add(doc.words as u64);
                     } else {
                         stats.skipped_notes += 1;
                     }
@@ -349,6 +375,13 @@ pub(crate) fn scan_workspace_stats(root: &Path) -> WorkspaceStats {
         }
     }
 
+    stats.directory_notes = dir_buckets.into_values().collect();
+    stats.directory_notes.sort_by(|a, b| {
+        b.lines
+            .cmp(&a.lines)
+            .then_with(|| b.notes.cmp(&a.notes))
+            .then_with(|| a.name.cmp(&b.name))
+    });
     stats.reading_seconds = reading_seconds_for_words(stats.markdown_words);
     stats.media_vault =
         scan_media_vault(root, &WorkspaceConfig::default(), MANAGED_MEDIA_DIR, &[]).ok();
@@ -383,6 +416,20 @@ pub(crate) fn format_grouped(n: u64) -> String {
         out.push(b as char);
     }
     out
+}
+
+/// Formats compact line count for the donut center (`8,420`, `18.4 万`, `184.2k`).
+#[must_use]
+pub(crate) fn format_compact_lines(lines: u64) -> String {
+    if lines < 10_000 {
+        format_grouped(lines)
+    } else if crate::i18n::current_locale() == crate::i18n::SIMPLIFIED_CHINESE {
+        let wan = lines as f64 / 10_000.0;
+        tr_fmt!("stats.dir_lines_wan", n => format!("{wan:.1}"))
+    } else {
+        let k = lines as f64 / 1_000.0;
+        tr_fmt!("stats.dir_lines_wan", n => format!("{k:.1}"))
+    }
 }
 
 /// Formats total word volume (`12.4 万字` in zh-CN when >= 10,000; `124.4k` in en).

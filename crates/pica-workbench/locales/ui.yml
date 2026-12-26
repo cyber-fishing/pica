@@ -5600,6 +5600,27 @@ stats:
   storage_git:
     en: ".git"
     zh-CN: ".git"
+  dir_lines_title:
+    en: "Note lines by directory"
+    zh-CN: "各目录笔记行数分布"
+  dir_root:
+    en: "Root"
+    zh-CN: "根目录"
+  dir_other:
+    en: "Other (%{dirs})"
+    zh-CN: "其他目录 (%{dirs})"
+  dir_total_lines_label:
+    en: "Total lines"
+    zh-CN: "总行数"
+  dir_lines_wan:
+    en: "%{n}k"
+    zh-CN: "%{n} 万"
+  dir_summary:
+    en: "%{dirs} folders · %{lines} lines"
+    zh-CN: "%{dirs} 个目录 · %{lines} 行"
+  dir_slice_tooltip:
+    en: "%{dir} · %{lines} lines (%{pct}%) · %{notes} notes · %{words} words"
+    zh-CN: "%{dir} · %{lines} 行 (%{pct}%) · %{notes} 篇笔记 · %{words} 字"
   short_minute:
     en: "<1m"
     zh-CN: "<1分"

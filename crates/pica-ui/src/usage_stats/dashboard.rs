@@ -350,7 +350,11 @@ fn workspace<S: 'static>(
                         .help(disk_total),
                 ),
         );
-    section.child(counts).child(storage(w, theme))
+    section = section.child(counts).child(storage(w, theme));
+    if let Some(dir_dist) = super::dir_chart::directory_distribution(w, theme) {
+        section = section.child(dir_dist);
+    }
+    section
 }
 
 fn storage(ws: &WorkspaceStats, theme: WorkbenchTheme) -> El {
