@@ -140,6 +140,26 @@ fn limit_truncates() {
 }
 
 #[test]
+fn limit_truncates_parallel() {
+    let (_dir, ws) = workspace();
+    for i in 0..10 {
+        write(ws.root(), &format!("f{i:02}.md"), "x\n");
+    }
+    let mut q = query("x", FindOptions::default());
+    q.limit = 3;
+    let results = ws.search(&q).unwrap();
+    assert_eq!(results.hits.len(), 3);
+    assert!(results.truncated);
+    q.limit = 10;
+    let exact = ws.search(&q).unwrap();
+    assert_eq!(exact.hits.len(), 10);
+    assert!(!exact.truncated);
+    q.limit = 0;
+    let none = ws.search(&q).unwrap();
+    assert!(none.hits.is_empty() && none.truncated);
+}
+
+#[test]
 fn invalid_utf8_files_are_skipped_not_fatal() {
     let (_dir, ws) = workspace();
     write(ws.root(), "bad.md", [b'x', 0xff, 0xfe]);

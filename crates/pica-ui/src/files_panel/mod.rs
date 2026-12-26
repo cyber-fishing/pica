@@ -448,6 +448,19 @@ impl SiteMarks {
             error,
         }
     }
+
+    fn reload_config(&mut self, session: &WorkspaceSession) {
+        match session.site_visibility() {
+            Ok(list) => {
+                self.list = list;
+                self.error = None;
+            }
+            Err(error) => {
+                self.list = SiteVisibility::default();
+                self.error = Some(error.to_string());
+            }
+        }
+    }
 }
 
 // ── Lazy flattened tree model ────────────────────────────────────────────────

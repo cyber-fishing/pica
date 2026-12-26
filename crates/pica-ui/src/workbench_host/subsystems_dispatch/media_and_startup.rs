@@ -478,24 +478,49 @@ pub(crate) fn on_app_ready(state: &mut WorkbenchState, tx: &mut Tx) {
             )
         })
         .unwrap_or((false, None, false));
+    let will_restore = !has_open_tab
+        && pending
+            .as_ref()
+            .is_some_and(|s| capped_session_tabs(s).iter().any(|tabs| !tabs.is_empty()));
     if is_workspace_mode {
         state.with_window_ctx(key, |ctx| {
-            if ctx.isolated {
-                ctx.window.sub.feishu.reload_links(ctx.workspace);
-            } else {
-                ctx.window.sub.feishu.reload_links_async(ctx.workspace);
+            if ctx
+                .window
+                .settings_panel
+                .applied_settings()
+                .plugins
+                .enabled(plugin_ids::FEISHU)
+            {
+                if ctx.isolated {
+                    ctx.window.sub.feishu.reload_links(ctx.workspace);
+                } else {
+                    ctx.window.sub.feishu.reload_links_async(ctx.workspace);
+                }
             }
             if !ctx.isolated {
                 ctx.window.sub.workspace_stats.queue_startup_gc();
             }
         });
-        schedule_empty_stage_recent_notes(state, key);
+        if !has_open_tab && !will_restore {
+            schedule_empty_stage_recent_notes(state, key);
+        }
     }
     if !has_open_tab && let Some(session) = pending {
         if !state.isolated && !rune::is_headless() {
             start_async_session_restore(state, key, session, tx);
         } else {
             restore_session_state(state, key, &session, tx);
+            let still_empty = state
+                .with_window(key, |w| {
+                    w.sub.pending_open.is_none()
+                        && w.pane.tabs().active().is_none()
+                        && w.sub.pdf_tabs.is_empty()
+                        && w.sub.resource_tabs.is_empty()
+                })
+                .unwrap_or(false);
+            if is_workspace_mode && still_empty {
+                schedule_empty_stage_recent_notes(state, key);
+            }
         }
     }
     state.with_window_ctx(key, |ctx| {

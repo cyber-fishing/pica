@@ -460,3 +460,68 @@ fn headless_runtime_renders_virtual_tree_context_menu_drop_files_and_reveal_path
     assert_eq!(reqs[0].action, PathAction::Reveal);
     assert_eq!(reqs[0].path, real_a);
 }
+
+#[test]
+fn refresh_changes_preserves_untouched_site_front_matter_and_reloads_config_only_when_touched() {
+    let (dir, session) = seeded_workspace();
+    std::fs::write(dir.path().join(SITE_CONFIG_FILE), "hidden = []\n").expect("site config");
+    std::fs::write(
+        dir.path().join("notes/hidden-note.md"),
+        "---\npublish: false\n---\n\n# Hidden\n",
+    )
+    .expect("hidden note");
+    std::fs::write(dir.path().join("notes/other.md"), "# Other\n").expect("other note");
+    let mut panel = FilesPanel::new(&session, true);
+    let hidden_path = session
+        .resolve("notes/hidden-note.md")
+        .expect("hidden path");
+    let other_path = session.resolve("notes/other.md").expect("other path");
+    let a_path = session.resolve("a.md").expect("a path");
+    assert_eq!(
+        panel.compute_site_reason(&session, &hidden_path, EntryKind::Markdown),
+        Some(SiteReason::FrontMatter)
+    );
+    assert_eq!(
+        panel.compute_site_reason(&session, &other_path, EntryKind::Markdown),
+        None
+    );
+    assert_eq!(panel.site.front_matter.get(&hidden_path), Some(&true));
+    assert_eq!(panel.site.front_matter.get(&other_path), Some(&false));
+
+    // Unrelated file save evicts only `a.md`, preserving `hidden_path` and `other_path`.
+    let unrelated = pica_workspace::FileChanges::Paths(std::iter::once(a_path.clone()).collect());
+    panel.refresh_changes(&unrelated, &session);
+    assert_eq!(panel.site.front_matter.get(&hidden_path), Some(&true));
+    assert_eq!(panel.site.front_matter.get(&other_path), Some(&false));
+
+    // Touching `notes/other.md` evicts only `notes/other.md` while keeping `hidden_path`.
+    let touch_other =
+        pica_workspace::FileChanges::Paths(std::iter::once(other_path.clone()).collect());
+    panel.refresh_changes(&touch_other, &session);
+    assert_eq!(panel.site.front_matter.get(&hidden_path), Some(&true));
+    // Note: `rebuild_row_hidden` only caches expanded rows; verify eviction directly via helper.
+    panel.site.front_matter.insert(other_path.clone(), true);
+    panel.refresh_site_marks_for_changes(&touch_other, &session);
+    assert_eq!(panel.site.front_matter.get(&hidden_path), Some(&true));
+    assert!(!panel.site.front_matter.contains_key(&other_path));
+
+    // Touching `.pica-site.toml` reloads config while keeping cached front_matter.
+    std::fs::write(dir.path().join(SITE_CONFIG_FILE), "hidden = [\"a.md\"]\n")
+        .expect("updated config");
+    let cfg_path = session.resolve(SITE_CONFIG_FILE).expect("cfg path");
+    let touch_cfg = pica_workspace::FileChanges::Paths(std::iter::once(cfg_path).collect());
+    panel.refresh_changes(&touch_cfg, &session);
+    assert_eq!(panel.site.front_matter.get(&hidden_path), Some(&true));
+    assert!(panel.site.list.is_hidden("a.md"));
+
+    // Directory change evicts descendants; Rescan clears everything.
+    let notes_dir = session.resolve("notes").expect("notes dir");
+    panel.refresh_site_marks_for_changes(
+        &pica_workspace::FileChanges::Paths(std::iter::once(notes_dir).collect()),
+        &session,
+    );
+    assert!(!panel.site.front_matter.contains_key(&hidden_path));
+    panel.site.front_matter.insert(a_path.clone(), true);
+    panel.refresh_site_marks_for_changes(&pica_workspace::FileChanges::Rescan, &session);
+    assert!(panel.site.front_matter.is_empty());
+}

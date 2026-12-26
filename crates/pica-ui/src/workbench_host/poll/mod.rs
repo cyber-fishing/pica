@@ -621,9 +621,12 @@ pub(super) fn apply_deferred_transitions_and_actions(
             state.app.github.teardown();
         }
         for window in state.windows.values_mut() {
-            window
-                .sub
-                .apply_plugin_transition(&transition, &applied, &mut state.workspace);
+            window.sub.apply_plugin_transition(
+                &transition,
+                &applied,
+                &mut state.workspace,
+                state.isolated,
+            );
         }
     }
 

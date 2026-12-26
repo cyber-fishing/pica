@@ -13,7 +13,21 @@ use pica_mcp::{
 
 use crate::tasks::TaskActor;
 
-use super::risk::normalize_workspace_path;
+/// Normalizes a workspace-relative path for deterministic classification and sorting.
+///
+/// Converts backslashes to `/`, strips leading `./` or `/`, and collapses empty segments.
+#[must_use]
+pub fn normalize_workspace_path(raw: &str) -> String {
+    let trimmed = raw.trim().replace('\\', "/");
+    let mut parts = Vec::new();
+    for segment in trimmed.split('/') {
+        if segment.is_empty() || segment == "." {
+            continue;
+        }
+        parts.push(segment);
+    }
+    parts.join("/")
+}
 
 /// Maximum UTF-8 scalar count retained for a custom agent display name.
 const MAX_DISPLAY_NAME_CHARS: usize = 64;

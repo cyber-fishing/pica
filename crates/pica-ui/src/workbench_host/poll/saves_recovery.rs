@@ -601,6 +601,18 @@ pub(super) fn poll_session_restore_and_flush(
                 skip_paths.insert(failed_path);
             }
             restore_session_state_skipping(state, window_key, &prepared.session, &skip_paths, tx);
+            let still_empty = state
+                .with_window(window_key, |w| {
+                    w.sub.session_mode.is_workspace()
+                        && w.sub.pending_open.is_none()
+                        && w.pane.tabs().active().is_none()
+                        && w.sub.pdf_tabs.is_empty()
+                        && w.sub.resource_tabs.is_empty()
+                })
+                .unwrap_or(false);
+            if still_empty {
+                crate::workbench_host::schedule_empty_stage_recent_notes(state, window_key);
+            }
             sync_window_title(state, window_key, tx);
             tx.instant();
         }

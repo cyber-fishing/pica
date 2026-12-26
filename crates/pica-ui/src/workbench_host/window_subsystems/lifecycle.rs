@@ -450,6 +450,7 @@ impl WindowSubsystems {
         transition: &PluginTransition,
         settings: &Settings,
         workspace: &mut LiveWorkspace,
+        isolated: bool,
     ) {
         for &plugin_id in &transition.disabled {
             self.tasks.retire_plugin(plugin_id);
@@ -466,6 +467,12 @@ impl WindowSubsystems {
         }
         if transition.is_disabled(plugin_ids::FEISHU) {
             self.feishu.disable_plugin();
+        } else if transition.is_enabled(plugin_ids::FEISHU) {
+            if isolated {
+                self.feishu.reload_links(workspace);
+            } else {
+                self.feishu.reload_links_async(workspace);
+            }
         }
         self.files_panel.sync_from_session(
             workspace,

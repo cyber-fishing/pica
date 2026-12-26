@@ -1,9 +1,6 @@
 //! End-to-end UI tests for Issue `#505`:
 //! - Named Agent attribution (`Claude Code`, `Codex`) in inline review & Task Center
 //! - Multi-agent collision warning banners in document & review headers
-//! - Risk-first review queue sorting with High / Medium risk badges
-//! - Revision-pinned verdicts auto-invalidating after a 1-byte edit
-//! - Scroll-proven viewport-read coverage via `diff_ui` + `ViewportReadTracker`
 //! - `#425` Artifact desktop history, virtualized diff, monotonic restore, and re-review queuing
 //! - Status bar Agent/MCP Read-Only safety switch blocking writes while allowing reads
 //! - Bilingual EN/ZH + Light/Dark + Narrow `layout_audit` (0 violations).
