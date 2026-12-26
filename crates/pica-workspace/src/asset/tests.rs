@@ -1448,6 +1448,7 @@ fn gc_skips_mid_run_modified_orphan_and_compacts_trashed_entries_issue_626() {
     let mutated = png(2, 2, [99, 88, 77, 255]);
 
     let root_path = root.path().to_path_buf();
+    let first_real = std::fs::canonicalize(root.path().join(&first)).unwrap();
     let report = vault::gc_with_trash(
         root.path(),
         session.config(),
@@ -1457,7 +1458,7 @@ fn gc_skips_mid_run_modified_orphan_and_compacts_trashed_entries_issue_626() {
         false,
         |target| {
             std::fs::remove_file(target)?;
-            if target == root_path.join(&first) {
+            if target == first_real {
                 std::fs::write(root_path.join(&second), &mutated)?;
             }
             Ok(())
@@ -1489,7 +1490,7 @@ fn gc_trash_error_still_compacts_already_trashed_ledger_entries_issue_626() {
     paths.sort();
     let first = paths[0].clone();
     let second = paths[1].clone();
-    let root_path = root.path().to_path_buf();
+    let first_real = std::fs::canonicalize(root.path().join(&first)).unwrap();
 
     let result = vault::gc_with_trash(
         root.path(),
@@ -1499,7 +1500,7 @@ fn gc_trash_error_still_compacts_already_trashed_ledger_entries_issue_626() {
         0,
         false,
         |target| {
-            if target == root_path.join(&first) {
+            if target == first_real {
                 std::fs::remove_file(target)
             } else {
                 Err(std::io::Error::other("no system trash"))

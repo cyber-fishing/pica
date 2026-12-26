@@ -125,7 +125,10 @@ pub(in crate::asset) fn gc_with_trash(
                     sandbox::check_real(&root, &target_wp, Path::new(target_wp.as_str())).ok()?;
                 // Never permanently unlink on a failed Trash operation. A moved,
                 // symlinked, or concurrently modified file must survive this GC pass.
-                if real != root.join(target_wp.as_str())
+                let expected = target_wp
+                    .components()
+                    .fold(root.clone(), |acc, part| acc.join(part));
+                if real != expected
                     || !real.starts_with(&vault_abs)
                     || !real.is_file()
                     || !hash_file_sha256(&real).is_ok_and(|digest| {
@@ -161,7 +164,12 @@ pub(in crate::asset) fn gc_with_trash(
         let (mut ledger, check) = AssetLedger::load_for_update(&vault_abs)?;
         ledger.entries.retain(|id, entry| {
             (!removed_ids.contains(id) && !removed_paths_set.contains(&entry.relative_path))
-                || root.join(&entry.relative_path).try_exists().unwrap_or(true)
+                || entry
+                    .relative_path
+                    .split('/')
+                    .fold(root.clone(), |acc, part| acc.join(part))
+                    .try_exists()
+                    .unwrap_or(true)
         });
         check.save(&ledger)?;
     }
