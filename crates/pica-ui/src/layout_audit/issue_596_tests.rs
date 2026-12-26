@@ -560,3 +560,69 @@ fn h7_and_h8_catch_planted_duplicate_actions_fake_buttons_and_card_overflow() {
     assert_eq!(fired, vec![StatusAction::CompareConflict]);
     let _ = ResultAction::OpenReview;
 }
+
+#[test]
+fn long_breadcrumb_and_long_save_error_never_overlap_across_widths() {
+    let _locale = crate::i18n::with_test_locale(crate::i18n::SIMPLIFIED_CHINESE);
+    let rel = "60-科研/01-在研项目/01-面孔时空表征几何/00_big_picture/00-研究总纲与BigPicture.md";
+    for (size, tag) in [
+        ((1280.0, 820.0), "long-crumb-save-error-1280"),
+        ((900.0, 820.0), "long-crumb-save-error-900"),
+    ] {
+        let mut rt = TestWorkbench::new()
+            .unwatched()
+            .with_file(rel, "# 00 研究总纲与 Big Picture\n\nBody.\n")
+            .open_markdown(rel)
+            .live()
+            .boot_strict(size, true);
+        let doc_id = rt.active_doc();
+        rt.with_tx(|s, _| {
+            s.windows
+                .get_mut(MAIN_WINDOW_KEY)
+                .unwrap()
+                .sub
+                .save_errors
+                .insert(doc_id, format!("not found: {rel}"));
+        });
+        rt.settle();
+        assert!(rt.has_key("location-save-failed"));
+        assert!(rt.has_key("location-retry-save"));
+        audit_runtime(&rt).assert_clean(tag);
+    }
+}
+
+#[test]
+fn missing_on_disk_conflict_banner_replaces_top_error_and_omits_compare_and_load() {
+    let _locale = crate::i18n::with_test_locale(crate::i18n::SIMPLIFIED_CHINESE);
+    let rel = "60-科研/01-在研项目/01-面孔时空表征几何/00_big_picture/00-研究总纲与BigPicture.md";
+    let mut rt = TestWorkbench::new()
+        .unwatched()
+        .with_file(rel, "# 00 研究总纲与 Big Picture\n\nBody.\n")
+        .open_markdown(rel)
+        .live()
+        .boot_strict((1280.0, 820.0), true);
+    let doc_id = rt.active_doc();
+    let abs = rt.state.workspace.root().join(rel);
+    std::fs::remove_file(&abs).unwrap();
+
+    rt.with_tx(|s, tx| {
+        crate::workbench_host::reconcile_open_documents(s, MAIN_WINDOW_KEY, tx);
+    });
+    rt.settle();
+
+    assert!(rt.main_win().sub.missing_on_disk_docs.contains(&doc_id));
+    assert!(rt.has_key("disk-conflict-banner"));
+    assert!(rt.has_key("disk-conflict-save-as"));
+    assert!(rt.has_key("disk-conflict-hide"));
+    assert!(!rt.has_key("disk-conflict-compare"));
+    assert!(!rt.has_key("disk-conflict-load-disk"));
+    assert!(!rt.has_key("location-save-failed"));
+    assert!(!rt.has_key("location-retry-save"));
+    let expected_msg =
+        crate::i18n::tr_fmt!("shell.disk_missing", name => "00-研究总纲与BigPicture.md");
+    assert!(
+        rt.has_text(&expected_msg),
+        "missing expected copy: {expected_msg:?}"
+    );
+    audit_runtime(&rt).assert_clean("missing-on-disk-conflict-banner-1280");
+}

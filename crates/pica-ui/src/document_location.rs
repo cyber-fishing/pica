@@ -127,7 +127,13 @@ pub(crate) fn view_with_projection<S: 'static>(
 ) -> El {
     let compact = props.pane_width < COMPACT_WIDTH;
     let pfx = &props.key_prefix;
-    let mut left = row().items_center().gap(6.0).min_w(0.0).grow(1.0).shrink();
+    let mut left = row()
+        .items_center()
+        .gap(6.0)
+        .min_w(0.0)
+        .grow(1.0)
+        .shrink()
+        .clip_rounded(0.0);
 
     if let Some(label) = return_label(props) {
         let cb = on_action.clone();
@@ -189,6 +195,8 @@ pub(crate) fn view_with_projection<S: 'static>(
                     .px(5.0)
                     .py(2.0)
                     .radius(4.0)
+                    .min_w(0.0)
+                    .shrink()
                     .on_press(move |s: &mut S, tx: &mut Tx| {
                         cb(s, LocationAction::OpenFolder(String::new()), tx);
                     })
@@ -196,6 +204,8 @@ pub(crate) fn view_with_projection<S: 'static>(
                         text(&props.workspace_name)
                             .font(theme.detail)
                             .color(theme.muted)
+                            .min_w(0.0)
+                            .truncate()
                             .a11y_hidden(),
                     ),
                 );
@@ -213,6 +223,7 @@ pub(crate) fn view_with_projection<S: 'static>(
                             text("/")
                                 .font(theme.detail)
                                 .color(slash_color)
+                                .shrink_by(0.0)
                                 .a11y_hidden(),
                         )
                         .child(
@@ -220,6 +231,8 @@ pub(crate) fn view_with_projection<S: 'static>(
                                 .px(5.0)
                                 .py(2.0)
                                 .radius(4.0)
+                                .min_w(0.0)
+                                .shrink()
                                 .on_press(move |s: &mut S, tx: &mut Tx| {
                                     cb(s, LocationAction::OpenFolder(folder_path.clone()), tx);
                                 })
@@ -227,6 +240,8 @@ pub(crate) fn view_with_projection<S: 'static>(
                                     text(*segment)
                                         .font(theme.detail)
                                         .color(theme.muted)
+                                        .min_w(0.0)
+                                        .truncate()
                                         .a11y_hidden(),
                                 ),
                         );
@@ -235,6 +250,7 @@ pub(crate) fn view_with_projection<S: 'static>(
                     text("/")
                         .font(theme.detail)
                         .color(slash_color)
+                        .shrink_by(0.0)
                         .a11y_hidden(),
                 );
             }
@@ -396,6 +412,7 @@ pub(crate) fn view_with_projection<S: 'static>(
         right = right.child(save_indicator_view(
             pfx,
             save_state,
+            compact,
             theme,
             on_action.clone(),
         ));
@@ -460,6 +477,7 @@ fn return_label(props: &LocationBarProps) -> Option<String> {
 fn save_indicator_view<S: 'static>(
     pfx: &str,
     state: &DocumentSaveState,
+    compact: bool,
     theme: WorkbenchTheme,
     on_action: impl Fn(&mut S, LocationAction, &mut Tx) + Clone + 'static,
 ) -> El {
@@ -467,23 +485,30 @@ fn save_indicator_view<S: 'static>(
         DocumentSaveState::Saved | DocumentSaveState::Unsaved | DocumentSaveState::Saving => el(),
         DocumentSaveState::Failed(reason) => row()
             .key(format!("{pfx}location-save-failed"))
+            .min_w(0.0)
             .items_center()
             .gap(6.0)
             .child(
                 text(reason.as_str())
                     .font(theme.detail)
                     .color(theme.error)
-                    .truncate(),
+                    .max_w(if compact { 120.0 } else { 220.0 })
+                    .min_w(0.0)
+                    .truncate()
+                    .help(reason.clone()),
             )
-            .child(action_chip_tx(
-                format!("{pfx}location-retry-save"),
-                tr("save_state.retry_save"),
-                Tone::Danger,
-                false,
-                false,
-                theme,
-                move |s: &mut S, tx| on_action(s, LocationAction::RetrySave, tx),
-            )),
+            .child(
+                action_chip_tx(
+                    format!("{pfx}location-retry-save"),
+                    tr("save_state.retry_save"),
+                    Tone::Danger,
+                    false,
+                    false,
+                    theme,
+                    move |s: &mut S, tx| on_action(s, LocationAction::RetrySave, tx),
+                )
+                .shrink_by(0.0),
+            ),
         DocumentSaveState::Conflict => row()
             .key(format!("{pfx}location-save-conflict"))
             .items_center()

@@ -1683,6 +1683,9 @@ shell:
   disk_conflict:
     en: "%{name} changed on disk. Your unsaved edits were kept."
     zh-CN: "%{name} 在磁盘上已被修改。你未保存的编辑已保留。"
+  disk_missing:
+    en: "%{name} is no longer on disk (it may have been moved or deleted). Your edits are kept in memory."
+    zh-CN: "%{name} 在磁盘上已不存在（可能已被移动或删除）。你内存中的编辑已保留。"
   load_disk:
     en: "Load Disk"
     zh-CN: "加载磁盘版本"

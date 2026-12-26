@@ -255,6 +255,8 @@ pub(crate) struct WindowSubsystems {
     pub(crate) discard_recovery_confirm: Option<RecoveryEntry>,
     /// Documents whose top Disk Conflict banner was explicitly hidden by the user.
     pub(crate) hidden_conflict_docs: BTreeSet<DocumentId>,
+    /// Open documents whose backing path is currently missing on disk (moved or deleted).
+    pub(crate) missing_on_disk_docs: BTreeSet<DocumentId>,
     /// Multi-agent collision banner dismissal, toast dedup, and real-time expiry tracking (#535).
     pub(crate) collision_ui: CollisionUiState,
     /// Last watcher degradation reason surfaced to Notification Center / Toast.

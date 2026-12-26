@@ -418,6 +418,7 @@ pub(crate) fn notify_windows_doc_reloaded(
             window.sub.autosave.clear_failure(doc_id);
         }
         window.sub.hidden_conflict_docs.remove(&doc_id);
+        window.sub.missing_on_disk_docs.remove(&doc_id);
         if let Some(live) = live_mermaid.as_ref() {
             window.sub.mermaid_zoom.prune_document_offsets(doc_id, live);
         }

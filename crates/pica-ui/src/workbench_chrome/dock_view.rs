@@ -293,18 +293,21 @@ pub(super) fn render_surface(
             let conflict_banner_visible = is_focused
                 && window.sub.autosave.is_conflicted(doc_id)
                 && !window.sub.hidden_conflict_docs.contains(&doc_id);
-            let save_state =
-                if window.sub.autosave.is_conflicted(doc_id) && !conflict_banner_visible {
-                    Some(DocumentSaveState::Conflict)
-                } else if state.app.save_flow.is_saving(doc_id) {
-                    Some(DocumentSaveState::Saving)
-                } else if let Some(err) = window.sub.save_errors.get(&doc_id) {
-                    Some(DocumentSaveState::Failed(err.clone()))
-                } else if window_view.document_is_dirty(doc_id).unwrap_or(false) {
-                    Some(DocumentSaveState::Unsaved)
+            let save_state = if window.sub.autosave.is_conflicted(doc_id) {
+                if conflict_banner_visible {
+                    None
                 } else {
-                    Some(DocumentSaveState::Saved)
-                };
+                    Some(DocumentSaveState::Conflict)
+                }
+            } else if state.app.save_flow.is_saving(doc_id) {
+                Some(DocumentSaveState::Saving)
+            } else if let Some(err) = window.sub.save_errors.get(&doc_id) {
+                Some(DocumentSaveState::Failed(err.clone()))
+            } else if window_view.document_is_dirty(doc_id).unwrap_or(false) {
+                Some(DocumentSaveState::Unsaved)
+            } else {
+                Some(DocumentSaveState::Saved)
+            };
             let is_md = window_view
                 .document_path(doc_id)
                 .is_some_and(|p| p.is_markdown());
@@ -526,8 +529,72 @@ pub(super) fn disk_conflict_banner_view(
         .document_path(doc_id)
         .map_or("Document", |p| p.file_name());
     let saving = window.sub.recovery.backing_up(doc_id);
-    let msg = crate::i18n::tr_fmt!("shell.disk_conflict", name => name);
+    let missing_on_disk = window.sub.missing_on_disk_docs.contains(&doc_id);
+    let msg = crate::i18n::tr_fmt!(
+        if missing_on_disk {
+            "shell.disk_missing"
+        } else {
+            "shell.disk_conflict"
+        },
+        name => name
+    );
     let kit = theme.kit();
+
+    let mut actions = row()
+        .shrink()
+        .min_w(0.0)
+        .flex_wrap()
+        .gap(6.0)
+        .items_center();
+    if !missing_on_disk {
+        actions = actions
+            .child(
+                Button::new(tr("save_state.compare_versions"))
+                    .variant(ButtonVariant::Submit)
+                    .on_press(wk.on_state(move |s, k| {
+                        crate::workbench_host::open_disk_comparison_for(s, k, doc_id);
+                    }))
+                    .build(&kit)
+                    .key(format!("{key_prefix}disk-conflict-compare")),
+            )
+            .child(
+                Button::new(tr(if saving {
+                    "recovery.busy"
+                } else {
+                    "shell.load_disk"
+                }))
+                .disabled(saving)
+                .variant(ButtonVariant::Neutral)
+                .on_press(wk.on_tx(move |s, k, tx| {
+                    crate::workbench_host::load_disk_for_conflict(s, k, doc_id, tx);
+                }))
+                .build(&kit)
+                .key(format!("{key_prefix}disk-conflict-load-disk")),
+            );
+    }
+    actions = actions
+        .child(
+            Button::new(tr("shell.save_as"))
+                .variant(if missing_on_disk {
+                    ButtonVariant::Submit
+                } else {
+                    ButtonVariant::Outline
+                })
+                .on_press(wk.on_tx(move |s, k, tx| {
+                    crate::workbench_host::open_save_as_dialog(s, k, Some(doc_id), tx);
+                }))
+                .build(&kit)
+                .key(format!("{key_prefix}disk-conflict-save-as")),
+        )
+        .child(
+            Button::new(tr("shell.hide_conflict_notice"))
+                .variant(ButtonVariant::Ghost)
+                .on_press(wk.on_state(move |s, k| {
+                    crate::workbench_host::hide_conflict_banner(s, k, doc_id);
+                }))
+                .build(&kit)
+                .key(format!("{key_prefix}disk-conflict-hide")),
+        );
 
     let (_, warn_bg) = theme.callout_colors(crate::theme::CalloutFamily::Warning);
     row()
@@ -558,55 +625,7 @@ pub(super) fn disk_conflict_banner_view(
                         .truncate(),
                 ),
         )
-        .child(
-            row()
-                .shrink()
-                .min_w(0.0)
-                .flex_wrap()
-                .gap(6.0)
-                .items_center()
-                .child(
-                    Button::new(tr("save_state.compare_versions"))
-                        .variant(ButtonVariant::Submit)
-                        .on_press(wk.on_state(move |s, k| {
-                            crate::workbench_host::open_disk_comparison_for(s, k, doc_id);
-                        }))
-                        .build(&kit)
-                        .key(format!("{key_prefix}disk-conflict-compare")),
-                )
-                .child(
-                    Button::new(tr(if saving {
-                        "recovery.busy"
-                    } else {
-                        "shell.load_disk"
-                    }))
-                    .disabled(saving)
-                    .variant(ButtonVariant::Neutral)
-                    .on_press(wk.on_tx(move |s, k, tx| {
-                        crate::workbench_host::load_disk_for_conflict(s, k, doc_id, tx);
-                    }))
-                    .build(&kit)
-                    .key(format!("{key_prefix}disk-conflict-load-disk")),
-                )
-                .child(
-                    Button::new(tr("shell.save_as"))
-                        .variant(ButtonVariant::Outline)
-                        .on_press(wk.on_tx(move |s, k, tx| {
-                            crate::workbench_host::open_save_as_dialog(s, k, Some(doc_id), tx);
-                        }))
-                        .build(&kit)
-                        .key(format!("{key_prefix}disk-conflict-save-as")),
-                )
-                .child(
-                    Button::new(tr("shell.hide_conflict_notice"))
-                        .variant(ButtonVariant::Ghost)
-                        .on_press(wk.on_state(move |s, k| {
-                            crate::workbench_host::hide_conflict_banner(s, k, doc_id);
-                        }))
-                        .build(&kit)
-                        .key(format!("{key_prefix}disk-conflict-hide")),
-                ),
-        )
+        .child(actions)
 }
 
 /// Builds the Backup & Sync Settings card dynamically when the official

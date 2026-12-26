@@ -33,6 +33,7 @@ pub(super) fn handle_save_outcome(
         ctx.window.sub.autosave.clear_failure(doc_id);
         ctx.window.sub.save_errors.remove(&doc_id);
         ctx.window.sub.hidden_conflict_docs.remove(&doc_id);
+        ctx.window.sub.missing_on_disk_docs.remove(&doc_id);
     }
     if g4_res.effects.contains(&G4Effect::MarkDiskConflict) {
         ctx.window.sub.autosave.mark_conflict(doc_id);

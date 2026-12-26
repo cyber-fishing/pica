@@ -103,6 +103,7 @@ pub(crate) fn request_dirty_guarded_action(
                 w.sub.autosave.clear_failure(done.document);
                 w.sub.save_errors.remove(&done.document);
                 w.sub.hidden_conflict_docs.remove(&done.document);
+                w.sub.missing_on_disk_docs.remove(&done.document);
                 if let Some(ref rel) = rel {
                     w.sub.recovery.discard(state.workspace.root(), rel);
                 }
@@ -192,6 +193,7 @@ pub(crate) fn resolve_unsaved_prompt(
                             w.sub.autosave.clear_conflict(*doc_id);
                             w.sub.autosave.clear_failure(*doc_id);
                             w.sub.hidden_conflict_docs.remove(doc_id);
+                            w.sub.missing_on_disk_docs.remove(doc_id);
                             if let Some(ref rel) = rel {
                                 w.sub.recovery.discard(state.workspace.root(), rel);
                             }
@@ -538,6 +540,7 @@ pub(in crate::workbench_host) fn release_document(
         state.with_window_ctx(window_key, |ctx| {
             ctx.window.sub.autosave.clear_conflict(id);
             ctx.window.sub.hidden_conflict_docs.remove(&id);
+            ctx.window.sub.missing_on_disk_docs.remove(&id);
             for pane in ctx.window.sub.dock.panes.values_mut() {
                 pane.close_tab(&PaneTab::Document(id));
             }

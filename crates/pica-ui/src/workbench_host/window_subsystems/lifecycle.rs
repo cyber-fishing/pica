@@ -259,6 +259,7 @@ impl WindowSubsystems {
             unsaved_prompt: None,
             discard_recovery_confirm: None,
             hidden_conflict_docs: BTreeSet::new(),
+            missing_on_disk_docs: BTreeSet::new(),
             collision_ui: CollisionUiState::default(),
             watch_degraded_reported: None,
             pending_frame_save: None,
