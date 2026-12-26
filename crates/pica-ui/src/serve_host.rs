@@ -5,7 +5,7 @@
 //! / Windows loopback TCP), and local loopback HTTP `/v1/*` + `/v1/events` SSE
 //! server (`desktop.http.json`) WITHOUT ever initializing AppKit, Rune, or GPU.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,16 +18,11 @@ use pica_ipc::{
     IpcClient, LocalHttpServer, PendingConnection, Request, Response, SingleInstance, SseEvent,
     TokenScope, redact_sensitive_json, required_scope_for_command,
 };
-use pica_mcp::{McpServer, ParsedSearchDoc, ServerConfig, WriteMode, search_structured_in_memory};
-use pica_workspace::{
-    DiskState, FileChanges, WorkspaceConfig, WorkspaceIndex, WorkspacePath, WorkspaceSession,
-};
+use pica_mcp::{WarmWorkspace, WarmWorkspaceEvent};
 use serde_json::{Value, json};
 
 use crate::ipc_mcp_host::stop_standalone_daemon_best_effort;
 
-const MAX_WARM_DOCS: usize = 512;
-const MAX_WARM_BYTES: usize = 64 << 20;
 const MAX_SERVE_EVENTS: usize = 256;
 
 fn canonical_dir(path: &Path) -> PathBuf {
@@ -437,7 +432,11 @@ impl ServeHostState {
             .map(|p| p.display().to_string())
             .collect();
         ws_list.sort();
-        let cached_documents: usize = self.workspaces.values().map(|w| w.cached_docs.len()).sum();
+        let cached_documents: usize = self
+            .workspaces
+            .values()
+            .map(|w| w.inner.cached_docs_len())
+            .sum();
         let primary_ws = self
             .default_workspace
             .as_ref()
@@ -584,83 +583,24 @@ struct ServeEvent {
 }
 
 struct WarmServeWorkspace {
-    root: PathBuf,
-    mcp: McpServer,
-    index: WorkspaceIndex,
-    cached_docs: BTreeMap<WorkspacePath, ParsedSearchDoc>,
-    cached_bytes: usize,
+    inner: WarmWorkspace,
     events: VecDeque<ServeEvent>,
     latest_seq: u64,
 }
 
 impl WarmServeWorkspace {
     fn open(root: PathBuf) -> Result<Self, pica_workspace::WorkspaceError> {
-        let session = WorkspaceSession::open(&root, WorkspaceConfig::default())?;
-        let index = session.workspace_index();
-        let mcp = McpServer::new(
-            session,
-            ServerConfig {
-                mode: WriteMode::AutoApply,
-                max_cached_documents: MAX_WARM_DOCS,
-                ..ServerConfig::default()
-            },
-        );
-        let mut warm = Self {
-            root,
-            mcp,
-            index,
-            cached_docs: BTreeMap::new(),
-            cached_bytes: 0,
+        Ok(Self {
+            inner: WarmWorkspace::open(root)?,
             events: VecDeque::new(),
             latest_seq: 0,
-        };
-        warm.populate_all_docs();
-        Ok(warm)
+        })
     }
 
-    fn populate_all_docs(&mut self) {
-        self.cached_docs.clear();
-        self.cached_bytes = 0;
-        let paths: Vec<WorkspacePath> = self.index.documents().map(|d| d.path().clone()).collect();
-        for path in paths {
-            if self.cached_docs.len() >= MAX_WARM_DOCS || self.cached_bytes >= MAX_WARM_BYTES {
-                break;
-            }
-            self.refresh_cached_doc(&path);
+    fn emit_events(&mut self, events: Vec<WarmWorkspaceEvent>, broadcaster: &EventBroadcaster) {
+        for ev in events {
+            self.push_event(ev.name, ev.payload, broadcaster);
         }
-    }
-
-    fn refresh_cached_doc(&mut self, path: &WorkspacePath) {
-        let existing = self.mcp.workspace().find_open(path);
-        let opened = match self.mcp.workspace_mut().open_document(path) {
-            Ok(id) => match self.mcp.workspace_mut().reconcile_with_disk(id) {
-                Ok(DiskState::Unchanged | DiskState::Diverged) => Some(id),
-                Ok(DiskState::Reloaded(fresh)) => Some(fresh),
-                Err(_) => {
-                    let _ = self.mcp.workspace_mut().close_document(id);
-                    None
-                }
-            },
-            Err(_) => {
-                if let Some(id) = existing {
-                    let _ = self.mcp.workspace_mut().close_document(id);
-                }
-                None
-            }
-        };
-        let Some(doc) = opened.and_then(|id| self.mcp.workspace().document(id)) else {
-            if let Some(old) = self.cached_docs.remove(path) {
-                self.cached_bytes = self.cached_bytes.saturating_sub(old.rope.len());
-            }
-            return;
-        };
-        let parsed = ParsedSearchDoc::from_parts(doc.text().clone(), doc.syntax().clone());
-        let bytes = parsed.rope.len();
-        if let Some(old) = self.cached_docs.remove(path) {
-            self.cached_bytes = self.cached_bytes.saturating_sub(old.rope.len());
-        }
-        self.cached_bytes = self.cached_bytes.saturating_add(bytes);
-        self.cached_docs.insert(path.clone(), parsed);
     }
 
     fn push_event(&mut self, event_name: &str, extra: Value, broadcaster: &EventBroadcaster) {
@@ -674,7 +614,7 @@ impl WarmServeWorkspace {
             "event": event_name,
             "source": "serve",
             "timestamp_ms": ts,
-            "workspace": self.root.display().to_string(),
+            "workspace": self.inner.root().display().to_string(),
         });
         if let (Some(obj), Some(map)) = (payload.as_object_mut(), clean_extra.as_object()) {
             obj.extend(map.iter().map(|(k, v)| (k.clone(), v.clone())));
@@ -692,137 +632,24 @@ impl WarmServeWorkspace {
     }
 
     fn sync_file_events(&mut self, broadcaster: &EventBroadcaster) {
-        let update = self.mcp.workspace_mut().poll_file_events();
-        match update.changes {
-            FileChanges::None => {}
-            FileChanges::Rescan => {
-                let snapshot = self.mcp.workspace().snapshot();
-                self.index = snapshot.index();
-                self.populate_all_docs();
-                self.push_event("workspace_rescan", json!({}), broadcaster);
-            }
-            FileChanges::Paths(paths) => {
-                let changes = FileChanges::Paths(paths.clone());
-                let snapshot = self.mcp.workspace().snapshot();
-                self.index.apply_changes(&snapshot, &changes);
-                let mut changed_strs = Vec::new();
-                for p in &paths {
-                    changed_strs.push(p.as_str().to_owned());
-                    if p.is_markdown() {
-                        self.refresh_cached_doc(p);
-                    }
-                }
-                self.push_event(
-                    "file_changed",
-                    json!({ "paths": changed_strs }),
-                    broadcaster,
-                );
-            }
-        }
+        let events = self.inner.sync_file_events();
+        self.emit_events(events, broadcaster);
     }
 
     fn execute(
         &mut self,
         command: &str,
-        mut args: Value,
+        args: Value,
         client: &str,
         mode: Option<&str>,
         broadcaster: &EventBroadcaster,
     ) -> Response {
-        if command == "workspace_search_structured" && self.cached_docs.len() == self.index.len() {
-            return match search_structured_in_memory(
-                &self.root,
-                &self.cached_docs,
-                &self.index.skipped,
-                &args,
-            ) {
-                Ok(mut data) => {
-                    if let Some(obj) = data.as_object_mut() {
-                        obj.insert("cached".to_owned(), Value::Bool(true));
-                    }
-                    Response::CommandResult {
-                        data: redact_sensitive_json(&data),
-                    }
-                }
-                Err(failure) => tool_failure_response(failure),
-            };
-        }
-
-        let effective_mode = mode.and_then(WriteMode::parse);
-        let is_dry_run = args
-            .get("dry_run")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-
-        if let Some(obj) = args.as_object_mut()
-            && obj.get("expected_revision").is_some_and(Value::is_null)
-            && let Some(path) = obj.get("path").and_then(Value::as_str).map(str::to_owned)
-            && let Ok(read) = self.mcp.execute_command(
-                client,
-                "doc_read",
-                json!({ "path": path }),
-                effective_mode,
-            )
-            && let Some(rev) = read.get("revision").and_then(Value::as_u64)
-        {
-            obj.insert("expected_revision".to_owned(), json!(rev));
-        }
-
-        let affected_path = args
-            .get("path")
-            .or_else(|| args.get("from_path"))
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        let rename_to = args
-            .get("to_path")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-
-        match self
-            .mcp
-            .execute_command(client, command, args, effective_mode)
-        {
-            Ok(mut data) => {
-                if command == "doc_outline"
-                    && let Some(ref p) = affected_path
-                    && let Ok(rel) = self.mcp.workspace().resolve(p)
-                    && self.cached_docs.contains_key(&rel)
-                    && let Some(obj) = data.as_object_mut()
-                {
-                    obj.insert("cached".to_owned(), Value::Bool(true));
-                }
-                if !is_dry_run && is_write_command(command) {
-                    if command == "doc_rename" {
-                        let snapshot = self.mcp.workspace().snapshot();
-                        self.index = snapshot.index();
-                        self.populate_all_docs();
-                        let ev =
-                            json!({ "from": affected_path, "to": rename_to, "client": client });
-                        self.push_event("document_renamed", ev, broadcaster);
-                    } else if let Some(ref p) = affected_path
-                        && let Ok(rel) = self.mcp.workspace().resolve(p)
-                    {
-                        let mut set = BTreeSet::new();
-                        set.insert(rel.clone());
-                        let snapshot = self.mcp.workspace().snapshot();
-                        self.index
-                            .apply_changes(&snapshot, &FileChanges::Paths(set));
-                        self.refresh_cached_doc(&rel);
-                        self.push_event(
-                            "document_saved",
-                            json!({
-                                "path": rel.as_str(),
-                                "command": command,
-                                "client": client,
-                            }),
-                            broadcaster,
-                        );
-                    }
-                }
-                Response::CommandResult {
-                    data: redact_sensitive_json(&data),
-                }
-            }
+        let (outcome, events) = self.inner.execute(command, args, client, mode);
+        self.emit_events(events, broadcaster);
+        match outcome {
+            Ok(data) => Response::CommandResult {
+                data: redact_sensitive_json(&data),
+            },
             Err(failure) => tool_failure_response(failure),
         }
     }
@@ -834,20 +661,4 @@ fn tool_failure_response(f: pica_mcp::ToolFailure) -> Response {
     } else {
         Response::error(f.code.as_str(), f.message)
     }
-}
-
-fn is_write_command(command: &str) -> bool {
-    const WRITE_COMMANDS: &[&str] = &[
-        "doc_create",
-        "doc_edit_section",
-        "doc_apply_edits",
-        "doc_update_frontmatter",
-        "doc_apply_lint_fixes",
-        "doc_apply_quickfix",
-        "doc_format",
-        "doc_edit_table",
-        "doc_rename",
-        "workspace_apply_safe_fixes",
-    ];
-    WRITE_COMMANDS.contains(&command)
 }

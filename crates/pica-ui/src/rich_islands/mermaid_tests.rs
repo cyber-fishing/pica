@@ -61,8 +61,8 @@ fn renders_multiple_mermaid_families_asynchronously_and_caches_ready_status() {
             panic!("cache miss {src}");
         };
         assert!(
-            matches!(diagram.artwork, native::Artwork::Native(_)),
-            "unexpected bitmap for {src}"
+            diagram.size[0] > 0.0 && diagram.size[1] > 0.0,
+            "unexpected empty size for {src}"
         );
     }
     assert_eq!(store.cached_len(), samples.len());
@@ -394,21 +394,10 @@ fn quoted_node_breaks_survive_layout_without_rewriting_other_escapes() {
     let style = DiagramStyle::neutral(false).min_scale(1.);
     let model = try_prepare_drawing(&prepared, &style, Hover::Neighbours, style.text).unwrap();
     assert!(model.labels().any(|(_, s)| s == "第一行\n第二行"));
-    let svg = model.to_svg_bare();
-    assert!(native::prepare(Arc::from(prepared.as_ref()), &svg, style, style.text).is_some());
+    assert!(model.draw(|_| Vec::new()).size[0] > 0.0);
     let other = r#"sequenceDiagram
 A->>B: "\n""#;
     assert_eq!(native::flowchart_breaks(other), other);
-}
-
-#[test]
-fn unsupported_scene_uses_bounded_bitmap() {
-    let style = DiagramStyle::neutral(false);
-    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="90" height="60"><g><rect width="15" height="12"/></g></svg>"#;
-    assert!(native::prepare(Arc::from(""), svg, style, style.text).is_none());
-    let fallback = native::rasterize_mermaid_svg(Arc::from(""), svg, style, style.text).unwrap();
-    assert!(matches!(fallback.artwork, native::Artwork::Raster(_)));
-    assert_eq!(fallback.cost_bytes, 180 * 120 * 4);
 }
 
 #[test]

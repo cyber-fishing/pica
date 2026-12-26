@@ -53,15 +53,6 @@ const MAX_WORKERS: usize = 2;
 /// Maximum queued background diagram requests before oldest unseen entries drop.
 const MAX_WAITING: usize = 64;
 
-/// Maximum rasterized pixel side per diagram to prevent oversized allocations.
-const MAX_RASTER_SIDE: u32 = 2048;
-
-/// Maximum total pixels per rasterized diagram (~16 MiB RGBA ceiling).
-const MAX_RASTER_PIXELS: u64 = 4_194_304;
-
-/// Default HiDPI raster scale for crisp Mermaid diagrams on Retina/HiDPI displays.
-const RASTER_SCALE: f32 = 2.0;
-
 /// Minimum height reserved for an interactive `ZoomPan` canvas viewport.
 const ZOOM_VIEWPORT_MIN_HEIGHT: f32 = 220.0;
 
@@ -125,7 +116,6 @@ struct MermaidDiagram {
     source: Arc<str>,
     style: DiagramStyle,
     accent: Color,
-    artwork: native::Artwork,
     size: [f32; 2],
     surface: Color,
     cost_bytes: usize,
@@ -1104,12 +1094,21 @@ fn render_diagram_off_thread(job: &RenderJob) -> MermaidSlot {
         let source = native::flowchart_breaks(&job.key.source);
         let model = try_prepare_drawing(&source, &job.style, Hover::Neighbours, job.accent)
             .map_err(|err| err.to_string())?;
-        let svg = model.to_svg_bare();
-        let norm: Arc<str> = Arc::from(source.as_ref());
-        if let Some(diagram) = native::prepare(Arc::clone(&norm), &svg, job.style, job.accent) {
-            return Ok(diagram);
+        let drawing = model.draw(|_| Vec::new());
+        let [w, h] = drawing.size;
+        if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
+            return Err("Mermaid diagram produced an empty layout".to_owned());
         }
-        native::rasterize_mermaid_svg(norm, &svg, job.style, job.accent)
+        let norm: Arc<str> = Arc::from(source.as_ref());
+        let cost_bytes = norm.len().saturating_mul(4).max(256);
+        Ok(MermaidDiagram {
+            source: norm,
+            style: job.style,
+            accent: job.accent,
+            size: [w, h],
+            surface: job.style.surface,
+            cost_bytes,
+        })
     }));
     match outcome {
         Ok(Ok(diagram)) => Slot::Ready(Arc::new(diagram)),
