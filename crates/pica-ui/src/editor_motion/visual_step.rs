@@ -9,7 +9,7 @@ use pica_editor::{DocumentSession, ProjectionPolicy, ViewportProjection};
 use pica_workspace::DocumentId;
 use rune::Tx;
 
-use crate::state::{WindowHost, WindowView, WindowViewMut, WorkbenchRead};
+use crate::state::{WindowHost as _, WindowView, WindowViewMut, WorkbenchRead, WorkbenchState};
 
 use super::visual_land::*;
 use super::visual_probe::*;
@@ -21,8 +21,8 @@ use super::visual_types::*;
 /// key is claimed (returns `true`) whenever the editor owns it, even when the
 /// caret cannot move, so Rune's focus ring and page scrolling never react.
 /// `false` means a Rune text field has focus or there is no active document.
-pub(crate) fn visual_key_motion<S: WindowHost>(
-    state: &mut S,
+pub(crate) fn visual_key_motion(
+    state: &mut WorkbenchState,
     up: bool,
     extend: bool,
     tx: &mut Tx,
@@ -30,7 +30,7 @@ pub(crate) fn visual_key_motion<S: WindowHost>(
     if tx.text_focused() {
         return false;
     }
-    let key = S::event_key(tx).to_owned();
+    let key = WorkbenchState::event_key(tx).to_owned();
     if state
         .view(Some(&key))
         .is_none_or(|view| view.window.has_blocking_overlay())
@@ -77,8 +77,8 @@ pub(crate) fn visual_key_motion<S: WindowHost>(
     start_visual_step(state, &key, up, extend, tx)
 }
 
-pub(super) fn start_visual_step<S: WindowHost>(
-    state: &mut S,
+pub(super) fn start_visual_step(
+    state: &mut WorkbenchState,
     key: &str,
     up: bool,
     extend: bool,
@@ -117,7 +117,7 @@ pub(super) fn start_visual_step<S: WindowHost>(
             false
         }
         VisualOutcome::Legacy => {
-            legacy_visual::<S>(state, up, extend, tx);
+            legacy_visual(state, up, extend, tx);
             let next_step = state
                 .route(key, |w| {
                     w.window
@@ -132,7 +132,7 @@ pub(super) fn start_visual_step<S: WindowHost>(
         }
         VisualOutcome::Prepared(mut prep) => {
             prep.flight_gen = flight_gen;
-            queue_geometry::<S>(tx, *prep);
+            queue_geometry(tx, *prep);
             true
         }
     }
@@ -141,8 +141,8 @@ pub(super) fn start_visual_step<S: WindowHost>(
 /// The synchronous half: snapshot ONLY the caret's leaf and its immediate
 /// neighbours (O(1) blocks — never projecting the full document) with the
 /// exact inline-math/footnote omissions and context fence of the presented frame.
-pub(super) fn prepare_visual<S: WindowHost>(
-    state: &S,
+pub(super) fn prepare_visual(
+    state: &WorkbenchState,
     view: &WindowView<'_>,
     window_key: &str,
     up: bool,
@@ -345,12 +345,8 @@ pub(super) fn fence_matches(
 /// Validates the async visual-motion fence for the active window, aborting the
 /// in-flight queue entry on mismatch and returning whether the callback may
 /// proceed.
-pub(super) fn check_fence_or_abort<S: WindowHost>(
-    state: &mut S,
-    prep: &VisualPrep,
-    tx: &Tx,
-) -> bool {
-    let key = S::event_key(tx).to_owned();
+pub(super) fn check_fence_or_abort(state: &mut WorkbenchState, prep: &VisualPrep, tx: &Tx) -> bool {
+    let key = WorkbenchState::event_key(tx).to_owned();
     state
         .route(&key, |window| {
             let ok = fence_matches(window, &key, prep);
@@ -368,7 +364,7 @@ pub(super) fn check_fence_or_abort<S: WindowHost>(
 /// Queues the rect reads for the caret and every probe candidate. The reads
 /// run in one batch on the next frame; the last one to return resolves the
 /// probe, which runs on the frame after.
-pub(super) fn queue_geometry<S: WindowHost>(tx: &mut Tx, prep: VisualPrep) {
+pub(super) fn queue_geometry(tx: &mut Tx, prep: VisualPrep) {
     let geometry = Rc::new(RefCell::new(Geometry {
         pending: 2 + usize::from(prep.previous.is_some()) + usize::from(prep.next.is_some()),
         ..Geometry::default()
@@ -376,7 +372,7 @@ pub(super) fn queue_geometry<S: WindowHost>(tx: &mut Tx, prep: VisualPrep) {
     let read = |key: String, slot: Slot, tx: &mut Tx| {
         let geometry = geometry.clone();
         let prep = prep.clone();
-        tx.read_layout(key, move |state: &mut S, rect, tx| {
+        tx.read_layout(key, move |state: &mut WorkbenchState, rect, tx| {
             let done = {
                 let mut geometry = geometry.borrow_mut();
                 match slot {
@@ -405,8 +401,8 @@ pub(super) fn queue_geometry<S: WindowHost>(tx: &mut Tx, prep: VisualPrep) {
 
 /// Turns the rects into the one target probe and queues it, reveals an
 /// unmounted virtualized neighbour, or falls back to fenced logical rows.
-pub(super) fn resolve_geometry<S: WindowHost>(
-    state: &mut S,
+pub(super) fn resolve_geometry(
+    state: &mut WorkbenchState,
     prep: &VisualPrep,
     geometry: &Geometry,
     tx: &mut Tx,
@@ -482,8 +478,8 @@ pub(super) fn resolve_geometry<S: WindowHost>(
 
 /// Borrowed per-step context shared by `prepare_visual` and `next_seek_neighbour`
 /// when scanning adjacent top-level blocks for a [`VisualLeaf`].
-pub(super) struct VisualLeafEnv<'a, S: WindowHost> {
-    pub(super) state: &'a S,
+pub(super) struct VisualLeafEnv<'a> {
+    pub(super) state: &'a WorkbenchState,
     pub(super) window: &'a crate::state::WindowState,
     pub(super) key_prefix: &'a str,
     pub(super) document: &'a DocumentSession,
@@ -500,7 +496,7 @@ pub(super) struct VisualLeafEnv<'a, S: WindowHost> {
     pub(super) collapsed_sections: Option<&'a crate::section_fold::ActiveSectionFolds>,
 }
 
-impl<S: WindowHost> VisualLeafEnv<'_, S> {
+impl VisualLeafEnv<'_> {
     pub(super) fn project(
         &self,
         block_index: usize,
@@ -580,8 +576,8 @@ impl<S: WindowHost> VisualLeafEnv<'_, S> {
 
 /// Projects the next candidate [`VisualLeaf`] beyond `after_block` along `prep.up`
 /// when multi-hop seeking skips a non-text/media-only block in Live Preview.
-pub(super) fn next_seek_neighbour<S: WindowHost>(
-    state: &S,
+pub(super) fn next_seek_neighbour(
+    state: &WorkbenchState,
     prep: &VisualPrep,
     after_block: usize,
 ) -> Option<VisualLeaf> {

@@ -1,7 +1,7 @@
 {
   "default_max_lines": 700,
   "max_inline_test_lines": 200,
-  "max_item_allow_dead_code": 42,
+  "max_item_allow_dead_code": 39,
   "file_line_ratchets": {
     "crates/pica-cli/src/commands/comment.rs": 884,
     "crates/pica-cli/src/commands/control.rs": 1315,
@@ -25,11 +25,9 @@
     "crates/pica-ui/src/definitions.rs": 911,
     "crates/pica-ui/src/diff_ui.rs": 1204,
     "crates/pica-ui/src/files_panel/mod.rs": 912,
-    "crates/pica-ui/src/ipc_mcp_host.rs": 967,
     "crates/pica-ui/src/local_history.rs": 809,
     "crates/pica-ui/src/menus.rs": 912,
     "crates/pica-ui/src/persistence.rs": 905,
-    "crates/pica-ui/src/rich_islands/mermaid.rs": 1155,
     "crates/pica-ui/src/site_export.rs": 1087,
     "crates/pica-ui/src/site_visibility.rs": 742,
     "crates/pica-ui/src/theme.rs": 1215,

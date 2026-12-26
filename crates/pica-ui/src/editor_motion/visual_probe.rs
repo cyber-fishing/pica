@@ -7,7 +7,7 @@ use pica_buffer::{Selection, SelectionSet, TextSource};
 use pica_editor::ProjectionPolicy;
 use rune::Tx;
 
-use crate::state::{WindowHost, WorkbenchRead};
+use crate::state::{WindowHost as _, WorkbenchRead, WorkbenchState};
 
 use super::MAX_SEEK_HOPS;
 use super::logical::*;
@@ -19,8 +19,8 @@ use super::visual_types::*;
 /// target row's horizontal cell band (`rich-table-r{rev}-{start}-r{row}-c{col}`)
 /// and lands directly in the column closest to `goal_x` (scrolling the table
 /// row into view first if virtualized and off-screen).
-pub(super) fn try_probe_live_table_band<S: WindowHost>(
-    state: &S,
+pub(super) fn try_probe_live_table_band(
+    state: &WorkbenchState,
     prep: &VisualPrep,
     neighbour: &VisualLeaf,
     goal_x: f32,
@@ -80,7 +80,7 @@ pub(super) fn try_probe_live_table_band<S: WindowHost>(
         let batch_ref = Rc::clone(&batch);
         let prep_cb = prep_outer.clone();
         let neighbour_cb = neighbour_outer.clone();
-        tx.read_layout(cell_key, move |state: &mut S, rect, tx| {
+        tx.read_layout(cell_key, move |state: &mut WorkbenchState, rect, tx| {
             let done = {
                 let mut b = batch_ref.borrow_mut();
                 if let Some(r) = rect
@@ -110,7 +110,7 @@ pub(super) fn try_probe_live_table_band<S: WindowHost>(
                     next_prep.seek_scrolled_vrow = Some(vrow_key.clone());
                     next_prep.goal = Some(goal_x);
                     tx.scroll_into_view_in(prep_cb.scroll_key(), vrow_key.clone());
-                    tx.read_layout(vrow_key, move |state: &mut S, _, tx| {
+                    tx.read_layout(vrow_key, move |state: &mut WorkbenchState, _, tx| {
                         if !check_fence_or_abort(state, &next_prep, tx) {
                             return;
                         }
@@ -159,8 +159,8 @@ pub(super) fn try_probe_live_table_band<S: WindowHost>(
 
 /// Advances the bounded multi-hop seek state machine past a non-text or
 /// uneditable block `block_idx` along `prep.up` while preserving `goal_x`.
-pub(super) fn advance_seek_past_block<S: WindowHost>(
-    state: &mut S,
+pub(super) fn advance_seek_past_block(
+    state: &mut WorkbenchState,
     prep: &VisualPrep,
     block_idx: usize,
     goal_x: f32,
@@ -172,7 +172,7 @@ pub(super) fn advance_seek_past_block<S: WindowHost>(
         next_prep.seek_scrolled_vrow = None;
         next_prep.goal = Some(goal_x);
         let leaf_key = next_candidate.key.clone();
-        tx.read_layout(leaf_key, move |state: &mut S, rect, tx| {
+        tx.read_layout(leaf_key, move |state: &mut WorkbenchState, rect, tx| {
             if !check_fence_or_abort(state, &next_prep, tx) {
                 return;
             }
@@ -188,8 +188,8 @@ pub(super) fn advance_seek_past_block<S: WindowHost>(
 /// horizontal bands, runs the bounded multi-hop virtual seek state machine
 /// (`MAX_SEEK_HOPS = 8`, skipping uneditable media/rule blocks while preserving
 /// `goal_x`), or lands directly.
-pub(super) fn dispatch_probe<S: WindowHost>(
-    state: &mut S,
+pub(super) fn dispatch_probe(
+    state: &mut WorkbenchState,
     prep: &VisualPrep,
     probe: Probe,
     goal_x: f32,
@@ -208,7 +208,7 @@ pub(super) fn dispatch_probe<S: WindowHost>(
             let at_right_edge = x >= leaf_rect[0] + leaf_rect[2] - 1.0;
             let probe_line_end = !prep.extend && !at_right_edge && x > leaf_rect[0] + 4.0;
             let finish = Rc::new(
-                move |state: &mut S,
+                move |state: &mut WorkbenchState,
                       byte: Option<usize>,
                       line_end_byte: Option<usize>,
                       tx: &mut Tx| {
@@ -260,14 +260,17 @@ pub(super) fn dispatch_probe<S: WindowHost>(
                                 if let Some(nb) = neighbour {
                                     let prep_nb = prep.clone();
                                     let nb_key = nb.key.clone();
-                                    tx.read_layout(nb_key, move |state: &mut S, rect, tx| {
-                                        if !check_fence_or_abort(state, &prep_nb, tx) {
-                                            return;
-                                        }
-                                        let next_probe =
-                                            cross_probe(Some(nb), rect, goal_x, prep_nb.up);
-                                        dispatch_probe(state, &prep_nb, next_probe, goal_x, tx);
-                                    });
+                                    tx.read_layout(
+                                        nb_key,
+                                        move |state: &mut WorkbenchState, rect, tx| {
+                                            if !check_fence_or_abort(state, &prep_nb, tx) {
+                                                return;
+                                            }
+                                            let next_probe =
+                                                cross_probe(Some(nb), rect, goal_x, prep_nb.up);
+                                            dispatch_probe(state, &prep_nb, next_probe, goal_x, tx);
+                                        },
+                                    );
                                 } else {
                                     land(state, &prep, VisualTarget::Edge, goal_x, tx);
                                 }
@@ -320,28 +323,33 @@ pub(super) fn dispatch_probe<S: WindowHost>(
                 }));
                 let pair_hit = Rc::clone(&pair);
                 let finish_hit = Rc::clone(&finish);
-                tx.text_offset_at(target_key.clone(), x, y, move |state: &mut S, byte, tx| {
-                    let done = {
-                        let mut p = pair_hit.borrow_mut();
-                        p.hit = byte;
-                        p.pending -= 1;
-                        p.pending == 0
-                    };
-                    if done {
-                        let (hit, end) = {
-                            let p = pair_hit.borrow();
-                            (p.hit, p.line_end)
+                tx.text_offset_at(
+                    target_key.clone(),
+                    x,
+                    y,
+                    move |state: &mut WorkbenchState, byte, tx| {
+                        let done = {
+                            let mut p = pair_hit.borrow_mut();
+                            p.hit = byte;
+                            p.pending -= 1;
+                            p.pending == 0
                         };
-                        finish_hit(state, hit, end, tx);
-                    }
-                });
+                        if done {
+                            let (hit, end) = {
+                                let p = pair_hit.borrow();
+                                (p.hit, p.line_end)
+                            };
+                            finish_hit(state, hit, end, tx);
+                        }
+                    },
+                );
                 let pair_end = Rc::clone(&pair);
                 let finish_end = Rc::clone(&finish);
                 tx.text_offset_at(
                     target_key,
                     leaf_rect[0] + leaf_rect[2] + 4.0,
                     y,
-                    move |state: &mut S, byte, tx| {
+                    move |state: &mut WorkbenchState, byte, tx| {
                         let done = {
                             let mut p = pair_end.borrow_mut();
                             p.line_end = byte;
@@ -358,9 +366,14 @@ pub(super) fn dispatch_probe<S: WindowHost>(
                     },
                 );
             } else {
-                tx.text_offset_at(target_key, x, y, move |state: &mut S, byte, tx| {
-                    finish(state, byte, None, tx);
-                });
+                tx.text_offset_at(
+                    target_key,
+                    x,
+                    y,
+                    move |state: &mut WorkbenchState, byte, tx| {
+                        finish(state, byte, None, tx);
+                    },
+                );
             }
         }
         Probe::UnmountedNeighbour(neighbour) => {
@@ -379,7 +392,7 @@ pub(super) fn dispatch_probe<S: WindowHost>(
                     next_prep.goal = Some(goal_x);
                     tx.scroll_into_view_in(prep.scroll_key(), vrow_key);
                     let leaf_key = neighbour.key.clone();
-                    tx.read_layout(leaf_key, move |state: &mut S, rect, tx| {
+                    tx.read_layout(leaf_key, move |state: &mut WorkbenchState, rect, tx| {
                         if !check_fence_or_abort(state, &next_prep, tx) {
                             return;
                         }
@@ -440,7 +453,7 @@ pub(super) fn cross_probe(
 /// Conservative check for whether the logical row holding `head` could
 /// soft-wrap inside the active viewport. Short unwrapped lines return `false`
 /// so `Home`/`End` resolves synchronously in 0 frames.
-pub(super) fn logical_row_may_soft_wrap<S: WindowHost>(state: &S, window_key: &str) -> bool {
+pub(super) fn logical_row_may_soft_wrap(state: &WorkbenchState, window_key: &str) -> bool {
     let Some(view) = state.view(Some(window_key)) else {
         return false;
     };
@@ -494,13 +507,13 @@ pub(super) fn logical_row_may_soft_wrap<S: WindowHost>(state: &S, window_key: &s
 /// visual wrapped line, tracking [`crate::state::CaretAffinity::Upstream`] when
 /// `LineEnd` lands on a soft-wrap boundary. Short unwrapped lines resolve
 /// synchronously in 0 frames.
-pub(crate) fn visual_line_edge_motion<S: WindowHost>(
-    state: &mut S,
+pub(crate) fn visual_line_edge_motion(
+    state: &mut WorkbenchState,
     to_end: bool,
     extend: bool,
     tx: &mut Tx,
 ) -> bool {
-    let key = S::event_key(tx).to_owned();
+    let key = WorkbenchState::event_key(tx).to_owned();
     let fallback_motion = if to_end {
         Motion::LineEnd
     } else {
@@ -554,7 +567,7 @@ pub(crate) fn visual_line_edge_motion<S: WindowHost>(
     let read_one = |elem_key: String, is_caret: bool, tx: &mut Tx| {
         let geom = Rc::clone(&geom);
         let prep = (*prep).clone();
-        tx.read_layout(elem_key, move |state: &mut S, rect, tx| {
+        tx.read_layout(elem_key, move |state: &mut WorkbenchState, rect, tx| {
             let done = {
                 let mut g = geom.borrow_mut();
                 if is_caret {
@@ -572,7 +585,7 @@ pub(crate) fn visual_line_edge_motion<S: WindowHost>(
                 let g = geom.borrow();
                 (g.caret, g.leaf)
             };
-            let wkey = S::event_key(tx).to_owned();
+            let wkey = WorkbenchState::event_key(tx).to_owned();
             let valid = state
                 .route(&wkey, |w| fence_matches(w, &wkey, &prep))
                 .unwrap_or(false);
@@ -600,8 +613,8 @@ pub(crate) fn visual_line_edge_motion<S: WindowHost>(
                 target_leaf.key.clone(),
                 probe_x,
                 row_mid_y,
-                move |state: &mut S, byte, tx| {
-                    let wkey = S::event_key(tx).to_owned();
+                move |state: &mut WorkbenchState, byte, tx| {
+                    let wkey = WorkbenchState::event_key(tx).to_owned();
                     state.route(&wkey, |window| {
                         if !fence_matches(window, &wkey, &prep_cb) {
                             return;

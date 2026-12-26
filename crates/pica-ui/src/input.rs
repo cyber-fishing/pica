@@ -9,7 +9,7 @@ use pica_editor::{Direction, commands::InlineFormat};
 use rune::{ClipboardContent, Ime, Key, KeyEvent, PhysicalKeyCode, Tx};
 
 use crate::editor_motion::Motion;
-use crate::state::{WindowHost, WindowViewMut, WorkbenchRead};
+use crate::state::{WindowHost as _, WindowViewMut, WorkbenchRead, WorkbenchState};
 
 /// Routes a key from the focused editor into a Pica editing command.
 ///
@@ -18,8 +18,8 @@ use crate::state::{WindowHost, WindowViewMut, WorkbenchRead};
 /// `false` means that the key was not a supported editing action (or that the
 /// action was a no-op at a document boundary), so Rune may continue routing it.
 /// Routes a focused editor event through its originating Rune window.
-pub fn key<S: WindowHost>(state: &mut S, event: &KeyEvent, tx: &mut Tx) -> bool {
-    let key = S::event_key(tx).to_owned();
+pub fn key(state: &mut WorkbenchState, event: &KeyEvent, tx: &mut Tx) -> bool {
+    let key = WorkbenchState::event_key(tx).to_owned();
     let has_shortcut_modifier =
         event.mods.cmd || event.mods.alt || event.mods.ctrl || event.mods.logo;
 
@@ -169,8 +169,8 @@ pub fn key<S: WindowHost>(state: &mut S, event: &KeyEvent, tx: &mut Tx) -> bool 
 }
 
 /// Routes IME composition to the originating window's own Pica pane.
-pub fn ime<S: WindowHost>(state: &mut S, event: &Ime, tx: &mut Tx) -> bool {
-    let key = S::event_key(tx).to_owned();
+pub fn ime(state: &mut WorkbenchState, event: &Ime, tx: &mut Tx) -> bool {
+    let key = WorkbenchState::event_key(tx).to_owned();
     state
         .route(&key, |state| ime_window(state, event, tx))
         .unwrap_or(false)
@@ -178,14 +178,14 @@ pub fn ime<S: WindowHost>(state: &mut S, event: &Ime, tx: &mut Tx) -> bool {
 
 /// Routes asynchronous native paste to the originating window's Pica pane.
 #[cfg(test)]
-pub fn paste<S: WindowHost>(state: &mut S, text: &str, tx: &mut Tx) {
-    let key = S::event_key(tx).to_owned();
+pub fn paste(state: &mut WorkbenchState, text: &str, tx: &mut Tx) {
+    let key = WorkbenchState::event_key(tx).to_owned();
     state.route(&key, |state| paste_window(state, text, tx));
 }
 
 /// Routes Rune's rich [`ClipboardContent`] paste (image -> Live HTML -> plain text).
-pub fn paste_content<S: WindowHost>(state: &mut S, content: &ClipboardContent, tx: &mut Tx) {
-    let key = S::event_key(tx).to_owned();
+pub fn paste_content(state: &mut WorkbenchState, content: &ClipboardContent, tx: &mut Tx) {
+    let key = WorkbenchState::event_key(tx).to_owned();
     state.route(&key, |state| {
         if !state.editor_accepts_input(tx) || state.is_read_only() {
             state.window.sub.pending_plain_paste = false;

@@ -2,8 +2,6 @@
 //! live control-plane engine), multi-window disjoint workspace pool, and Unix
 //! single-instance + CLI control-plane IPC host (`pica-ipc`).
 
-#[cfg(test)]
-use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
@@ -11,16 +9,13 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use pica_ipc::{
-    ClientKind, Endpoint, HttpHandler, HttpRpcRequest, HttpServerConfig, IpcClient,
-    LocalHttpServer, Request, Response, SingleInstance, SseEvent, TokenScope,
-    redact_sensitive_json, required_scope_for_command,
+    ClientKind, Endpoint, HttpServerConfig, IpcClient, LocalHttpServer, Request, Response,
+    SingleInstance, SseEvent,
 };
 use pica_mcp::{McpServer, ServerConfig, WriteMode};
-#[cfg(test)]
-use pica_settings::McpSettings;
 use pica_settings::McpWriteMode;
 use pica_workspace::{WorkspaceConfig, WorkspaceError, WorkspaceSession};
 
@@ -105,106 +100,6 @@ impl DerefMut for LiveWorkspace {
     }
 }
 
-/// Canonical identity for one open workspace root.
-#[cfg(test)]
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct WorkspaceRootKey(PathBuf);
-
-#[cfg(test)]
-impl WorkspaceRootKey {
-    /// Canonicalizes `path` into a stable root key.
-    pub(crate) fn canonical(path: &Path) -> Result<Self, String> {
-        let canonical =
-            std::fs::canonicalize(path).map_err(|error| format!("{}: {error}", path.display()))?;
-        Ok(Self(canonical))
-    }
-
-    /// Returns the canonical filesystem path.
-    #[must_use]
-    pub(crate) fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-/// Reason opening a workspace root in an independent window was refused.
-#[cfg(test)]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum RootOpenError {
-    /// Requested root is an ancestor or descendant of an already-open workspace.
-    OverlappingWorkspace {
-        /// Existing open workspace root.
-        existing: PathBuf,
-        /// Rejected candidate root.
-        candidate: PathBuf,
-    },
-    /// Underlying workspace open or filesystem error.
-    Workspace(String),
-}
-
-#[cfg(test)]
-impl std::fmt::Display for RootOpenError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::OverlappingWorkspace {
-                existing,
-                candidate,
-            } => write!(
-                f,
-                "Cannot open {} because it overlaps open workspace {}",
-                candidate.display(),
-                existing.display()
-            ),
-            Self::Workspace(message) => f.write_str(message),
-        }
-    }
-}
-
-/// Checks whether two canonical directories overlap (ancestor/descendant,
-/// excluding exact identity which shares one `WorkspaceSession`).
-#[cfg(test)]
-#[must_use]
-pub(crate) fn roots_overlap(a: &Path, b: &Path) -> bool {
-    if a == b {
-        return false;
-    }
-    a.starts_with(b) || b.starts_with(a)
-}
-
-/// One shared workspace instance in [`WorkspacePool`].
-#[cfg(test)]
-pub(crate) struct SharedWorkspaceHost {
-    /// Canonical workspace root.
-    #[allow(dead_code)]
-    pub root: WorkspaceRootKey,
-    /// Single `McpServer` owning the canonical `WorkspaceSession` & `DocumentRegistry`.
-    #[allow(dead_code)]
-    pub mcp: McpServer,
-    /// Number of windows currently attached to this root.
-    pub refcount: usize,
-}
-
-#[cfg(test)]
-impl SharedWorkspaceHost {
-    /// Opens a workspace root with live control-plane capabilities enabled.
-    pub(crate) fn open(root: &Path, mcp_settings: &McpSettings) -> Result<Self, WorkspaceError> {
-        let key =
-            WorkspaceRootKey(std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()));
-        let session = WorkspaceSession::open(key.path(), WorkspaceConfig::default())?;
-        let config = ServerConfig {
-            mode: map_write_mode(mcp_settings.write_mode),
-            ..ServerConfig::default()
-        };
-        let mut mcp = McpServer::new(session, config);
-        mcp.enable_live();
-        mcp.set_agent_review(mcp_settings.allow_agent_review);
-        Ok(Self {
-            root: key,
-            mcp,
-            refcount: 1,
-        })
-    }
-}
-
 /// Maps `pica_settings::McpWriteMode` to `pica_mcp::WriteMode`.
 #[must_use]
 pub(crate) fn map_write_mode(mode: McpWriteMode) -> WriteMode {
@@ -225,62 +120,6 @@ pub(crate) fn parse_write_mode_override(raw: &str) -> Option<WriteMode> {
         "review-required" | "review_required" | "review" => Some(WriteMode::ReviewRequired),
         "auto-apply" | "auto_apply" | "auto" => Some(WriteMode::AutoApply),
         _ => None,
-    }
-}
-
-/// Process-wide pool of disjoint workspace roots shared across windows.
-#[cfg(test)]
-#[derive(Default)]
-pub(crate) struct WorkspacePool {
-    hosts: BTreeMap<WorkspaceRootKey, SharedWorkspaceHost>,
-}
-
-#[cfg(test)]
-impl WorkspacePool {
-    /// Opens or attaches to `path`, enforcing non-overlapping disjoint roots.
-    pub(crate) fn attach(
-        &mut self,
-        path: &Path,
-        mcp_settings: &McpSettings,
-    ) -> Result<WorkspaceRootKey, RootOpenError> {
-        let key = WorkspaceRootKey::canonical(path).map_err(RootOpenError::Workspace)?;
-        if let Some(existing) = self.hosts.get_mut(&key) {
-            existing.refcount = existing.refcount.saturating_add(1);
-            return Ok(key);
-        }
-        for existing_key in self.hosts.keys() {
-            if roots_overlap(existing_key.path(), key.path()) {
-                return Err(RootOpenError::OverlappingWorkspace {
-                    existing: existing_key.path().to_path_buf(),
-                    candidate: key.path().to_path_buf(),
-                });
-            }
-        }
-        let host = SharedWorkspaceHost::open(key.path(), mcp_settings)
-            .map_err(|err| RootOpenError::Workspace(err.to_string()))?;
-        self.hosts.insert(key.clone(), host);
-        Ok(key)
-    }
-
-    /// Detaches one window from `key`, releasing the workspace when the last window closes.
-    #[cfg(test)]
-    pub(crate) fn detach(&mut self, key: &WorkspaceRootKey) {
-        let remove = if let Some(host) = self.hosts.get_mut(key) {
-            host.refcount = host.refcount.saturating_sub(1);
-            host.refcount == 0
-        } else {
-            false
-        };
-        if remove {
-            self.hosts.remove(key);
-        }
-    }
-
-    /// Read access to one workspace host.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) fn get(&self, key: &WorkspaceRootKey) -> Option<&SharedWorkspaceHost> {
-        self.hosts.get(key)
     }
 }
 
@@ -321,242 +160,11 @@ struct RunningIpcWorker {
     acceptor: Option<JoinHandle<()>>,
 }
 
-#[path = "ipc_mcp_host_batch.rs"]
 mod batch;
+mod rpc_bridge;
 
 pub(crate) use self::batch::{CoalescedIpcQueue, PendingMutatingCmd};
-
-#[derive(Clone)]
-struct DesktopRpcBridge {
-    tx: Sender<IpcEvent>,
-    waker: Arc<Mutex<Option<rune::Waker>>>,
-    has_queued: Arc<AtomicBool>,
-    shutdown: Arc<AtomicBool>,
-    app_handle: Arc<Mutex<Option<rune::AppHandle<crate::state::WorkbenchState>>>>,
-    coalesced: CoalescedIpcQueue,
-}
-
-impl DesktopRpcBridge {
-    fn cloned_app_handle(&self) -> Option<rune::AppHandle<crate::state::WorkbenchState>> {
-        self.app_handle.lock().ok().and_then(|slot| slot.clone())
-    }
-
-    fn probe_status(&self, scope: Option<TokenScope>) -> serde_json::Value {
-        if let Some(handle) = self.cloned_app_handle() {
-            let (reply_tx, reply_rx) = mpsc::sync_channel::<serde_json::Value>(1);
-            handle.update_if(move |state, _tx| {
-                let target_key = state.focused_or_main_window_key();
-                let mut snap = crate::workbench_host::read_only_status_snapshot(state, &target_key);
-                if let Some(scope) = scope
-                    && let Some(obj) = snap.as_object_mut()
-                {
-                    obj.insert("scope".to_owned(), serde_json::json!(scope.as_str()));
-                }
-                let _ = reply_tx.send(redact_sensitive_json(&snap));
-                // Strictly return `false`: probing live UI status triggers ZERO extra redraws.
-                false
-            });
-            if let Some(val) = recv_with_shutdown(&reply_rx, &self.shutdown, Duration::from_secs(5))
-            {
-                return val;
-            }
-        }
-
-        // Fallback when `AppHandle` is not yet registered (e.g. direct non-App unit tests).
-        match self.dispatch_via_poll_channel(
-            None,
-            "ui_status".to_owned(),
-            serde_json::json!({}),
-            Some("pica-http".to_owned()),
-            Some("read-only".to_owned()),
-            Duration::from_secs(5),
-        ) {
-            Response::CommandResult { mut data } => {
-                if let Some(scope) = scope
-                    && let Some(obj) = data.as_object_mut()
-                {
-                    obj.insert("scope".to_owned(), serde_json::json!(scope.as_str()));
-                }
-                redact_sensitive_json(&data)
-            }
-            Response::Error {
-                code,
-                message,
-                hint,
-            } => serde_json::json!({
-                "live": false,
-                "error": { "code": code, "message": message, "hint": hint },
-            }),
-            Response::Opened | Response::Ready { .. } => serde_json::json!({ "live": true }),
-        }
-    }
-
-    fn dispatch_command(
-        &self,
-        workspace: Option<PathBuf>,
-        command: String,
-        args: serde_json::Value,
-        client: Option<String>,
-        mode: Option<String>,
-        scope: Option<TokenScope>,
-    ) -> Response {
-        if let Some(actual_scope) = scope {
-            let required = required_scope_for_command(&command);
-            if !actual_scope.satisfies(required) {
-                return Response::error(
-                    "forbidden",
-                    format!(
-                        "scope '{}' cannot invoke '{}' (requires '{}')",
-                        actual_scope.as_str(),
-                        command,
-                        required.as_str(),
-                    ),
-                );
-            }
-        }
-        let effective_mode = if scope == Some(TokenScope::ReadOnly) {
-            Some("read-only".to_owned())
-        } else {
-            mode
-        };
-
-        if let Some(handle) = self.cloned_app_handle() {
-            let (reply_tx, reply_rx) = mpsc::sync_channel::<Response>(1);
-            if crate::workbench_host::is_zero_redraw_probe_command(&command) {
-                handle.update_if(move |state, _tx| {
-                    let target_key = state.focused_or_main_window_key();
-                    let result = crate::workbench_host::handle_zero_redraw_probe(
-                        state,
-                        &target_key,
-                        workspace.as_deref(),
-                        &command,
-                        &args,
-                    );
-                    let response = match result {
-                        Ok(data) => Response::CommandResult {
-                            data: redact_sensitive_json(&data),
-                        },
-                        Err((code, message)) => Response::error(code, message),
-                    };
-                    let _ = reply_tx.send(response);
-                    // Read-only probe: strictly zero view rebuilds and zero extra draws.
-                    false
-                });
-            } else {
-                self.coalesced.enqueue_and_schedule(
-                    &handle,
-                    PendingMutatingCmd {
-                        workspace,
-                        command,
-                        args,
-                        client,
-                        mode: effective_mode,
-                        reply_tx,
-                    },
-                );
-            }
-            return recv_with_shutdown(&reply_rx, &self.shutdown, Duration::from_secs(180))
-                .unwrap_or_else(|| {
-                    Response::error(
-                        "timeout",
-                        "desktop UI timed out processing control-plane request",
-                    )
-                });
-        }
-
-        self.dispatch_via_poll_channel(
-            workspace,
-            command,
-            args,
-            client,
-            effective_mode,
-            Duration::from_secs(180),
-        )
-    }
-
-    fn dispatch_via_poll_channel(
-        &self,
-        workspace: Option<PathBuf>,
-        command: String,
-        args: serde_json::Value,
-        client: Option<String>,
-        mode: Option<String>,
-        timeout: Duration,
-    ) -> Response {
-        let (reply_tx, reply_rx) = mpsc::sync_channel::<Response>(1);
-        let sent = notify_ipc_event(
-            &self.tx,
-            &self.waker,
-            &self.has_queued,
-            IpcEvent::CliCommand {
-                workspace,
-                command,
-                args,
-                client,
-                mode,
-                reply_tx,
-            },
-        );
-        if !sent {
-            return Response::error("shutting_down", "desktop host is shutting down");
-        }
-        recv_with_shutdown(&reply_rx, &self.shutdown, timeout).unwrap_or_else(|| {
-            Response::error("timeout", "desktop UI timed out processing IPC request")
-        })
-    }
-}
-
-struct DesktopHttpHandler {
-    bridge: DesktopRpcBridge,
-}
-
-impl HttpHandler for DesktopHttpHandler {
-    fn status(&self, scope: TokenScope) -> serde_json::Value {
-        self.bridge.probe_status(Some(scope))
-    }
-
-    fn rpc(
-        &self,
-        scope: TokenScope,
-        request: HttpRpcRequest,
-    ) -> Result<serde_json::Value, (String, String)> {
-        match self.bridge.dispatch_command(
-            request.workspace,
-            request.command,
-            request.args,
-            request.client.or_else(|| Some("pica-http".to_owned())),
-            request.mode,
-            Some(scope),
-        ) {
-            Response::CommandResult { data } => Ok(redact_sensitive_json(&data)),
-            Response::Error { code, message, .. } => Err((code, message)),
-            Response::Opened | Response::Ready { .. } => Ok(serde_json::json!({ "opened": true })),
-        }
-    }
-}
-
-fn recv_with_shutdown<T>(
-    rx: &mpsc::Receiver<T>,
-    shutdown: &AtomicBool,
-    timeout: Duration,
-) -> Option<T> {
-    let deadline = Instant::now() + timeout;
-    loop {
-        if shutdown.load(Ordering::Acquire) {
-            return None;
-        }
-        let now = Instant::now();
-        if now >= deadline {
-            return None;
-        }
-        let slice = (deadline - now).min(Duration::from_millis(25));
-        match rx.recv_timeout(slice) {
-            Ok(val) => return Some(val),
-            Err(mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(mpsc::RecvTimeoutError::Disconnected) => return None,
-        }
-    }
-}
+use self::rpc_bridge::{DesktopHttpHandler, DesktopRpcBridge};
 
 /// Single-instance & CLI control-plane IPC + local loopback HTTP/SSE listener (`pica-ipc`).
 ///
@@ -933,35 +541,4 @@ fn handle_ipc_peer(pending: pica_ipc::PendingConnection, bridge: &DesktopRpcBrid
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn workspace_pool_shares_same_root_allows_disjoint_and_rejects_overlap() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let a = dir.path().join("alpha");
-        let child = a.join("nested");
-        let b = dir.path().join("beta");
-        std::fs::create_dir_all(&child).expect("mkdir");
-        std::fs::create_dir_all(&b).expect("mkdir");
-
-        let mut pool = WorkspacePool::default();
-        let mcp = McpSettings::default();
-        let ka = pool.attach(&a, &mcp).expect("open alpha");
-        assert_eq!(pool.get(&ka).expect("host").refcount, 1);
-        let ka2 = pool.attach(&a, &mcp).expect("reattach alpha");
-        assert_eq!(ka, ka2);
-        assert_eq!(pool.get(&ka).expect("host").refcount, 2);
-        let overlap = pool.attach(&child, &mcp);
-        assert!(matches!(
-            overlap,
-            Err(RootOpenError::OverlappingWorkspace { .. })
-        ));
-        let kb = pool.attach(&b, &mcp).expect("open beta");
-        assert_ne!(ka, kb);
-        pool.detach(&ka);
-        assert!(pool.get(&ka).is_some());
-        pool.detach(&ka);
-        assert!(pool.get(&ka).is_none());
-    }
-}
+mod tests;

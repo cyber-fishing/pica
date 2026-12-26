@@ -11,7 +11,7 @@ use rune::Picked;
 
 use crate::pointer_autoscroll::{is_opaque_above_leaf, split_pane_prefix};
 use crate::rich_islands::math::inline_math_spans;
-use crate::state::{WindowHost, WindowViewMut, WorkbenchRead};
+use crate::state::{WindowHost as _, WindowViewMut, WorkbenchRead, WorkbenchState};
 
 /// Parsed identity of a rendered document leaf element.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,8 +51,8 @@ pub(super) fn pick_target_leaf(picks: &[Picked]) -> Option<(String, LeafHit)> {
 
 /// Computes the exact inline-math buffer ranges currently replaced by zero-byte
 /// `InlineBox` widgets inside `leaf_hit`, matching `view::render_semantic_block`.
-pub(super) fn resolve_ready_inline_math<S: WindowHost>(
-    state: &S,
+pub(super) fn resolve_ready_inline_math(
+    state: &WorkbenchState,
     window_key: &str,
     leaf_hit: &LeafHit,
 ) -> Vec<Range<BufferOffset>> {
@@ -124,8 +124,8 @@ pub(super) fn resolve_ready_inline_math<S: WindowHost>(
 /// Shared by pointer hit-testing and visual keyboard navigation so both resolve
 /// identical rendered bytes to identical source [`BufferOffset`]s.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn omitted_inline_spans_for_leaf<S: WindowHost>(
-    state: &S,
+pub(crate) fn omitted_inline_spans_for_leaf(
+    state: &WorkbenchState,
     document: &pica_editor::DocumentSession,
     block_index: usize,
     leaf: &crate::document::LeafSnapshot,

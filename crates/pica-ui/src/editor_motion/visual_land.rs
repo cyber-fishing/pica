@@ -5,7 +5,7 @@ use pica_editor::PaneId;
 use pica_workspace::DocumentId;
 use rune::Tx;
 
-use crate::state::{WindowHost, WindowViewMut};
+use crate::state::{WindowHost as _, WindowViewMut, WorkbenchState};
 
 use super::logical::*;
 use super::visual_step::*;
@@ -14,14 +14,14 @@ use super::visual_types::*;
 /// Installs the probed landing after verifying the full [`VisualFence`]: maps
 /// the rendered byte through the leaf's omission-aware segment table, breaks the
 /// undo coalescing step, updates the scoped [`VisualGoal`], and reveals the caret.
-pub(super) fn land<S: WindowHost>(
-    state: &mut S,
+pub(super) fn land(
+    state: &mut WorkbenchState,
     prep: &VisualPrep,
     target: VisualTarget,
     goal_x: f32,
     tx: &mut Tx,
 ) {
-    let key = S::event_key(tx).to_owned();
+    let key = WorkbenchState::event_key(tx).to_owned();
     let mut landed = false;
     let mut reveal_vrow: Option<String> = None;
     let mut next_step: Option<QueuedVisualStep> = None;
@@ -195,8 +195,8 @@ pub(super) fn land<S: WindowHost>(
 
 /// Serves a synchronous fallback (e.g. multi-selection) through logical rows and
 /// reveals the caret (mounting its virtual row first when virtualized).
-pub(super) fn legacy_visual<S: WindowHost>(state: &mut S, up: bool, extend: bool, tx: &mut Tx) {
-    let key = S::event_key(tx).to_owned();
+pub(super) fn legacy_visual(state: &mut WorkbenchState, up: bool, extend: bool, tx: &mut Tx) {
+    let key = WorkbenchState::event_key(tx).to_owned();
     let mut target_vrow: Option<(String, String)> = None;
     state.route(&key, |window| {
         window.apply_key_motion(if up { Motion::Up } else { Motion::Down }, extend);
@@ -211,13 +211,13 @@ pub(super) fn legacy_visual<S: WindowHost>(state: &mut S, up: bool, extend: bool
 
 /// Serves an asynchronous fallback only when the full [`VisualFence`] still
 /// matches the originating request, then mounts the target virtual row if needed.
-pub(super) fn fenced_legacy_visual<S: WindowHost>(
-    state: &mut S,
+pub(super) fn fenced_legacy_visual(
+    state: &mut WorkbenchState,
     prep: &VisualPrep,
     hint_vrow_key: Option<&str>,
     tx: &mut Tx,
 ) {
-    let key = S::event_key(tx).to_owned();
+    let key = WorkbenchState::event_key(tx).to_owned();
     let mut reveal_vrow: Option<Option<String>> = None;
     let mut next_step: Option<QueuedVisualStep> = None;
     state.route(&key, |window| {

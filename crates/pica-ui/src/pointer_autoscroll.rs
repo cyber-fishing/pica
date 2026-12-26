@@ -126,13 +126,13 @@ fn pane_scroll_y(window: &WindowState, slot: Option<PaneSlotId>) -> f32 {
 /// Pointer-captured `.on_drag` lifecycle handler mounted on every document `scroll_viewport`
 /// (focused and unfocused split panes alike), tracking out-of-viewport drags, scheduling
 /// continuous frame-paced auto-scroll, and cleaning up reveal freeze on release/cancel (#546, #550).
-pub(crate) fn drag_lifecycle_for_pane<S: WindowHost>(
-    state: &mut S,
+pub(crate) fn drag_lifecycle_for_pane(
+    state: &mut WorkbenchState,
     pane_slot: Option<PaneSlotId>,
     drag: &mut rune::Drag,
     tx: &mut Tx,
 ) {
-    let key = S::event_key(tx).to_owned();
+    let key = WorkbenchState::event_key(tx).to_owned();
     let wp = drag.window_point();
     let clock = tx.clock();
     match drag.phase {
@@ -242,7 +242,7 @@ pub(crate) fn drag_lifecycle_for_pane<S: WindowHost>(
             {
                 tx.wake_at(clock + AUTOSCROLL_FRAME_SECS);
             }
-            crate::pointer::dispatch_drag_hit::<S>(tx, hx, hy, press_gen, doc_rev, prefix);
+            crate::pointer::dispatch_drag_hit(tx, hx, hy, press_gen, doc_rev, prefix);
             tx.live_only();
         }
         rune::Phase::Up => {
@@ -251,7 +251,7 @@ pub(crate) fn drag_lifecycle_for_pane<S: WindowHost>(
     }
 }
 
-pub(crate) fn finish_drag_gesture<S: WindowHost>(state: &mut S, key: &str, tx: &mut Tx) {
+pub(crate) fn finish_drag_gesture(state: &mut WorkbenchState, key: &str, tx: &mut Tx) {
     let reveal_changed = state
         .route(key, |window| {
             let prev_frozen = window.window.pointer_reveal_frozen.take();
@@ -364,14 +364,7 @@ pub(crate) fn poll_drag_autoscroll(
         .map(|doc| (doc_id, doc.revision().get()));
     tx.scroll_to_y(scroll_key, next_y);
     tx.wake_at(now + AUTOSCROLL_FRAME_SECS);
-    crate::pointer::dispatch_drag_hit::<WorkbenchState>(
-        tx,
-        hx,
-        hy,
-        press_gen,
-        doc_rev,
-        pane_prefix,
-    );
+    crate::pointer::dispatch_drag_hit(tx, hx, hy, press_gen, doc_rev, pane_prefix);
     true
 }
 

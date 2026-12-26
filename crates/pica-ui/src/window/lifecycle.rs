@@ -99,7 +99,7 @@ pub(crate) fn app(mut state: WorkbenchState) -> App<WorkbenchState> {
         .on_frame_observation_when(perf_gate, move |obs| {
             perf_obs.record_observation(obs);
         })
-        .on_ime(input::ime::<WorkbenchState>)
+        .on_ime(input::ime)
         .on_modifiers(launcher_modifiers)
         .on_focus(launcher_focus)
         .on_key_capture(command_key_capture)
@@ -301,7 +301,7 @@ fn shared_window(key: String) -> SharedWindowSpec<WorkbenchState> {
     )
     .centered()
     .titlebar(rune::Titlebar::new(TITLEBAR_HEIGHT))
-    .on_ime(input::ime::<WorkbenchState>)
+    .on_ime(input::ime)
     .on_mods(launcher_modifiers)
     .on_focus(launcher_focus)
     .on_key_capture(command_key_capture)

@@ -32,7 +32,9 @@ use pica_workbench::{
     UserDictionary, build_request_from_plan,
 };
 use pica_workspace::DocumentId;
-use rune::{El, Waker};
+#[cfg(test)]
+use rune::El;
+use rune::Waker;
 
 pub(crate) use crate::spell_popover::spell_quickfix_popover_view;
 
@@ -502,7 +504,7 @@ impl SpellHost {
 /// Applies Rune `21b8b99`'s `El::spellcheck` + `El::spellcheck_skip` to an
 /// interactive `text_input` element (compiles cleanly with zero MPL-2.0
 /// `hunspell` feature).
-#[allow(dead_code)]
+#[cfg(test)]
 #[must_use]
 pub(crate) fn apply_input_spellcheck_skip(
     element: El,
