@@ -232,7 +232,7 @@ pub(super) fn dispatch_probe<S: WindowHost>(
                                 };
                                 let in_leaf = next_y >= ad.leaf_rect[1] + 0.5
                                     && next_y <= ad.leaf_rect[1] + ad.leaf_rect[3] - 0.5;
-                                if in_leaf && ad.attempts < 5 {
+                                if in_leaf && ad.attempts < 8 {
                                     dispatch_probe(
                                         state,
                                         &prep,

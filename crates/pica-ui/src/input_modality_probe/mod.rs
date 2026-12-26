@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use rune::Waker;
 
+#[cfg(any(target_os = "linux", test))]
 pub(crate) mod linux_dbus;
 
 #[cfg(any(target_os = "macos", test))]
@@ -159,7 +160,9 @@ pub(crate) fn is_unambiguous_ascii_input(ch: char) -> bool {
 /// Active event-driven OS input-source watcher (zero idle polling timers).
 pub(crate) enum PlatformWatcher {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
-    Native(pica_input_source::NativeWatcher),
+    Native {
+        _watcher: pica_input_source::NativeWatcher,
+    },
     #[cfg(target_os = "linux")]
     LinuxDbus(linux_dbus::LinuxDbusWatcher),
 }
@@ -169,7 +172,8 @@ impl PlatformWatcher {
     pub(crate) fn start(on_change: Arc<dyn Fn(InputSourceSnapshot) + Send + Sync>) -> Option<Self> {
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
-            pica_input_source::NativeWatcher::start(on_change).map(Self::Native)
+            pica_input_source::NativeWatcher::start(on_change)
+                .map(|_watcher| Self::Native { _watcher })
         }
         #[cfg(target_os = "linux")]
         {
@@ -187,7 +191,7 @@ impl PlatformWatcher {
     pub(crate) fn request_refresh(&self) {
         match self {
             #[cfg(any(target_os = "macos", target_os = "windows"))]
-            Self::Native(_) => {}
+            Self::Native { .. } => {}
             #[cfg(target_os = "linux")]
             Self::LinuxDbus(watcher) => watcher.request_refresh(),
         }

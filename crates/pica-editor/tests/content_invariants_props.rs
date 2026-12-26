@@ -502,10 +502,16 @@ fn prop_preferred_quickfixes_reduce_and_converge() {
                 let after =
                     diagnostics_with_lints(trial.syntax(), trial.text(), &LintConfig::default());
                 let after_count = after.iter().filter(|d| d.code == code).count();
-                // Closing an outer unclosed fence/math (`VMD001`) can unmask a previously
-                // swallowed inner unclosed fence; Part B guarantees strict convergence.
-                let ok = if code == DiagnosticCode::Vmd001 {
-                    after_count <= before_count
+                // Closing an outer unclosed fence (`VMD001`) or display math (`VMD002`)
+                // can unmask a previously swallowed inner unclosed block; verify the
+                // targeted diagnostic itself disappeared, while Part B guarantees full
+                // convergence.
+                let ok = if matches!(code, DiagnosticCode::Vmd001 | DiagnosticCode::Vmd002) {
+                    after_count < before_count
+                        || (after_count == before_count
+                            && !after
+                                .iter()
+                                .any(|d| d.code == code && d.span.start == diag.span.start))
                 } else {
                     after_count < before_count
                 };
@@ -549,6 +555,79 @@ fn prop_preferred_quickfixes_reduce_and_converge() {
             "rule 4 (#621) FAILED: quickfixes did not converge within 4 rounds!\n\
              Reproduce: PICA_SEED={seed:#x} cargo test -p pica-editor --test content_invariants_props prop_preferred_quickfixes_reduce_and_converge\n\
              original={doc:?}\nfinal={:?}",
+            s.text().to_string()
+        );
+    }
+}
+
+#[test]
+fn nested_unclosed_math_blocks_unmask_and_converge() {
+    for doc in [
+        "\\[\nx^2 + 1\n\n$$\nE = mc^2\n\n~~~\nhello\n\n",
+        "$$\nE = mc^2\n\n\\[\nx^2 + 1\n\n",
+    ] {
+        let diags0 = {
+            let (s, _) = session(doc);
+            diagnostics_with_lints(s.syntax(), s.text(), &LintConfig::default())
+        };
+        let outer = diags0
+            .iter()
+            .find(|d| d.code == DiagnosticCode::Vmd002)
+            .expect("outer unclosed display math diagnostic");
+        let fix = outer
+            .fixes
+            .iter()
+            .find(|f| f.is_preferred && !f.edits.is_empty())
+            .expect("preferred quick fix for outer display math");
+        let before_count = diags0
+            .iter()
+            .filter(|d| d.code == DiagnosticCode::Vmd002)
+            .count();
+
+        let (mut trial, p) = session(doc);
+        trial
+            .commit(
+                Some(p),
+                &Transaction::new(fix.edits.clone()),
+                None,
+                Timestamp::from_millis(1),
+            )
+            .expect("apply outer math quick fix");
+        let after = diagnostics_with_lints(trial.syntax(), trial.text(), &LintConfig::default());
+        let after_count = after
+            .iter()
+            .filter(|d| d.code == DiagnosticCode::Vmd002)
+            .count();
+        assert!(
+            after_count < before_count
+                || (after_count == before_count
+                    && !after.iter().any(|d| {
+                        d.code == DiagnosticCode::Vmd002 && d.span.start == outer.span.start
+                    })),
+            "expected outer VMD002 at {:?} to disappear after fix for {doc:?} ({before_count} -> {after_count})",
+            outer.span
+        );
+
+        let (mut s, p) = session(doc);
+        let mut converged = false;
+        for round in 0..5 {
+            let edits = collect_all_quickfix_edits(&s).expect("quickfix edits without conflict");
+            if edits.is_empty() {
+                converged = true;
+                break;
+            }
+            s.commit(
+                Some(p),
+                &Transaction::new(edits),
+                None,
+                Timestamp::from_millis(round + 1),
+            )
+            .expect("commit quickfix round");
+            assert_cst_sync(&s, &format!("nested math round {round}"));
+        }
+        assert!(
+            converged,
+            "nested unclosed math quickfixes must converge for {doc:?}, got {:?}",
             s.text().to_string()
         );
     }

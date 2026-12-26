@@ -1985,7 +1985,7 @@ fn issue_499_soft_wrap_affinity_visual_line_edges_and_tall_inline_math_navigatio
 
     // 2. Variable-height wrapped CJK paragraph containing a tall inline fraction:
     //    stepping Down row-by-row reaches the end cleanly without stalling, and Up returns.
-    let tall_math_src = "这是一段会自动换行的中文段落用于验证行高不均匀时的自适应探测，中间包含一个较高的行内分式 $\\frac{\\sum_{k=1}^{n} k^2}{n + 1}$ 以及后面的继续文字保证多行软换行稳定穿过每一条视觉行。";
+    let tall_math_src = "这是一段会自动换行的中文与英文混合段落 (mixed Latin and CJK wrapping text) 用于验证行高不均匀时的自适应探测与稳定换行，在公式之前保留足够的长度以便即使在窄字形回退字体下也稳定跨越多行 $\\frac{\\sum_{k=1}^{n} k^2}{n + 1}$ 以及公式之后继续附加足够长的中英文混合文字保证 soft-wrap navigation consistently crosses multiple distinct visual lines all the way down to the very end and back up again without skipping rows.";
     let (_tmp2, mut state2, id2) = workspace(tall_math_src);
     state2.set_projection(ProjectionPolicy::LiveWysiwyg);
     let (sheet, scale) = {
@@ -2009,7 +2009,7 @@ fn issue_499_soft_wrap_affinity_visual_line_edges_and_tall_inline_math_navigatio
     let mut rt2 = runtime(state2);
     place(&mut rt2, id2, 0);
     let mut visited_offsets = vec![0usize];
-    for _ in 0..8 {
+    for _ in 0..16 {
         let prev = primary(&rt2, id2).head.get();
         press(&mut rt2, plain(rune::Key::Down));
         let moved = settle(&mut rt2, |r| primary(r, id2).head.get() > prev);
@@ -2028,7 +2028,7 @@ fn issue_499_soft_wrap_affinity_visual_line_edges_and_tall_inline_math_navigatio
     );
     // Stepping Up strictly decreases offsets all the way back to byte 0.
     let mut back_steps = 0usize;
-    for _ in 0..10 {
+    for _ in 0..16 {
         let prev = primary(&rt2, id2).head.get();
         if prev == 0 {
             break;
