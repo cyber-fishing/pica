@@ -9,7 +9,7 @@
 //! `MAX_RASTER_PIXELS`, and its result is dropped.
 
 use std::path::Path;
-use std::sync::{Arc, OnceLock, mpsc};
+use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
@@ -24,7 +24,6 @@ use pica_buffer::TextSource;
 use pica_markdown::cst::{code_block_text, fenced_code_language};
 #[cfg(test)]
 use pica_markdown::{RedNode, SyntaxKind, SyntaxTree};
-use pica_media::{Container, decode_raster, probe_bytes};
 use resvg::{tiny_skia, usvg};
 
 use crate::ast::MermaidPolicy;
@@ -33,227 +32,8 @@ use crate::error::ExportError;
 
 const MAX_RASTER_DIM: f32 = 8192.0;
 const MAX_RASTER_PIXELS: u64 = 16 * 1024 * 1024;
-const MAX_EMBEDDED_DATA_IMAGE_BYTES: usize = 4 * 1024 * 1024;
 /// How often a waiting caller looks at its budget.
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
-
-const SANS_SERIF_PREFERRED: &[&str] = &[
-    "SF Pro Text",
-    "SF Pro",
-    "Helvetica Neue",
-    "PingFang SC",
-    "Inter",
-    "Segoe UI",
-    "Microsoft YaHei",
-    "Noto Sans CJK SC",
-    "Noto Sans SC",
-    "Noto Sans",
-    "DejaVu Sans",
-    "Liberation Sans",
-    "Ubuntu",
-    "Arial",
-    "Helvetica",
-];
-
-const SERIF_PREFERRED: &[&str] = &[
-    "New York",
-    "Georgia",
-    "Times New Roman",
-    "Songti SC",
-    "Noto Serif CJK SC",
-    "Noto Serif SC",
-    "Noto Serif",
-    "DejaVu Serif",
-    "Liberation Serif",
-];
-
-const MONOSPACE_PREFERRED: &[&str] = &[
-    "SF Mono",
-    "Menlo",
-    "JetBrains Mono",
-    "Cascadia Mono",
-    "Consolas",
-    "Noto Sans Mono",
-    "DejaVu Sans Mono",
-    "Liberation Mono",
-    "Courier New",
-];
-
-static EXPORT_FONTDB: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
-
-fn shared_export_fontdb() -> Arc<usvg::fontdb::Database> {
-    Arc::clone(EXPORT_FONTDB.get_or_init(|| {
-        let mut db = usvg::fontdb::Database::new();
-        db.load_system_fonts();
-        configure_generic_families(&mut db);
-        Arc::new(db)
-    }))
-}
-
-fn has_installed_family(db: &usvg::fontdb::Database, family: &str) -> bool {
-    !family.is_empty()
-        && db
-            .query(&usvg::fontdb::Query {
-                families: &[usvg::fontdb::Family::Name(family)],
-                ..Default::default()
-            })
-            .is_some()
-}
-
-fn first_installed_family(db: &usvg::fontdb::Database, preferred: &[&str]) -> Option<String> {
-    preferred
-        .iter()
-        .find(|&&name| has_installed_family(db, name))
-        .map(|&name| name.to_owned())
-}
-
-fn configure_generic_families(db: &mut usvg::fontdb::Database) {
-    let any = db
-        .faces()
-        .find_map(|face| face.families.first().map(|(name, _)| name.clone()));
-    let current_sans = db.family_name(&usvg::fontdb::Family::SansSerif).to_owned();
-    let sans = if has_installed_family(db, &current_sans) {
-        Some(current_sans)
-    } else {
-        first_installed_family(db, SANS_SERIF_PREFERRED).or_else(|| any.clone())
-    };
-    if let Some(ref family) = sans {
-        db.set_sans_serif_family(family.clone());
-    }
-
-    let current_serif = db.family_name(&usvg::fontdb::Family::Serif).to_owned();
-    if !has_installed_family(db, &current_serif)
-        && let Some(family) = first_installed_family(db, SERIF_PREFERRED).or_else(|| sans.clone())
-    {
-        db.set_serif_family(family);
-    }
-
-    let current_mono = db.family_name(&usvg::fontdb::Family::Monospace).to_owned();
-    if !has_installed_family(db, &current_mono)
-        && let Some(family) =
-            first_installed_family(db, MONOSPACE_PREFERRED).or_else(|| sans.clone())
-    {
-        db.set_monospace_family(family);
-    }
-
-    let current_cursive = db.family_name(&usvg::fontdb::Family::Cursive).to_owned();
-    if !has_installed_family(db, &current_cursive)
-        && let Some(ref family) = sans
-    {
-        db.set_cursive_family(family.clone());
-    }
-
-    let current_fantasy = db.family_name(&usvg::fontdb::Family::Fantasy).to_owned();
-    if !has_installed_family(db, &current_fantasy)
-        && let Some(ref family) = sans
-    {
-        db.set_fantasy_family(family.clone());
-    }
-}
-
-fn export_svg_options() -> usvg::Options<'static> {
-    let fontdb = shared_export_fontdb();
-    let default_family = fontdb
-        .family_name(&usvg::fontdb::Family::SansSerif)
-        .to_owned();
-    usvg::Options {
-        font_family: default_family,
-        fontdb,
-        font_resolver: usvg::FontResolver {
-            select_font: Box::new(|font, db| {
-                let mut families: Vec<usvg::fontdb::Family<'_>> =
-                    Vec::with_capacity(font.families().len() + 3);
-                for family in font.families() {
-                    match family {
-                        usvg::FontFamily::Serif => families.push(usvg::fontdb::Family::Serif),
-                        usvg::FontFamily::SansSerif => {
-                            families.push(usvg::fontdb::Family::SansSerif);
-                        }
-                        usvg::FontFamily::Cursive => families.push(usvg::fontdb::Family::Cursive),
-                        usvg::FontFamily::Fantasy => families.push(usvg::fontdb::Family::Fantasy),
-                        usvg::FontFamily::Monospace => {
-                            families.push(usvg::fontdb::Family::Monospace);
-                        }
-                        usvg::FontFamily::Named(name) => {
-                            let lower = name.trim().to_ascii_lowercase();
-                            match lower.as_str() {
-                                "system-ui" | "-apple-system" | "blinkmacsystemfont"
-                                | "ui-sans-serif" => {
-                                    families.push(usvg::fontdb::Family::SansSerif);
-                                }
-                                "ui-serif" => families.push(usvg::fontdb::Family::Serif),
-                                "ui-monospace" | "sfmono-regular" => {
-                                    families.push(usvg::fontdb::Family::Monospace);
-                                }
-                                _ => families.push(usvg::fontdb::Family::Name(name)),
-                            }
-                        }
-                    }
-                }
-                families.push(usvg::fontdb::Family::SansSerif);
-                families.push(usvg::fontdb::Family::Serif);
-                families.push(usvg::fontdb::Family::Monospace);
-                let stretch = match font.stretch() {
-                    usvg::FontStretch::UltraCondensed => usvg::fontdb::Stretch::UltraCondensed,
-                    usvg::FontStretch::ExtraCondensed => usvg::fontdb::Stretch::ExtraCondensed,
-                    usvg::FontStretch::Condensed => usvg::fontdb::Stretch::Condensed,
-                    usvg::FontStretch::SemiCondensed => usvg::fontdb::Stretch::SemiCondensed,
-                    usvg::FontStretch::Normal => usvg::fontdb::Stretch::Normal,
-                    usvg::FontStretch::SemiExpanded => usvg::fontdb::Stretch::SemiExpanded,
-                    usvg::FontStretch::Expanded => usvg::fontdb::Stretch::Expanded,
-                    usvg::FontStretch::ExtraExpanded => usvg::fontdb::Stretch::ExtraExpanded,
-                    usvg::FontStretch::UltraExpanded => usvg::fontdb::Stretch::UltraExpanded,
-                };
-                let style = match font.style() {
-                    usvg::FontStyle::Normal => usvg::fontdb::Style::Normal,
-                    usvg::FontStyle::Italic => usvg::fontdb::Style::Italic,
-                    usvg::FontStyle::Oblique => usvg::fontdb::Style::Oblique,
-                };
-                let query = usvg::fontdb::Query {
-                    families: &families,
-                    weight: usvg::fontdb::Weight(font.weight()),
-                    stretch,
-                    style,
-                };
-                db.query(&query)
-                    .or_else(|| db.faces().next().map(|face| face.id))
-            }),
-            select_fallback: usvg::FontResolver::default_fallback_selector(),
-        },
-        image_href_resolver: usvg::ImageHrefResolver {
-            resolve_string: Box::new(|_, _| None),
-            resolve_data: Box::new(|mime, data, _| {
-                if data.len() > MAX_EMBEDDED_DATA_IMAGE_BYTES {
-                    return None;
-                }
-                let probe = probe_bytes(&data)?;
-                let _ = decode_raster(&data).ok()?;
-                let essence = mime
-                    .split(';')
-                    .next()
-                    .unwrap_or("")
-                    .trim()
-                    .to_ascii_lowercase();
-                match (essence.as_str(), probe.container) {
-                    ("image/png" | "text/plain", Container::Png) => {
-                        Some(usvg::ImageKind::PNG(data))
-                    }
-                    ("image/jpeg" | "image/jpg" | "text/plain", Container::Jpeg) => {
-                        Some(usvg::ImageKind::JPEG(data))
-                    }
-                    ("image/gif" | "text/plain", Container::Gif) => {
-                        Some(usvg::ImageKind::GIF(data))
-                    }
-                    ("image/webp" | "text/plain", Container::WebP) => {
-                        Some(usvg::ImageKind::WEBP(data))
-                    }
-                    _ => None,
-                }
-            }),
-        },
-        ..Default::default()
-    }
-}
 
 /// Writes `mermaid-<index>.svg|png` for every Mermaid block in `bodies` into
 /// `asset_root/.pica-generated`, checking `budget` before each diagram and
@@ -388,8 +168,8 @@ fn rasterize_png(svg: &str, dimensions: (f32, f32)) -> Result<Vec<u8>, String> {
     {
         return Err(format!("invalid 2x raster dimensions {width} x {height}"));
     }
-    let tree =
-        usvg::Tree::from_str(svg, &export_svg_options()).map_err(|error| error.to_string())?;
+    let tree = usvg::Tree::from_str(svg, &crate::svg_raster::svg_parse_options())
+        .map_err(|error| error.to_string())?;
     let (width, height) = (width.ceil() as u32, height.ceil() as u32);
     if u64::from(width) * u64::from(height) > MAX_RASTER_PIXELS {
         return Err(format!(

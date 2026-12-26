@@ -50,7 +50,6 @@ fn svg_text_and_tspan_paint_ink_for_sans_serif_system_ui_and_monospace() {
             .unwrap_or_else(|err| panic!("{label}: failed to rasterize: {err}"));
         assert_eq!(raster.pixel_size, [320, 80]);
         assert_eq!(raster.intrinsic_size, [320.0, 80.0]);
-
         let ink = count_non_white_pixels(&raster, 10, 16, 300, 64);
         assert!(
             ink >= 120,
@@ -81,7 +80,6 @@ fn svg_cjk_text_paints_ink_when_system_cjk_font_is_available() {
     if !has_cjk_family {
         return;
     }
-
     let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="320" height="80" viewBox="0 0 320 80">
   <rect width="320" height="80" fill="white"/>
   <text x="20" y="50" font-size="26" fill="#000000" font-family="PingFang SC, Microsoft YaHei, system-ui, sans-serif">架构图 核心引擎</text>
@@ -96,12 +94,10 @@ fn svg_cjk_text_paints_ink_when_system_cjk_font_is_available() {
 
 #[test]
 fn sandbox_blocks_external_file_hrefs_deep_nesting_and_oversized_dimensions() {
-    // 1. External local file / file:// image references MUST never read from disk.
     let dir = tempfile::tempdir().unwrap();
     let secret_png = dir.path().join("secret.png");
-    let red_png = crate::test_support::MINIMAL_PNG_BYTES;
+    let red_png = encode_straight_rgba_png(1, 1, &[255, 0, 0, 255]).unwrap();
     std::fs::write(&secret_png, red_png).unwrap();
-
     let path_str = secret_png.display().to_string();
     let svg_ext = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="64" height="64">
@@ -112,13 +108,12 @@ fn sandbox_blocks_external_file_hrefs_deep_nesting_and_oversized_dimensions() {
 </svg>"#
     );
     let raster = rasterize_svg_bytes(svg_ext.as_bytes(), 64.0, 1.0).unwrap();
-    let non_white = count_non_white_pixels(&raster, 0, 0, 64, 64);
     assert_eq!(
-        non_white, 0,
+        count_non_white_pixels(&raster, 0, 0, 64, 64),
+        0,
         "external file/file:// <image> references must be blocked without reading disk"
     );
 
-    // 2. Deeply nested XML beyond MAX_XML_DEPTH is rejected cleanly.
     let mut deep =
         String::from(r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">"#);
     for _ in 0..=MAX_XML_DEPTH + 4 {
@@ -137,7 +132,6 @@ fn sandbox_blocks_external_file_hrefs_deep_nesting_and_oversized_dimensions() {
         "unexpected depth error: {depth_err}"
     );
 
-    // 3. Oversized SVG coordinates and requested target sizes clamp cleanly without OOM.
     let huge_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="999999" height="999999" viewBox="0 0 999999 999999">
   <rect width="999999" height="999999" fill="#224488"/>
 </svg>"##;
@@ -157,17 +151,10 @@ fn text_free_svg_skips_system_font_lookup_while_text_svg_requests_fonts() {
   <circle cx="60" cy="40" r="14" fill="#4f74ad"/>
 </svg>"##;
     let doc_shape = usvg::roxmltree::Document::parse(pure_shape_svg).unwrap();
-    assert_eq!(
-        check_xml_bounds(&doc_shape),
-        Ok(false),
-        "pure-geometry SVG must skip system font scanning"
-    );
+    assert_eq!(check_xml_bounds(&doc_shape), Ok(false));
     let tree = usvg::Tree::from_xmltree(&doc_shape, &svg_parse_options_without_fonts()).unwrap();
     let raster = rasterize_parsed_tree(&tree, 120.0, 1.0).unwrap();
-    assert!(
-        count_non_white_pixels(&raster, 12, 16, 108, 64) > 1000,
-        "pure-geometry SVG must paint shape pixels without loading system fonts"
-    );
+    assert!(count_non_white_pixels(&raster, 12, 16, 108, 64) > 1000);
 
     for (label, svg) in [
         (
@@ -184,10 +171,6 @@ fn text_free_svg_skips_system_font_lookup_while_text_svg_requests_fonts() {
         ),
     ] {
         let doc = usvg::roxmltree::Document::parse(svg).unwrap();
-        assert_eq!(
-            check_xml_bounds(&doc),
-            Ok(true),
-            "{label}: SVG with text elements must opt into system font lookup"
-        );
+        assert_eq!(check_xml_bounds(&doc), Ok(true), "{label}");
     }
 }

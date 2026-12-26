@@ -29,34 +29,7 @@ pub(crate) fn pixels_to_png_bytes(pixels: &Pixels) -> Result<Vec<u8>, String> {
     let (width, height, straight) = pixels
         .to_rgba()
         .ok_or_else(|| "captured image has no readable pixels".to_owned())?;
-    if width == 0 || height == 0 {
-        return Err("captured subtree has zero dimensions".to_owned());
-    }
-    let expected = (width as usize)
-        .checked_mul(height as usize)
-        .and_then(|n| n.checked_mul(4))
-        .ok_or_else(|| "captured image dimensions overflowed".to_owned())?;
-    if straight.len() != expected {
-        return Err(format!(
-            "captured RGBA buffer length mismatch ({} != {expected})",
-            straight.len()
-        ));
-    }
-    let mut premul = Vec::with_capacity(expected);
-    for px in straight.as_chunks::<4>().0 {
-        let a = u16::from(px[3]);
-        let r = ((u16::from(px[0]) * a + 127) / 255) as u8;
-        let g = ((u16::from(px[1]) * a + 127) / 255) as u8;
-        let b = ((u16::from(px[2]) * a + 127) / 255) as u8;
-        premul.extend_from_slice(&[r, g, b, px[3]]);
-    }
-    let size = resvg::tiny_skia::IntSize::from_wh(width, height)
-        .ok_or_else(|| format!("invalid PNG dimensions {width}x{height}"))?;
-    let pixmap = resvg::tiny_skia::Pixmap::from_vec(premul, size)
-        .ok_or_else(|| "could not wrap captured pixels into pixmap".to_owned())?;
-    pixmap
-        .encode_png()
-        .map_err(|err| format!("PNG encoding failed: {err}"))
+    pica_export::svg_raster::encode_straight_rgba_png(width, height, &straight)
 }
 
 /// Captures the mounted Rune subtree named `capture_key` via `Tx::capture_subtree`,
