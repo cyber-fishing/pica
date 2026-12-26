@@ -7,8 +7,9 @@ use std::path::{Path, PathBuf};
 mod index;
 pub(crate) use index::DocWordStatsCache;
 use pica_workspace::{
-    EmptyDirsPlan, MANAGED_MEDIA_DIR, MediaCollectPlan, MediaVaultReport, WorkspaceConfig,
-    plan_media_collection, scan_empty_dirs, scan_media_vault,
+    EmptyDirsPlan, FileStamp, MANAGED_MEDIA_DIR, MediaCollectPlan, MediaVaultReport, TextStats,
+    TextStatsScanner, WorkspaceCatalog, WorkspaceConfig, plan_media_collection, scan_empty_dirs,
+    scan_media_vault,
 };
 
 use crate::i18n::{tr, tr_fmt};
@@ -43,95 +44,22 @@ pub(crate) struct ActiveDocWordCount {
     pub selected_words: Option<usize>,
 }
 
-/// Streaming editorial statistics scanner shared by both `&str` and `Rope` inputs.
-#[derive(Clone, Copy, Debug, Default)]
-struct TextStatsScanner {
-    words: usize,
-    chars_no_ws: usize,
-    newlines: usize,
-    has_any: bool,
-    ends_with_newline: bool,
-    in_latin_word: bool,
-    starts_in_latin_word: bool,
-}
-
-impl TextStatsScanner {
-    fn feed(&mut self, chunk: &str) {
-        if chunk.is_empty() {
-            return;
-        }
-        if !self.has_any {
-            self.starts_in_latin_word = chunk
-                .chars()
-                .next()
-                .is_some_and(|c| !is_cjk_char(c) && c.is_alphanumeric());
-            self.has_any = true;
-        }
-        for ch in chunk.chars() {
-            if ch == '\n' {
-                self.newlines += 1;
-                self.ends_with_newline = true;
-            } else {
-                self.ends_with_newline = false;
-            }
-            if !ch.is_whitespace() {
-                self.chars_no_ws += 1;
-            }
-            if is_cjk_char(ch) {
-                self.words += 1;
-                self.in_latin_word = false;
-            } else if ch.is_alphanumeric() {
-                if !self.in_latin_word {
-                    self.words += 1;
-                    self.in_latin_word = true;
-                }
-            } else {
-                self.in_latin_word = false;
-            }
-        }
-    }
-
-    /// Join adjacent summaries, merging a non-CJK word split at the seam.
-    fn append(&mut self, next: Self) {
-        if !next.has_any {
-            return;
-        }
-        if !self.has_any {
-            *self = next;
-            return;
-        }
-        self.words += next.words - usize::from(self.in_latin_word && next.starts_in_latin_word);
-        self.chars_no_ws += next.chars_no_ws;
-        self.newlines += next.newlines;
-        self.ends_with_newline = next.ends_with_newline;
-        self.in_latin_word = next.in_latin_word;
-    }
-
-    fn finish(self) -> DocumentTextStats {
-        if !self.has_any {
-            return DocumentTextStats::default();
-        }
-        let lines = if self.ends_with_newline {
-            self.newlines
-        } else {
-            self.newlines + 1
-        };
-        let reading_seconds = reading_seconds_for_words(self.words as u64);
-        DocumentTextStats {
-            words: self.words,
-            chars_no_ws: self.chars_no_ws,
-            lines,
-            reading_seconds,
+impl From<TextStats> for DocumentTextStats {
+    fn from(stats: TextStats) -> Self {
+        Self {
+            words: stats.words,
+            chars_no_ws: stats.chars_no_ws,
+            lines: stats.lines,
+            reading_seconds: reading_seconds_for_words(stats.words as u64),
         }
     }
 }
 
 /// Counts CJK + Latin editorial words, non-whitespace chars, lines, and reading time.
+#[cfg(test)]
 #[must_use]
 pub(crate) fn count_text_stats(text: &str) -> DocumentTextStats {
-    let mut scanner = TextStatsScanner::default();
-    scanner.feed(text);
-    scanner.finish()
+    pica_workspace::count_text_stats(text).into()
 }
 
 /// Zero-allocation streaming CJK + Latin word, character, line, and reading-time
@@ -139,11 +67,7 @@ pub(crate) fn count_text_stats(text: &str) -> DocumentTextStats {
 #[cfg(test)]
 #[must_use]
 pub(crate) fn count_rope_stats(rope: &pica_buffer::Rope) -> DocumentTextStats {
-    let mut scanner = TextStatsScanner::default();
-    for chunk in rope.chunks() {
-        scanner.feed(chunk);
-    }
-    scanner.finish()
+    pica_workspace::count_rope_stats(rope).into()
 }
 
 /// Estimated reading duration in seconds for `words` at [`WORDS_PER_MINUTE`].
@@ -154,18 +78,6 @@ pub(crate) const fn reading_seconds_for_words(words: u64) -> u64 {
     } else {
         (words.saturating_mul(60)).div_ceil(WORDS_PER_MINUTE)
     }
-}
-
-fn is_cjk_char(ch: char) -> bool {
-    matches!(
-        ch as u32,
-        0x3040..=0x30FF // Hiragana & Katakana
-            | 0x3400..=0x4DBF // CJK Unified Ideographs Extension A
-            | 0x4E00..=0x9FFF // CJK Unified Ideographs
-            | 0xAC00..=0xD7AF // Hangul Syllables
-            | 0xF900..=0xFAFF // CJK Compatibility Ideographs
-            | 0x20000..=0x2EBEF // CJK Extensions B..F
-    )
 }
 
 /// Count and total disk bytes for one media asset family.
@@ -253,10 +165,11 @@ pub(crate) fn scan_workspace_stats(root: &Path) -> WorkspaceStats {
     let mut visited = 0_usize;
     let mut dir_buckets: std::collections::BTreeMap<String, DirectoryNoteStats> =
         std::collections::BTreeMap::new();
-    let mut md_work: Vec<(PathBuf, String)> = Vec::new();
-    let mut stack: Vec<(PathBuf, bool, Option<String>)> = vec![(root.to_path_buf(), false, None)];
+    let mut md_work: Vec<(PathBuf, String, String, Option<FileStamp>)> = Vec::new();
+    let mut stack: Vec<(PathBuf, String, bool, Option<String>)> =
+        vec![(root.to_path_buf(), String::new(), false, None)];
 
-    while let Some((dir, inside_git, top_dir)) = stack.pop() {
+    while let Some((dir, rel_dir, inside_git, top_dir)) = stack.pop() {
         let Ok(entries) = fs::read_dir(&dir) else {
             if dir == root {
                 stats.unavailable = true;
@@ -285,9 +198,14 @@ pub(crate) fn scan_workspace_stats(root: &Path) -> WorkspaceStats {
             let path = entry.path();
             let name = entry.file_name();
             let name_str = name.to_string_lossy();
+            let rel_path = if rel_dir.is_empty() {
+                name_str.clone().into_owned()
+            } else {
+                format!("{rel_dir}/{name_str}")
+            };
             if ft.is_dir() {
                 if name_str == ".git" {
-                    stack.push((path, true, None));
+                    stack.push((path, rel_path, true, None));
                 } else if !inside_git
                     && matches!(name_str.as_ref(), "target" | "node_modules" | ".pica-cache")
                 {
@@ -296,7 +214,7 @@ pub(crate) fn scan_workspace_stats(root: &Path) -> WorkspaceStats {
                     continue;
                 } else {
                     let next_top = top_dir.clone().or_else(|| Some(name_str.into_owned()));
-                    stack.push((path, inside_git, next_top));
+                    stack.push((path, rel_path, inside_git, next_top));
                 }
                 continue;
             }
@@ -332,7 +250,12 @@ pub(crate) fn scan_workspace_stats(root: &Path) -> WorkspaceStats {
                     bucket.notes += 1;
                     bucket.bytes = bucket.bytes.saturating_add(len);
                     if len <= MAX_SCAN_MD_BYTES {
-                        md_work.push((path, bucket_name.to_owned()));
+                        md_work.push((
+                            path,
+                            rel_path,
+                            bucket_name.to_owned(),
+                            FileStamp::from_metadata(&meta),
+                        ));
                     } else {
                         stats.skipped_notes += 1;
                     }
@@ -366,8 +289,11 @@ pub(crate) fn scan_workspace_stats(root: &Path) -> WorkspaceStats {
         }
     }
 
-    let mut apply_doc = |bucket_name: &str, doc: Option<DocumentTextStats>| {
+    let catalog = WorkspaceCatalog::open(root);
+    let mut misses: Vec<(PathBuf, String, String, Option<FileStamp>)> = Vec::new();
+    let mut apply_doc = |bucket_name: &str, doc: Option<TextStats>| {
         if let Some(doc) = doc {
+            let doc: DocumentTextStats = doc.into();
             stats.markdown_lines = stats.markdown_lines.saturating_add(doc.lines as u64);
             stats.markdown_words = stats.markdown_words.saturating_add(doc.words as u64);
             stats.markdown_chars = stats.markdown_chars.saturating_add(doc.chars_no_ws as u64);
@@ -379,9 +305,24 @@ pub(crate) fn scan_workspace_stats(root: &Path) -> WorkspaceStats {
             stats.skipped_notes += 1;
         }
     };
-    if md_work.len() <= 8 {
-        for (path, bucket_name) in &md_work {
-            let doc = fs::read_to_string(path).ok().map(|t| count_text_stats(&t));
+    for (path, rel_path, bucket_name, stamp) in md_work {
+        if let Some(st) = stamp
+            && let Some(cached) = catalog.get_text_stats(&rel_path, st)
+        {
+            apply_doc(&bucket_name, Some(cached));
+        } else {
+            misses.push((path, rel_path, bucket_name, stamp));
+        }
+    }
+    let mut catalog_updates: Vec<(String, FileStamp, TextStats)> = Vec::new();
+    if misses.len() <= 8 {
+        for (path, rel_path, bucket_name, stamp) in &misses {
+            let doc = fs::read_to_string(path)
+                .ok()
+                .map(|t| pica_workspace::count_text_stats(&t));
+            if let (Some(st), Some(d)) = (stamp, doc) {
+                catalog_updates.push((rel_path.clone(), *st, d));
+            }
             apply_doc(bucket_name, doc);
         }
     } else {
@@ -389,22 +330,24 @@ pub(crate) fn scan_workspace_stats(root: &Path) -> WorkspaceStats {
         let workers = std::thread::available_parallelism()
             .map_or(4, std::num::NonZeroUsize::get)
             .clamp(1, 8)
-            .min(md_work.len());
+            .min(misses.len());
         let next_idx = AtomicUsize::new(0);
         let parts = std::thread::scope(|scope| {
             let mut handles = Vec::with_capacity(workers);
             for _ in 0..workers {
                 let next_idx = &next_idx;
-                let md_work = &md_work;
+                let misses = &misses;
                 handles.push(scope.spawn(move || {
                     let mut local = Vec::new();
                     loop {
                         let idx = next_idx.fetch_add(1, Ordering::Relaxed);
-                        let Some((path, bucket_name)) = md_work.get(idx) else {
+                        let Some((path, rel_path, bucket_name, stamp)) = misses.get(idx) else {
                             break;
                         };
-                        let doc = fs::read_to_string(path).ok().map(|t| count_text_stats(&t));
-                        local.push((bucket_name.as_str(), doc));
+                        let doc = fs::read_to_string(path)
+                            .ok()
+                            .map(|t| pica_workspace::count_text_stats(&t));
+                        local.push((rel_path.as_str(), bucket_name.as_str(), *stamp, doc));
                     }
                     local
                 }));
@@ -415,11 +358,15 @@ pub(crate) fn scan_workspace_stats(root: &Path) -> WorkspaceStats {
                 .collect::<Vec<_>>()
         });
         for part in parts {
-            for (bucket_name, doc) in part {
+            for (rel_path, bucket_name, stamp, doc) in part {
+                if let (Some(st), Some(d)) = (stamp, doc) {
+                    catalog_updates.push((rel_path.to_owned(), st, d));
+                }
                 apply_doc(bucket_name, doc);
             }
         }
     }
+    catalog.upsert_text_stats(catalog_updates);
 
     stats.directory_notes = dir_buckets.into_values().collect();
     stats.directory_notes.sort_by(|a, b| {

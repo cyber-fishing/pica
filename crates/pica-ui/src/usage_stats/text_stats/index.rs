@@ -90,7 +90,7 @@ fn summarize(pieces: &[Piece]) -> DocumentTextStats {
     for piece in pieces {
         all.append(piece.summary);
     }
-    all.finish()
+    all.finish().into()
 }
 
 impl Index {
@@ -150,7 +150,7 @@ impl Index {
             }
             pos = piece.end;
         }
-        result.words
+        result.words()
     }
 
     fn weight(&self) -> usize {

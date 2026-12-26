@@ -7,6 +7,7 @@
 mod artifact;
 mod asset;
 mod atomic;
+mod catalog;
 mod changes;
 mod cleanup;
 mod diagnostics;
@@ -44,6 +45,7 @@ mod site_config;
 mod site_visibility;
 mod snapshot;
 mod staged_open;
+mod text_stats;
 mod tree;
 pub mod uri;
 mod visibility;
@@ -66,6 +68,7 @@ pub use asset::{
     finalize_collected_originals_with_protected, gc_media_vault, is_importable_media_path,
     media_gc_due, plan_media_collection, scan_media_vault,
 };
+pub use catalog::{CATALOG_FILE_NAME, FileStamp, WorkspaceCatalog};
 pub use changes::FileChanges;
 pub use cleanup::{
     EmptyDirsPlan, EmptyDirsReport, OrphanedSidecarPlan, OrphanedSidecarReport,
@@ -142,6 +145,7 @@ pub use site_visibility::{
 };
 pub use snapshot::WorkspaceSnapshot;
 pub use staged_open::{LoadedDocument, OpenStart, StagedOpen};
+pub use text_stats::{TextStats, TextStatsScanner, count_rope_stats, count_text_stats};
 /// The reserved directory for rebuildable workspace-local Pica artifacts.
 pub const WORKSPACE_CACHE_DIR: &str = ".pica-cache";
 /// The unified hidden workspace vault for managed media (`images/`, `audio/`, `video/` + `ledger.json`).

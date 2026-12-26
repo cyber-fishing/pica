@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 
 use pica_buffer::Rope;
 use pica_workspace::{
-    FileLister, MarkdownSummary, RankedPath, ScanCancel, WorkspacePath, WorkspaceSession,
-    extract_markdown_summary, rank_paths_cancellable,
+    FileLister, FileStamp, MarkdownSummary, RankedPath, ScanCancel, WorkspaceCatalog,
+    WorkspacePath, WorkspaceSession, extract_markdown_summary, rank_paths_cancellable,
 };
 
 use super::{QuickOpenRow, ROW_LIMIT, make_row};
@@ -28,6 +28,7 @@ struct Entries {
 pub(super) struct NoteIndex {
     root: PathBuf,
     lister: FileLister,
+    catalog: WorkspaceCatalog,
     open: HashMap<WorkspacePath, Rope>,
     cache: Mutex<Entries>,
 }
@@ -44,6 +45,7 @@ impl NoteIndex {
         Self {
             root: workspace.root().to_path_buf(),
             lister: workspace.file_lister(),
+            catalog: WorkspaceCatalog::open(workspace.root()),
             open,
             cache: Mutex::default(),
         }
@@ -83,6 +85,16 @@ impl NoteIndex {
     fn read(&self, path: &WorkspacePath, preview: bool) -> Option<MarkdownSummary> {
         if !path.is_markdown() {
             return None;
+        }
+        if !preview
+            && !self.open.contains_key(path)
+            && let Ok(meta) = std::fs::metadata(self.root.join(path.as_str()))
+            && let Some(stamp) = FileStamp::from_metadata(&meta)
+            && let Some(summary) =
+                self.catalog
+                    .get_markdown_summary(path.as_str(), stamp, HEADING_LIMIT)
+        {
+            return Some(summary);
         }
         let prefix = if let Some(text) = self.open.get(path) {
             pica_workspace::markdown_preview_prefix(text)

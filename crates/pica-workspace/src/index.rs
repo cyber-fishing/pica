@@ -1,19 +1,28 @@
 //! Whole-workspace outlines, frontmatter and the relative-link graph.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use pica_buffer::{BufferOffset, Revision};
-use pica_markdown::{OutlineItem, outline};
+use pica_buffer::{BufferMetadata, BufferOffset, Revision};
+use pica_markdown::{OutlineItem, SyntaxTree, outline};
 use serde_json::{Map, Value};
 
+use crate::catalog::{
+    CachedIndexPayload, CachedLink, CachedOutlineItem, CatalogEntry, FileStamp, WorkspaceCatalog,
+    dialect_bits,
+};
 use crate::changes::{FileChanges, is_within};
 use crate::path::WorkspacePath;
+use crate::registry::file_id;
 use crate::resources::{Target, TargetPathError, is_local, resolve_target, visit_written_targets};
 use crate::sandbox;
 use crate::scan::{ScanCancel, ScanProgress};
-use crate::snapshot::{SnapshotDocument, WorkspaceSnapshot};
+use crate::session::WorkspaceConfig;
+use crate::snapshot::{SnapshotDocument, WorkspaceSnapshot, read_file};
+use crate::text_stats::count_rope_stats;
+use crate::tree;
 
 /// Whether a local destination currently resolves to an existing target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,6 +111,18 @@ pub struct WorkspaceIndex {
     pub skipped: Vec<WorkspacePath>,
 }
 
+const MAX_STATUS_CACHE: usize = 16_384;
+
+type MissResult = (
+    WorkspacePath,
+    Option<(
+        Vec<OutlineItem>,
+        Option<Map<String, Value>>,
+        Vec<CachedLink>,
+        Option<CatalogEntry>,
+    )>,
+);
+
 impl WorkspaceIndex {
     pub(crate) fn build(snapshot: &WorkspaceSnapshot) -> Self {
         Self::build_cancellable(snapshot, &ScanCancel::new(), |_| {}).unwrap_or_default()
@@ -112,18 +133,107 @@ impl WorkspaceIndex {
         cancel: &ScanCancel,
         progress: impl FnMut(ScanProgress),
     ) -> Option<Self> {
+        let mut progress = progress;
         let mut index = Self::default();
-        index.skipped = snapshot.scan_with_progress(cancel, progress, |document| {
-            let Some(indexed) = index_document_with_cancel(snapshot, &document, cancel) else {
-                return false;
-            };
-            index.documents.insert(indexed.path.clone(), indexed);
-            true
-        });
         if cancel.is_cancelled() {
             return None;
         }
+        progress(ScanProgress::Discovering);
+        let paths = tree::markdown_files_cancellable(&snapshot.root, &snapshot.config, cancel);
+        if cancel.is_cancelled() {
+            return None;
+        }
+        let total = paths.len();
+        let catalog = WorkspaceCatalog::open(&snapshot.root);
+        let mut seen_paths = HashSet::new();
+        let mut seen_ids = HashSet::new();
+        let mut live_paths = HashSet::with_capacity(total);
+        let mut statuses = HashMap::new();
+        let mut misses: Vec<(WorkspacePath, PathBuf, Option<FileStamp>)> = Vec::new();
+
+        for (done, path) in paths.into_iter().enumerate() {
+            if cancel.is_cancelled() {
+                return None;
+            }
+            progress(ScanProgress::Files { done, total });
+            if cancel.is_cancelled() {
+                return None;
+            }
+            let shown = PathBuf::from(path.as_str());
+            let Ok(real) = sandbox::check_real(&snapshot.root, &path, &shown) else {
+                index.skipped.push(path);
+                continue;
+            };
+            let Ok(file_metadata) = std::fs::metadata(&real) else {
+                index.skipped.push(path);
+                continue;
+            };
+            let identity = file_id(&file_metadata);
+            // Canonical paths catch symlinks and inode identities catch hard links.
+            if !seen_paths.insert(real.clone()) || identity.is_some_and(|id| !seen_ids.insert(id)) {
+                continue;
+            }
+            if let Some(open) = snapshot.find_open(&real, identity) {
+                let doc = SnapshotDocument {
+                    id: Some(open.id),
+                    path: path.clone(),
+                    text: open.text.clone(),
+                    metadata: open.metadata,
+                    syntax: Some(open.syntax.clone()),
+                    revision: Some(open.revision),
+                    original_bytes: None,
+                };
+                let indexed = index_document_with_statuses(snapshot, &doc, cancel, &mut statuses)?;
+                live_paths.insert(path.as_str().to_owned());
+                index.documents.insert(indexed.path.clone(), indexed);
+                continue;
+            }
+            let stamp = FileStamp::from_metadata(&file_metadata);
+            if let Some(st) = stamp
+                && let Some(cached) = catalog.get_index(path.as_str(), st, snapshot.config.dialect)
+            {
+                let indexed =
+                    materialize_cached_document(&snapshot.root, &path, cached, &mut statuses);
+                live_paths.insert(path.as_str().to_owned());
+                index.documents.insert(indexed.path.clone(), indexed);
+            } else {
+                misses.push((path, real, stamp));
+            }
+        }
+        if cancel.is_cancelled() {
+            return None;
+        }
+
+        let miss_results = parse_misses(&misses, snapshot.config, cancel)?;
+        let mut catalog_updates = Vec::with_capacity(miss_results.len());
+        for (path, outcome) in miss_results {
+            let Some((outline_items, frontmatter, cached_links, entry)) = outcome else {
+                index.skipped.push(path);
+                continue;
+            };
+            let links = resolve_cached_links(&snapshot.root, &path, cached_links, &mut statuses);
+            live_paths.insert(path.as_str().to_owned());
+            index.documents.insert(
+                path.clone(),
+                IndexedDocument {
+                    path: path.clone(),
+                    revision: None,
+                    outline: outline_items,
+                    frontmatter,
+                    links,
+                },
+            );
+            if let Some(entry) = entry {
+                catalog_updates.push((path.as_str().to_owned(), entry));
+            }
+        }
+        if cancel.is_cancelled() {
+            return None;
+        }
+        index.skipped.sort();
+        progress(ScanProgress::Files { done: total, total });
         index.rebuild_backlinks();
+        catalog.upsert_entries(catalog_updates, Some(&live_paths));
         Some(index)
     }
 
@@ -268,16 +378,25 @@ pub(crate) fn index_document_with_cancel(
     document: &SnapshotDocument,
     cancel: &ScanCancel,
 ) -> Option<IndexedDocument> {
+    let mut statuses = HashMap::new();
+    index_document_with_statuses(snapshot, document, cancel, &mut statuses)
+}
+
+fn index_document_with_statuses(
+    snapshot: &WorkspaceSnapshot,
+    document: &SnapshotDocument,
+    cancel: &ScanCancel,
+    statuses: &mut HashMap<WorkspacePath, LinkStatus>,
+) -> Option<IndexedDocument> {
     if cancel.is_cancelled() {
         return None;
     }
     let syntax = document.syntax(snapshot.config);
     let path = document.path.clone();
     let mut links = Vec::new();
-    let mut statuses = HashMap::new();
     visit_written_targets(&syntax, &document.text, cancel, |target, _, _| {
         if is_local(&target.destination) {
-            links.push(index_link(&snapshot.root, &path, target, &mut statuses));
+            links.push(index_link(&snapshot.root, &path, target, statuses));
         }
     });
     if cancel.is_cancelled() {
@@ -292,6 +411,185 @@ pub(crate) fn index_document_with_cancel(
     })
 }
 
+fn parse_misses(
+    misses: &[(WorkspacePath, PathBuf, Option<FileStamp>)],
+    config: WorkspaceConfig,
+    cancel: &ScanCancel,
+) -> Option<Vec<MissResult>> {
+    if misses.is_empty() {
+        return Some(Vec::new());
+    }
+    if misses.len() <= 4 {
+        let mut results = Vec::with_capacity(misses.len());
+        for (path, real, stamp) in misses {
+            results.push(parse_one_miss(path, real, *stamp, config, cancel)?);
+        }
+        return Some(results);
+    }
+    let workers = std::thread::available_parallelism()
+        .map_or(4, std::num::NonZeroUsize::get)
+        .clamp(1, 8)
+        .min(misses.len());
+    let next_idx = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            let next_idx = &next_idx;
+            handles.push(scope.spawn(move || {
+                let mut local = Vec::new();
+                loop {
+                    if cancel.is_cancelled() {
+                        return None;
+                    }
+                    let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                    let Some((path, real, stamp)) = misses.get(idx) else {
+                        break;
+                    };
+                    local.push(parse_one_miss(path, real, *stamp, config, cancel)?);
+                }
+                Some(local)
+            }));
+        }
+        let mut merged = Vec::with_capacity(misses.len());
+        for handle in handles {
+            let part = handle.join().ok()??;
+            merged.extend(part);
+        }
+        Some(merged)
+    })
+}
+
+fn parse_one_miss(
+    path: &WorkspacePath,
+    real: &Path,
+    stamp: Option<FileStamp>,
+    config: WorkspaceConfig,
+    cancel: &ScanCancel,
+) -> Option<MissResult> {
+    if cancel.is_cancelled() {
+        return None;
+    }
+    let Some(bytes) = read_file(real, cancel) else {
+        if cancel.is_cancelled() {
+            return None;
+        }
+        return Some((path.clone(), None));
+    };
+    let Ok((text, _metadata)) = BufferMetadata::decode(&bytes) else {
+        return Some((path.clone(), None));
+    };
+    let syntax = SyntaxTree::parse(&text, config.dialect);
+    let mut cached_links = Vec::new();
+    visit_written_targets(&syntax, &text, cancel, |target, _, _| {
+        if is_local(&target.destination) {
+            let (normalized, target_invalid) = match resolve_target(path, &target.destination) {
+                Ok(p) => (p.map(|p| p.as_str().to_owned()), false),
+                Err(TargetPathError::InvalidEncoding | TargetPathError::OutsideWorkspace) => {
+                    (None, true)
+                }
+            };
+            cached_links.push(CachedLink {
+                suffix: target.suffix().to_owned(),
+                raw_suffix: target.raw_suffix,
+                destination: target.destination,
+                raw: target.raw,
+                span: [target.span.start.get(), target.span.end.get()],
+                edit_span: [target.edit_span.start.get(), target.edit_span.end.get()],
+                target: normalized,
+                target_invalid,
+            });
+        }
+    });
+    if cancel.is_cancelled() {
+        return None;
+    }
+    let outline_items = outline(&syntax, &text);
+    let frontmatter = pica_editor::frontmatter_metadata(&syntax, &text);
+    let entry = stamp.map(|stamp| CatalogEntry {
+        stamp,
+        stats: count_rope_stats(&text),
+        index: Some(CachedIndexPayload {
+            dialect_bits: dialect_bits(config.dialect),
+            outline: outline_items.iter().map(CachedOutlineItem::from).collect(),
+            frontmatter: frontmatter.clone(),
+            links: cached_links.clone(),
+        }),
+    });
+    Some((
+        path.clone(),
+        Some((outline_items, frontmatter, cached_links, entry)),
+    ))
+}
+
+fn materialize_cached_document(
+    root: &Path,
+    path: &WorkspacePath,
+    cached: CachedIndexPayload,
+    statuses: &mut HashMap<WorkspacePath, LinkStatus>,
+) -> IndexedDocument {
+    let links = resolve_cached_links(root, path, cached.links, statuses);
+    IndexedDocument {
+        path: path.clone(),
+        revision: None,
+        outline: cached
+            .outline
+            .into_iter()
+            .map(CachedOutlineItem::into_outline_item)
+            .collect(),
+        frontmatter: cached.frontmatter,
+        links,
+    }
+}
+
+fn resolve_cached_links(
+    root: &Path,
+    source: &WorkspacePath,
+    cached_links: Vec<CachedLink>,
+    statuses: &mut HashMap<WorkspacePath, LinkStatus>,
+) -> Vec<WorkspaceLink> {
+    cached_links
+        .into_iter()
+        .map(|link| {
+            let (target, status) = if link.target_invalid {
+                (None, LinkStatus::Invalid)
+            } else if let Some(target_str) = link.target {
+                let target_path = WorkspacePath::from_normalized(target_str);
+                let status = probe_target_status(root, &target_path, statuses);
+                (Some(target_path), status)
+            } else {
+                (None, LinkStatus::Valid)
+            };
+            WorkspaceLink {
+                source: source.clone(),
+                destination: link.destination,
+                raw: link.raw,
+                span: BufferOffset::new(link.span[0])..BufferOffset::new(link.span[1]),
+                edit_span: BufferOffset::new(link.edit_span[0])
+                    ..BufferOffset::new(link.edit_span[1]),
+                suffix: link.suffix,
+                raw_suffix: link.raw_suffix,
+                target,
+                status,
+            }
+        })
+        .collect()
+}
+
+fn probe_target_status(
+    root: &Path,
+    path: &WorkspacePath,
+    statuses: &mut HashMap<WorkspacePath, LinkStatus>,
+) -> LinkStatus {
+    if let Some(status) = statuses.get(path) {
+        return *status;
+    }
+    let status = target_status(root, path);
+    if statuses.len() < MAX_STATUS_CACHE && path.as_str().len() <= 512 {
+        statuses.insert(path.clone(), status);
+    }
+    status
+}
+
 fn index_link(
     root: &Path,
     source: &WorkspacePath,
@@ -301,14 +599,7 @@ fn index_link(
     let (normalized, status) = match resolve_target(source, &target.destination) {
         Ok(path) => {
             let status = path.as_ref().map_or(LinkStatus::Valid, |path| {
-                if let Some(status) = statuses.get(path) {
-                    return *status;
-                }
-                let status = target_status(root, path);
-                if statuses.len() < 512 && path.as_str().len() <= 512 {
-                    statuses.insert(path.clone(), status);
-                }
-                status
+                probe_target_status(root, path, statuses)
             });
             (path, status)
         }
