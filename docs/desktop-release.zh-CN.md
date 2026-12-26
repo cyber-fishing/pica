@@ -1,6 +1,6 @@
 # Pica 桌面版安装、更新与发布
 
-从 [GitHub Releases](https://github.com/isitlive/pica/releases/latest) 下载与你的系统匹配的安装包。[最新版 v1.1.3 说明](releases/v1.1.3.md) · [首版下载表](releases/v1.0.0.md) 列出了各系统的文件和安装步骤。每个包都包含桌面程序、`pica` 命令行工具和离线导出运行时。
+从 [GitHub Releases](https://github.com/isitlive/pica/releases/latest) 下载与你的系统匹配的安装包。[最新版 v1.2.0 说明](releases/v1.2.0.md) · [首版下载表](releases/v1.0.0.md) 列出了各系统的文件和安装步骤。每个包都包含桌面程序、`pica` 命令行工具和离线导出运行时。
 
 ## 构建与发布
 
@@ -52,7 +52,7 @@ Linux 安装脚本只复制到用户明确选择的绝对路径前缀（默认 `
 
 ### Linux
 
-在 Debian 或 Ubuntu 上用系统软件包管理器安装 DEB，也可执行 `sudo apt install ./Pica-1.1.3-linux-amd64.deb`。以相同方式安装新版本。卸载使用 `sudo apt remove pica-desktop`。
+在 Debian 或 Ubuntu 上用系统软件包管理器安装 DEB，也可执行 `sudo apt install ./Pica-1.2.0-linux-amd64.deb`。以相同方式安装新版本。卸载使用 `sudo apt remove pica-desktop`。
 
 其他发行版或用户级安装可使用压缩包。安装脚本先在目标目录准备全部文件，替换失败时回滚此前的文件。升级时使用与原安装相同的路径。
 
