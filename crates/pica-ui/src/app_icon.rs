@@ -122,18 +122,7 @@ pub(crate) fn render_tray_icon_png(
     size: u32,
 ) -> Result<Vec<u8>, String> {
     let svg = build_tray_icon_svg(monochrome_template);
-    let opt = resvg::usvg::Options::default();
-    let tree = resvg::usvg::Tree::from_str(&svg, &opt)
-        .map_err(|err| format!("parse pica tray icon svg: {err}"))?;
-    let mut pixmap = resvg::tiny_skia::Pixmap::new(size, size)
-        .ok_or_else(|| format!("allocate {size}x{size} tray icon pixmap"))?;
-    let sx = size as f32 / tree.size().width().max(1.0);
-    let sy = size as f32 / tree.size().height().max(1.0);
-    let transform = resvg::tiny_skia::Transform::from_scale(sx, sy);
-    resvg::render(&tree, transform, &mut pixmap.as_mut());
-    pixmap
-        .encode_png()
-        .map_err(|err| format!("encode pica tray icon png: {err}"))
+    pica_export::svg_raster::render_trusted_svg_png(&svg, size, size)
 }
 
 /// Renders Pica's icon into an RGBA PNG byte buffer at `size × size` pixels.
@@ -180,18 +169,9 @@ fn icon_pixmap(
     pending_attention: bool,
     macos_inset: bool,
     size: u32,
-) -> Result<resvg::tiny_skia::Pixmap, String> {
+) -> Result<pica_export::tiny_skia::Pixmap, String> {
     let svg = build_icon_svg_for_platform(dark, pending_attention, macos_inset);
-    let opt = resvg::usvg::Options::default();
-    let tree = resvg::usvg::Tree::from_str(&svg, &opt)
-        .map_err(|err| format!("parse pica app icon svg: {err}"))?;
-    let mut pixmap = resvg::tiny_skia::Pixmap::new(size, size)
-        .ok_or_else(|| format!("allocate {size}x{size} icon pixmap"))?;
-    let sx = size as f32 / tree.size().width().max(1.0);
-    let sy = size as f32 / tree.size().height().max(1.0);
-    let transform = resvg::tiny_skia::Transform::from_scale(sx, sy);
-    resvg::render(&tree, transform, &mut pixmap.as_mut());
-    Ok(pixmap)
+    pica_export::svg_raster::render_trusted_svg_pixmap(&svg, size, size)
 }
 
 /// Builds a live Light/Dark adaptive [`rune::AppIcon::Pair`].
@@ -264,7 +244,7 @@ mod tests {
     fn macos_inset_icon_respects_apple_hig_transparent_margin() {
         for (dark, dot) in [(true, false), (false, false), (true, true), (false, true)] {
             let png = render_icon_png_for_platform(dark, dot, true, 256).unwrap();
-            let pixmap = resvg::tiny_skia::Pixmap::decode_png(&png).expect("valid png");
+            let pixmap = pica_export::tiny_skia::Pixmap::decode_png(&png).expect("valid png");
             // Outer 8px border around all 4 edges must remain 100% transparent (`824/1024` HIG grid
             // leaves ~25px padding at 256x256, with soft shadow & badge well inside the outer 8px).
             for (x, y) in [

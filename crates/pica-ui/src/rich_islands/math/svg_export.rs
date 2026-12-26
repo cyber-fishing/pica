@@ -7,10 +7,10 @@
 
 use std::fmt::Write as _;
 
+use pica_export::tiny_skia::PathSegment;
 use ratex_types::color::Color as RatexColor;
 use ratex_types::display_item::DisplayItem;
 use ratex_types::path_command::PathCommand;
-use resvg::tiny_skia::PathSegment;
 use rune::Color;
 
 use super::extract::MathError;
@@ -24,7 +24,7 @@ fn ratex_color_hex(color: &RatexColor) -> (String, f32) {
     (format!("#{r:02x}{g:02x}{b:02x}"), color.a.clamp(0.0, 1.0))
 }
 
-fn push_skia_path_d(out: &mut String, path: &resvg::tiny_skia::Path) {
+fn push_skia_path_d(out: &mut String, path: &pica_export::tiny_skia::Path) {
     for seg in path.segments() {
         match seg {
             PathSegment::MoveTo(p) => {

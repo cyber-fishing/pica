@@ -574,18 +574,7 @@ fn lower_image(
 fn transcode_bmp_to_png(bytes: &[u8]) -> Option<Vec<u8>> {
     let rgba = decode_raster(bytes).ok()?.into_rgba8();
     let (w, h) = rgba.dimensions();
-    let size = resvg::tiny_skia::IntSize::from_wh(w, h)?;
-    let raw = rgba.into_raw();
-    let mut premul = Vec::with_capacity(raw.len());
-    for px in raw.as_chunks::<4>().0 {
-        let a = u16::from(px[3]);
-        let r = ((u16::from(px[0]) * a + 127) / 255) as u8;
-        let g = ((u16::from(px[1]) * a + 127) / 255) as u8;
-        let b = ((u16::from(px[2]) * a + 127) / 255) as u8;
-        premul.extend_from_slice(&[r, g, b, px[3]]);
-    }
-    let pixmap = resvg::tiny_skia::Pixmap::from_vec(premul, size)?;
-    pixmap.encode_png().ok()
+    crate::svg_raster::encode_straight_rgba_png(w, h, &rgba.into_raw()).ok()
 }
 
 /// The image `content` pointing at `target`.

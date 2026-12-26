@@ -12,24 +12,7 @@ use rune::{Color, El, col, text};
 pub(crate) use crate::async_slot::{WakerSlot, lock_mutex as lock};
 use crate::theme::WorkbenchTheme;
 
-/// Converts `tiny-skia` premultiplied RGBA8 pixels into straight RGBA8 expected
-/// by [`rune::Pixels::from_rgba`].
-#[must_use]
-pub(crate) fn unpremultiply_rgba(mut pixels: Vec<u8>) -> Vec<u8> {
-    for pixel in pixels.as_chunks_mut::<4>().0 {
-        match pixel[3] {
-            0 => *pixel = [0; 4],
-            255 => {}
-            alpha => {
-                let a = u32::from(alpha);
-                for channel in &mut pixel[..3] {
-                    *channel = ((u32::from(*channel) * 255 + a / 2) / a).min(255) as u8;
-                }
-            }
-        }
-    }
-    pixels
-}
+pub(crate) use pica_export::svg_raster::unpremultiply_rgba;
 
 /// Computes a bounded shrink target for idle collection trimming during Rune
 /// window rest, returning `Some(target)` only when `cap` exceeds `max(len * 2, floor)`.

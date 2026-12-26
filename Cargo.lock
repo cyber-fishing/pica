@@ -2997,7 +2997,6 @@ dependencies = [
  "ratex-layout",
  "ratex-parser",
  "ratex-types",
- "resvg",
  "rune",
  "rune-dbus",
  "rune-highlights",
@@ -3871,7 +3870,6 @@ dependencies = [
  "rune-deflate",
  "rune-jpeg",
  "rune-objc",
- "rune-svg",
  "rune-vector",
  "rune-webp",
  "rune-win32",
@@ -4176,7 +4174,6 @@ version = "0.0.1"
 source = "git+https://github.com/anomalyco/rune.git?rev=3a8cc5304902bf9de362b6541613c2f90ad2e428#3a8cc5304902bf9de362b6541613c2f90ad2e428"
 dependencies = [
  "rune-core",
- "rune-deflate",
 ]
 
 [[package]]

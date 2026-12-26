@@ -6,6 +6,9 @@ use std::fmt;
 use std::sync::{Arc, OnceLock};
 
 use ab_glyph::{Font, FontRef, FontVec, GlyphId, OutlineCurve};
+use pica_export::tiny_skia::{
+    FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Rect, Stroke, Transform,
+};
 use ratex_font::FontId;
 use ratex_font_loader::{OutlineSourceId, ParsedFontSet, SystemFontResolver, outline_cache};
 use ratex_layout::{LayoutOptions, layout, to_display_list, validate_layout};
@@ -13,9 +16,6 @@ use ratex_types::color::Color as RatexColor;
 use ratex_types::display_item::{DisplayItem, DisplayList};
 use ratex_types::math_style::MathStyle;
 use ratex_types::path_command::PathCommand;
-use resvg::tiny_skia::{
-    FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Rect, Stroke, Transform,
-};
 use rune::color::srgb_encode;
 use rune::{Color, Pixels};
 
@@ -447,7 +447,7 @@ pub(super) fn build_glyph_path(
     font_name: &str,
     char_code: u32,
     font_cache: &HashMap<FontId, DirectFontRef<'_>>,
-) -> Option<resvg::tiny_skia::Path> {
+) -> Option<pica_export::tiny_skia::Path> {
     let font_id = FontId::parse(font_name).unwrap_or(FontId::MainRegular);
     let font_entry = font_cache
         .get(&font_id)
@@ -540,7 +540,7 @@ pub(super) fn outline_to_path(
     source_id: OutlineSourceId,
     font: &DirectFont<'_>,
     glyph_id: GlyphId,
-) -> Option<resvg::tiny_skia::Path> {
+) -> Option<pica_export::tiny_skia::Path> {
     let curves = font.cached_outline(font_id, source_id, glyph_id)?;
     let units_per_em = font.units_per_em().unwrap_or(1000.0);
     if !units_per_em.is_finite() || units_per_em <= 0.0 {

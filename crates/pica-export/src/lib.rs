@@ -27,8 +27,13 @@ mod portable_fs;
 mod process;
 mod runtime;
 mod site;
+/// Sandboxed SVG rasterizer, single shared system `fontdb`, and RGBA/PNG helpers.
+pub mod svg_raster;
 #[cfg(all(unix, feature = "test-support"))]
 pub mod testing;
+
+/// Re-exported `tiny-skia` primitives so downstream crates share one copy via `pica-export`.
+pub use resvg::tiny_skia;
 
 pub use assets::{
     ExportTheme, PrepareOptions, PreparedExport, prepare_export, prepare_export_with_custom_syntax,
