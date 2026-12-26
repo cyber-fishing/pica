@@ -408,12 +408,21 @@ fn launcher_settings_reach_backup_and_return_to_welcome() {
 #[test]
 fn status_word_count_and_statistics_dashboard_pass_audit() {
     let md = "# 数据统计验收\n\n这是一段用于验证底部状态栏字数统计和阅读时间估算的中文与 English 混排正文。\n\n第二段包含更多内容，让工作区统计与当前文档统计都清晰可见。\n";
-    let mut rt = audit_wb(&[("notes.md", md)], "notes.md")
-        .with_file("assets/photo.png", vec![1_u8; 4096])
-        .with_file("assets/clip.mp4", vec![2_u8; 8192])
-        .with_file("assets/voice.mp3", vec![3_u8; 2048])
-        .with_file("assets/doc.pdf", vec![4_u8; 6144])
-        .boot_strict((1280.0, 900.0), true);
+    let dir_a = "# 设计草稿\n\n第一行\n第二行\n第三行\n第四行\n第五行\n";
+    let dir_b = "# 论文摘要\n\n摘要内容第一行\n摘要内容第二行\n";
+    let mut rt = audit_wb(
+        &[
+            ("notes.md", md),
+            ("notes/design.md", dir_a),
+            ("papers/summary.md", dir_b),
+        ],
+        "notes.md",
+    )
+    .with_file("assets/photo.png", vec![1_u8; 4096])
+    .with_file("assets/clip.mp4", vec![2_u8; 8192])
+    .with_file("assets/voice.mp3", vec![3_u8; 2048])
+    .with_file("assets/doc.pdf", vec![4_u8; 6144])
+    .boot_strict((1280.0, 900.0), true);
 
     let wc_rect = rt.element_rect("status-word-count");
     assert!(wc_rect[2] > 30.0 && wc_rect[3] >= 16.0);
@@ -445,6 +454,10 @@ fn status_word_count_and_statistics_dashboard_pass_audit() {
         "stats-active-doc-card",
         "stats-frequency-card",
         "stats-media-storage-card",
+        "stats-dir-distribution-card",
+        "stats-dir-donut",
+        "stats-dir-legend",
+        "stats-dir-row-0",
         "stats-media-images",
         "stats-media-videos",
     ] {
@@ -459,8 +472,9 @@ fn status_word_count_and_statistics_dashboard_pass_audit() {
             ws.audio.count,
             ws.pdfs.count
         ),
-        (1, 1, 1, 1, 1)
+        (3, 1, 1, 1, 1)
     );
+    assert_eq!(ws.directory_notes.len(), 3);
     assert!(ws.total_bytes > 20_000);
     std::fs::write(rt.root().join("second.md"), "# Second").unwrap();
     rt.click("stats-refresh-btn");
@@ -469,7 +483,7 @@ fn status_word_count_and_statistics_dashboard_pass_audit() {
             .sub
             .workspace_stats
             .latest()
-            .is_some_and(|ws| ws.markdown_files == 2)
+            .is_some_and(|ws| ws.markdown_files == 4)
     }));
     audit_runtime(&rt).assert_clean("statistics-dashboard-dark");
 
@@ -645,6 +659,8 @@ fn audit_empty_folder_cleanup_card_and_off_thread_prune() {
     assert!(rt.settle_until(8_000, 10, |r| has_live_key(r, "stats-maintenance")));
     assert!(!rt.has_key("stats-empty-dirs-card"));
     assert!(!rt.has_key("stats-media-images"));
+    rt.with_tx(|_, tx| tx.scroll_into_view("stats-maintenance"));
+    rt.settle();
     rt.click_settle("stats-maintenance");
     assert!(has_live_key(&rt, "stats-empty-dirs-card"));
     audit_runtime(&rt).assert_clean("stats-empty-dirs-dark");
@@ -655,6 +671,8 @@ fn audit_empty_folder_cleanup_card_and_off_thread_prune() {
     rt.click_settle("stats-maintenance");
     assert!(!has_live_key(&rt, "stats-empty-dirs-card"));
     rt.click_settle("stats-maintenance");
+    rt.with_tx(|_, tx| tx.scroll_into_view("stats-clean-empty-dirs-btn"));
+    rt.settle();
     rt.click_settle("stats-clean-empty-dirs-btn");
     assert!(rt.settle_until(8_000, 10, |r| {
         !ws_root.join("archive").exists()

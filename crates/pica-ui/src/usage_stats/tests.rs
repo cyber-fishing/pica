@@ -144,3 +144,84 @@ fn incomplete_workspace_does_not_look_like_empty_content() {
     );
     assert!(w.markdown_bytes > 8 * 1024 * 1024);
 }
+
+#[test]
+fn scans_workspace_directory_note_line_distribution() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::write(root.join("readme.md"), "root1\nroot2\n").unwrap();
+    fs::create_dir_all(root.join("notes/sub/deep")).unwrap();
+    fs::write(root.join("notes/a.md"), "l1\nl2\nl3\n").unwrap();
+    fs::write(root.join("notes/sub/deep/b.md"), "l4\nl5\nl6\nl7\n").unwrap();
+    fs::create_dir_all(root.join("papers")).unwrap();
+    fs::write(root.join("papers/p.md"), "p1\n").unwrap();
+    // Ignored directory must not appear in distribution.
+    fs::create_dir_all(root.join("node_modules/pkg")).unwrap();
+    fs::write(root.join("node_modules/pkg/README.md"), "x\ny\nz\n").unwrap();
+
+    let stats = scan_workspace_stats(root);
+    assert_eq!(stats.directory_notes.len(), 3);
+    assert_eq!(stats.directory_notes[0].name, "notes");
+    assert_eq!(stats.directory_notes[0].notes, 2);
+    assert_eq!(stats.directory_notes[0].lines, 7);
+    assert_eq!(stats.directory_notes[1].name, "");
+    assert_eq!(stats.directory_notes[1].notes, 1);
+    assert_eq!(stats.directory_notes[1].lines, 2);
+    assert_eq!(stats.directory_notes[2].name, "papers");
+    assert_eq!(stats.directory_notes[2].notes, 1);
+    assert_eq!(stats.directory_notes[2].lines, 1);
+    assert_eq!(
+        stats.directory_notes.iter().map(|d| d.lines).sum::<u64>(),
+        stats.markdown_lines
+    );
+    assert_eq!(
+        stats.directory_notes.iter().map(|d| d.notes).sum::<usize>(),
+        stats.markdown_files
+    );
+}
+
+#[test]
+fn donut_chart_slices_handle_single_multi_and_rollup() {
+    let dark = crate::theme::WorkbenchTheme::new(true);
+    let light = crate::theme::WorkbenchTheme::new(false);
+
+    // Empty input produces no slices and empty shape.
+    assert!(dir_chart::build_directory_slices(&[], dark).is_empty());
+    assert!(dir_chart::build_donut_shape(&[], 144.0).is_empty());
+
+    // Single directory renders a compound ring shape.
+    let single = vec![DirectoryNoteStats {
+        name: "notes".into(),
+        notes: 4,
+        lines: 120,
+        words: 900,
+        bytes: 4096,
+    }];
+    let single_slices = dir_chart::build_directory_slices(&single, dark);
+    assert_eq!(single_slices.len(), 1);
+    assert!((single_slices[0].share - 1.0).abs() < 1e-5);
+    assert!(!dir_chart::build_donut_shape(&single_slices, 144.0).is_empty());
+
+    // Nine directories fold tail 3 into one "Other" slice (6 named + 1 other).
+    let nine: Vec<DirectoryNoteStats> = (0..9)
+        .map(|i| DirectoryNoteStats {
+            name: if i == 8 {
+                String::new()
+            } else {
+                format!("dir-{i}")
+            },
+            notes: 10 - i,
+            lines: ((9 - i) * 100) as u64,
+            words: ((9 - i) * 500) as u64,
+            bytes: 1024,
+        })
+        .collect();
+    let rolled = dir_chart::build_directory_slices(&nine, light);
+    assert_eq!(rolled.len(), 7);
+    assert!(rolled[6].is_other);
+    assert_eq!(rolled[6].lines, 300 + 200 + 100);
+    assert_eq!(rolled[6].notes, 4 + 3 + 2);
+    let share_sum: f32 = rolled.iter().map(|s| s.share).sum();
+    assert!((share_sum - 1.0).abs() < 1e-4, "share_sum={share_sum}");
+    assert!(!dir_chart::build_donut_shape(&rolled, 144.0).is_empty());
+}
