@@ -327,7 +327,7 @@ fn split_pane_and_settings_style_studio_pass_layout_audit() {
     assert!(rt.has_key("settings-open-syntax-studio-from-typography"));
     assert!(typo_report.checked_settings_controls >= 6);
 
-    rt.click_frame("settings-open-syntax-studio-from-typography");
+    click_settings(&mut rt, "settings-open-syntax-studio-from-typography");
     rt.settle();
     let studio_report = audit_runtime(&rt);
     studio_report.assert_clean("settings-typography-syntax-studio");
@@ -547,6 +547,24 @@ fn all_builtin_style_presets_pass_layout_audit_in_dark_and_light() {
     }
 }
 
+fn click_settings(rt: &mut TestRuntime, target_key: &str) {
+    for _ in 0..16 {
+        let body = rt.element_rect("settings-body");
+        let el = rt.element_rect(target_key);
+        if el[1] >= body[1] + 8.0 && el[1] + el[3] <= body[1] + body[3] - 8.0 {
+            break;
+        }
+        let delta = if el[1] + el[3] > body[1] + body[3] - 8.0 {
+            -220.0
+        } else {
+            220.0
+        };
+        rt.wheel(body[0] + body[2] * 0.5, body[1] + body[3] * 0.5, delta);
+        rt.step();
+    }
+    rt.click_frame(target_key);
+}
+
 #[test]
 fn style_studio_presets_custom_hex_toml_roundtrip_and_font_families_pass_audit() {
     let _locale_guard = crate::i18n::lock_global_locale_for_test();
@@ -606,24 +624,6 @@ fn style_studio_presets_custom_hex_toml_roundtrip_and_font_families_pass_audit()
         assert_eq!(h_rt.keys_with_prefix("heading-level-").len(), 4);
         assert_eq!(h_rt.keys_with_prefix("outline-level-").len(), 4);
     }
-
-    let click_settings = |rt: &mut TestRuntime, target_key: &str| {
-        for _ in 0..16 {
-            let body = rt.element_rect("settings-body");
-            let el = rt.element_rect(target_key);
-            if el[1] >= body[1] + 8.0 && el[1] + el[3] <= body[1] + body[3] - 8.0 {
-                break;
-            }
-            let delta = if el[1] + el[3] > body[1] + body[3] - 8.0 {
-                -220.0
-            } else {
-                220.0
-            };
-            rt.wheel(body[0] + body[2] * 0.5, body[1] + body[3] * 0.5, delta);
-            rt.step();
-        }
-        rt.click_frame(target_key);
-    };
 
     // 1. Select custom body & mono font families inside Settings → Typography and reset.
     click_settings(&mut rt, "settings-font-sans-serif");
