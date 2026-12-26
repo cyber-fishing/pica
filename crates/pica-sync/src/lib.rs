@@ -18,6 +18,7 @@ mod engine_helpers;
 mod error;
 mod model;
 mod snapshot_io;
+#[cfg(test)]
 pub mod state_graph;
 
 pub use backend::{LocalDirBackend, S3Backend, SyncBackend, WebDavBackend, open_backend};

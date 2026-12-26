@@ -5,18 +5,18 @@
 //! / Windows loopback TCP), and local loopback HTTP `/v1/*` + `/v1/events` SSE
 //! server (`desktop.http.json`) WITHOUT ever initializing AppKit, Rune, or GPU.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+use std::sync::mpsc::{self, Sender};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use pica_ipc::{
-    ClientKind, Endpoint, EventBroadcaster, HttpHandler, HttpRpcRequest, HttpServerConfig,
-    IpcClient, LocalHttpServer, PendingConnection, Request, Response, SingleInstance, SseEvent,
-    TokenScope, redact_sensitive_json, required_scope_for_command,
+    ChannelHttpHandler, ClientKind, Endpoint, EventBroadcaster, EventRing, HostHttpConfig,
+    HostRequest, HttpServerConfig, IpcClient, LocalHttpServer, PendingConnection, Request,
+    Response, SingleInstance, TokenScope, redact_sensitive_json,
 };
 use pica_mcp::{WarmWorkspace, WarmWorkspaceEvent};
 use serde_json::{Value, json};
@@ -27,118 +27,6 @@ const MAX_SERVE_EVENTS: usize = 256;
 
 fn canonical_dir(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
-}
-
-struct ServeRequest {
-    workspace: Option<PathBuf>,
-    command: String,
-    args: Value,
-    client: String,
-    mode: Option<String>,
-    scope: Option<TokenScope>,
-    reply_tx: SyncSender<Response>,
-}
-
-struct ServeHttpHandler {
-    tx: Sender<ServeRequest>,
-    shutdown: Arc<AtomicBool>,
-}
-
-impl ServeHttpHandler {
-    fn send_and_wait(&self, req: ServeRequest, reply_rx: &Receiver<Response>) -> Response {
-        if self.tx.send(req).is_err() {
-            return Response::error("shutting_down", "headless host is shutting down");
-        }
-        let deadline = Instant::now() + Duration::from_secs(180);
-        loop {
-            if self.shutdown.load(Ordering::Acquire) {
-                return Response::error("shutting_down", "headless host is shutting down");
-            }
-            let now = Instant::now();
-            if now >= deadline {
-                return Response::error(
-                    "timeout",
-                    "headless host timed out processing HTTP request",
-                );
-            }
-            let slice = (deadline - now).min(Duration::from_millis(25));
-            match reply_rx.recv_timeout(slice) {
-                Ok(resp) => return resp,
-                Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    return Response::error("shutting_down", "headless host disconnected");
-                }
-            }
-        }
-    }
-}
-
-impl HttpHandler for ServeHttpHandler {
-    fn status(&self, scope: TokenScope) -> Value {
-        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-        let req = ServeRequest {
-            workspace: None,
-            command: "ui_status".to_owned(),
-            args: json!({}),
-            client: "pica-http".to_owned(),
-            mode: Some("read-only".to_owned()),
-            scope: Some(scope),
-            reply_tx,
-        };
-        match self.send_and_wait(req, &reply_rx) {
-            Response::CommandResult { mut data } => {
-                if let Some(obj) = data.as_object_mut() {
-                    obj.insert("scope".to_owned(), json!(scope.as_str()));
-                }
-                redact_sensitive_json(&data)
-            }
-            Response::Error {
-                code,
-                message,
-                hint,
-            } => json!({
-                "live": false,
-                "running": false,
-                "error": { "code": code, "message": message, "hint": hint },
-            }),
-            Response::Opened | Response::Ready { .. } => json!({ "live": true, "running": true }),
-        }
-    }
-
-    fn rpc(&self, scope: TokenScope, request: HttpRpcRequest) -> Result<Value, (String, String)> {
-        let required = required_scope_for_command(&request.command);
-        if !scope.satisfies(required) {
-            return Err((
-                "forbidden".to_owned(),
-                format!(
-                    "scope '{}' cannot invoke '{}' (requires '{}')",
-                    scope.as_str(),
-                    request.command,
-                    required.as_str(),
-                ),
-            ));
-        }
-        let effective_mode = if scope == TokenScope::ReadOnly {
-            Some("read-only".to_owned())
-        } else {
-            request.mode
-        };
-        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-        let req = ServeRequest {
-            workspace: request.workspace,
-            command: request.command,
-            args: request.args,
-            client: request.client.unwrap_or_else(|| "pica-http".to_owned()),
-            mode: effective_mode,
-            scope: Some(scope),
-            reply_tx,
-        };
-        match self.send_and_wait(req, &reply_rx) {
-            Response::CommandResult { data } => Ok(redact_sensitive_json(&data)),
-            Response::Error { code, message, .. } => Err((code, message)),
-            Response::Opened | Response::Ready { .. } => Ok(json!({ "opened": true })),
-        }
-    }
 }
 
 /// Runs the pure headless single-host daemon on `endpoint` (`desktop.*` +
@@ -184,7 +72,7 @@ pub(crate) fn run_headless_serve(
         .map_err(|err| format!("could not configure IPC listener: {err}"))?;
 
     let shutdown = Arc::new(AtomicBool::new(false));
-    let (tx, rx) = mpsc::channel::<ServeRequest>();
+    let (tx, rx) = mpsc::channel::<HostRequest>();
 
     let http_server = LocalHttpServer::bind(
         HttpServerConfig {
@@ -192,10 +80,15 @@ pub(crate) fn run_headless_serve(
             discovery_path: Some(endpoint.http_info_path()),
             ..HttpServerConfig::default()
         },
-        ServeHttpHandler {
-            tx: tx.clone(),
-            shutdown: Arc::clone(&shutdown),
-        },
+        ChannelHttpHandler::new(
+            tx.clone(),
+            Arc::clone(&shutdown),
+            HostHttpConfig {
+                status_command: "ui_status",
+                host_label: "headless host",
+                include_live_field: true,
+            },
+        ),
     )
     .map_err(|err| format!("could not start local HTTP/SSE server: {err}"))?;
 
@@ -295,7 +188,7 @@ pub(crate) fn run_headless_serve(
 
 fn handle_serve_peer(
     pending: PendingConnection,
-    tx: &Sender<ServeRequest>,
+    tx: &Sender<HostRequest>,
     shutdown: &Arc<AtomicBool>,
 ) {
     let Ok(mut conn) = pending.handshake() else {
@@ -321,7 +214,7 @@ fn handle_serve_peer(
                 if let Some(ws) = target_ws {
                     let (reply_tx, reply_rx) = mpsc::sync_channel(1);
                     if tx
-                        .send(ServeRequest {
+                        .send(HostRequest {
                             workspace: Some(ws),
                             command: "daemon_warm".to_owned(),
                             args: json!({}),
@@ -359,7 +252,7 @@ fn handle_serve_peer(
                 );
                 let (reply_tx, reply_rx) = mpsc::sync_channel::<Response>(1);
                 if tx
-                    .send(ServeRequest {
+                    .send(HostRequest {
                         workspace: workspace.or_else(|| handshake_ws.clone()),
                         command,
                         args,
@@ -536,14 +429,11 @@ impl ServeHostState {
                 match self.get_or_open(&ws) {
                     Ok(warm) => {
                         warm.sync_file_events(&broadcaster);
-                        let events: Vec<Value> = warm
-                            .events
-                            .iter()
-                            .filter(|ev| ev.seq > since)
-                            .map(|ev| ev.payload.clone())
-                            .collect();
                         Response::CommandResult {
-                            data: json!({ "events": events, "latest_seq": warm.latest_seq }),
+                            data: json!({
+                                "events": warm.events.events_since(since),
+                                "latest_seq": warm.events.latest_seq(),
+                            }),
                         }
                     }
                     Err((code, message)) => Response::error(code, message),
@@ -577,57 +467,23 @@ impl ServeHostState {
     }
 }
 
-struct ServeEvent {
-    seq: u64,
-    payload: Value,
-}
-
 struct WarmServeWorkspace {
     inner: WarmWorkspace,
-    events: VecDeque<ServeEvent>,
-    latest_seq: u64,
+    events: EventRing,
 }
 
 impl WarmServeWorkspace {
     fn open(root: PathBuf) -> Result<Self, pica_workspace::WorkspaceError> {
         Ok(Self {
             inner: WarmWorkspace::open(root)?,
-            events: VecDeque::new(),
-            latest_seq: 0,
+            events: EventRing::new("serve", MAX_SERVE_EVENTS),
         })
     }
 
     fn emit_events(&mut self, events: Vec<WarmWorkspaceEvent>, broadcaster: &EventBroadcaster) {
+        let root = self.inner.root().to_path_buf();
         for ev in events {
-            self.push_event(ev.name, ev.payload, broadcaster);
-        }
-    }
-
-    fn push_event(&mut self, event_name: &str, extra: Value, broadcaster: &EventBroadcaster) {
-        self.latest_seq = self.latest_seq.saturating_add(1);
-        let ts = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0_u64, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-        let clean_extra = redact_sensitive_json(&extra);
-        let mut payload = json!({
-            "seq": self.latest_seq,
-            "event": event_name,
-            "source": "serve",
-            "timestamp_ms": ts,
-            "workspace": self.inner.root().display().to_string(),
-        });
-        if let (Some(obj), Some(map)) = (payload.as_object_mut(), clean_extra.as_object()) {
-            obj.extend(map.iter().map(|(k, v)| (k.clone(), v.clone())));
-        }
-        if self.events.len() >= MAX_SERVE_EVENTS {
-            self.events.pop_front();
-        }
-        self.events.push_back(ServeEvent {
-            seq: self.latest_seq,
-            payload: payload.clone(),
-        });
-        if let Ok(sse_ev) = SseEvent::json(event_name, &payload) {
-            let _ = broadcaster.publish(sse_ev.with_id(self.latest_seq.to_string()));
+            self.events.push(&root, ev.name, ev.payload, broadcaster);
         }
     }
 
