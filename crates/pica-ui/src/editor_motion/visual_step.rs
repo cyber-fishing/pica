@@ -418,12 +418,16 @@ pub(super) fn resolve_geometry<S: WindowHost>(
         fenced_legacy_visual(state, prep, prep.leaf.vrow_key.as_deref(), tx);
         return;
     };
-    let line_px = prep.leaf.line_px.max(caret[3]);
-    if line_px <= 0.0 || leaf[3] <= 0.0 {
+    let base_line_px = if prep.leaf.line_px > 0.0 {
+        prep.leaf.line_px
+    } else {
+        caret[3]
+    };
+    if base_line_px <= 0.0 || leaf[3] <= 0.0 {
         fenced_legacy_visual(state, prep, prep.leaf.vrow_key.as_deref(), tx);
         return;
     }
-    let rows = ((leaf[3] / line_px).round() as usize)
+    let rows = ((leaf[3] / base_line_px).round() as usize)
         .max(prep.leaf.hard_lines)
         .max(1);
     let caret_mid = prep.upstream_row_y.unwrap_or(caret[1] + caret[3] * 0.5);
@@ -445,31 +449,31 @@ pub(super) fn resolve_geometry<S: WindowHost>(
     });
     let adaptive = Some(AdaptiveProbe {
         leaf_rect: leaf,
-        step_px: (line_px * 0.55).max(8.0),
+        step_px: (base_line_px * 0.55).max(8.0),
         attempts: 0,
     });
     let leaf_min_y = leaf[1] + 1.0;
     let leaf_max_y = (leaf[1] + leaf[3] - 1.0).max(leaf_min_y);
     let probe = if prep.up {
-        if rows == 1 || caret_top - leaf[1] <= line_px * 0.45 {
+        if rows == 1 || caret_top - leaf[1] <= base_line_px * 0.45 {
             cross_probe(prep.previous.clone(), geometry.previous, goal_x, true)
         } else {
             Probe::At {
                 leaf: prep.leaf.clone(),
                 leaf_rect: leaf,
                 x: goal_x,
-                y: (caret_top - line_px * 0.5).clamp(leaf_min_y, leaf_max_y),
+                y: (caret_top - base_line_px * 0.5).clamp(leaf_min_y, leaf_max_y),
                 adaptive,
             }
         }
-    } else if rows == 1 || (leaf[1] + leaf[3]) - caret_bottom <= line_px * 0.45 {
+    } else if rows == 1 || (leaf[1] + leaf[3]) - caret_bottom <= base_line_px * 0.45 {
         cross_probe(prep.next.clone(), geometry.next, goal_x, false)
     } else {
         Probe::At {
             leaf: prep.leaf.clone(),
             leaf_rect: leaf,
             x: goal_x,
-            y: (caret_bottom + line_px * 0.5).clamp(leaf_min_y, leaf_max_y),
+            y: (caret_bottom + base_line_px * 0.5).clamp(leaf_min_y, leaf_max_y),
             adaptive,
         }
     };
