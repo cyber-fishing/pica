@@ -68,6 +68,57 @@ fn code_body_range_in_disambiguates_multiple_fences_in_one_container() {
     assert_eq!(s1.content.as_ref(), "def beta(): pass");
 }
 
+#[test]
+fn map_scope_binary_search_handles_many_quoted_segments() {
+    let mut md = String::from("> ```rust\n");
+    for i in 0..100 {
+        md.push_str(&format!("> let v{i:02} = {i:02};\n"));
+    }
+    md.push_str("> ```\n");
+    let src = extract_code(&md, ProjectionPolicy::LiveWysiwyg).expect("quoted code");
+    assert!(src.segments.len() >= 100);
+
+    // Start token.
+    let start_pos = src.content.find("v00").expect("v00");
+    let start_mapped = src.map_scope(&(start_pos..start_pos + 3), CodeScope::Variable);
+    assert_eq!(start_mapped.len(), 1);
+    assert_eq!(
+        &md[start_mapped[0].range.start.get()..start_mapped[0].range.end.get()],
+        "v00"
+    );
+
+    // Middle token spanning a line break across a `> ` container prefix.
+    let mid_start = src.content.find("50;").expect("50;");
+    let mid_end = mid_start + "50;\nlet v51".len();
+    let mid_mapped = src.map_scope(&(mid_start..mid_end), CodeScope::Variable);
+    assert_eq!(mid_mapped.len(), 2);
+    assert_eq!(
+        &md[mid_mapped[0].range.start.get()..mid_mapped[0].range.end.get()],
+        "50;\n"
+    );
+    assert_eq!(
+        &md[mid_mapped[1].range.start.get()..mid_mapped[1].range.end.get()],
+        "let v51"
+    );
+
+    // End token.
+    let end_pos = src.content.find("v99").expect("v99");
+    let end_mapped = src.map_scope(&(end_pos..end_pos + 3), CodeScope::Variable);
+    assert_eq!(end_mapped.len(), 1);
+    assert_eq!(
+        &md[end_mapped[0].range.start.get()..end_mapped[0].range.end.get()],
+        "v99"
+    );
+
+    // Out-of-range and empty spans return empty results.
+    let len = src.content.len();
+    assert!(
+        src.map_scope(&(len + 5..len + 10), CodeScope::Keyword)
+            .is_empty()
+    );
+    assert!(src.map_scope(&(10..10), CodeScope::Keyword).is_empty());
+}
+
 #[cfg(feature = "syntax-highlighting")]
 mod enabled_tests {
     use super::*;

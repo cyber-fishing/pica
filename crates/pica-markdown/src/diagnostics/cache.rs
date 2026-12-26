@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use pica_buffer::BufferOffset;
 
+use super::config::LintConfig;
 use super::facts::{Definition, Facts, FenceFact, FoldMarkerFact, HeadingFact};
 use super::{CodeAction, Diagnostic};
 use crate::green::GreenNode;
@@ -92,6 +93,7 @@ pub struct DiagnosticCacheStats {
 pub(crate) struct DiagnosticCache {
     state: Mutex<ByteLru<Key, Entry>>,
     document: Mutex<Option<DocumentEntry>>,
+    linted_document: Mutex<Option<LintedDocumentEntry>>,
     hits: AtomicU64,
     misses: AtomicU64,
 }
@@ -101,6 +103,7 @@ impl Default for DiagnosticCache {
         Self {
             state: Mutex::new(ByteLru::new(BLOCK_BYTE_BUDGET, ENTRY_BUDGET)),
             document: Mutex::new(None),
+            linted_document: Mutex::new(None),
             hits: AtomicU64::new(0),
             misses: AtomicU64::new(0),
         }
@@ -111,6 +114,14 @@ impl Default for DiagnosticCache {
 struct DocumentEntry {
     /// Does not keep an old CST alive merely because diagnostics are cached.
     root: Weak<GreenNode>,
+    diagnostics: Arc<[Diagnostic]>,
+    weight: usize,
+}
+
+#[derive(Debug)]
+struct LintedDocumentEntry {
+    root: Weak<GreenNode>,
+    config: LintConfig,
     diagnostics: Arc<[Diagnostic]>,
     weight: usize,
 }
@@ -141,6 +152,51 @@ impl DiagnosticCache {
             weight,
         });
         let mut state = self.document.lock().unwrap_or_else(PoisonError::into_inner);
+        *state = entry;
+    }
+
+    pub(super) fn linted_document(
+        &self,
+        root: &Arc<GreenNode>,
+        config: &LintConfig,
+    ) -> Option<Arc<[Diagnostic]>> {
+        let mut state = self
+            .linted_document
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let entry = state.as_ref()?;
+        if entry
+            .root
+            .upgrade()
+            .is_some_and(|cached| Arc::ptr_eq(&cached, root))
+            && entry.config == *config
+        {
+            return Some(Arc::clone(&entry.diagnostics));
+        }
+        if entry.root.strong_count() == 0 {
+            *state = None;
+        }
+        None
+    }
+
+    pub(super) fn insert_linted_document(
+        &self,
+        root: &Arc<GreenNode>,
+        config: &LintConfig,
+        diagnostics: Arc<[Diagnostic]>,
+    ) {
+        let weight =
+            size_of::<LintedDocumentEntry>() + diagnostics_weight(&diagnostics, diagnostics.len());
+        let entry = (weight <= DOCUMENT_BYTE_BUDGET).then(|| LintedDocumentEntry {
+            root: Arc::downgrade(root),
+            config: config.clone(),
+            diagnostics,
+            weight,
+        });
+        let mut state = self
+            .linted_document
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         *state = entry;
     }
 
@@ -209,11 +265,17 @@ impl DiagnosticCache {
     pub fn stats(&self) -> DiagnosticCacheStats {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let document = self.document.lock().unwrap_or_else(PoisonError::into_inner);
+        let linted = self
+            .linted_document
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         DiagnosticCacheStats {
             hits: self.hits.load(Ordering::Relaxed),
             misses: self.misses.load(Ordering::Relaxed),
             entries: state.len(),
-            bytes: state.bytes() + document.as_ref().map_or(0, |document| document.weight),
+            bytes: state.bytes()
+                + document.as_ref().map_or(0, |document| document.weight)
+                + linted.as_ref().map_or(0, |document| document.weight),
         }
     }
 }

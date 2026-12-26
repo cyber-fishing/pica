@@ -479,12 +479,29 @@ pub fn diagnostics_with_lints_cancellable(
     config: &LintConfig,
     cancelled: impl Fn() -> bool,
 ) -> Option<DiagnosticSet> {
+    if cancelled() {
+        return None;
+    }
+    if config.rules.all_off() {
+        return structural_diagnostics(tree, source, &cancelled);
+    }
+    if let Some(items) = tree
+        .diagnostic_cache()
+        .linted_document(tree.green(), config)
+    {
+        return Some(DiagnosticSet { items });
+    }
     let structural = structural_diagnostics(tree, source, &cancelled)?;
     let lints = lint::analyse(tree, source, config, &cancelled);
     if cancelled() {
         return None;
     }
     if lints.is_empty() {
+        tree.diagnostic_cache().insert_linted_document(
+            tree.green(),
+            config,
+            Arc::clone(&structural.items),
+        );
         return Some(structural);
     }
     let mut items = Vec::with_capacity(structural.items.len() + lints.len());
@@ -498,9 +515,13 @@ pub fn diagnostics_with_lints_cancellable(
             b.rule_id.as_deref(),
         ))
     });
-    (!cancelled()).then_some(DiagnosticSet {
-        items: Arc::from(items),
-    })
+    if cancelled() {
+        return None;
+    }
+    let items: Arc<[Diagnostic]> = Arc::from(items);
+    tree.diagnostic_cache()
+        .insert_linted_document(tree.green(), config, Arc::clone(&items));
+    Some(DiagnosticSet { items })
 }
 
 /// Computes structural, lint, and plugin-registered diagnostics.

@@ -19,6 +19,9 @@ pub(super) fn analyse<S: TextSource + ?Sized>(
     config: &LintConfig,
     cancelled: &dyn Fn() -> bool,
 ) -> Vec<Diagnostic> {
+    if config.rules.all_off() {
+        return Vec::new();
+    }
     let mut out = Vec::new();
     let document_end = tree.root().range().end;
     visit(

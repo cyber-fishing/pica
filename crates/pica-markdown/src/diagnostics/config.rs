@@ -48,6 +48,16 @@ pub struct LintRules {
     pub consecutive_blank_lines: LintLevel,
 }
 
+impl LintRules {
+    /// Returns `true` when every style lint rule is disabled.
+    #[must_use]
+    pub const fn all_off(&self) -> bool {
+        matches!(self.trailing_whitespace, LintLevel::Off)
+            && matches!(self.mixed_list_markers, LintLevel::Off)
+            && matches!(self.consecutive_blank_lines, LintLevel::Off)
+    }
+}
+
 /// Parameters shared by the lint rules.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]

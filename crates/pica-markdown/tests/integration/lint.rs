@@ -230,3 +230,48 @@ fn table_padding_merges_with_trailing_space_deletion_issue_622() {
     let after_tree = SyntaxTree::parse(&fixed, DialectFlags::pica());
     assert!(diagnostics_with_lints(&after_tree, &fixed, &LintConfig::default()).is_empty());
 }
+
+#[test]
+fn lint_cache_hits_reuses_structural_when_all_off_and_invalidates_on_config_or_reparse() {
+    let text = "line with space  \n\n\n\n- one\n* two\n";
+    let tree = SyntaxTree::parse(text, DialectFlags::pica());
+    let default_cfg = LintConfig::default();
+    let first = diagnostics_with_lints(&tree, text, &default_cfg);
+    assert!(!first.is_empty());
+    let stats_after_first = tree.diagnostic_cache_stats();
+    assert!(stats_after_first.bytes > 0);
+    let second = diagnostics_with_lints(&tree, text, &default_cfg);
+    assert_eq!(first, second);
+
+    // Changing LintConfig invalidates and recomputes.
+    let mut stricter = default_cfg.clone();
+    stricter.options.max_consecutive_blank_lines = 4;
+    let adjusted = diagnostics_with_lints(&tree, text, &stricter);
+    assert!(adjusted.iter().all(|d| d.code != DiagnosticCode::Vml003));
+    assert_ne!(first, adjusted);
+
+    // All-off config matches structural diagnostics directly.
+    let off = LintConfig {
+        rules: pica_markdown::LintRules {
+            trailing_whitespace: LintLevel::Off,
+            mixed_list_markers: LintLevel::Off,
+            consecutive_blank_lines: LintLevel::Off,
+        },
+        ..LintConfig::default()
+    };
+    assert!(off.rules.all_off());
+    assert_eq!(
+        diagnostics_with_lints(&tree, text, &off),
+        pica_markdown::diagnostics(&tree, text)
+    );
+
+    // Reparsing invalidates the cached linted result.
+    let fixed = "line without space\n\n- one\n- two\n";
+    let edit = InputEdit::covering(&[pica_buffer::TextEdit::replace(
+        pica_buffer::BufferOffset::ZERO..pica_buffer::BufferOffset::new(text.len()),
+        fixed.to_owned(),
+    )])
+    .expect("covering edit");
+    let reparsed = tree.reparse(fixed, edit);
+    assert!(diagnostics_with_lints(&reparsed, fixed, &default_cfg).is_empty());
+}

@@ -163,7 +163,13 @@ pub(super) fn render_semantic_leaf(
                 | LeafKind::HtmlBlock
                 | LeafKind::Table
                 | LeafKind::Blank
-        ) {
+        )
+        && ctx
+            .document
+            .text()
+            .chunks_in_range(leaf.range.clone())
+            .any(|chunk| chunk.as_bytes().iter().any(|&b| b == b'&' || b == b'<'))
+    {
         let ann = collect_inline_rich_annotations(
             ctx.document.syntax(),
             ctx.document.text(),
