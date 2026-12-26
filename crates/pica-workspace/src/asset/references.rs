@@ -27,8 +27,11 @@ pub(crate) fn collect_workspace_media_references(
         Ok(files) => files,
         Err(error) => return (refs, vec![error.to_string()]),
     };
-    for note in files.into_iter().filter(include_disk) {
-        let bytes = sandbox::check_real(root, &note, Path::new(note.as_str()))
+    let filtered: Vec<WorkspacePath> = files.into_iter().filter(include_disk).collect();
+    let scan_one = |note: &WorkspacePath,
+                    local_refs: &mut BTreeMap<String, BTreeSet<String>>,
+                    local_unreadable: &mut Vec<String>| {
+        let bytes = sandbox::check_real(root, note, Path::new(note.as_str()))
             .ok()
             .filter(|path| {
                 std::fs::metadata(path).is_ok_and(|m| m.len() <= crate::MAX_RESOURCE_TEXT_BYTES)
@@ -38,10 +41,52 @@ pub(crate) fn collect_workspace_media_references(
             .as_deref()
             .and_then(|data| BufferMetadata::utf8_content(data).ok())
         {
-            record_destinations(&note, text, &mut refs);
+            record_destinations(note, text, local_refs);
         } else {
-            unreadable_notes.push(note.as_str().to_owned());
+            local_unreadable.push(note.as_str().to_owned());
         }
+    };
+    if filtered.len() <= 8 {
+        for note in &filtered {
+            scan_one(note, &mut refs, &mut unreadable_notes);
+        }
+    } else {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let workers = std::thread::available_parallelism()
+            .map_or(4, std::num::NonZeroUsize::get)
+            .clamp(1, 8)
+            .min(filtered.len());
+        let next_idx = AtomicUsize::new(0);
+        let parts = std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(workers);
+            for _ in 0..workers {
+                let next_idx = &next_idx;
+                let filtered = &filtered;
+                handles.push(scope.spawn(move || {
+                    let mut local_refs = BTreeMap::new();
+                    let mut local_unreadable = Vec::new();
+                    loop {
+                        let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                        let Some(note) = filtered.get(idx) else {
+                            break;
+                        };
+                        scan_one(note, &mut local_refs, &mut local_unreadable);
+                    }
+                    (local_refs, local_unreadable)
+                }));
+            }
+            handles
+                .into_iter()
+                .filter_map(|h| h.join().ok())
+                .collect::<Vec<_>>()
+        });
+        for (local_refs, local_unreadable) in parts {
+            for (target, notes) in local_refs {
+                refs.entry(target).or_default().extend(notes);
+            }
+            unreadable_notes.extend(local_unreadable);
+        }
+        unreadable_notes.sort();
     }
     for (note, text) in open_documents {
         record_destinations(note, text, &mut refs);

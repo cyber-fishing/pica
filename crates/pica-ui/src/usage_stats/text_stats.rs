@@ -253,6 +253,7 @@ pub(crate) fn scan_workspace_stats(root: &Path) -> WorkspaceStats {
     let mut visited = 0_usize;
     let mut dir_buckets: std::collections::BTreeMap<String, DirectoryNoteStats> =
         std::collections::BTreeMap::new();
+    let mut md_work: Vec<(PathBuf, String)> = Vec::new();
     let mut stack: Vec<(PathBuf, bool, Option<String>)> = vec![(root.to_path_buf(), false, None)];
 
     while let Some((dir, inside_git, top_dir)) = stack.pop() {
@@ -330,18 +331,8 @@ pub(crate) fn scan_workspace_stats(root: &Path) -> WorkspaceStats {
                         });
                     bucket.notes += 1;
                     bucket.bytes = bucket.bytes.saturating_add(len);
-                    if len <= MAX_SCAN_MD_BYTES
-                        && let Ok(text) = fs::read_to_string(&path)
-                    {
-                        let doc = count_text_stats(&text);
-                        stats.markdown_lines =
-                            stats.markdown_lines.saturating_add(doc.lines as u64);
-                        stats.markdown_words =
-                            stats.markdown_words.saturating_add(doc.words as u64);
-                        stats.markdown_chars =
-                            stats.markdown_chars.saturating_add(doc.chars_no_ws as u64);
-                        bucket.lines = bucket.lines.saturating_add(doc.lines as u64);
-                        bucket.words = bucket.words.saturating_add(doc.words as u64);
+                    if len <= MAX_SCAN_MD_BYTES {
+                        md_work.push((path, bucket_name.to_owned()));
                     } else {
                         stats.skipped_notes += 1;
                     }
@@ -375,6 +366,61 @@ pub(crate) fn scan_workspace_stats(root: &Path) -> WorkspaceStats {
         }
     }
 
+    let mut apply_doc = |bucket_name: &str, doc: Option<DocumentTextStats>| {
+        if let Some(doc) = doc {
+            stats.markdown_lines = stats.markdown_lines.saturating_add(doc.lines as u64);
+            stats.markdown_words = stats.markdown_words.saturating_add(doc.words as u64);
+            stats.markdown_chars = stats.markdown_chars.saturating_add(doc.chars_no_ws as u64);
+            if let Some(bucket) = dir_buckets.get_mut(bucket_name) {
+                bucket.lines = bucket.lines.saturating_add(doc.lines as u64);
+                bucket.words = bucket.words.saturating_add(doc.words as u64);
+            }
+        } else {
+            stats.skipped_notes += 1;
+        }
+    };
+    if md_work.len() <= 8 {
+        for (path, bucket_name) in &md_work {
+            let doc = fs::read_to_string(path).ok().map(|t| count_text_stats(&t));
+            apply_doc(bucket_name, doc);
+        }
+    } else {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let workers = std::thread::available_parallelism()
+            .map_or(4, std::num::NonZeroUsize::get)
+            .clamp(1, 8)
+            .min(md_work.len());
+        let next_idx = AtomicUsize::new(0);
+        let parts = std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(workers);
+            for _ in 0..workers {
+                let next_idx = &next_idx;
+                let md_work = &md_work;
+                handles.push(scope.spawn(move || {
+                    let mut local = Vec::new();
+                    loop {
+                        let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                        let Some((path, bucket_name)) = md_work.get(idx) else {
+                            break;
+                        };
+                        let doc = fs::read_to_string(path).ok().map(|t| count_text_stats(&t));
+                        local.push((bucket_name.as_str(), doc));
+                    }
+                    local
+                }));
+            }
+            handles
+                .into_iter()
+                .filter_map(|h| h.join().ok())
+                .collect::<Vec<_>>()
+        });
+        for part in parts {
+            for (bucket_name, doc) in part {
+                apply_doc(bucket_name, doc);
+            }
+        }
+    }
+
     stats.directory_notes = dir_buckets.into_values().collect();
     stats.directory_notes.sort_by(|a, b| {
         b.lines
@@ -383,10 +429,22 @@ pub(crate) fn scan_workspace_stats(root: &Path) -> WorkspaceStats {
             .then_with(|| a.name.cmp(&b.name))
     });
     stats.reading_seconds = reading_seconds_for_words(stats.markdown_words);
-    stats.media_vault =
-        scan_media_vault(root, &WorkspaceConfig::default(), MANAGED_MEDIA_DIR, &[]).ok();
-    stats.scattered_media =
-        plan_media_collection(root, &WorkspaceConfig::default(), MANAGED_MEDIA_DIR, &[]).ok();
+    let (vault_res, scattered_res, empty_res) = std::thread::scope(|scope| {
+        let vault_job = scope.spawn(|| {
+            scan_media_vault(root, &WorkspaceConfig::default(), MANAGED_MEDIA_DIR, &[]).ok()
+        });
+        let scattered_job = scope.spawn(|| {
+            plan_media_collection(root, &WorkspaceConfig::default(), MANAGED_MEDIA_DIR, &[]).ok()
+        });
+        let empty_job = scope.spawn(|| scan_empty_dirs(root).ok());
+        (
+            vault_job.join().ok().flatten(),
+            scattered_job.join().ok().flatten(),
+            empty_job.join().ok().flatten(),
+        )
+    });
+    stats.media_vault = vault_res;
+    stats.scattered_media = scattered_res;
     // The UI uses aggregate counters and a few folder names. Do not retain
     // per-asset provenance and potentially thousands of backreferences.
     if let Some(vault) = &mut stats.media_vault {
@@ -395,7 +453,7 @@ pub(crate) fn scan_workspace_stats(root: &Path) -> WorkspaceStats {
     if let Some(plan) = &mut stats.scattered_media {
         plan.items = Vec::new();
     }
-    stats.empty_dirs = scan_empty_dirs(root).ok();
+    stats.empty_dirs = empty_res;
     stats
 }
 
