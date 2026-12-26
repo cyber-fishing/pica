@@ -96,6 +96,8 @@ impl IndexedDocument {
 #[derive(Clone, Debug, Default)]
 pub struct WorkspaceIndex {
     documents: BTreeMap<WorkspacePath, IndexedDocument>,
+    /// Reverse adjacency map (`target -> [(source_path, link_index)]`) for O(1) backlink lookups.
+    backlinks_by_target: HashMap<WorkspacePath, Vec<(WorkspacePath, usize)>>,
     /// Files omitted because they could not be read as UTF-8 or escaped the sandbox.
     pub skipped: Vec<WorkspacePath>,
 }
@@ -118,7 +120,25 @@ impl WorkspaceIndex {
             index.documents.insert(indexed.path.clone(), indexed);
             true
         });
-        (!cancel.is_cancelled()).then_some(index)
+        if cancel.is_cancelled() {
+            return None;
+        }
+        index.rebuild_backlinks();
+        Some(index)
+    }
+
+    fn rebuild_backlinks(&mut self) {
+        self.backlinks_by_target.clear();
+        for (src, doc) in &self.documents {
+            for (idx, link) in doc.links.iter().enumerate() {
+                if let Some(target) = link.target.as_ref() {
+                    self.backlinks_by_target
+                        .entry(target.clone())
+                        .or_default()
+                        .push((src.clone(), idx));
+                }
+            }
+        }
     }
 
     /// Brings the index up to date with `snapshot` after `changes`, touching
@@ -177,6 +197,7 @@ impl WorkspaceIndex {
                 link.status = target_status(&snapshot.root, target);
             }
         }
+        self.rebuild_backlinks();
     }
 
     /// Looks up one document by its normalized path.
@@ -206,11 +227,14 @@ impl WorkspaceIndex {
     /// missing targets so a newly created note still has meaningful backlinks.
     #[must_use]
     pub fn backlinks(&self, path: &WorkspacePath) -> Vec<&WorkspaceLink> {
-        self.documents
-            .values()
-            .flat_map(|document| document.links.iter())
-            .filter(|link| link.target.as_ref() == Some(path))
-            .collect()
+        self.backlinks_by_target
+            .get(path)
+            .map(|refs| {
+                refs.iter()
+                    .filter_map(|(src, idx)| self.documents.get(src)?.links.get(*idx))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// Every missing, malformed or sandbox-violating local destination.

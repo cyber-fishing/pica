@@ -125,6 +125,9 @@ impl WorkspaceSession {
             return PageVisibility::Published;
         }
         let body = head.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&head);
+        if !body.starts_with(b"---") && !body.starts_with(b"+++") {
+            return PageVisibility::Published;
+        }
         let source = Rope::from(String::from_utf8_lossy(body).as_ref());
         let tree = SyntaxTree::parse(&source, self.config().dialect);
         page_front_matter_visibility(&tree, &source)

@@ -154,47 +154,7 @@ impl SyncBackend for LocalDirBackend {
     }
 
     fn list_prefix_with_sizes(&self, prefix: &str) -> SyncResult<Vec<(String, u64)>> {
-        if !self.root.exists() {
-            return Ok(Vec::new());
-        }
-        let norm_prefix = prefix.trim_start_matches('/');
-        let mut out = Vec::new();
-        let mut stack = vec![self.root.clone()];
-        while let Some(dir) = stack.pop() {
-            let Ok(entries) = fs::read_dir(&dir) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let Ok(ft) = entry.file_type() else {
-                    continue;
-                };
-                if ft.is_symlink() {
-                    continue;
-                }
-                let path = entry.path();
-                if ft.is_dir() {
-                    stack.push(path);
-                } else if ft.is_file() {
-                    let name = entry.file_name();
-                    if name.to_string_lossy().ends_with(".pica-tmp") {
-                        continue;
-                    }
-                    if let Ok(rel) = path.strip_prefix(&self.root) {
-                        let rel_str = rel
-                            .components()
-                            .map(|c| c.as_os_str().to_string_lossy())
-                            .collect::<Vec<_>>()
-                            .join("/");
-                        if rel_str.starts_with(norm_prefix) {
-                            let size = entry.metadata().map_or(0, |m| m.len());
-                            out.push((rel_str, size));
-                        }
-                    }
-                }
-            }
-        }
-        out.sort_by(|a, b| a.0.cmp(&b.0));
-        Ok(out)
+        crate::engine_helpers::list_local_prefix_with_sizes(&self.root, prefix)
     }
 
     fn delete_object(&self, key: &str) -> SyncResult<()> {

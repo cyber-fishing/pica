@@ -173,6 +173,24 @@ fn hex_nibble(b: u8) -> Option<u8> {
     }
 }
 
+/// Streams `path` through SHA-256 using a fixed 64 KiB buffer (never reads the whole file into RAM).
+pub(crate) fn sha256_file(path: &std::path::Path) -> SyncResult<String> {
+    use std::io::Read as _;
+    let mut file = std::fs::File::open(path).map_err(|e| SyncError::io(path, e))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0_u8; 64 * 1024];
+    loop {
+        let n = match file.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(SyncError::io(path, e)),
+        };
+        hasher.update(&buf[..n]);
+    }
+    Ok(hex_encode(&hasher.finalize()))
+}
+
 /// Standard RFC 4648 Base64 encoder (used for HTTP Basic Auth on WebDAV).
 #[must_use]
 pub(crate) fn base64_encode(input: &[u8]) -> String {

@@ -13,9 +13,10 @@ use crate::backend::{SyncBackend, validate_workspace_rel_path};
 use crate::credentials::RepoSecrets;
 use crate::crypto::{EncryptionKey, sha256_hex};
 use crate::engine_helpers::{
-    BLOBS_PREFIX, SNAPSHOTS_PREFIX, blob_object_key, build_snapshot_manifest, conflict_copy_path,
-    derive_device_id, entries_match_content, now_unix_secs, snapshot_object_key,
-    snapshot_timestamp_ms, sync_app_cache_root,
+    BLOBS_PREFIX, SNAPSHOTS_PREFIX, blob_object_key, build_snapshot_manifest,
+    classify_restore_action, conflict_copy_path, derive_device_id, entries_match_content,
+    fetch_remote_blob_keys, hash_files_parallel, now_unix_secs, remote_blob_exists,
+    snapshot_object_key, snapshot_timestamp_ms, sync_app_cache_root,
 };
 use crate::error::{SyncError, SyncResult};
 use crate::model::{
@@ -55,6 +56,7 @@ struct LocalSyncState {
     #[serde(default)]
     device_id: String,
     baseline_snapshot_id: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     known_remote_blobs: BTreeSet<String>,
 }
 
@@ -320,6 +322,12 @@ impl<'a> SyncEngine<'a> {
         let latest_live_hashes: BTreeSet<&str> = latest
             .map(|snap| snap.entries.iter().map(|e| e.sha256.as_str()).collect())
             .unwrap_or_default();
+        let uncovered_count = unique_map
+            .keys()
+            .filter(|sha| !latest_live_hashes.contains(sha.as_str()))
+            .count();
+        let remote_blob_keys = fetch_remote_blob_keys(self.backend, uncovered_count)?;
+        let remote_keys = remote_blob_keys.as_ref();
 
         for (idx, (sha, (entry_path, entry_bytes))) in unique_map.iter().enumerate() {
             on_progress(SyncProgress {
@@ -328,15 +336,8 @@ impl<'a> SyncEngine<'a> {
                 phase: "Uploading deduplicated blobs".into(),
             });
             let blob_key = blob_object_key(sha);
-            let exists = if latest_live_hashes.contains(sha.as_str())
-                || self.backend.head_object(&blob_key)?
-            {
-                state.known_remote_blobs.insert(sha.clone());
-                true
-            } else {
-                state.known_remote_blobs.remove(sha.as_str());
-                false
-            };
+            let exists = latest_live_hashes.contains(sha.as_str())
+                || remote_blob_exists(self.backend, remote_keys, &blob_key)?;
 
             if exists {
                 deduped_blobs += 1;
@@ -354,19 +355,19 @@ impl<'a> SyncEngine<'a> {
                         .insert(entry_path.clone(), (actual_sha.clone(), actual_bytes));
                 }
                 let already_there = latest_live_hashes.contains(actual_sha.as_str())
-                    || (actual_sha != *sha && self.backend.head_object(&actual_key)?);
+                    || (actual_sha != *sha
+                        && remote_blob_exists(self.backend, remote_keys, &actual_key)?);
                 if already_there {
-                    state.known_remote_blobs.insert(actual_sha);
                     deduped_blobs += 1;
                     deduped_bytes = deduped_bytes.saturating_add(actual_bytes);
                 } else {
                     self.put_encrypted_or_plain(&actual_key, &raw)?;
-                    state.known_remote_blobs.insert(actual_sha);
                     uploaded_blobs += 1;
                     uploaded_bytes = uploaded_bytes.saturating_add(actual_bytes);
                 }
             }
         }
+        state.known_remote_blobs.clear();
 
         if !rel_hash_overrides.is_empty() {
             for entry in &mut entries {
@@ -450,7 +451,11 @@ impl<'a> SyncEngine<'a> {
     /// Computes a 3-way sync plan comparing local workspace, last synced baseline,
     /// and the latest remote snapshot without mutating disk or remote storage.
     pub fn plan_sync(&self) -> SyncResult<SyncPlan> {
-        let local_list = self.scan_local_entries_inner(&mut |_| {}, false)?;
+        self.plan_sync_inner(false)
+    }
+
+    fn plan_sync_inner(&self, persist_index: bool) -> SyncResult<SyncPlan> {
+        let local_list = self.scan_local_entries_inner(&mut |_| {}, persist_index)?;
         let state = self.load_local_state_readonly();
         let remote_latest = self.latest_snapshot()?;
         let remote_latest = remote_latest.as_ref();
@@ -542,7 +547,7 @@ impl<'a> SyncEngine<'a> {
                     .to_owned(),
             ));
         }
-        let plan = self.plan_sync()?;
+        let plan = self.plan_sync_inner(true)?;
         if plan.is_up_to_date() {
             let mut state = self.load_local_state();
             if plan.remote_snapshot_id.is_some()
@@ -726,6 +731,7 @@ impl<'a> SyncEngine<'a> {
             None => manifest.entries.iter().collect(),
         };
 
+        let hash_index = self.load_hash_index();
         let mut total_bytes = 0_u64;
         let mut files_to_create = Vec::new();
         let mut files_to_overwrite = Vec::new();
@@ -734,17 +740,15 @@ impl<'a> SyncEngine<'a> {
 
         for entry in targets {
             let target = validate_workspace_rel_path(self.workspace_root, &entry.path)?;
-            let action = match fs::read(&target) {
-                Ok(existing) => {
-                    if sha256_hex(&existing) == entry.sha256 {
-                        RestoreFileAction::Unchanged
-                    } else {
-                        RestoreFileAction::Overwrite
-                    }
-                }
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => RestoreFileAction::Create,
-                Err(err) => return Err(SyncError::io(&target, err)),
-            };
+            let cached = hash_index.entries.get(&entry.path).map(|c| {
+                (
+                    c.bytes,
+                    c.modified_secs,
+                    c.modified_nanos,
+                    c.sha256.as_str(),
+                )
+            });
+            let action = classify_restore_action(&target, entry.bytes, &entry.sha256, cached)?;
             match action {
                 RestoreFileAction::Create => files_to_create.push(entry.path.clone()),
                 RestoreFileAction::Overwrite => files_to_overwrite.push(entry.path.clone()),
@@ -819,10 +823,10 @@ impl<'a> SyncEngine<'a> {
             if !live_hashes.contains(hash) {
                 reclaimed_bytes = reclaimed_bytes.saturating_add(size);
                 self.backend.delete_object(&key)?;
-                state.known_remote_blobs.remove(hash);
                 deleted_blobs += 1;
             }
         }
+        state.known_remote_blobs.clear();
         self.save_local_state_without_cursor(&state);
         Ok(GcReport {
             pruned_snapshots: pruned_ids.len(),
@@ -967,24 +971,34 @@ impl<'a> SyncEngine<'a> {
         files.sort_by(|a, b| a.0.cmp(&b.0));
 
         let total = files.len();
-        let mut entries = Vec::with_capacity(total);
-        for (i, (rel, path, bytes, modified_secs, modified_nanos)) in files.into_iter().enumerate()
-        {
-            on_progress(SyncProgress {
-                completed: i,
-                total,
-                phase: "Scanning workspace".into(),
-            });
-            let sha256 = if let Some(cached) = index.entries.remove(&rel)
-                && cached.bytes == bytes
-                && cached.modified_secs == modified_secs
-                && cached.modified_nanos == modified_nanos
+        let mut resolved: Vec<Option<String>> = vec![None; total];
+        let mut misses: Vec<(usize, PathBuf)> = Vec::new();
+        for (i, (rel, path, bytes, modified_secs, modified_nanos)) in files.iter().enumerate() {
+            if let Some(cached) = index.entries.remove(rel)
+                && cached.bytes == *bytes
+                && cached.modified_secs == *modified_secs
+                && cached.modified_nanos == *modified_nanos
             {
-                cached.sha256
+                resolved[i] = Some(cached.sha256);
             } else {
-                let data = fs::read(&path).map_err(|e| SyncError::io(&path, e))?;
-                sha256_hex(&data)
-            };
+                misses.push((i, path.clone()));
+            }
+        }
+
+        for (i, sha) in hash_files_parallel(&misses)? {
+            resolved[i] = Some(sha);
+        }
+        on_progress(SyncProgress {
+            completed: total,
+            total,
+            phase: "Scanning workspace".into(),
+        });
+
+        let mut entries = Vec::with_capacity(total);
+        for (i, (rel, _, bytes, modified_secs, modified_nanos)) in files.into_iter().enumerate() {
+            let sha256 = resolved[i]
+                .take()
+                .ok_or_else(|| SyncError::Format("missing computed hash".into()))?;
             next_index.entries.insert(
                 rel.clone(),
                 CachedHash {
@@ -1009,17 +1023,7 @@ impl<'a> SyncEngine<'a> {
     }
 
     fn is_excluded(&self, rel: &str) -> bool {
-        self.config.exclude.iter().any(|pat| {
-            let p = pat.trim().trim_matches('/');
-            if p.is_empty() {
-                return false;
-            }
-            if let Some(ext) = p.strip_prefix("*.") {
-                rel.ends_with(&format!(".{ext}"))
-            } else {
-                rel == p || rel.starts_with(&format!("{p}/"))
-            }
-        })
+        crate::engine_helpers::matches_exclude_pattern(&self.config.exclude, rel)
     }
 
     fn put_encrypted_or_plain(&self, key: &str, plain: &[u8]) -> SyncResult<()> {
