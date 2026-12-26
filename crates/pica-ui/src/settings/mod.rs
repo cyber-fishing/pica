@@ -24,6 +24,7 @@ mod panel_actions;
 mod panel_plugins;
 mod session;
 mod typography_rail;
+mod typography_view;
 mod updates;
 mod view;
 

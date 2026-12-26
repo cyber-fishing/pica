@@ -1325,3 +1325,63 @@ fn auto_media_gc_emits_toast_when_acting_and_stays_silent_when_clean() {
         crate::status_chrome::ToastSeverity::Warning
     );
 }
+
+#[test]
+fn typography_three_column_layout_places_live_preview_center_and_controls_right() {
+    let session = session();
+    let mut p = panel("main", &session);
+    p.set_active_section(SettingsSection::Typography);
+    let mut rt = Runtime::new(
+        App { panel: p },
+        app_view,
+        (1280.0, 820.0),
+        Env::new(true, 1.0),
+    );
+    rt.frame(0.0);
+
+    assert!(has_live_key(&rt, "settings-card-typography"));
+    assert!(has_live_key(&rt, "settings-typography-preview-pane"));
+    assert!(has_live_key(&rt, TYPOGRAPHY_SAMPLE_KEY));
+    assert!(has_live_key(&rt, SETTINGS_BODY_KEY));
+
+    let preview_pane = element(&rt, "settings-typography-preview-pane");
+    let inspector_body = element(&rt, SETTINGS_BODY_KEY);
+    let sample = element(&rt, TYPOGRAPHY_SAMPLE_KEY);
+    assert!(
+        preview_pane.rect[0] + preview_pane.rect[2] <= inspector_body.rect[0] + 1.0,
+        "center preview ({:?}) must sit strictly left of right inspector ({:?})",
+        preview_pane.rect,
+        inspector_body.rect
+    );
+    assert!(
+        sample.rect[0] >= preview_pane.rect[0]
+            && sample.rect[0] + sample.rect[2] <= preview_pane.rect[0] + preview_pane.rect[2] + 1.0,
+        "sample ({:?}) must live inside center preview ({:?})",
+        sample.rect,
+        preview_pane.rect
+    );
+
+    rt.click("settings-font-size/stepper/increment");
+    settle(&mut rt);
+    assert_eq!(
+        element(&rt, TYPOGRAPHY_SAMPLE_KEY)
+            .text_style
+            .map(|s| s.size),
+        Some(17.0)
+    );
+
+    assert!(rt.state.panel.typography_preview_guides);
+    rt.click("settings-typography-guides-toggle");
+    settle(&mut rt);
+    assert!(!rt.state.panel.typography_preview_guides);
+    rt.click("settings-typography-guides-toggle");
+    settle(&mut rt);
+    assert!(rt.state.panel.typography_preview_guides);
+
+    rt.click("settings-typography-reset");
+    settle(&mut rt);
+    assert_eq!(
+        rt.state.panel.draft().typography,
+        TypographySettings::default()
+    );
+}

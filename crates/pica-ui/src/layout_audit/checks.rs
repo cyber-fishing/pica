@@ -1177,6 +1177,7 @@ pub(super) fn audit_card_and_text_containment(
 
         // Walk ancestors up to root; stop if we cross a horizontal scroll area or overlay.
         let mut cur = parent_path(&el.path);
+        let mut crossed_scroll_y = false;
         while let Some(ap) = cur {
             let Some(anc) = by_path.get(ap).copied() else {
                 cur = parent_path(ap);
@@ -1185,14 +1186,18 @@ pub(super) fn audit_card_and_text_containment(
             if anc.scroll_axes[0] || is_scroll_x_or_overlay(anc) {
                 break;
             }
+            if anc.scroll_axes[1] {
+                crossed_scroll_y = true;
+            }
             let ak = key_of(anc);
             if let Some((check_name, check_vertical)) = card_kind(ak) {
                 let ar = AuditRect::from_raw(anc.rect);
                 if ar.w > 1.0 && ar.h > 1.0 {
                     report.checked_contained_nodes += 1;
                     let horiz_ok = ar.contains_horizontally(r, 2.0);
-                    let vert_ok =
-                        !check_vertical || (r.y >= ar.y - 2.0 && r.bottom() <= ar.bottom() + 2.0);
+                    let vert_ok = !check_vertical
+                        || crossed_scroll_y
+                        || (r.y >= ar.y - 2.0 && r.bottom() <= ar.bottom() + 2.0);
                     if !horiz_ok || !vert_ok {
                         let snippet: String =
                             el.text.as_deref().unwrap_or("").chars().take(36).collect();

@@ -189,6 +189,14 @@ impl SettingsPanel {
         self.preview_draft()
     }
 
+    pub(crate) fn toggle_typography_preview_guides(&mut self) {
+        self.typography_preview_guides = !self.typography_preview_guides;
+    }
+
+    pub(crate) fn reset_typography_defaults(&mut self) -> bool {
+        self.update_typography(|t| *t = pica_settings::TypographySettings::default())
+    }
+
     /// Selects the left-margin source line numbers mode and previews immediately (#594).
     pub(crate) fn set_live_line_numbers(&mut self, mode: LiveLineNumbersMode) -> bool {
         Rc::make_mut(&mut self.draft).typography.live_line_numbers = mode;

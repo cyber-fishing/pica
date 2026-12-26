@@ -14,7 +14,7 @@ use super::panel::SettingsPanel;
 use super::{
     SETTINGS_BODY_KEY, SETTINGS_CANCEL_KEY, SETTINGS_CLOSE_KEY, SETTINGS_LOAD_NOTICE_KEY,
     SETTINGS_MESSAGE_KEY, SETTINGS_PANEL_KEY, SETTINGS_PREVIEW_NOTE_KEY, SETTINGS_SAVE_KEY,
-    THEME_CHOICES, THEME_GROUP_KEY, TYPOGRAPHY_SAMPLE, TYPOGRAPHY_SAMPLE_KEY,
+    THEME_CHOICES, THEME_GROUP_KEY,
 };
 
 /// Lens into one window's [`SettingsPanel`], shared with [`crate::settings_sections`].
@@ -90,6 +90,7 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
     let inset = if compact { 18.0 } else { 30.0 };
     let current_theme = panel.draft().appearance.theme;
     let visible_section = panel.effective_section();
+    let typography_wide = visible_section == Some(SettingsSection::Typography) && !compact;
 
     let card = |content: El| col().w_full().min_w(0.0).child(content);
 
@@ -161,74 +162,14 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
             );
         }
         Some(SettingsSection::Typography) => {
-            let mut numbers = col().w_full().min_w(0.0).gap(12.0);
-            for field in TypographyField::ALL {
-                let edit_lens = Rc::clone(&lens);
-                let change_lens = Rc::clone(&lens);
-                let commit_lens = Rc::clone(&lens);
-                numbers = numbers.child(setting_item::number_item(
-                    SettingItemMeta::new(field.key(), field.label()),
-                    panel.number_state(field),
-                    None,
-                    field.spec(),
-                    theme,
-                    move |host| edit_lens(host).number_state_mut(field),
-                    move |host, value, _tx| {
-                        if value.is_some() {
-                            change_lens(host).preview_draft();
-                        }
-                    },
-                    move |host, value, _tx| {
-                        if value.is_some() {
-                            commit_lens(host).preview_draft();
-                        }
-                    },
-                ));
-            }
-            let sample = col()
-                .w_full()
-                .min_w(0.0)
-                .gap(applied.typography.paragraph_spacing.max(0.0))
-                .child(
-                    text(TYPOGRAPHY_SAMPLE)
-                        .key(TYPOGRAPHY_SAMPLE_KEY)
-                        .font(theme.source)
-                        .color(theme.ink)
-                        .wrap_anywhere(),
-                )
-                .child(
-                    text(crate::i18n::tr("settings.typography_preview"))
-                        .font(theme.detail)
-                        .color(theme.muted)
-                        .a11y_hidden(),
-                );
-            let wide_typography_card = col()
-                .key("settings-card-typography")
-                .w_full()
-                .min_w(0.0)
-                .gap(20.0)
-                .child(section(
-                    crate::i18n::tr("settings.section_typography"),
-                    crate::i18n::tr("settings.section_typography_description"),
-                    theme,
-                ))
-                .child(numbers)
-                .child(crate::style_customizer::font_families_section(
+            if !typography_wide {
+                body = body.child(super::typography_view::typography_compact_view(
                     panel,
-                    theme,
-                    Rc::clone(&lens),
-                ))
-                .child(sample)
-                .child(crate::style_customizer::syntax_studio_typography_link_card(
-                    theme,
-                    Rc::clone(&lens),
-                ))
-                .child(super::typography_rail::margin_rail_controls(
-                    panel,
+                    &applied,
                     theme,
                     Rc::clone(&lens),
                 ));
-            body = body.child(wide_typography_card);
+            }
         }
         Some(SettingsSection::CustomSyntax) => {
             let custom_syntax_card = col()
@@ -389,10 +330,21 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
     }
     let rail = crate::settings_sections::navigation_rail(panel, theme, short, Rc::clone(&lens));
     let kit = theme.kit();
-    let scrolled_body = rune_kit::scroll_bar(&kit, SETTINGS_BODY_KEY, "settings-scrollbar", body)
-        .grow(1.0)
-        .min_w(0.0)
-        .min_h(0.0);
+    let main_content = if typography_wide {
+        super::typography_view::typography_wide_view(
+            panel,
+            &applied,
+            theme,
+            width,
+            short,
+            Rc::clone(&lens),
+        )
+    } else {
+        rune_kit::scroll_bar(&kit, SETTINGS_BODY_KEY, "settings-scrollbar", body)
+            .grow(1.0)
+            .min_w(0.0)
+            .min_h(0.0)
+    };
     let mut footer = col().w_full().pt(12.0).gap(8.0);
     if let Some(note) = panel.preview_note() {
         footer = footer.child(
@@ -451,7 +403,13 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
             .child(icon(&glyphs::CLOSE, 15.0).color(theme.muted))
     });
     let sidebar = col()
-        .w(if compact { 180.0 } else { 202.0 })
+        .w(if compact {
+            180.0
+        } else if typography_wide {
+            188.0
+        } else {
+            202.0
+        })
         .shrink_by(0.0)
         .h_full()
         .min_h(0.0)
@@ -484,7 +442,7 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
         .radius(14.0)
         .clip_rounded(14.0)
         .fill(theme.paper)
-        .child(scrolled_body);
+        .child(main_content);
     if show_actions {
         footer = footer.child(
             row()
@@ -506,7 +464,15 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
         );
     }
     if show_actions || panel.preview_note().is_some() || panel.status().is_some() {
-        page = page.child(footer.px(inset).pb(18.0));
+        let footer = if typography_wide {
+            footer
+                .border_sides([1.0, 0.0, 0.0, 0.0], theme.rule.alpha(0.45))
+                .px(18.0)
+                .pb(14.0)
+        } else {
+            footer.px(inset).pb(18.0)
+        };
+        page = page.child(footer);
     }
     col()
         .key(SETTINGS_PANEL_KEY)
@@ -516,17 +482,29 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
         .min_w(0.0)
         .h_full()
         .fill(theme.canvas)
-        .px(if compact { 14.0 } else { 24.0 })
+        .px(if compact {
+            14.0
+        } else if typography_wide {
+            16.0
+        } else {
+            24.0
+        })
         .py(if short { 10.0 } else { 18.0 })
         .items_center()
         .child(
             row()
                 .w_full()
-                .max_w(1120.0)
+                .max_w(if typography_wide { 1360.0 } else { 1120.0 })
                 .min_w(0.0)
                 .grow(1.0)
                 .min_h(0.0)
-                .gap(if compact { 14.0 } else { 24.0 })
+                .gap(if compact {
+                    14.0
+                } else if typography_wide {
+                    16.0
+                } else {
+                    24.0
+                })
                 .child(sidebar)
                 .child(page),
         )
@@ -590,7 +568,7 @@ fn theme_preview(
         )
 }
 
-fn section_heading(title: String, theme: WorkbenchTheme) -> El {
+pub(super) fn section_heading(title: String, theme: WorkbenchTheme) -> El {
     let h2_size = (theme.title.size * 0.80).max(theme.heading_md.size + 1.5);
     let h2_lh = (h2_size * 1.35).round();
     text(title)
@@ -598,22 +576,6 @@ fn section_heading(title: String, theme: WorkbenchTheme) -> El {
         .level(2)
         .font(rune::TextStyle::new(h2_size, 580.0).lh(h2_lh))
         .color(theme.ink)
-}
-
-fn section(title: String, description: String, theme: WorkbenchTheme) -> El {
-    col()
-        .w_full()
-        .min_w(0.0)
-        .gap(4.0)
-        .child(section_heading(title, theme))
-        .child(
-            text(description)
-                .font(theme.detail)
-                .color(theme.muted)
-                .w_full()
-                .min_w(0.0)
-                .wrap_anywhere(),
-        )
 }
 
 /// Builds the Rune settings page for one window.
